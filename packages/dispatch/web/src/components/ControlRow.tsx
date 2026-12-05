@@ -6,6 +6,8 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
+  type RefObject,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -36,6 +38,10 @@ const CLEAR_FILTERS: Record<ControlSize, string> = {
 /** The panel `+N more` opens: a card over the page, as a filter panel is (`PANEL_FRAME`), that
  *  lists the chips the line has no room for one under another, each at its own width. */
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
+
+/** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
+ *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
+const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
 
 /** How far past its room a line of chips may reach and still fit. The widths read are rounded to
  *  the layout's own units, so their sum can miss the laid-out line by a fraction of a pixel. */
@@ -249,6 +255,34 @@ function triggerOf(root: Element): HTMLElement | null {
   return controlIn(root, CONTROL.panelTrigger) ?? controlIn(root, CONTROL.searchBox);
 }
 
+/** The parts of the row a phone's bar draws (`ControlRowPhone`'s `bar`). */
+export interface PhoneRowParts {
+  /** What the bar spreads on its control that opens the panel the row's first line stands in,
+   *  which is that panel's anchor: it names the panel while open and says whether it is open.
+   *  A press opens it or shuts it. */
+  readonly options: {
+    readonly "aria-controls"?: string;
+    readonly "aria-expanded": boolean;
+    readonly "aria-haspopup": "dialog";
+    readonly onClick: () => void;
+    readonly ref: RefObject<HTMLButtonElement | null>;
+  };
+  /** The row's search box (`search`), which the bar draws where it opens it. */
+  readonly search: ReactNode;
+}
+
+/** What a phone hands the row (`ControlRowProps`'s `phone`): the page's one bar, which the row
+ *  draws in its first line's place, and what the panel the bar opens holds before that line. */
+export interface ControlRowPhone {
+  /** The page's bar, drawn from the parts the row hands it: its search box, and the props of the
+   *  control that opens the panel (#6159's `PhoneInboxBar` and its Inbox options). */
+  readonly bar: (parts: PhoneRowParts) => ReactNode;
+  /** The panel's accessible name, which is the name of the bar's control that opens it. */
+  readonly label: string;
+  /** What the panel draws above the row's first line: the Inbox's Answered by you. */
+  readonly lead?: ReactNode;
+}
+
 export interface ControlRowProps {
   /** The chips of the narrowings that are on, each an element; a fragment's chips are its
    *  children. While there is any, they take ONE line of their own under the row's first line,
@@ -269,6 +303,20 @@ export interface ControlRowProps {
    *  chip, and right after the trigger while there is none (the project List's search text and
    *  the open statuses it opens on draw no chip in the row). */
   readonly onClear?: () => void;
+  /** A phone's places for the row's parts (`ControlRowPhone`), below 768 px where the page has
+   *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
+   *  the search box to draw and the props of the control that opens a panel, and draws its first
+   *  line - the trigger, the page's own controls and the display menu - in that panel
+   *  (`AnchoredPanel`), anchored under that control, over the page. The chips line stays under
+   *  the bar. So the row is one component whose parts stand in three places: the bar and the
+   *  chips line in the page, which is the row's own box and the one element that carries the
+   *  row's `data-control`, and its first line in the panel, which is the row's line and no row.
+   *  Opening the panel moves no row, and the panel is dismissed as every panel is: Escape, or
+   *  Tab past its ends, closes it and hands the focus back to the bar's control, and a press
+   *  outside it closes it and leaves the focus where the press put it. A panel opened from it -
+   *  the trigger's - nests in it (`AnchoredPanel`). Where the trigger is in the shut panel, the
+   *  bar's control is where a hand-off that names the trigger lands. */
+  readonly phone?: ControlRowPhone;
   /** The page's search box, at the head of the row. */
   readonly search?: ReactNode;
   /** Whether the search box takes a line of its own, above the row's other controls, in a row
@@ -343,7 +391,8 @@ export interface ControlRowProps {
  * onto the page, where a keyboard reader would start again from the page's first link for each
  * chip. A chip taken off - by Enter, Space or Delete, or by a pointer, under the same rule - hands
  * it to the chip now at its place, else to the chip before it, else to the row's filter trigger
- * (`data-control="panel-trigger"`, or the search box in a row with no trigger), and **Clear
+ * (`data-control="panel-trigger"`, or the search box in a row with no trigger; on a phone, with
+ * the panel that holds the trigger shut, the bar's control that opens it, `phone`), and **Clear
  * filters** hands it to the trigger. A chip's place is among all the row's chips, the line's
  * first and then the panel's, so a chip that moved into the line in its place takes it. A chip
  * taken off in the panel while the panel stays hands it to the panel's chip now at its place, else
@@ -374,11 +423,12 @@ export interface ControlRowProps {
  * of the row outside that region. In a selection bar, the bar's own hand-off (`SelectionBar`)
  * answers a loss the reader caused.
  *
- * Beside its slots it draws **Clear filters**, `+N more` and the panel `+N more` opens, and
- * nothing else. Neither that panel nor the one a trigger opens takes room in the row
- * (`AnchoredPanel` portals to the body and is placed `fixed`, so it covers the page), and
- * neither does the selection bar (`SelectionBar` draws over the list for the same reason): any
- * of them drawn in the row would move every row of the list beneath it.
+ * Beside its slots it draws **Clear filters**, `+N more` and the panel `+N more` opens, and, on a
+ * phone (`phone`), the page's bar and the panel that holds the first line, and nothing else.
+ * Neither of those panels nor the one a trigger opens takes room in the row (`AnchoredPanel`
+ * portals to the body and is placed `fixed`, so it covers the page), and neither does the
+ * selection bar (`SelectionBar` draws over the list for the same reason): any of them drawn in
+ * the row would move every row of the list beneath it.
  */
 export function ControlRow({
   chips,
@@ -386,6 +436,7 @@ export function ControlRow({
   className,
   display,
   onClear,
+  phone,
   search,
   searchLine = false,
   size = "comfortable",
@@ -410,6 +461,20 @@ export function ControlRow({
   // before anything is committed, so no drawn row holds the panel open with no chip in it.
   if (open && inPanel.length === 0) setOpen(false);
   const moreName = `${inPanel.length} more ${inPanel.length === 1 ? "filter" : "filters"}`;
+  // On a phone the first line stands in the panel the bar's control opens (`phone`): the
+  // panel's id, the control, the line while the panel is open, and whether it is.
+  const optionsId = useId();
+  const optionsRef = useRef<HTMLButtonElement>(null);
+  const lineRef = useRef<HTMLDivElement>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  // Where a hand-off that names the trigger lands: the row's (`triggerOf`), or on a phone the
+  // trigger in the open panel, else the bar's control that opens it - never the search box the
+  // bar holds, whose focus would raise a phone's keyboard the reader never asked for.
+  const triggerNow = (): HTMLElement | null => {
+    if (phone === undefined) return rowRef.current === null ? null : triggerOf(rowRef.current);
+    const line = lineRef.current;
+    return (line === null ? null : controlIn(line, CONTROL.panelTrigger)) ?? optionsRef.current;
+  };
 
   // Reads the line again, against what this commit drew. A read lays the page out, so a commit
   // reads it only when what the line draws, or what `+N more` counts, has changed; a change of
@@ -459,18 +524,19 @@ export function ControlRow({
     const among = panelPlace === null ? [...line, ...panel] : panel;
     const at = panelPlace ?? pending.index;
     const chip = at === -1 ? undefined : (among[at] ?? among[at - 1]);
-    const next = chip === undefined ? triggerOf(root) : focusableOf(chip);
+    const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
   // A focused control a commit takes out of a slot of the first line hands the focus on too. Its
-  // check runs after the chips' hand-off above, so that one's rule for Clear filters wins.
-  const noteFocus = useFocusPlace(
-    (element) => {
-      const slot = element.closest("[data-row-slot]");
-      return slot !== null && rowRef.current?.contains(slot) === true ? slot : null;
-    },
-    () => (rowRef.current === null ? null : triggerOf(rowRef.current))
-  );
+  // check runs after the chips' hand-off above, so that one's rule for Clear filters wins. On a
+  // phone the first line's slots stand in the panel, which is the row's own line.
+  const noteFocus = useFocusPlace((element) => {
+    const slot = element.closest("[data-row-slot]");
+    if (slot === null) return null;
+    return rowRef.current?.contains(slot) === true || lineRef.current?.contains(slot) === true
+      ? slot
+      : null;
+  }, triggerNow);
   const chipsOn = all.length > 0;
   const clear =
     onClear === undefined ? null : (
@@ -485,7 +551,35 @@ export function ControlRow({
         Clear filters
       </button>
     );
-  const own = "@container flex min-w-0 flex-col gap-2";
+  // The first line's slots: on a phone the search box is the bar's to draw (`phone`), and the
+  // line, one control under another in the panel, puts no slot at its right end.
+  const firstLine = (
+    <>
+      {phone === undefined ? (
+        <Slot className={searchLine ? "@max-[61rem]:basis-full" : undefined} gives>
+          {search}
+        </Slot>
+      ) : null}
+      <Slot>
+        {chipsOn || clear === null ? (
+          trigger
+        ) : (
+          <>
+            {trigger}
+            {clear}
+          </>
+        )}
+      </Slot>
+      <Slot wraps>{children}</Slot>
+      <Slot className={phone === undefined ? "ml-auto" : undefined}>{display}</Slot>
+    </>
+  );
+  // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
+  // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
+  // while their shapes line up with the page's words. The row's box takes in that margin too,
+  // `-mx-2.5` given back as `px-2.5`, so every control of the row stands inside its box and
+  // nothing in it moves.
+  const own = `@container flex min-w-0 flex-col gap-2${phone === undefined ? "" : " -mx-2.5 px-2.5"}`;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the row (`armOnPress`), so the row needs no role of its own.
     <div
@@ -495,31 +589,32 @@ export function ControlRow({
       onFocus={noteFocus}
       ref={rowRef}
     >
-      {/* One line in a row 40rem wide or more, by the row's own width; in a narrower row - a
-          phone's, or the Inbox drawer's at any window - the line wraps, because a search box
-          holding three characters beside a trigger is no search box. A row whose search box
-          takes a line of its own (`searchLine`) wraps below 61rem, the search box above. While
-          the page's own slot holds a control marked `data-row-line`, the line wraps at every
-          width, so that control takes a line of its own. */}
-      <div
-        className={`flex min-w-0 flex-wrap items-start gap-2 has-[>[data-row-slot]>[data-row-line]]:flex-wrap ${searchLine ? "@min-[61rem]:flex-nowrap" : "@min-[40rem]:flex-nowrap"}`}
-      >
-        <Slot className={searchLine ? "@max-[61rem]:basis-full" : undefined} gives>
-          {search}
-        </Slot>
-        <Slot>
-          {chipsOn || clear === null ? (
-            trigger
-          ) : (
-            <>
-              {trigger}
-              {clear}
-            </>
-          )}
-        </Slot>
-        <Slot wraps>{children}</Slot>
-        <Slot className="ml-auto">{display}</Slot>
-      </div>
+      {phone === undefined ? (
+        /* One line in a row 40rem wide or more, by the row's own width; in a narrower row - a
+           phone's, or the Inbox drawer's at any window - the line wraps, because a search box
+           holding three characters beside a trigger is no search box. A row whose search box
+           takes a line of its own (`searchLine`) wraps below 61rem, the search box above. While
+           the page's own slot holds a control marked `data-row-line`, the line wraps at every
+           width, so that control takes a line of its own. */
+        <div
+          className={`flex min-w-0 flex-wrap items-start gap-2 has-[>[data-row-slot]>[data-row-line]]:flex-wrap ${searchLine ? "@min-[61rem]:flex-nowrap" : "@min-[40rem]:flex-nowrap"}`}
+        >
+          {firstLine}
+        </div>
+      ) : (
+        // On a phone the page's bar stands in the first line's place, one line of its own: the
+        // chips line under it is the row's 8 px gap and one 44 px line, 52 px.
+        phone.bar({
+          options: {
+            "aria-controls": optionsOpen ? optionsId : undefined,
+            "aria-expanded": optionsOpen,
+            "aria-haspopup": "dialog",
+            onClick: () => setOptionsOpen((was) => !was),
+            ref: optionsRef,
+          },
+          search,
+        })
+      )}
       {chipsOn ? (
         <div className="flex min-w-0 flex-nowrap items-center gap-2">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2" ref={setBox}>
@@ -584,6 +679,25 @@ export function ControlRow({
           </div>
           {clear}
         </div>
+      ) : null}
+      {phone !== undefined && optionsOpen ? (
+        <AnchoredPanel
+          align="right"
+          anchorRef={optionsRef}
+          className={OPTIONS_PANEL_CLASS}
+          id={optionsId}
+          label={phone.label}
+          onDismiss={() => setOptionsOpen(false)}
+          role="dialog"
+        >
+          {phone.lead}
+          {/* The row's first line, one control under another: the row's own line, which stands
+              here while the panel is open, and no second control row, so it carries no row's
+              mark; the row counts a focus in it as one in its slots (`lineRef`). */}
+          <div className="flex flex-col items-start gap-2" ref={lineRef}>
+            {firstLine}
+          </div>
+        </AnchoredPanel>
       ) : null}
     </div>
   );

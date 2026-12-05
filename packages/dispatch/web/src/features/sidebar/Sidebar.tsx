@@ -211,6 +211,7 @@ export function Sidebar({
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
   // One number on Inbox, composed in one place (`useInboxCount.ts`): the work waiting on
   // the reader plus the threads they have not read, which the Inbox lists beside those asks now.
+  // None until every read it adds up has answered, so the link is drawn without it meanwhile.
   const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
@@ -272,7 +273,8 @@ export function Sidebar({
             to="/"
           >
             <span>Inbox</span>
-            <InboxCountBadge count={inboxCount} />
+            {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
+            <InboxCountBadge count={inboxCount ?? 0} />
           </Link>
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (

@@ -1,16 +1,16 @@
 /** The shared search, sort and filter controls where proving them needs a server: seeded counts,
  *  writes, reloads, the keyboard, and the two pages a recording cannot answer - the Agents page,
  *  whose groups are a session's last-seen time against the clock, and the Delivery page, whose
- *  window is a range of dates. The rows are those of the pages that draw the shared controls: the
- *  Agents page, an issue's Artifacts tab, the search bar, the project List, the Board and the
- *  Delivery page, with its settings form; and of the tables with no controls, which draw the
- *  shared table markup: the tables on Settings, Pipeline and Machine logins, the Delivery page's
- *  measures table and the one on an issue's Steps tab.
+ *  window is a range of dates. The rows that read only what a page draws over one fixed answer
+ *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
+ *  `table-controls-interactions.e2e.ts`.
  */
 
 import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
+import * as theme from "../web/src/theme/classes";
+import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
   agentFilter,
   agentGroupToggle,
@@ -22,6 +22,7 @@ import {
   plannerSession,
   reviewerSession,
   seedAgents,
+  setInterests,
   setLiveSessions,
   shownAgentRows,
   toggleAgentGroup,
@@ -39,7 +40,9 @@ import {
   createProjectDocument,
   editArtifact,
   getArtifact,
+  getInbox,
   listIssueArtifacts,
+  listMyReplies,
   mintAgentToken,
   patchIssue,
   putAgentState,
@@ -48,6 +51,7 @@ import {
   putStep,
   replyToMessageDelivery,
 } from "./api";
+import { recordClipboard } from "./clipboard";
 import {
   FIXTURE_WINDOW,
   PIPELINE_AT,
@@ -58,11 +62,17 @@ import {
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { documentEditor, placeCaret } from "./editor";
-import { setCredentialGrants, setLauncherCredentials, setSignIns } from "./fake-broker-helpers";
+import {
+  setCredentialGrants,
+  setLauncherCredentials,
+  setPendingCredentialRequests,
+  setSignIns,
+} from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   control,
   controlRow,
+  displayChoice,
   filterPicker,
   listOf,
   listTrigger,
@@ -71,7 +81,24 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { drawer, peekTrigger } from "./inbox-drawer";
+import { assigneeFilter, assigneeOptions, openFilterFields } from "./inbox-filter";
+import { askCard, inboxList, inboxRow } from "./inbox-pane";
+import { asSession, isThreadRow, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  bandHeadings,
+  bandLabel,
+  countsOf,
+  drawnIds,
+  lastActivity,
+  seedEveryField,
+  sortedIds,
+  type ViewRow,
+  valuesOf,
+} from "./inbox-view";
+import { openIssueDetails } from "./issue-details";
 import { focusThePage } from "./issue-page-g";
+import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -80,53 +107,118 @@ import { expandedState, settledValue } from "./settled";
 import {
   closeControlPanel,
   drawnControlNames,
+  heightOf,
   isPhoneProject,
   openDisplay,
   openIssuesTab,
   openSurface,
+  pickInboxField,
   REAL_STACK_SURFACES,
   resetScroll,
   SURFACE_CONTROLS,
   SURFACE_SESSION,
   seedSurfaces,
+  straysBetween,
   topOf,
   widthsOf,
 } from "./table-controls";
+import {
+  CHIP_LINE,
+  chipNames,
+  chipsInLineAndPanel,
+  DELIVERY_WINDOW,
+  focusOutcome,
+  focusPlace,
+  seedRealStackSurfaces,
+  sidewaysScrollers,
+  WHEEL_STILL_FRAMES,
+} from "./table-controls-real";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
-/** How far below its first reading the top of a list's first row may sit once a narrowing is
- *  on: one more line of chips, a 44 px control and the row's own 8 px gap. */
-const CHIP_LINE = 52;
-
-/** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
-const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
-/** The seed the Agents and Delivery surfaces are read over.
- *
- *  The Delivery page's freshness rows are pinned to the verdict a reconcile pass reaches here,
- *  as `delivery.e2e.ts` and `review-seed.ts` pin them. The fake GitHub holds no App
- *  installation for acme/widgets, so every pass the server runs on its own five-minute tick
- *  fails with exactly the error written below, and the page's live socket carries that error to
- *  the PRs, Deploy runs and PR CI rows. Unpinned, a pass that landed between two reads moved
- *  the first row with no act of the row's own: at 1440x900 the Source freshness block grew from
- *  one line to two, 16 px to 36 px, between the narrowing's read and the panel's read, and the
- *  first row went from 681 px to 701 px. With the verdict written here, the page shows the same
- *  rows whether or not a pass has run. */
-async function seedRealStackSurfaces(): Promise<{
-  deliveryQuery: string;
-  issue: string;
-  project: string;
-}> {
-  const issue = await seedAgents();
-  await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
-  );
-  return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
-}
+// SLOW(>=2s): two pages opened at each of this project's widths, over two seeded fixtures, and the
+// Inbox drawer opened over an issue page at 1440.
+test("the Agents page and the Delivery page each draw one row of controls, with nothing else between the title and the first row, and the Inbox drawer and its row do not scroll sideways at 1440 @phone", async ({
+  page,
+}, testInfo) => {
+  const scene = await seedRealStackSurfaces();
+  const phone = isPhoneProject(testInfo);
+  const measured: string[] = [];
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of REAL_STACK_SURFACES) {
+      const surface = await openSurface(page, name, scene, { phone });
+      const where = `${name} at ${size.width}x${size.height}`;
+      await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
+      const height = Math.round(await heightOf(surface.row));
+      measured.push(`${where}: control row ${height}px`);
+      expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
+      const strays = await straysBetween(
+        surface.root,
+        await topOf(surface.head),
+        await topOf(surface.firstRow)
+      );
+      expect(
+        strays,
+        `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row`
+      ).toEqual([]);
+      if (phone) await assertPageFits(page);
+    }
+  }
+  // The Inbox drawer's row at 1440x900: the drawer is 448 px wide (`md:max-w-md`), so its row is
+  // 415 px wide in a window 1440 px wide. With an ask waiting on the reader and one unread thread,
+  // the row's first line draws Filter, Blocked on you, Mark all read and View. A first line held
+  // to one line by the window's width ran 34 px past the drawer's edge, and the drawer scrolled
+  // sideways (builds Job infra-3135-probe4-k88vm at 968e2b90). The line wraps by the row's own
+  // width (`components/ControlRow.tsx`), so neither scrolls sideways. The case is read at the
+  // desktop width the drawer was measured at; a phone's window is narrower than the row's 40rem,
+  // so its line wraps there already. The ask is a session's on the reader's issue, as
+  // `inbox-drawer.ts`'s `seedAsk` writes one, on the project `seedAgents` has made already.
+  if (!phone) {
+    const where = "the Inbox drawer at 1440x900";
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createAsk(scene.issue, { question: "Which mirror replays first?" }, asSession());
+    await seedCommentThread(
+      scene.issue,
+      "Is the nightly job still at 02:00?",
+      "It moved to 03:00."
+    );
+    await page.goto(`/issues/${scene.issue}`);
+    await expect(page.getByTestId("issue-header")).toBeVisible();
+    await peekTrigger(page).click();
+    const peek = drawer(page);
+    const row = controlRow(peek);
+    await expect(row, `${where}: not exactly one control row`).toHaveCount(1);
+    // Blocked on you draws its number only once every count it adds up has answered, so the row
+    // is read with the widest words it draws.
+    await expect(
+      row.getByRole("button", { name: /^Blocked on you/ }),
+      `${where}: Blocked on you carries no count`
+    ).toHaveText(/^Blocked on you · \d+$/);
+    await expect(
+      row.getByRole("button", { exact: true, name: "Mark all read" }),
+      `${where}: Mark all read is not drawn`
+    ).toBeVisible();
+    measured.push(`${where}: control row ${Math.round(await heightOf(row))}px`);
+    for (const [box, name] of [
+      [peek, "the drawer"],
+      [row, "the drawer's control row"],
+    ] as const) {
+      const widths = await box.evaluate((node) => ({
+        client: node.clientWidth,
+        scroll: node.scrollWidth,
+      }));
+      expect(
+        widths.scroll,
+        `${where}: ${name} scrolls sideways, ${widths.scroll}px wide in ${widths.client}px`
+      ).toBeLessThanOrEqual(widths.client);
+    }
+  }
+  await testInfo.attach("control row heights", {
+    body: measured.join("\n"),
+    contentType: "text/plain",
+  });
+});
 
 // SLOW(>=2s): the same two pages, each narrowed and opened at each of this project's widths, and
 // the Agents page's rows selected.
@@ -233,22 +325,6 @@ test("the Agents page and the Delivery page draw every shared control their desi
   }
 });
 
-/** The boxes of the control row `row`, the row's own among them, that a reader can scroll
- *  sideways: each whose `overflow-x` is auto or scroll and that holds more than its own width,
- *  named by its tag, its `data-` attributes and the two widths. */
-function sidewaysScrollers(row: Element): string[] {
-  return [row, ...row.querySelectorAll("*")].flatMap((box) => {
-    const { overflowX } = getComputedStyle(box);
-    if (overflowX !== "auto" && overflowX !== "scroll") return [];
-    if (box.scrollWidth <= box.clientWidth + 1) return [];
-    const marks = [...box.attributes]
-      .filter((mark) => mark.name.startsWith("data-"))
-      .map((mark) => `[${mark.name}]`)
-      .join("");
-    return [`${box.tagName.toLowerCase()}${marks} (${box.scrollWidth}px in ${box.clientWidth}px)`];
-  });
-}
-
 /** The seven labels every issue of the Board's seed carries: the Board narrows by every label
  *  it names at once, so each issue holds them all and stays on the Board under all seven. */
 const BOARD_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
@@ -325,145 +401,6 @@ test("however many narrowings are on, their chips take at most one more line of 
   // behind its `+N more`, never scrolled to.
   expect(sideways, `${sideways.join("; ")} scroll sideways in the Board's row`).toEqual([]);
 });
-
-/** How much of `element` the reader can see: its box cut by every box above it that clips
- *  sideways, and by the window. */
-function shownOf(element: Element): { left: number; right: number; width: number; shown: number } {
-  const own = element.getBoundingClientRect();
-  let left = 0;
-  let right = window.innerWidth;
-  for (let box = element.parentElement; box !== null; box = box.parentElement) {
-    if (getComputedStyle(box).overflowX === "visible") continue;
-    const clip = box.getBoundingClientRect();
-    left = Math.max(left, clip.left);
-    right = Math.min(right, clip.right);
-  }
-  return {
-    left: own.left,
-    right: own.right,
-    width: own.width,
-    shown: Math.max(0, Math.min(own.right, right) - Math.max(own.left, left)),
-  };
-}
-
-/** The names of the narrowings' chips `within` draws, `Remove <label> filter` as `filterChips`
- *  names each, in their order: the chips line's, or the panel's that `+N more` opens. */
-function chipNames(within: Locator): Promise<string[]> {
-  return within
-    .getByRole("button", { name: /^Remove .* filter$/ })
-    .evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? ""));
-}
-
-/** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shownOf`, handed in as `measure`): each chip, `+N more` and Clear filters, by its name. */
-function cutInChipsLine(row: Element, measure: string): string[] {
-  const shown = new Function(`return (${measure})`)() as typeof shownOf;
-  const line = row.lastElementChild;
-  return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
-    const reading = shown(control);
-    if (reading.shown >= reading.width - 1) return [];
-    const name = (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
-    return [`"${name}" (${Math.round(reading.shown)} of ${Math.round(reading.width)}px shown)`];
-  });
-}
-
-/** The name of the row's `+N more`, `<N> more filters`, as a screen reader hears what it opens,
- *  and of the panel it opens. */
-const MORE_FILTERS = /^\d+ more filters?$/;
-
-/** The chips line of the control row `row` once it stands for the `count` narrowings that are on:
- *  the chips it draws, by name and in their order, and how many its `+N more` names (`left`). The
- *  line is read until its chips and that number add up to `count`. A chip the line draws in part
- *  is in neither place for the reader, so a control the line cuts fails the row by its name
- *  (`cutInChipsLine`). The panel of `+N more` is not opened. */
-async function settledChipsLine(
-  row: Locator,
-  count: number,
-  where: string
-): Promise<{ left: number; line: string[] }> {
-  const more = row.getByRole("button", { name: MORE_FILTERS });
-  let left = 0;
-  await expect
-    .poll(
-      async () => {
-        const [line, named] = await Promise.all([
-          chipNames(row),
-          more.evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? "")),
-        ]);
-        left = Number.parseInt(named[0] ?? "0", 10);
-        return line.length + left;
-      },
-      {
-        message: `${where}: the chips line and its +N more stand for another number of chips than the ${count} narrowings that are on`,
-      }
-    )
-    .toBe(count);
-  // Every chip was drawn when the poll above passed, and the line is laid out again only when its
-  // room or a chip changes size, so what it cuts is read from a settled line.
-  const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
-  expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
-  return { left, line: await chipNames(row) };
-}
-
-/** The chips of the `count` narrowings that are on in the control row `row`, by name and in their
- *  order: the ones its chips line draws, then the ones its `+N more` lists in the panel it opens.
- *  The line is read once it stands for them all (`settledChipsLine`), and the panel is then opened
- *  by a pointer and shut by Escape, which hands the focus back to `+N more`. Another count, or a
- *  chip drawn twice, fails the row. */
-async function chipsInLineAndPanel(
-  row: Locator,
-  count: number,
-  where: string
-): Promise<{ line: string[]; panel: string[] }> {
-  const page = row.page();
-  const settled = await settledChipsLine(row, count, where);
-  let { line } = settled;
-  let listed: string[] = [];
-  if (settled.left > 0) {
-    await row.getByRole("button", { name: MORE_FILTERS }).click();
-    const panel = page.getByRole("dialog", { name: MORE_FILTERS });
-    await expect(panel, `${where}: +N more opened no panel named for it`).toBeVisible();
-    // The panel lists the chips the line leaves out in the commit that draws it, which was waited
-    // for above, so the line and the panel are read here as one split of the chips.
-    line = await chipNames(row);
-    listed = await chipNames(panel);
-    await page.keyboard.press("Escape");
-    await expect(panel, `${where}: Escape left the panel of +N more open`).toHaveCount(0);
-  }
-  const all = [...line, ...listed];
-  expect(
-    `${all.length} chips, ${new Set(all).size} of them named once`,
-    `${where}: the line draws ${line.join(", ")}, and the panel of +N more lists [${listed.join(", ")}]`
-  ).toBe(`${count} chips, ${count} of them named once`);
-  return { line, panel: listed };
-}
-
-/** What holds the keyboard focus, as a press's outcome reads: the body (the focus is lost), or
- *  the focused control's name and whether the window shows it. */
-async function focusOutcome(
-  page: Page
-): Promise<{ lost: boolean; label: string; inView: boolean }> {
-  return page.evaluate(() => {
-    const element = document.activeElement;
-    if (!(element instanceof HTMLElement) || element === document.body) {
-      return { lost: true, label: element?.tagName ?? "nothing", inView: false };
-    }
-    const box = element.getBoundingClientRect();
-    return {
-      lost: false,
-      label: (element.getAttribute("aria-label") ?? element.textContent ?? element.tagName)
-        .trim()
-        .slice(0, 60),
-      inView:
-        box.width > 0 &&
-        box.height > 0 &&
-        box.bottom > 0 &&
-        box.top < window.innerHeight &&
-        box.right > 0 &&
-        box.left < window.innerWidth,
-    };
-  });
-}
 
 // SLOW(>=2s): three pages' own controls, each pressed from the keyboard at two widths.
 test("the Agents page, the Delivery page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
@@ -761,6 +698,102 @@ test("every column that narrows does it from its own header, and no page draws a
   await readColumnFilters(page, "the Delivery list", DELIVERY_COLUMN_FILTERS);
 });
 
+// SLOW(>=2s): eleven seeded rows read through each of the Inbox's own parameters.
+test("each page's own parameters open the rows they name", async ({ page }) => {
+  const { rows } = await seedEveryField();
+  const at = await lastActivity();
+  const idsWhere = (match: (row: (typeof rows)[number]) => boolean) =>
+    rows.filter(match).map((row) => row.id);
+  const expectRows = async (address: string, expected: readonly string[], why: string) => {
+    await page.goto(address);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(expected.length);
+    expect([...(await drawnIds(page))].sort(), why).toEqual([...expected].sort());
+  };
+
+  // The Inbox: the four comma lists, the assignee, the text, the section and the agent.
+  await expectRows(
+    "/?assignee=everyone&type=question",
+    idsWhere((row) => row.type === "question"),
+    "?type= lists the questions"
+  );
+  await expectRows(
+    "/?assignee=everyone&priority=P0",
+    idsWhere((row) => row.priority === "P0"),
+    "?priority= lists the P0 rows"
+  );
+  await expectRows(
+    "/?assignee=everyone&urgency=blocking",
+    idsWhere((row) => row.urgency === "blocking"),
+    "?urgency= lists the blocking rows"
+  );
+  await expectRows(
+    "/?assignee=everyone&project=MIRROR",
+    idsWhere((row) => row.project === "MIRROR"),
+    "?project= lists the Mirror rows"
+  );
+  await expectRows(
+    "/?assignee=bob",
+    idsWhere((row) => row.assignee === "bob"),
+    "?assignee= lists one person's rows"
+  );
+  await expectRows(
+    "/?assignee=everyone&q=Lease handover",
+    idsWhere((row) => row.id === rows[2]?.id),
+    "?q= lists the one row whose question holds those words"
+  );
+  // `?show=dismissed` is the reader's other list, which nothing has been dismissed into. The
+  // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
+  // is empty too, so a count of nothing would pass whatever the address said.
+  await page.goto("/?assignee=everyone&show=dismissed");
+  const showing = await openDisplay(page, page.getByTestId("main-content"));
+  await expect(
+    showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
+    "?show=dismissed does not put the Show control on the dismissed list"
+  ).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
+  // `?sort=` and `?group=` keep every row and change its place.
+  await page.goto("/?assignee=everyone&sort=priority&group=none");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+  expect(await drawnIds(page), "?sort=priority orders by priority").toEqual(
+    sortedIds(rows, "priority", at)
+  );
+  await page.goto("/?assignee=everyone&group=type");
+  // A band heading reads its plural and its count in brackets.
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+  expect(await bandHeadings(page), "?group=type bands by type").toEqual(
+    valuesOf(rows, "type").map((value) => {
+      const plural = {
+        agent: "Agent messages",
+        approval: "Approvals",
+        decision: "Decisions",
+        question: "Questions",
+        reply: "Replies",
+      }[value];
+      return `${plural} (${rows.filter((row) => row.type === value).length})`;
+    })
+  );
+  // `?section=needs-you` is the asks waiting on the reader; `?agent=` one session's asks.
+  await page.goto("/?section=needs-you");
+  // Read the list once it has drawn: an address read before the first row lands is an empty
+  // list whatever the address said, which is how CI run 43270255462 read 0 rows here while a
+  // faster machine read them all.
+  await expect(
+    page.locator("[data-inbox-row]").first(),
+    "?section=needs-you lists the asks waiting on the reader"
+  ).toBeVisible();
+  const waiting = await drawnIds(page);
+  expect(
+    waiting,
+    "?section=needs-you drops the one question handed back to its agent"
+  ).not.toContain(rows[2]?.id);
+  expect(waiting.length, "?section=needs-you lists the asks waiting on the reader").toBeGreaterThan(
+    0
+  );
+  await page.goto(`/?assignee=everyone&agent=${encodeURIComponent("e2e-inbox-view")}`);
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
+});
+
 test("the project List, the Board and the Agents page open the rows their parameters name", async ({
   page,
 }) => {
@@ -921,6 +954,209 @@ test("the Delivery page's facet parameters open the pull requests they name", as
   await expect(page.locator("[data-pr-row]")).toHaveCount(0);
 });
 
+// SLOW(>=2s): four parameters, each set, read in the address and found again after a reload.
+test("the four parameters this change adds ride in the address and survive a reload, and the drawer writes none", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await seedAgents();
+  const scene = await seedSurfaces();
+  await seedDeliveryFixture();
+
+  // The Agents page's `?group=` and `?role=`, neither in the address until its narrowing is on.
+  await page.goto("/agents");
+  await expect(page).not.toHaveURL(/[?&]group=/);
+  await expect(page).not.toHaveURL(/[?&]role=/);
+  const agents = page.getByTestId("main-content");
+  await openFilterPanel(page, agents);
+  for (const [name, option] of [
+    ["group", "Needs you"],
+    ["role", "planner"],
+  ] as const) {
+    const trigger = page.getByRole("button", { name: `Filter by ${name}` });
+    if ((await expandedState(`the ${name} filter`, trigger)) === "shut") await trigger.click();
+    await page.getByRole("option", { exact: true, name: option }).click();
+    await trigger.click();
+  }
+  await closeControlPanel(agents);
+  await expect(page).toHaveURL(/[?&]group=/);
+  await expect(page).toHaveURL(/[?&]role=planner/);
+  const agentsAddress = new URL(page.url()).search;
+  await page.reload();
+  expect(new URL(page.url()).search, "the Agents page's narrowing is gone after a reload").toBe(
+    agentsAddress
+  );
+  await expect(control(controlRow(agents), CONTROL.chip)).not.toHaveCount(0);
+
+  // The Artifacts tab's `?q=`.
+  await page.goto(`/issues/${scene.issue}/artifacts`);
+  await expect(page).not.toHaveURL(/[?&]q=/);
+  const tab = page.getByTestId("main-content");
+  await control(controlRow(tab), CONTROL.searchBox).fill("plan");
+  await expect(page).toHaveURL(/[?&]q=plan/);
+  await page.reload();
+  await expect(page, "the Artifacts tab's narrowing is gone after a reload").toHaveURL(
+    /[?&]q=plan/
+  );
+  await expect(control(controlRow(tab), CONTROL.searchBox)).toHaveValue("plan");
+  await expect(page.locator('[data-testid^="artifact-"]')).toHaveCount(1);
+
+  // The Delivery page's `?sort=`, absent until a header is pressed.
+  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
+  await expect(page.locator("[data-pr-row]").first()).toBeVisible();
+  await expect(page).not.toHaveURL(/[?&]sort=/);
+  await page.getByRole("button", { exact: true, name: "Author" }).click();
+  await expect(page).toHaveURL(/[?&]sort=author/);
+  await page.reload();
+  await expect(page, "the Delivery page's sort is gone after a reload").toHaveURL(
+    /[?&]sort=author/
+  );
+
+  // The drawer's own state is its own: narrowing it over the project List writes no parameter.
+  await openIssuesTab(page, scene.project, "List");
+  await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+  const before = page.url();
+  await peekTrigger(page).click();
+  const peek = drawer(page);
+  await expect(peek.locator("[data-inbox-row]").first()).toBeVisible();
+  await pickInboxField(page, "type", /^Question,/, peek);
+  await expect(control(controlRow(peek), CONTROL.chip)).not.toHaveCount(0);
+  expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
+});
+
+// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and view.
+test("the Inbox keeps every field, sort, grouping, view and clear it had", async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const { rows } = await seedEveryField();
+  const at = await lastActivity();
+  const main = page.getByTestId("main-content");
+  const chips = control(controlRow(main), CONTROL.chip);
+  await page.goto("/?assignee=everyone");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+
+  // Each of the four fields in turn: only the matching rows are left, and a chip for it is in
+  // the control row.
+  for (const [field, value, matches] of [
+    ["type", /^Question,/, (row: (typeof rows)[number]) => row.type === "question"],
+    ["priority", /^P0,/, (row: (typeof rows)[number]) => row.priority === "P0"],
+    ["urgency", /^Blocking,/, (row: (typeof rows)[number]) => row.urgency === "blocking"],
+    ["project", /^CORE,/, (row: (typeof rows)[number]) => row.project === "CORE"],
+  ] as const) {
+    await page.goto("/?assignee=everyone");
+    await pickInboxField(page, field, value, main);
+    const expectedIds = rows
+      .filter(matches)
+      .map((row) => row.id)
+      .sort();
+    // The list is read once it holds the narrowed count, never in the frame the pick landed in.
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(expectedIds.length);
+    expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
+    await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
+  }
+
+  // The count beside each value of another field is the count under the narrowing that is on.
+  await page.goto("/?assignee=everyone&priority=P0");
+  const fields = await openFilterFields(page);
+  const typeTrigger = page.getByRole("button", { name: "Filter by type" });
+  await typeTrigger.click();
+  const names = await page
+    .getByRole("listbox", { name: "Type options" })
+    .getByRole("option")
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label") ?? ""));
+  expect(
+    names.find((name) => name.startsWith("Question")),
+    "the Type counts are not taken under the priority narrowing"
+  ).toBe(
+    `Question, ${rows.filter((row) => row.priority === "P0" && row.type === "question").length} rows`
+  );
+  await typeTrigger.click();
+  await expect(fields).toBeVisible();
+  await closeControlPanel(main);
+
+  // The assignee control.
+  await page.goto("/?assignee=bob");
+  const bobsIds = rows
+    .filter((row) => row.assignee === "bob")
+    .map((row) => row.id)
+    .sort();
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(bobsIds.length);
+  expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(bobsIds);
+
+  // The six sorts and the seven groupings, worked from the display menu.
+  await page.goto("/?assignee=everyone&group=none");
+  for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
+    const menu = await openDisplay(page, main);
+    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+    expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
+  }
+  await page.keyboard.press("Escape");
+  // Each banding draws the bands the fixture holds, each with its own count: the five fields
+  // one band per value they hold, the turn bands the four rows waiting on a person and the one
+  // handed back to its session, and None no band at all.
+  for (const group of [
+    "priority",
+    "urgency",
+    "type",
+    "project",
+    "assignee",
+    "waiting-on",
+    "none",
+  ] as const) {
+    const menu = await openDisplay(page, main);
+    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+    const expected =
+      group === "none"
+        ? []
+        : group === "waiting-on"
+          ? [`Waiting on a person (${rows.length - 1})`, "Waiting on agents (1)"]
+          : valuesOf(rows, group).map(
+              (value) => `${bandLabel(group, value)} (${countsOf(rows, group).get(value)})`
+            );
+    expect(await bandHeadings(page), `the ${group} grouping`).toEqual(expected);
+  }
+  await page.keyboard.press("Escape");
+
+  // The dismissed view and the thread order.
+  const menu = await openDisplay(page, main);
+  await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
+  await expect(page).toHaveURL(/show=dismissed/);
+  await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
+  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
+  await expect(
+    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
+  ).toBeChecked();
+  await page.keyboard.press("Escape");
+
+  // Mark all read, and the fold of one group.
+  await page.goto("/?assignee=everyone&group=type");
+  const markAll = page.locator("[data-inbox-mark-all]");
+  await expect(markAll).toBeVisible();
+  await markAll.click();
+  await expect(markAll).toHaveCount(0);
+  const band = page.getByTestId("inbox-list").locator("h2 button").first();
+  await band.click();
+  await expect(band).toHaveAttribute("aria-expanded", "false");
+
+  // Clear filters takes off the four fields, the assignee, the agent and the needs-you section,
+  // and leaves the text, the sort, the grouping and the view. The agent is the session that asked
+  // the seed's questions, so the narrowing is on and its chip drawn before the press.
+  await page.goto(
+    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&section=needs-you&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
+  );
+  await expect(controlRow(main).getByRole("button", { name: "Clear agent filter" })).toBeVisible();
+  await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  const address = new URL(page.url());
+  for (const gone of ["assignee", "type", "priority", "urgency", "project", "section", "agent"]) {
+    expect(address.searchParams.has(gone), `Clear filters left ?${gone}=`).toBe(false);
+  }
+  expect(address.searchParams.get("q"), "Clear filters took the text").toBe("rule");
+  expect(address.searchParams.get("sort"), "Clear filters took the sort").toBe("priority");
+  expect(address.searchParams.get("group"), "Clear filters took the grouping").toBe("type");
+  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("dismissed");
+});
+
 // SLOW(>=2s): the List's whole layout worked and then read back after a reload.
 test("the project List keeps its grouping, columns, pager and layout, and the Board its disclosure", async ({
   page,
@@ -1058,6 +1294,67 @@ test("the project List keeps its grouping, columns, pager and layout, and the Bo
     page.getByRole("button", { name: /Icebox & Done$/ }),
     "the Board's disclosure is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
+});
+
+test("the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await seedDeliveryFixture();
+  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
+  const prs = page.locator("tbody tr[data-pr-row]");
+  await expect(prs).toHaveCount(2);
+  await prs.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(prs.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(prs.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(prs.nth(1)).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(prs.first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // The rows are drawn inside the shared table's scroll box, which is the thing that windows
+  // them. This fixture holds two pull requests, fewer than any window would cut, so nothing
+  // read here could fail for a window that was lost; what the windowing itself is held to is
+  // the project List's row above, which seeds 60 issues and reads a drawn count under 50.
+  await expect(
+    control(page.getByTestId("main-content"), CONTROL.dataTable).locator("tbody tr[data-pr-row]"),
+    "the Delivery list is not drawn in the shared table"
+  ).toHaveCount(2);
+
+  // The global binding that opens each page, and each page's own list binding.
+  await seedAgents();
+  await seedSurfaces();
+  // The keys wait for the Inbox's heading: pressed as the page loads, before the shell has
+  // registered its keys, they can open nothing.
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  // The Inbox's own list keys: `j` moves the hand down the list and `x` marks the row.
+  await page.locator("body").focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
+  // The project page's own `v`, which flips List and Board.
+  await page.goto("/projects/CORE/issues");
+  await page.locator("body").focus();
+  const boardBefore = await page
+    .getByRole("button", { exact: true, name: "Board" })
+    .getAttribute("aria-pressed");
+  await page.keyboard.press("v");
+  await expect(page.getByRole("button", { exact: true, name: "Board" })).not.toHaveAttribute(
+    "aria-pressed",
+    boardBefore ?? "false"
+  );
 });
 
 /** The Agents page's keep row's sessions, by id: UUIDs, which Dispatch's agent routes require. */
@@ -1775,8 +2072,8 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   for (const [keys, shut] of [
     [["/"], "Escape"],
-    [["g", "p"], "Control+k"],
-    [["Control+k"], "Escape"],
+    [["g", "p"], `${await modKey(page)}+k`],
+    [[`${await modKey(page)}+k`], "Escape"],
   ] as const) {
     await page.locator("body").focus();
     for (const key of keys) await page.keyboard.press(key);
@@ -1787,7 +2084,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   }
 
   // The words, and the hits grouped under what they belong to.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await box.fill("harbour");
   await expect.poll(() => hitOwners(bar), { message: "the words' hits" }).toEqual(harbour);
   await expect(
@@ -1887,7 +2184,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await page.goto(`/issues/${seed.rollout}`);
   await expect(page.getByTestId("issue-header")).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(scope).toHaveText(new RegExp(`Acting on ${seed.rollout}`));
   await expect(
     bar.getByRole("group", { name: "Actions" }).getByRole("option"),
@@ -1909,7 +2206,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await expect(documentEditor(page)).toContainText("The sextant sights the horizon.");
   await placeCaret(page, "after", "sextant");
   await expect(documentEditor(page)).toBeFocused();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(scope).toHaveText(/Harbour notes/);
   await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
@@ -1920,7 +2217,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(box).toHaveValue("");
   const recent = bar.getByRole("group", { name: "Recent" });
   await expect(
@@ -1937,10 +2234,1320 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   ).toContain(`/issues/${seed.rollout}`);
 });
 
-/** How many frames running a table's box or a panel holds still before its `scrollTop` is read
- *  (`settledScrollTop`): a wheel step's scroll lands over frames, and every hand-off of a loss
- *  runs within a frame and a task of it, so a box pulled back shows within three. */
-const WHEEL_STILL_FRAMES = 3;
+/** Shuts the surface's display menu by pressing its trigger again. Escape would be the drawer's
+ *  too once the focus has left the menu, and would shut the drawer with it. */
+async function shutDisplay(root: Locator): Promise<void> {
+  const trigger = control(controlRow(root), CONTROL.displayMenu);
+  if ((await expandedState("the surface's View menu", trigger)) === "open") await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+}
+
+// R6 on the Inbox drawer. At the merge base, dccaf8369449 (`fork_point(main@origin | @)`), the
+// drawer is the Inbox's own list in a dialog, its narrowing its own state rather than the
+// address (`features/inbox/InboxDrawer.tsx:39`, :68-74), so it offered what the Inbox offered.
+// Paths under `web/src/`, and how the row drives each:
+// - Fields: priority, urgency, type and project (`features/inbox/InboxBar.tsx:227-249`), the
+//   assignee control (:250-257, `features/inbox/AssigneeFilter.tsx:26-87`) and the search box
+//   (`features/inbox/Inbox.tsx:1513-1522`); a chip for each value that is on
+//   (`InboxBar.tsx:149-181`, :260-275); and Clear filters (:183-187, :276-283). Each put on, the
+//   rows it leaves read, and its chip taken off; Clear filters read for what it takes off and
+//   what it leaves.
+// - Sorts: newest, priority, urgency, type, project and assignee (`features/inbox/ViewMenu.tsx:169-180`,
+//   `features/refs/routes.ts:76`, :84). Each chosen and the order read.
+// - Groupings: the five fields, Waiting on and None (`ViewMenu.tsx:181-192`, `routes.ts:91`). Each
+//   chosen and its bands read.
+// - Counts: each value's rows in its field's list, taken under the other narrowings
+//   (`InboxBar.tsx:133-141`, :231, :240-241, `AssigneeFilter.tsx:74-77`); each band's
+//   (`features/inbox/InboxGroups.tsx:53`); what waits on the reader, `Blocked on you: N items`
+//   (`Inbox.tsx:1558-1563`, `features/inbox/BlockedOnYou.tsx:111-137`); and the selection's
+//   `N selected` (`features/inbox/BulkBar.tsx:68-82`). Each read.
+// - Views: the Inbox and Dismissed (`ViewMenu.tsx:193-204`), and the thread order (:205-216). Each
+//   chosen and read.
+// - Bulk actions: Snooze selected asks, Dismiss and Move to Inbox selected threads, Select all
+//   and Clear selection (`BulkBar.tsx:98-147`); and Mark all read (`InboxBar.tsx:201-212`). Each
+//   pressed and its write read.
+// - Keys, on the drawer's own dialog scope (`Inbox.tsx:1162-1416`): `j` and `k` (:1167-1182),
+//   the arrows (:1183-1189), Enter (:1190-1221), 1-9 (:1222-1231), `o` (:1232-1238), `y`
+//   (:1239-1247), Escape back to the row (:1248-1280), `l` (:1281-1309), which stands down in a
+//   list with no reading pane, `x` (:1310-1321), `e` (:1322-1338), `h` (:1339-1362), Escape out
+//   of the bulk picker (:1363-1374), Escape clearing the selection (:1375-1390), `f`
+//   (:1391-1401) and Escape out of the search box (:1402-1415); the dialog's own Escape
+//   (`features/shell/useDialog.ts:124-137`); and `i`, the global binding that opens the drawer
+//   (`app.tsx:598-606`). Each pressed and what it did read.
+// - Stored for the reader, in local storage and read by the page and the drawer alike: the thread
+//   order (`features/threads/thread-order.ts:23-30`) and the folded bands
+//   (`features/inbox/preferences.ts:41-62`). Each set, and found again after a reload.
+// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
+test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, key and stored choice it had @phone", async ({
+  page,
+}, testInfo) => {
+  // Measured in an issue pod (two cores), one worker: the row took 46.4 s in Chromium and 41.2 s
+  // in the iPhone project, against the config's 60 s, and with the `e` binding taken out it ran
+  // out of that budget while its 15 s expectation was naming the key. Twice the budget keeps a
+  // step that fails late naming itself rather than the budget.
+  test.setTimeout(120_000);
+  const phone = isPhoneProject(testInfo);
+  if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
+  const copied = await recordClipboard(page);
+  const { rows } = await seedEveryField();
+  const at = await lastActivity();
+  const peek = drawer(page);
+  const listed = peek.locator("[data-inbox-row]");
+  const chips = control(controlRow(peek), CONTROL.chip);
+  const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
+  const idsOf = (match: (row: ViewRow) => boolean) =>
+    rows
+      .filter(match)
+      .map((row) => row.id)
+      .sort();
+  const seeded = (match: (row: ViewRow) => boolean): ViewRow => {
+    const found = rows.find(match);
+    if (found === undefined) throw new Error("the seed holds no such row");
+    return found;
+  };
+  const alices = idsOf((row) => row.assignee === "alice");
+
+  // `i`, over the project List, and the dialog's own Escape.
+  await openIssuesTab(page, "CORE", "List");
+  await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press("i");
+  await expect(peek, "the i key").toBeVisible();
+  await expect(listed).toHaveCount(alices.length);
+  expect((await drawnIds(peek)).sort(), "the drawer as it opens, on the reader's own").toEqual(
+    alices
+  );
+  await page.keyboard.press("Escape");
+  await expect(peek, "the drawer's own Escape").toHaveCount(0);
+  await peekTrigger(page).click();
+  await expect(listed).toHaveCount(alices.length);
+  if (phone) await assertPageFits(page);
+
+  // The assignee control, with the count beside each person, cleared to everyone.
+  await openFilterPanel(page, peek);
+  const assignee = assigneeFilter(page);
+  await assignee.click();
+  const people = assigneeOptions(page);
+  await expect(
+    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
+    "the count beside a person"
+  ).toHaveCount(1);
+  await people
+    .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
+    .click();
+  await assignee.click();
+  await closeControlPanel(peek);
+  await expect(listed, "the assignee control").toHaveCount(rows.length);
+  await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+
+  // The four fields, each with its chip.
+  for (const [field, value, chip, matches] of [
+    ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
+    ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
+    ["urgency", /^Blocking,/, "Urgency: Blocking", (row: ViewRow) => row.urgency === "blocking"],
+    ["project", /^CORE,/, "Project: CORE", (row: ViewRow) => row.project === "CORE"],
+  ] as const) {
+    await pickInboxField(page, field, value, peek);
+    const expected = idsOf(matches);
+    await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
+    expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
+    await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
+    await chips.filter({ hasText: chip }).click();
+    await expect(listed).toHaveCount(rows.length);
+  }
+
+  // The count beside each value of a field is taken under the narrowing on another.
+  await pickInboxField(page, "priority", /^P0,/, peek);
+  await openFilterPanel(page, peek);
+  const typeTrigger = page.getByRole("button", { name: "Filter by type" });
+  await typeTrigger.click();
+  await expect(
+    page.getByRole("listbox", { name: "Type options" }).getByRole("option", { name: /^Question,/ }),
+    "the Type counts under the priority narrowing"
+  ).toHaveAccessibleName(
+    `Question, ${idsOf((row) => row.priority === "P0" && row.type === "question").length} rows`
+  );
+  await typeTrigger.click();
+  await closeControlPanel(peek);
+  await chips.filter({ hasText: "Priority: P0" }).click();
+  await expect(listed).toHaveCount(rows.length);
+
+  // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
+  // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
+  // `sortedIds` models from the seed.
+  await displayChoice(await openDisplay(page, peek), "Group by", "none").click();
+  for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
+    const menu = await openDisplay(page, peek);
+    await displayChoice(menu, "Sort by", sort).click();
+    await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
+    await expect
+      .poll(() => drawnIds(peek), { message: `the drawer's ${sort} sort` })
+      .toEqual(sortedIds(rows, sort, at));
+  }
+  for (const group of [
+    "priority",
+    "urgency",
+    "type",
+    "project",
+    "assignee",
+    "waiting-on",
+    "none",
+  ] as const) {
+    const menu = await openDisplay(page, peek);
+    await displayChoice(menu, "Group by", group).click();
+    const expected =
+      group === "none"
+        ? []
+        : group === "waiting-on"
+          ? [`Waiting on a person (${rows.length - 1})`, "Waiting on agents (1)"]
+          : valuesOf(rows, group).map(
+              (value) => `${bandLabel(group, value)} (${countsOf(rows, group).get(value)})`
+            );
+    await expect
+      .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
+      .toEqual(expected);
+  }
+  await displayChoice(await openDisplay(page, peek), "Sort by", "newest").click();
+  await shutDisplay(peek);
+  await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
+
+  // The keys over the rows: `f` and the Escape out of the box, `j`, `k` and the arrows.
+  const order = sortedIds(rows, "newest", at);
+  const search = control(controlRow(peek), CONTROL.searchBox);
+  await page.keyboard.press("f");
+  await expect(search, "the f key").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(rowOf(order[0] ?? ""), "the Escape key, out of the search box").toBeFocused();
+  await page.keyboard.press("j");
+  await expect(rowOf(order[1] ?? ""), "the j key").toBeFocused();
+  await page.keyboard.press("k");
+  await expect(rowOf(order[0] ?? ""), "the k key").toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(rowOf(order[1] ?? ""), "the ArrowDown key").toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(rowOf(order[0] ?? ""), "the ArrowUp key").toBeFocused();
+
+  // The keys on one question: Enter into its answer, Escape back, `h` to its Snooze, `y`, and
+  // `l`, which has no reading pane to go to here.
+  const ledger = seeded((row) => row.type === "question" && row.priority === "P0");
+  const ask = rowOf(ledger.id);
+  await ask.focus();
+  await page.keyboard.press("Enter");
+  await expect(ask.locator("[data-ask-answer]"), "the Enter key").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask, "the Escape key, back to the row").toBeFocused();
+  await page.keyboard.press("h");
+  await expect(ask.locator("[data-inbox-snooze]"), "the h key").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeFocused();
+  await page.keyboard.press("y");
+  await expect
+    .poll(async () => (await copied()).join(" "), { message: "the y key" })
+    .toContain(ledger.issueKey ?? "");
+  await page.keyboard.press("l");
+  await expect(ask, "the l key moved the focus with no reading pane to take it").toBeFocused();
+
+  // A number key picks that option of the decision in hand.
+  const decision = rowOf(seeded((row) => row.type === "decision").id);
+  await decision.focus();
+  await page.keyboard.press("1");
+  await expect(decision.locator("[data-ask-option]").first(), "the 1 key").toBeChecked();
+
+  // `x`, `h` with a row marked, and the three Escapes out: the bulk picker, the row, the marks.
+  const bar = control(peek, CONTROL.selectionBar);
+  await ask.focus();
+  await page.keyboard.press("x");
+  await expect(bar, "the x key").toContainText("1 selected");
+  await page.keyboard.press("h");
+  await expect(
+    listTrigger(peek, "Snooze selected asks"),
+    "the h key, with a row marked"
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask, "the Escape key, out of the bulk picker").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask).not.toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(bar, "the Escape key that clears the marks").toHaveCount(0);
+  await expect(peek).toBeVisible();
+
+  // Mark all read, while threads are unread.
+  await controlRow(peek).getByRole("button", { exact: true, name: "Mark all read" }).click();
+  await expect(
+    controlRow(peek).getByRole("button", { exact: true, name: "Mark all read" })
+  ).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        ((await listMyReplies({ kind: ["reply", "agent"], state: "unread" })).rows ?? []).length,
+      { message: "Mark all read" }
+    )
+    .toBe(0);
+
+  // The selection bar: two marks, Select all, Clear selection.
+  const clock = seeded((row) => row.type === "question" && row.priority === "P3");
+  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
+  const message = seeded((row) => row.type === "reply" && row.project === "MIRROR");
+  await rowOf(clock.id).getByRole("checkbox").first().check();
+  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await expect(bar, "two marks").toContainText("2 selected");
+  await bar.getByRole("button", { exact: true, name: "Select all" }).click();
+  await expect(bar, "Select all").toContainText("Every row selected");
+  await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+  await expect(bar, "Clear selection").toHaveCount(0);
+
+  // Snooze selected asks, Dismiss selected threads, and `e` on a thread.
+  await rowOf(clock.id).getByRole("checkbox").first().check();
+  await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
+  await expect(rowOf(clock.id), "Snooze selected asks").toHaveCount(0);
+  await expect
+    .poll(
+      async () => (await getInbox()).find((row) => row.id === clock.id)?.snoozed_until ?? null,
+      { message: "Snooze selected asks wrote no snooze" }
+    )
+    .not.toBeNull();
+  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await bar.getByRole("button", { exact: true, name: "Dismiss selected threads" }).click();
+  await expect(rowOf(comment.id), "Dismiss selected threads").toHaveCount(0);
+  await rowOf(message.id).focus();
+  await page.keyboard.press("e");
+  await expect(rowOf(message.id), "the e key").toHaveCount(0);
+  const dismissed = async () =>
+    ((await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" })).rows ?? [])
+      .map((thread) => `reply:${thread.thread_id}`)
+      .sort();
+  await expect
+    .poll(dismissed, { message: "the two dismissals" })
+    .toEqual([comment.id, message.id].sort());
+
+  // The Dismissed view, and Move to Inbox from it.
+  await displayChoice(await openDisplay(page, peek), "Show", "dismissed").click();
+  await shutDisplay(peek);
+  await expect
+    .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
+    .toEqual([comment.id, message.id].sort());
+  await rowOf(comment.id).getByRole("checkbox").first().check();
+  await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
+  await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
+  await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
+  await displayChoice(await openDisplay(page, peek), "Show", "inbox").click();
+  await shutDisplay(peek);
+  await expect(rowOf(comment.id)).toHaveCount(1);
+
+  // What waits on the reader, counted, and its press narrowing the list to exactly that.
+  const needsYou = peek.locator("[data-inbox-needs-you]");
+  await expect(needsYou, "the count of what waits on the reader").toHaveText(
+    /^Blocked on you · \d+$/
+  );
+  // The text was waited for above until it carried a number, which the control draws only once
+  // every count it adds up has answered.
+  const waiting = Number((await needsYou.textContent())?.replace(/\D+/g, ""));
+  await needsYou.click();
+  await expect(listed, "the count of what waits on the reader").toHaveCount(waiting);
+  await expect(chips.filter({ hasText: "Waiting on you" })).toHaveCount(1);
+
+  // Clear filters takes off the fields, the assignee and the needs-you narrowing, and leaves the
+  // words, the sort, the grouping and the view.
+  await search.fill("rule");
+  await pickInboxField(page, "type", /^Question,/, peek);
+  const menu = await openDisplay(page, peek);
+  for (const [section, value] of [
+    ["Sort by", "priority"],
+    ["Group by", "type"],
+    ["Show", "dismissed"],
+  ] as const) {
+    await displayChoice(menu, section, value).click();
+  }
+  await shutDisplay(peek);
+  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await expect(search, "Clear filters took the words").toHaveValue("rule");
+  const kept = await openDisplay(page, peek);
+  for (const [section, value] of [
+    ["Sort by", "priority"],
+    ["Group by", "type"],
+    ["Show", "dismissed"],
+  ] as const) {
+    await expect(
+      displayChoice(kept, section, value),
+      `Clear filters took the ${section}`
+    ).toBeChecked();
+  }
+
+  // The thread order and a folded band, stored for the reader and found again after a reload.
+  await displayChoice(kept, "Show", "inbox").click();
+  await displayChoice(kept, "Group by", "priority").click();
+  await displayChoice(kept, "Thread order", "newest").click();
+  await shutDisplay(peek);
+  await search.fill("");
+  const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
+  await p0.click();
+  await expect(p0).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+  await peekTrigger(page).click();
+  await expect(listed.first()).toBeVisible();
+  await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
+  await expect(
+    displayChoice(await openDisplay(page, peek), "Thread order", "newest"),
+    "the thread order, after a reload"
+  ).toBeChecked();
+  await shutDisplay(peek);
+
+  // `o` opens the row's issue, which takes the reader out of the drawer.
+  const mirror = seeded((row) => row.type === "question" && row.priority === "P1");
+  await rowOf(mirror.id).focus();
+  await page.keyboard.press("o");
+  await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${mirror.issueKey}`));
+  await expect(peek).toHaveCount(0);
+});
+
+/** A `class` attribute's tokens as a sorted set, so neither their order nor a repeat is read. */
+function classTokens(text: string): string[] {
+  return [...new Set(text.split(/\s+/).filter((token) => token !== ""))].sort();
+}
+
+/** The classes of the project page's `Blocked on you · N` pill at the merge base, main's
+ *  69a993046e8, as a sorted set of tokens, so neither their order nor a repeat is read. Main's
+ *  #5224 moved the pill's order, so the tokens are read from that base's two lines that write
+ *  them: `web/src/features/project/ProjectPage.tsx:191`, which passes the pill its `className`
+ *  (`shrink-0 md:order-last`), and `web/src/features/inbox/BlockedOnYou.tsx:120`, which adds the
+ *  pill's own shape and its three colour roles. Its colours are written by the three roles that
+ *  base's `BlockedOnYou.tsx` drew them with, because no file here may write a colour utility of
+ *  its own (`web/src/theme/no-raw-colors.test.ts`); `theme/classes.ts` and, since main's #6313,
+ *  `theme/shell-classes.ts` give each the value the base read. */
+const PILL_CLASSES_AT_THE_BASE = classTokens(
+  [
+    "shrink-0 md:order-last inline-flex min-h-11 items-center rounded-full px-3 text-xs",
+    "font-medium md:min-h-9 md:px-2",
+    theme.surfaceMutedStrongBg,
+    textSecondaryOnSurface,
+    theme.textSecondaryHoverToPrimary,
+  ].join(" ")
+);
+
+// SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read twice.
+test("the control in the row carries what the banner carried, and narrows the Inbox to what waits on the reader", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  // Three asks waiting on Alice, one waiting on Bob, and one handed back to its agent.
+  const mine: string[] = [];
+  for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
+    const issue = await createIssue({ project: "CORE", title });
+    const ask = await createAsk(issue.key, { question: `${title}?` }, SURFACE_SESSION);
+    mine.push(ask.id);
+  }
+  const bobs = await createIssue({ project: "CORE", title: "Lease handover" });
+  await patchIssue(bobs.key, { assignee: "bob" });
+  await createAsk(bobs.key, { question: "Whose lease?" }, SURFACE_SESSION);
+  const answered = await createIssue({ project: "CORE", title: "Replay budget" });
+  const answeredAsk = await createAsk(
+    answered.key,
+    { question: "How many replays?" },
+    SURFACE_SESSION
+  );
+  // Handed back to its agent, so it waits on nobody here.
+  await createComment(
+    answered.key,
+    { ask_id: answeredAsk.id, body: "Checking the budget now.", turn: "agent" },
+    SURFACE_SESSION
+  );
+  // One unread thread, which the sidebar's own number adds and the control does not: a reply
+  // under a comment the reader wrote, which is what makes it a thread rather than a comment.
+  const thread = await createIssue({ project: "CORE", title: "Nightly mirror" });
+  await seedCommentThread(
+    thread.key,
+    "Is the nightly job still at 02:00?",
+    "It moved to 03:00 last week."
+  );
+  // And one credential request waiting on her.
+  await setPendingCredentialRequests([
+    {
+      approver: "alice",
+      dispatch_scopes: null,
+      identifiers: ["ANTHROPIC_API_KEY"],
+      kind: "agent_secret",
+      reason: "",
+      record_id: "record-table-controls",
+      requested_at: "2026-09-27T00:00:00Z",
+      session: { enrollment: null, request: null },
+    },
+  ]);
+
+  await page.goto("/");
+  const main = page.getByTestId("main-content");
+  const list = page.getByTestId("inbox-list");
+  await expect(list).toBeVisible();
+  // No element above the list carries the words the banner carried.
+  await expect(
+    main.getByText(/^Blocked on you: /),
+    "the old banner's words are still drawn above the Inbox's list"
+  ).toHaveCount(0);
+
+  // The control carries the asks waiting on her plus the credential request: three and one. It
+  // is read in the Inbox's control row, where the banner's number now sits.
+  const needsYou = controlRow(page).locator("[data-inbox-needs-you]");
+  await expect(needsYou).toHaveText("Blocked on you · 4");
+  await expect(needsYou).toHaveAttribute("aria-label", /^Blocked on you: 4 items/);
+  const sidebar = page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
+    name: /^Inbox/,
+  });
+  await expect(sidebar, "the sidebar's Inbox entry draws no number").toHaveText(/\d/);
+  // The number was waited for above, and the entry draws it only once both counts it adds up
+  // have answered, so the number read is the whole sum.
+  const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
+  expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
+
+  // A press narrows the list to the asks waiting on her, keeps the credential section, and puts
+  // `section=needs-you` in the address while taking `assignee` out of it.
+  await page.goto("/?assignee=bob");
+  await needsYou.click();
+  await expect(page).toHaveURL(/section=needs-you/);
+  await expect(page).not.toHaveURL(/assignee=/);
+  const credentials = page.getByRole("region", { name: "Credential requests" });
+  await expect(
+    credentials,
+    "the credential requests section went with the narrowing"
+  ).toBeVisible();
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(mine.length);
+  const drawn = await drawnIds(page);
+  expect([...drawn].sort(), "the narrowed list is not the asks waiting on the reader").toEqual(
+    [...mine].sort()
+  );
+  await expect(needsYou, "the control in the row draws no number after the press").toHaveText(
+    /^Blocked on you · \d+$/
+  );
+  // The control's text was waited for above in the form that carries its number, so one read
+  // of it is the number the control carries after the press.
+  const carried = Number((await needsYou.textContent())?.replace(/\D+/g, ""));
+  expect(
+    drawn.length + (await credentials.getByRole("listitem").count()),
+    `the page lists a different number of items than the control's ${carried}`
+  ).toBe(carried);
+
+  // On the project page the same component draws its pill as it did at the merge base: its
+  // words with the project's count, the three asks waiting on her, since a credential request
+  // belongs to no project; its link to the Inbox; and its classes (`PILL_CLASSES_AT_THE_BASE`).
+  await page.goto("/projects/CORE/issues");
+  const pill = page.getByRole("link", { name: /^Blocked on you · / });
+  await expect(pill, "the project page's pill is gone").toHaveText("Blocked on you · 3");
+  await expect(pill, "the project page's pill links elsewhere").toHaveAttribute("href", "/");
+  // The pill's words were waited for above, so the classes read are the ones it is drawn with.
+  const pillClass = (await pill.getAttribute("class")) ?? "";
+  expect(
+    classTokens(pillClass),
+    "the project page's pill wears other classes than it wore at the base"
+  ).toEqual(PILL_CLASSES_AT_THE_BASE);
+});
+
+// SLOW(>=2s): eleven tables across five pages, each seeded and read.
+test("every table with no controls draws its rows in the shared markup and offers no search, filter or sort", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectDefaultRepository("CORE", "owner/repo");
+  await mintAgentToken("table-controls", "alice");
+  await seedFakeGithub({
+    "legion/arch": {
+      contents: "read",
+      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
+      installation_id: 101,
+    },
+  });
+  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+  await setSignIns([
+    {
+      approve: false,
+      created_at: "2026-10-28T09:00:00Z",
+      last_used_at: "2026-11-01T18:30:00Z",
+      machine: "workstations@example-project.iam.gserviceaccount.com",
+      person: "alice",
+      signin_id: "11111111-1111-4111-8111-111111111111",
+      thumbprint: "aaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkk",
+    },
+  ]);
+  await setCredentialGrants([
+    {
+      approver: "alice",
+      created_at: "2026-10-03T12:07:00Z",
+      decided_by: "alice",
+      enrollment: { kind: "pod", operator: "", runtime_id: "pod-7", slot: null },
+      expires_at: "2026-10-03T12:22:00Z",
+      grant_id: "22222222-2222-4222-8222-222222222222",
+      granted: "approval",
+      listedFor: "alice",
+      names: ["BILLING_KEY"],
+      record_id: "bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900aa11",
+    },
+  ]);
+  // One service login listed for alice, so Machine logins draws a row rather than its empty line.
+  await setLauncherCredentials([
+    {
+      approved_by: "",
+      credential_id: "cred-daemon",
+      dispatch_scopes: null,
+      expired: false,
+      expires_at: "2026-11-18T13:00:00Z",
+      host: "legion-system/legion-daemon",
+      issued_at: "2026-11-18T12:00:00Z",
+      listedFor: "alice",
+      person: null,
+      reason: "",
+      service: "legion-daemon",
+      subject: "system:serviceaccount:legion-system:legion-daemon",
+    },
+  ]);
+  // A daemon named for a project of its own, so the Legion daemons table draws a row of it
+  // rather than its empty line.
+  await seedLegionDaemon("http://legion.acme.internal:9731");
+  // One run of one step, so the issue's Steps tab draws a row of it rather than its empty state.
+  const stepped = await createIssue({ project: "CORE", title: "Records its steps" });
+  await putStep(stepped.key, crypto.randomUUID(), {
+    agent: `legion-core-${stepped.key.toLowerCase()}-implementer`,
+    ended_at: "2026-11-16T09:40:00Z",
+    generation: 1,
+    kind: "step",
+    model: "anthropic/claude-opus-5",
+    result: "passed",
+    role: "implementer",
+    started_at: "2026-11-16T09:00:00Z",
+    step: 1,
+    task: "default",
+    type: "implementation",
+  });
+
+  /** Reads one plain table: it is inside the shared markup, it has data rows, and it offers no
+   *  search box, no panel trigger and no sort control of its own. */
+  const readPlainTable = async (name: string): Promise<void> => {
+    const shell = control(page, CONTROL.tableShell).filter({
+      has: page.getByRole("table", { name }),
+    });
+    await expect(shell, `${name} is not drawn in the shared table markup`).toHaveCount(1);
+    await expect(
+      shell.locator("tbody tr").filter({ hasNot: page.locator("td[colspan]") }),
+      `${name} draws no data row, only its head or its empty line`
+    ).not.toHaveCount(0);
+    for (const forbidden of [CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.columnFilter]) {
+      await expect(control(shell, forbidden), `${name} draws a ${forbidden}`).toHaveCount(0);
+    }
+    // What a sort control is: the header button `DataTable`'s `TableHeaderCell` draws for a
+    // sortable column. `th[aria-sort]` would say nothing here, since that attribute is written
+    // only while a column IS sorted, so a freshly drawn sortable table carries none either.
+    await expect(shell.locator("thead button"), `${name} draws a sort control`).toHaveCount(0);
+    await expect(
+      control(shell, CONTROL.dataTable),
+      `${name} is drawn by the shared TanStack table rather than the plain shell`
+    ).toHaveCount(0);
+  };
+
+  await page.goto("/settings");
+  for (const name of [
+    "Projects",
+    "Agent tokens",
+    "Architecture sources",
+    "Sign-ins",
+    "Live grants",
+    "Legion daemons",
+  ]) {
+    await readPlainTable(name);
+  }
+
+  await seedPipelineFixture();
+  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
+  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
+    await readPlainTable(name);
+  }
+
+  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
+  // row, and a second insert is refused by its primary key. The measures table is behind the
+  // panel's own fold, which the page opens shut.
+  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
+  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
+  await readPlainTable("Per day (UTC), newest first");
+
+  await page.goto(`/issues/${stepped.key}/steps`);
+  await readPlainTable("Steps of task default");
+
+  await page.goto("/credentials/machine");
+  await expect(page.getByRole("region", { name: "Machine logins" })).toBeVisible();
+  await readPlainTable("Machine logins");
+});
+
+/** R8's reading of one row or card: what it draws, in order, and its box. */
+interface DrawnItem {
+  /** One entry per part, in document order, joined by ` | `: a control as its role and its
+   *  words (`button "ID"`), a run of text outside any control as its words in quotes, and a
+   *  relative time as `time`, since its words move with the clock. Nothing the item hides is a
+   *  part. */
+  readonly parts: string;
+  /** The item's height and width, and the width of the list it is drawn in, in px. */
+  readonly box: readonly [height: number, width: number, list: number];
+}
+
+/** The four lists R8's row reads, each named as its failures name it. */
+type ItemList = "project Board" | "project List" | "Agents page" | "Delivery list";
+
+/** What R8 holds one row or card to: the parts it drew at the base, and its box there. Each size
+ *  is the px the base's CSS gave it, which no font moves; a height the fonts decide is `"lines"`
+ *  instead, the height `linedHeights` gives the item from the lines the page drew it in and the
+ *  base's classes. */
+interface ItemAtTheBase {
+  readonly parts: string;
+  readonly box: readonly [height: number | "lines", width: number, list: number];
+}
+
+/** The lists whose items' heights the fonts decide below `md`, as `linedHeights` reads them. */
+type LinedList = Extract<ItemList, "project Board" | "Agents page">;
+
+/**
+ * The height each item of `list` takes from the lines the page drew it in and the classes the
+ * base drew it with, for a list whose items' heights the fonts decide below `md`. There every
+ * control is at least 44 px tall and every link `inline-flex` (styles.css), so how many lines an
+ * item's controls wrap onto, and how tall the line box a link stands in is, follow the font's
+ * widths and its ascent and descent - the runner's installed fonts, since the stack (`Inter,
+ * ui-sans-serif, system-ui`, styles.css) loads none of its own. Read in this pod with three fonts
+ * in place of the stack's (DejaVu Sans Mono, and DejaVu Sans with its ascent and descent moved and
+ * its size 12% and 40% larger), these were the only sizes of R8's four lists that moved, in either
+ * project: the Board's cards from 129 to 130 px, and an Agents row from 126 to 174 px, at 390.
+ *
+ * - A Board card: its `border` (1 px) and `p-3` (12 px) above and below; the line box its title
+ *   link stands in, read from the page as the space from the top of the card's content box to the
+ *   margin of its row of controls - the font's part; that row's `mt-3` (12 px); and the row, each
+ *   of its lines the 44 px of its tallest control (PriorityControl's badge wrapper, `min-h-11`),
+ *   with `gap-2` (8 px) between two.
+ * - An Agents row: its `border` (1 px) and `py-1.5` (6 px) above and below, and `gap-y-1` (4 px)
+ *   between two of its lines; each line of controls is 44 px (the toggle's `min-h-11`, and every
+ *   control below 1280 px), and the directory's own line (`basis-full`) its lines of `text-xs`
+ *   (16 px). How many lines there are is the font's part.
+ */
+async function linedHeights(items: Locator, list: LinedList): Promise<number[]> {
+  return items.evaluateAll((nodes, which) => {
+    const px = (value: string): number => Number.parseFloat(value);
+    /** The boxes a flex box lays out: a `display: contents` wrapper's children stand in its
+     *  place, and an element drawn nowhere is no box. */
+    const flexItems = (container: Element): Element[] =>
+      [...container.children].flatMap((child): Element[] => {
+        if (getComputedStyle(child).display === "contents") return flexItems(child);
+        return child.getClientRects().length > 0 ? [child] : [];
+      });
+    /** How many lines `boxes` stand on: a box starts a line where it begins below every box of
+     *  the line before it. */
+    const lineCount = (boxes: readonly { bottom: number; top: number }[]): number => {
+      let lines = 0;
+      let bottom = Number.NEGATIVE_INFINITY;
+      for (const box of [...boxes].sort((a, b) => a.top - b.top)) {
+        if (box.top >= bottom) lines += 1;
+        bottom = box.top >= bottom ? box.bottom : Math.max(bottom, box.bottom);
+      }
+      return lines;
+    };
+    const rect = (element: Element) => element.getBoundingClientRect();
+    /** The lines `element`'s text is drawn on. */
+    const textLines = (element: Element): number => {
+      const rects: DOMRect[] = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        rects.push(...[...range.getClientRects()].filter((line) => line.width > 0));
+      }
+      return lineCount(rects);
+    };
+    return nodes.map((node): number => {
+      if (which === "project Board") {
+        const row = node.querySelector("[data-issue-link]")?.nextElementSibling;
+        if (row === null || row === undefined) return Number.NaN;
+        const card = getComputedStyle(node);
+        const contentTop = rect(node).top + px(card.borderTopWidth) + px(card.paddingTop);
+        const titleLine = rect(row).top - px(getComputedStyle(row).marginTop) - contentTop;
+        const rowLines = lineCount(flexItems(row).map(rect));
+        return 1 + 12 + titleLine + 12 + rowLines * 44 + (rowLines - 1) * 8 + 12 + 1;
+      }
+      const box = node.firstElementChild;
+      if (box === null) return Number.NaN;
+      const directory = box.querySelector("[data-agent-dir]");
+      const boxes = flexItems(box).filter((item) => item !== directory);
+      const controlLines = lineCount(boxes.map(rect));
+      const directoryLines = directory === null ? 0 : textLines(directory);
+      const lines = controlLines + (directoryLines > 0 ? 1 : 0);
+      return 1 + 6 + controlLines * 44 + directoryLines * 16 + (lines - 1) * 4 + 6 + 1;
+    });
+  }, list);
+}
+
+/** Reads every item `items` finds, each against the nearest ancestor `list` names. */
+async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
+  return items.evaluateAll((nodes, listSelector) => {
+    const controls =
+      'a[href], button, input, select, textarea, [role="button"], [role="checkbox"], [role="combobox"], [role="link"]';
+    const tagRoles: Record<string, string> = {
+      A: "link",
+      BUTTON: "button",
+      SELECT: "combobox",
+      TEXTAREA: "textbox",
+    };
+    const roleOf = (element: Element): string => {
+      const role = element.getAttribute("role");
+      if (role !== null) return role;
+      if (element instanceof HTMLInputElement) {
+        return element.type === "checkbox" ? "checkbox" : "textbox";
+      }
+      return tagRoles[element.tagName] ?? element.tagName.toLowerCase();
+    };
+    /** Whether an element is drawn: a `display: contents` wrapper draws no box of its own, so
+     *  `checkVisibility` calls it hidden, while what it holds is drawn. */
+    const shown = (element: Element): boolean =>
+      getComputedStyle(element).display === "contents" ||
+      element.checkVisibility({ visibilityProperty: true });
+    const textOf = (node: Node): string => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+    /** The words under a control, each run of text once, a relative time as `time`. */
+    const wordsOf = (element: Element): string[] =>
+      [...element.childNodes].flatMap((child): string[] => {
+        if (child.nodeType === Node.TEXT_NODE) return textOf(child) === "" ? [] : [textOf(child)];
+        if (!(child instanceof Element) || !shown(child)) return [];
+        return child.tagName === "TIME" ? ["time"] : wordsOf(child);
+      });
+    const partsOf = (element: Element): string[] =>
+      [...element.childNodes].flatMap((child): string[] => {
+        if (child.nodeType === Node.TEXT_NODE) {
+          return textOf(child) === "" ? [] : [`"${textOf(child)}"`];
+        }
+        if (!(child instanceof Element) || !shown(child)) return [];
+        if (child.tagName === "TIME") return ["time"];
+        if (!child.matches(controls)) return partsOf(child);
+        const name = child.getAttribute("aria-label") ?? wordsOf(child).join(" ");
+        return [`${roleOf(child)} "${name}"`];
+      });
+    const round = (value: number): number => Math.round(value * 100) / 100;
+    return nodes.map((node): DrawnItem => {
+      const box = node.getBoundingClientRect();
+      const list = node.closest(listSelector)?.getBoundingClientRect().width ?? Number.NaN;
+      return {
+        box: [round(box.height), round(box.width), round(list)],
+        parts: partsOf(node).join(" | "),
+      };
+    });
+  }, list);
+}
+
+/**
+ * What R8's four lists drew at commit 9286c1c06c7d256a4760a2e55b38be759a9335d9, the merge base,
+ * `fork_point(main@origin | @)`, since the forward merge b3e82776 brought that main commit in, in
+ * each project the row runs in: `chromium` at 1440x900 and `iphone` at its own 390x664. Every
+ * value but the List's widths (below) is the one the first reading took at the earlier merge base,
+ * 6ef60ff0ceeba4ccaf285f06f5bbe9b859b2e4d8, and the one a reading took at the merge base bdbce69a
+ * (builds Job `infra-3135-krows-base-swts8`, 2026-11-23): the readings drew the same parts and the
+ * same sizes, item by item, in both projects.
+ *
+ * The List's widths were read again at the merge base 69a99304 (main's #5224 widened the List's
+ * rows by 16 px) in builds Job `infra-3135-l-base2-9s2gg` on 2026-11-28, the same way, and every
+ * other size there equals this record.
+ *
+ * Measured, not written from the code, in builds Job `infra-3135-m68-krows-wlz7r` on 2026-12-02,
+ * a Job of the lane's run at the head `b3e82776`. The merge base's `packages/dispatch/web` and
+ * `packages/contracts/src` were built in that Job by `vite build` and the contracts' own build
+ * over the head's install, so the server and the build tools were that head's own. The build was
+ * served to this row in place of `web/dist` by `DISPATCH_E2E_SERVER_WEB_DIST` (e2e/run-server.sh),
+ * over the row's own seed, and the row was run over it in both projects, with a line that printed
+ * each list's last reading (`drawnItems`, and `linedHeights` for the lists whose heights the fonts
+ * decide). The Delivery list's rows are found by `tbody tr[aria-rowindex]`, because the rows of
+ * the merge base bdbce69a carry no `data-pr-row`: every build read writes `aria-rowindex` on each
+ * pull request's row in the list's body.
+ *
+ * Every size kept as a number is one the CSS fixes, which a runner with other fonts draws the
+ * same: none moved when this pod drew the lists in three other fonts (`linedHeights`). The Board
+ * card's 288 px and its column's are `w-72`, and its 114 px at 1440 is `border`, `p-3`, its key and
+ * title each one `text-sm` line of 20 px with `mt-1`, `mt-3` and the 32 px of its row of controls
+ * from `md`. A List row is the cell's `py-2` and border with its tallest cell: one 20 px title
+ * line, `space-y-1` and the 20 px asks badge (61 px), else the 32 px priority control (49 px); at
+ * 390 the title link's 44 px and `space-y-1`, with the badge (85 px) or without (65 px). The
+ * List's 2335.19 and 2122.69 px are its columns' widths, the title's a share of the box
+ * (`ISSUE_TABLE_COLUMNS`), so no text sets them. An Agents row at 1440 is one line from `md`
+ * (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px controls. The Delivery row is the table's
+ * 36 px row height and its filled width. The heights the fonts do decide - the Board's cards and
+ * the Agents rows at 390, where a link's line box and how many lines the controls wrap onto
+ * follow the font - are `"lines"`.
+ */
+const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAtTheBase[]>>> = {
+  chromium: {
+    "project Board": [
+      {
+        box: [114, 288, 288],
+        parts: 'link "CORE-1 Keyboard issue" | "Priority" | combobox "Priority of CORE-1" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts: 'link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-3 Rollout order" | "Priority" | combobox "Priority of CORE-3" | "frontend" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-4 Rollout budget" | "Priority" | combobox "Priority of CORE-4" | "backend" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-5 Ledger mirror" | "Priority" | combobox "Priority of CORE-5" | "frontend" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-6 Clock drift" | "Priority" | combobox "Priority of CORE-6" | "backend" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-7 Replay window" | "Priority" | combobox "Priority of CORE-7" | "frontend" | "1"',
+      },
+      {
+        box: [114, 288, 288],
+        parts:
+          'link "CORE-8 Lease handover" | "Priority" | combobox "Priority of CORE-8" | "backend" | "1"',
+      },
+    ],
+    "project List": [
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-1" | "Priority" | combobox "Priority of CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
+      },
+      {
+        box: [49, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-2" | "Priority" | combobox "Priority of CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Triage" | "No epic" | "alice" | "alice" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-3" | "Priority" | combobox "Priority of CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-4" | "Priority" | combobox "Priority of CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-5" | "Priority" | combobox "Priority of CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-6" | "Priority" | combobox "Priority of CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-7" | "Priority" | combobox "Priority of CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [61, 2335.19, 2335.19],
+        parts:
+          'checkbox "Select CORE-8" | "Priority" | combobox "Priority of CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+    ],
+    "Agents page": [
+      {
+        box: [46, 1072, 1072],
+        parts:
+          'checkbox "Select Planner for broadcast" | button "Planner" | link "Open live conversation with Planner" | button "Copy session ID 019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" | button "Copy session title Planner" | link "box-1" | "· planner" | "planner" | time | link "Needs you 1" | button "Pin Planner"',
+      },
+      {
+        box: [46, 1072, 1072],
+        parts:
+          'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· reviewer" | "reviewer" | time | button "Pin Reviewer"',
+      },
+    ],
+    "Delivery list": [
+      {
+        box: [36, 1152, 1152],
+        parts:
+          '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
+      },
+      {
+        box: [36, 1152, 1152],
+        parts:
+          '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
+      },
+    ],
+  },
+  iphone: {
+    "project Board": [
+      {
+        box: ["lines", 288, 288],
+        parts: 'link "CORE-1 Keyboard issue" | "Priority" | combobox "Priority of CORE-1" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts: 'link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-3 Rollout order" | "Priority" | combobox "Priority of CORE-3" | "frontend" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-4 Rollout budget" | "Priority" | combobox "Priority of CORE-4" | "backend" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-5 Ledger mirror" | "Priority" | combobox "Priority of CORE-5" | "frontend" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-6 Clock drift" | "Priority" | combobox "Priority of CORE-6" | "backend" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-7 Replay window" | "Priority" | combobox "Priority of CORE-7" | "frontend" | "1"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts:
+          'link "CORE-8 Lease handover" | "Priority" | combobox "Priority of CORE-8" | "backend" | "1"',
+      },
+    ],
+    "project List": [
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Priority" | combobox "Priority of CORE-1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
+      },
+      {
+        box: [65, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2" | "Triage" | "No epic" | "alice" | "alice" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Priority" | combobox "Priority of CORE-3" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Priority" | combobox "Priority of CORE-4" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Priority" | combobox "Priority of CORE-5" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Priority" | combobox "Priority of CORE-6" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Priority" | combobox "Priority of CORE-7" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+      },
+      {
+        box: [85, 2122.69, 2122.69],
+        parts:
+          'checkbox "Select CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Priority" | combobox "Priority of CORE-8" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+      },
+    ],
+    "Agents page": [
+      {
+        box: ["lines", 342, 342],
+        parts:
+          'checkbox "Select Planner for broadcast" | button "Planner" | link "Open live conversation with Planner" | button "Copy session ID 019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" | button "Copy session title Planner" | link "box-1" | "· /srv/planner" | "planner" | time | link "Needs you 1" | button "Pin Planner"',
+      },
+      {
+        box: ["lines", 342, 342],
+        parts:
+          'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· /srv/reviewer" | "reviewer" | time | button "Pin Reviewer"',
+      },
+    ],
+    "Delivery list": [
+      {
+        box: [36, 1152, 1152],
+        parts:
+          '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
+      },
+      {
+        box: [36, 1152, 1152],
+        parts:
+          '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
+      },
+    ],
+  },
+};
+
+/** An ask card's "Asked of" line from `md`, at the base: the 32 px of its badge's wrapper
+ *  (`badgeSelectWrapper`'s `md:min-h-8`), with the hand-on laid over the badge taking no room -
+ *  a native select then, a button now whose 44 px below 1280 px (styles.css) overhangs it. */
+const ASKED_OF_LINE = 32;
+
+/** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
+ *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
+ *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
+ *  below 1280 px (`badgeSelectTrigger`). */
+const ASSIGNEE_BADGE = 32;
+
+/** The Repository row's value in the Details of today's issue header from `md`: the line around
+ *  the shared list trigger's wrapper, which is that wrapper's 32 px (`badgeSelectPageWrapper`'s
+ *  `md:min-h-8`), since the trigger overhangs the wrapper below 1280 px (`badgeSelectPageTrigger`).
+ *  The reference is still the head's own shared trigger box, not a reading at the base: R3's
+ *  intended difference from main's visible text box, which this change replaces with the shared
+ *  list's trigger. At 6ef60ff0, the merge base when that line was read, the line holds that text
+ *  box, and the same read of that line, this row's run over that commit's build, measured 44 px at
+ *  1024x768. */
+const REPOSITORY_LINE = 32;
+
+/** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
+ *  one of them, the issue's priority: the base drew the badge's words with a native select laid
+ *  over it (`"P1" | combobox "Priority of CORE-1"`), and the head draws the shared list's trigger
+ *  holding that badge, read by its words (`button "P1"`). Every other part is the base's. */
+function priorityAtTheHead(parts: string): string {
+  return parts.replace(/"([^"]*)" \| combobox "Priority of [A-Z]+-\d+"/g, 'button "$1"');
+}
+
+// R8: "The rows, the cards, the reading pane and the panes' widths do not change." The Inbox's
+// rows and its reading pane are the stub row's (`table-controls.stub.e2e.ts`), and the tables
+// with no controls the row above; this one holds the Board's cards and the rows of the Agents
+// page, the project List and the Delivery list to what they drew at the base
+// (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
+// which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
+// size, where a height the fonts decide is the one its lines and the base's classes give it
+// (`linedHeights`). It holds an ask card's "Asked of" line and the issue header's Assignee badge
+// to their heights at the base too, and the Repository row's value in the header's Details to the
+// box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
+// between `md` and `xl`, the widths where every button is 44 px tall. The Delivery list draws its
+// clock times in the browser's own zone and words, so both are pinned to the ones the base was
+// read in.
+test.describe("R8's rows and cards", () => {
+  test.use({ locale: "en-US", timezoneId: "UTC" });
+
+  // SLOW(>=2s): six pages over two seeded fixtures, each list read until it is the base's.
+  test("the Board's cards and the rows of the Agents page, the project List and the Delivery list draw the parts and the size they had at the base @phone", async ({
+    page,
+  }, testInfo) => {
+    // Measured in an issue pod (two cores), one worker: the row took 23.6 s in Chromium. A list
+    // that never draws what the base drew is read for the suite's 15 s expect timeout before it
+    // is named, so the four lists can add a minute, which the config's 60 s budget would cut off
+    // before the row named them; two minutes holds both.
+    test.setTimeout(120_000);
+    const atTheBase = ITEMS_AT_THE_BASE[testInfo.project.name];
+    if (atTheBase === undefined) {
+      throw new Error(`no reading at the base for the ${testInfo.project.name} project`);
+    }
+    const { issue } = await seedRealStackSurfaces();
+    await seedSurfaces();
+    if (!isPhoneProject(testInfo)) await page.setViewportSize({ height: 900, width: 1440 });
+    const main = page.getByTestId("main-content");
+    const lists: {
+      name: ItemList;
+      noun: string;
+      open: () => Promise<void>;
+      items: Locator;
+      list: string;
+    }[] = [
+      {
+        name: "project Board",
+        noun: "card",
+        open: () => openIssuesTab(page, "CORE", "Board"),
+        items: main.locator("[data-board-card]"),
+        list: "[data-board-column]",
+      },
+      {
+        name: "project List",
+        noun: "row",
+        open: () => openIssuesTab(page, "CORE", "List"),
+        items: main.locator("[data-issue-row]"),
+        list: "table",
+      },
+      {
+        name: "Agents page",
+        noun: "row",
+        open: async () => {
+          await page.goto("/agents");
+        },
+        items: main.locator("[data-agent-row]:not([hidden])"),
+        list: "[data-agents-list]",
+      },
+      {
+        name: "Delivery list",
+        noun: "row",
+        open: async () => {
+          await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
+        },
+        items: main.locator("tbody tr[aria-rowindex]"),
+        list: "table",
+      },
+    ];
+    const changed: string[] = [];
+    for (const { items, list, name, noun, open } of lists) {
+      await open();
+      await expect(items.first(), `the ${name} draws no ${noun}`).toBeVisible();
+      const base = atTheBase[name];
+      const lined = base.some((was) => was.box[0] === "lines");
+      /** What one reading draws other than the base: the parts of each item, and each size within
+       *  half a pixel, the rounding of a box's edge. */
+      const differences = (drawn: readonly DrawnItem[], heights: readonly number[]): string[] => {
+        const differs: string[] = [];
+        if (drawn.length !== base.length) {
+          differs.push(
+            `the ${name} draws ${drawn.length} ${noun}s, and ${base.length} at the base`
+          );
+        }
+        for (const [index, was] of base.entries()) {
+          const item = drawn[index];
+          if (item === undefined) continue;
+          const at = `the ${name}'s ${noun} ${index + 1}`;
+          if (item.parts !== priorityAtTheHead(was.parts)) {
+            differs.push(
+              `${at} draws ${item.parts}, and at the base ${was.parts}, which is ${priorityAtTheHead(was.parts)} with the priority's list`
+            );
+          }
+          const [height, width, listWidth] = was.box;
+          const ruled = height === "lines";
+          for (const [size, now, then, from] of [
+            [
+              "height",
+              item.box[0],
+              ruled ? (heights[index] ?? Number.NaN) : height,
+              ruled ? "by its lines and the base's classes" : "at the base",
+            ],
+            ["width", item.box[1], width, "at the base"],
+            ["list's width", item.box[2], listWidth, "at the base"],
+          ] as const) {
+            if (!(Math.abs(now - then) <= 0.5)) {
+              differs.push(
+                `${at}'s ${size} is ${now}px, and ${Math.round(then * 100) / 100}px ${from}`
+              );
+            }
+          }
+        }
+        return differs;
+      };
+      // An item's parts arrive in turns - the read state, the asks, the live link - so the list
+      // is read again until it is what the base drew or the suite's expect timeout runs out
+      // (`playwright.config.ts`), and what differs then is named below; a list no read reached
+      // is named for that.
+      let found = [`the ${name} was never read`];
+      await expect
+        .poll(async () => {
+          const drawn = await drawnItems(items, list);
+          const heights =
+            lined && (name === "project Board" || name === "Agents page")
+              ? await linedHeights(items, name)
+              : [];
+          found = differences(drawn, heights);
+          return found;
+        })
+        .toEqual([])
+        .catch(() => undefined);
+      changed.push(...found);
+    }
+
+    // Below the reading column's width the Inbox lists short rows and draws a question's card
+    // only in the reading view its row opens (INFRA-5200), so each question the list draws is
+    // opened in turn and its card's "Asked of" line read there. A thread's row opens no card.
+    await page.setViewportSize({ height: 768, width: 1024 });
+    await page.goto("/?assignee=everyone");
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    /** The questions the list draws, by their rows' ids, in the list's order. */
+    const listedAsks = async () =>
+      (
+        await rows.evaluateAll((nodes) =>
+          nodes
+            .filter((node) => node.getClientRects().length > 0)
+            .map((node) => node.getAttribute("data-inbox-row") ?? "")
+        )
+      ).filter((id) => id !== "" && !isThreadRow(id));
+    await expect
+      .poll(async () => (await listedAsks()).length, {
+        message: "the Inbox draws no ask card at 1024x768",
+      })
+      .toBeGreaterThan(0);
+    const askedOf: number[] = [];
+    for (const ask of await listedAsks()) {
+      const handOn = (await askCard(page, ask)).locator("[data-ask-hand-on]");
+      await expect(handOn, `the Inbox's card of ${ask} draws no "Asked of" line`).toBeVisible();
+      askedOf.push(
+        await handOn.evaluate(
+          (wrapper) =>
+            Math.round((wrapper.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
+        )
+      );
+    }
+    /** Each line read at 1024x768: what it is, its height now, the height it is held to, and
+     *  where that height was read. */
+    const lines: [line: string, height: number, held: number, from: string][] = askedOf.map(
+      (height, index) => [
+        `the Inbox's ask card ${index + 1}'s "Asked of" line`,
+        height,
+        ASKED_OF_LINE,
+        "at the base",
+      ]
+    );
+
+    // The issue header's two controls, read once CORE has a default repository, so its
+    // Repository names one: the Assignee's wrapper, the control's parent at the base as now and
+    // the badge's own item in the wrapping row, and the Repository row's value in Details, which
+    // the reader opens, the control's grandparent: the line around the shared trigger's wrapper.
+    await putProjectDefaultRepository("CORE", "acme/widgets");
+    await page.goto(`/issues/${issue}`);
+    await openIssueDetails(page);
+    const assigneeControl = page.getByLabel(`Assignee of ${issue}`);
+    const repositoryControl = page.getByLabel(`Repository of ${issue}`);
+    await expect(assigneeControl, "the issue header draws no Assignee at 1024x768").toBeVisible();
+    await expect(
+      repositoryControl,
+      "the issue header draws no Repository at 1024x768"
+    ).toBeVisible();
+    lines.push(
+      [
+        "the issue header's Assignee badge",
+        await assigneeControl.evaluate(
+          (control) =>
+            Math.round((control.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
+        ),
+        ASSIGNEE_BADGE,
+        "at the base",
+      ],
+      [
+        "the Repository row's value in the issue header's Details",
+        await repositoryControl.evaluate(
+          (control) =>
+            Math.round(
+              (control.parentElement?.parentElement?.getBoundingClientRect().height ?? 0) * 100
+            ) / 100
+        ),
+        REPOSITORY_LINE,
+        "in the shared trigger's box",
+      ]
+    );
+    for (const [line, height, held, from] of lines) {
+      if (Math.abs(height - held) > 0.5) {
+        changed.push(`${line} at 1024x768 is ${height}px, and ${held}px ${from}`);
+      }
+    }
+    expect(
+      changed,
+      "a card or row draws other parts, or a box of another size, than it drew at the base, or the Repository line is not the shared trigger's box"
+    ).toEqual([]);
+  });
+});
 
 /** The row holding the keyboard focus, by the value of `rowAttribute` it carries, or null where
  *  the focus is in no such row. */
@@ -2177,6 +3784,46 @@ test("the Delivery page reaches every facet from its row, in both views, and its
     .toBeGreaterThan(0);
 });
 
+// INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zU): Blocked on you counts the whole
+// inbox, and its press kept a field narrowing and the search text on, so the list under it held
+// fewer asks than the number it showed. The press takes both off, as it takes the assignee off,
+// and keeps the sort and the grouping.
+test("with a field narrowing and a search on, a press of Blocked on you lists exactly the number it shows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  // Three asks waiting on Alice. Only the first is P0, and only its question holds the word the
+  // address searches for.
+  const mine: string[] = [];
+  for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
+    const issue = await createIssue({ project: "CORE", title });
+    if (mine.length === 0) await patchIssue(issue.key, { priority: 0 });
+    const ask = await createAsk(issue.key, { question: `${title}?` }, SURFACE_SESSION);
+    mine.push(ask.id);
+  }
+
+  await page.goto("/?priority=P0&q=ledger&sort=urgency&group=waiting-on");
+  const rows = page.locator("[data-inbox-row]");
+  await expect(rows).toHaveCount(1);
+  const blocked = page.locator("[data-inbox-needs-you]");
+  await expect(blocked).toHaveText("Blocked on you · 3");
+
+  await blocked.click();
+  await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await expect(page, "the press left a field narrowing or the search on").not.toHaveURL(
+    /[?&](priority|q)=/
+  );
+  await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
+  await expect(page).toHaveURL(/[?&]group=waiting-on(&|$)/);
+  await expect(page.getByRole("searchbox", { name: "Search asks" })).toHaveValue("");
+  await expect(
+    rows,
+    "the list holds a different number of asks than the control shows"
+  ).toHaveCount(3);
+  expect([...(await drawnIds(page))].sort()).toEqual([...mine].sort());
+});
+
 // INFRA-3135's review round 1, F2 item 1 (the architect's chip rule, restated 2026-11-15): a
 // column filter showed only on its column's header, and the columns menu hides any column, so a
 // reader could hide the column a link had narrowed by and be left with a list narrowed by a
@@ -2301,142 +3948,6 @@ test("a row a live update removes while it holds the focus hands the focus to no
   await expect(bar).toHaveCount(0);
 });
 
-// SLOW(>=2s): eleven tables across five pages, each seeded and read.
-test("every table with no controls draws its rows in the shared markup and offers no search, filter or sort", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1600 });
-  await createProject({ key: "CORE", name: "Core" });
-  await putProjectDefaultRepository("CORE", "owner/repo");
-  await mintAgentToken("table-controls", "alice");
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  await setSignIns([
-    {
-      approve: false,
-      created_at: "2026-10-28T09:00:00Z",
-      last_used_at: "2026-11-01T18:30:00Z",
-      machine: "workstations@example-project.iam.gserviceaccount.com",
-      person: "alice",
-      signin_id: "11111111-1111-4111-8111-111111111111",
-      thumbprint: "aaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkk",
-    },
-  ]);
-  await setCredentialGrants([
-    {
-      approver: "alice",
-      created_at: "2026-10-03T12:07:00Z",
-      decided_by: "alice",
-      enrollment: { kind: "pod", operator: "", runtime_id: "pod-7", slot: null },
-      expires_at: "2026-10-03T12:22:00Z",
-      grant_id: "22222222-2222-4222-8222-222222222222",
-      granted: "approval",
-      listedFor: "alice",
-      names: ["BILLING_KEY"],
-      record_id: "bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900aa11",
-    },
-  ]);
-  // One service login listed for alice, so Machine logins draws a row rather than its empty line.
-  await setLauncherCredentials([
-    {
-      approved_by: "",
-      credential_id: "cred-daemon",
-      dispatch_scopes: null,
-      expired: false,
-      expires_at: "2026-11-18T13:00:00Z",
-      host: "legion-system/legion-daemon",
-      issued_at: "2026-11-18T12:00:00Z",
-      listedFor: "alice",
-      person: null,
-      reason: "",
-      service: "legion-daemon",
-      subject: "system:serviceaccount:legion-system:legion-daemon",
-    },
-  ]);
-  // A daemon named for a project of its own, so the Legion daemons table draws a row of it
-  // rather than its empty line.
-  await seedLegionDaemon("http://legion.acme.internal:9731");
-  // One run of one step, so the issue's Steps tab draws a row of it rather than its empty state.
-  const stepped = await createIssue({ project: "CORE", title: "Records its steps" });
-  await putStep(stepped.key, crypto.randomUUID(), {
-    agent: `legion-core-${stepped.key.toLowerCase()}-implementer`,
-    ended_at: "2026-11-16T09:40:00Z",
-    generation: 1,
-    kind: "step",
-    model: "anthropic/claude-opus-5",
-    result: "passed",
-    role: "implementer",
-    started_at: "2026-11-16T09:00:00Z",
-    step: 1,
-    task: "default",
-    type: "implementation",
-  });
-
-  /** Reads one plain table: it is inside the shared markup, it has data rows, and it offers no
-   *  search box, no panel trigger and no sort control of its own. */
-  const readPlainTable = async (name: string): Promise<void> => {
-    const shell = control(page, CONTROL.tableShell).filter({
-      has: page.getByRole("table", { name }),
-    });
-    await expect(shell, `${name} is not drawn in the shared table markup`).toHaveCount(1);
-    await expect(
-      shell.locator("tbody tr").filter({ hasNot: page.locator("td[colspan]") }),
-      `${name} draws no data row, only its head or its empty line`
-    ).not.toHaveCount(0);
-    for (const forbidden of [CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.columnFilter]) {
-      await expect(control(shell, forbidden), `${name} draws a ${forbidden}`).toHaveCount(0);
-    }
-    // What a sort control is: the header button `DataTable`'s `TableHeaderCell` draws for a
-    // sortable column. `th[aria-sort]` would say nothing here, since that attribute is written
-    // only while a column IS sorted, so a freshly drawn sortable table carries none either.
-    await expect(shell.locator("thead button"), `${name} draws a sort control`).toHaveCount(0);
-    await expect(
-      control(shell, CONTROL.dataTable),
-      `${name} is drawn by the shared TanStack table rather than the plain shell`
-    ).toHaveCount(0);
-  };
-
-  await page.goto("/settings");
-  for (const name of [
-    "Projects",
-    "Agent tokens",
-    "Architecture sources",
-    "Sign-ins",
-    "Live grants",
-    "Legion daemons",
-  ]) {
-    await readPlainTable(name);
-  }
-
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
-
-  await page.goto(`/issues/${stepped.key}/steps`);
-  await readPlainTable("Steps of task default");
-
-  await page.goto("/credentials/machine");
-  await expect(page.getByRole("region", { name: "Machine logins" })).toBeVisible();
-  await readPlainTable("Machine logins");
-});
-
 // SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
 // The Filter panel draws its Updated since box only while no date is set (`SearchPalette.tsx`),
 // and the box takes a typed date once its year has four digits, so the reader's own date takes
@@ -2465,7 +3976,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     // effect. This seed has no Inbox rows, so the empty state draws after the
     // Inbox queries finish. React runs the shell's pending passive effects before that later render.
     await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const bar = page.getByRole("dialog", { name: "Search" });
     await expect(bar).toBeVisible();
     await page.keyboard.type("Harbour");
@@ -2992,6 +4503,68 @@ test("a bulk action that takes the marked rows out of the project List's view ha
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
+// measured in builds Job infra-3135-s-h-z2mdn at 3fce6150): with the Inbox narrowed to the
+// Planner's asks and to questions, the Type chip is the shared `Chip`, a `<button
+// data-control="chip">`, but the agent's is `<a aria-label="Clear agent filter" class="inline-flex
+// min-h-11 items-center rounded-full">` around a `LabelPill` reading "Asks from Planner · clear",
+// which `features/inbox/Inbox.tsx` builds, with no `data-control`, at 1440 and at 390 px alike.
+// Spec v8, R2: "no file under `features/` holds a search box, the panel of a narrowing control,
+// a chip, ... of its own". The agent's live link beside its chip, "Open live conversation with
+// Planner", opens the agent's page and is no chip. Read at 1440 alone: the chip's markup is the
+// same at every width.
+test("the Inbox's agent narrowing draws the shared chip, as the row's other narrowings do", async ({
+  page,
+}) => {
+  await seedAgents();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`/?agent=${encodeURIComponent(plannerSession.session_id)}&type=question`);
+  const row = controlRow(page.getByTestId("main-content"));
+  const typeChip = row.getByRole("button", { exact: true, name: "Remove Type: Question filter" });
+  await expect(typeChip).toBeVisible();
+  // The agent narrowing's chip is drawn from the address, and names the agent by its title.
+  await expect(row.getByText(/Planner/).first()).toBeVisible();
+  // One read is the answer: both chips are drawn, and nothing redraws the row now.
+  const type = await typeChip.evaluate((chip) => ({
+    class: chip.getAttribute("class") ?? "",
+    tag: chip.tagName.toLowerCase(),
+  }));
+  // One read is the answer: both chips are drawn, and nothing redraws the row now.
+  const agentChips = await row.evaluate((node) =>
+    [...node.querySelectorAll("a, button")]
+      .map((chip) => ({
+        class: chip.getAttribute("class") ?? "",
+        control: chip.getAttribute("data-control"),
+        name: (chip.getAttribute("aria-label") ?? "").trim(),
+        tag: chip.tagName.toLowerCase(),
+        text: (chip.textContent ?? "").trim(),
+      }))
+      .filter(
+        (chip) =>
+          `${chip.name} ${chip.text}`.includes("Planner") &&
+          !chip.name.startsWith("Open live conversation with")
+      )
+  );
+  const wrong: string[] = [];
+  if (agentChips.length !== 1) {
+    wrong.push(
+      `the row draws ${agentChips.length} controls naming the Planner where its one chip is: ${agentChips.map((chip) => `${chip.tag} "${chip.name || chip.text}"`).join(", ")}`
+    );
+  }
+  for (const chip of agentChips) {
+    const what = `the agent's chip, ${chip.tag} "${chip.name || chip.text}"`;
+    if (chip.control !== CONTROL.chip) {
+      wrong.push(`${what}, carries data-control=${chip.control ?? "none"}, not "${CONTROL.chip}"`);
+    }
+    if (chip.tag !== type.tag || chip.class !== type.class) {
+      wrong.push(
+        `${what}, is not drawn as the Type chip is: <${chip.tag} class="${chip.class}"> against <${type.tag} class="${type.class}">`
+      );
+    }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
 /** The height of a row of the Delivery page's measures table at 1440x900 as main drew it before
  *  this change, at 143b57a7, where `MeasuresPanel.tsx` wrote its own table with `py-0.5` cells
  *  of a 16 px line: `getBoundingClientRect().height` of each `tbody tr` in Chromium, read in
@@ -3160,38 +4733,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
-
-/** Where the keyboard focus is, read once: the focused element's tag and name, whether it is the
- *  body, whether it stands inside an element `inside` matches (a CSS selector, or none), whether
- *  its box stands wholly inside the window, and where the window stands. */
-function focusPlace(
-  page: Page,
-  inside?: string
-): Promise<{ body: boolean; inSight: boolean; inside: boolean; name: string; scrollY: number }> {
-  return page.evaluate((inside) => {
-    const scrollY = Math.round(window.scrollY);
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLElement) || focused === document.body) {
-      return { body: true, inSight: false, inside: false, name: "the body", scrollY };
-    }
-    const own = focused.getBoundingClientRect();
-    const words = (focused.getAttribute("aria-label") || focused.textContent || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 40);
-    return {
-      body: false,
-      inSight:
-        own.top >= -1 &&
-        own.bottom <= window.innerHeight + 1 &&
-        own.left >= -1 &&
-        own.right <= window.innerWidth + 1,
-      inside: inside !== null && focused.closest(inside) !== null,
-      name: `${focused.tagName.toLowerCase()} "${words}"`,
-      scrollY,
-    };
-  }, inside ?? null);
-}
 
 // SLOW(>=2s): an issue's references read answered, failed over its answer and retried, at each
 // of two widths.
@@ -3691,6 +5232,88 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
         )
       );
     }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
+// SLOW(>=2s): the Inbox opened three times over two asks and two threads, with the thread read held, refused and answered.
+// INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
+// beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
+// "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
+// request). Measured in builds Job infra-3135-b2-h-lrxq6 (head 683f1fdf), in Chromium, Firefox and
+// WebKit at 1440x900: with the reader's thread read (/api/v1/me/replies?state=inbox) held or
+// answered 500, the Filter panel's Type list reads "Reply, 0 rows" and "Agent message, 0 rows"
+// while two reply threads wait, because the counts are taken over the rows read so far
+// (Inbox.tsx:2051-2052, `counts.get(value) ?? 0`). With the read answered it reads "Reply, 2 rows",
+// which this row reads too, so it can tell a count from a placeholder. The questions' count comes
+// from the Inbox's own read, which answered, so it stands throughout.
+// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
+// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+test("the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let index = 0; index < 2; index++) {
+    const issue = await createIssue({ project: "CORE", title: `Ask item ${index}` });
+    await createAsk(
+      issue.key,
+      { question: `Item ${index}: what is the rule?`, urgency: "med" },
+      SURFACE_SESSION
+    );
+  }
+  for (const title of ["Nightly mirror", "Weekly digest"]) {
+    const issue = await createIssue({ project: "CORE", title });
+    await seedCommentThread(issue.key, `${title}: when does it run?`, "It moved to 03:00.");
+  }
+  const main = page.getByTestId("main-content");
+  const rows = main.locator("[data-inbox-row]");
+  /** Each option of the Type list, by its accessible name, read once the list holds all five. */
+  const typeOptions = async (): Promise<string[]> => {
+    await openFilterPanel(page, main);
+    await page.getByRole("button", { name: "Filter by type" }).click();
+    const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
+    await expect(options).toHaveCount(5);
+    const names = await options.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("aria-label") ?? "")
+    );
+    await page.keyboard.press("Escape");
+    await closeControlPanel(main);
+    return names;
+  };
+  const threadRead = (url: URL) =>
+    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
+  const wrong: string[] = [];
+  try {
+    for (const how of ["held", "refused"] as const) {
+      await page.route(threadRead, async (route) => {
+        // Held: the read is never answered. Refused: the server answers it 500 every time.
+        if (how === "refused") {
+          await route.fulfill({
+            body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
+            contentType: "application/json",
+            status: 500,
+          });
+        }
+      });
+      await page.goto("/");
+      // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
+      await expect(rows).toHaveCount(2);
+      const names = await typeOptions();
+      wrong.push(
+        ...names
+          .filter((name) => /^(Reply|Agent message), \d+ rows?$/u.test(name))
+          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+      );
+      expect(names, `thread read ${how}: the questions' count`).toContain("Question, 2 rows");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+    // The control: the same Inbox with its thread read answered counts both reply threads.
+    await page.goto("/");
+    await expect(rows).toHaveCount(4);
+    expect(await typeOptions()).toContain("Reply, 2 rows");
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -4282,6 +5905,97 @@ test("the project List's header filters draw no count while the closed issues th
   // The control: with the closed issues read, each value counts them too.
   expect(await headerOptions("Assignee", 2)).toEqual(["alice, 3 issues", "bob, 1 issue"]);
   expect(await headerOptions("Priority", 2)).toEqual(["P1, 3 issues", "P2, 1 issue"]);
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
+// SLOW(>=2s): a question seeded with two followers and a subscriber, opened in the Inbox at two widths with the subscriber read held.
+// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-24 08:07Z (a count
+// beside a value is drawn only once the data it counts has answered) and the round-23 rule (an
+// instance in main's code, in a file this pull request changes, is fixed here). Measured in builds
+// Jobs infra-3135-cr-h-5jqpq (head 8e7e463a) and infra-3135-cr-m-bfr59 (main 0dbe5048), in
+// Chromium, Firefox and WebKit at 1440x900 (the reading column's card) and 390x664 (the list's
+// card): a question that reaches its asker, a session that replied to it and a session subscribed
+// to its issue reads "Reaches 2" while the issue's subscriber read
+// (`GET /api/v1/issues/{key}/subscribers`) is out, and "Reaches 3" once it answers. The card counts
+// the subscriber read's rows as none while it has no answer
+// (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:276) and holds
+// the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
+// toggle draws `reachLabel` (:372) over the followers alone.
+// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
+// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
+  page,
+}) => {
+  // Two widths, each with a question seeded and the Inbox opened for it.
+  test.setTimeout(90_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const asker = { id: "e2e-reach-asker", kind: "session" as const };
+  const replier = { id: "e2e-reach-replier", kind: "session" as const };
+  const watcher = "e2e-reach-watcher";
+  await setLiveSessions([
+    { session_id: asker.id, title: "Asker (e2e)" },
+    { session_id: replier.id, title: "Replier (e2e)" },
+    { session_id: watcher, title: "Watcher (e2e)" },
+  ]);
+  // Every issue's subscriber read is held until the row lets it through.
+  let holding = true;
+  const held: Route[] = [];
+  await page.route(
+    (url) => /^\/api\/v1\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (holding) {
+        held.push(route);
+        return;
+      }
+      await route.continue();
+    }
+  );
+  const wrong: string[] = [];
+  for (const size of [
+    { height: 900, width: 1440 },
+    { height: 664, width: 390 },
+  ]) {
+    await page.setViewportSize(size);
+    holding = true;
+    const issue = await createIssue({ project: "CORE", title: `Who hears it at ${size.width}` });
+    await patchIssue(issue.key, { assignee: "alice" });
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: `Ship it at ${size.width}?` },
+      { actor: asker, as: "agent" }
+    );
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: "Tests are green on my side." },
+      { actor: replier, as: "agent" }
+    );
+    await setInterests([
+      { session_id: watcher, topics: [`notifications.dispatch.issue.${issue.key}.>`] },
+    ]);
+    await page.goto("/");
+    await expect(inboxRow(page, ask.id)).toBeVisible();
+    const card = await askCard(page, ask.id);
+    const toggle = card
+      .getByRole("region", { name: "Recipients" })
+      .getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
+    await expect(toggle).toBeVisible();
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    // The subscriber read is held, so what the toggle names now is the unanswered state.
+    const whileOut = (await toggle.textContent()) ?? "";
+    wrong.push(
+      ...[whileOut]
+        .filter((label) => /^Reaches \d/u.test(label))
+        .map(
+          (label) =>
+            `${size.width}x${size.height}: the card reads "${label}" while its subscribers are out`
+        )
+    );
+    holding = false;
+    for (const route of held.splice(0)) await route.continue();
+    // The control: once the subscribers answer, the card counts all three.
+    await expect(toggle).toHaveText(/^Reaches 3\b/u);
+  }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 

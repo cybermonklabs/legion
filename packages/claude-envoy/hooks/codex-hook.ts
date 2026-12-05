@@ -53,11 +53,9 @@ const SessionStartInput = z.object({
   source: z.string().nullable().optional(),
 })
 
-/** What the model is told about running `dispatch` in a Codex session. */
 export const CODEX_DISPATCH_NOTE =
   "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code."
 
-/** What a session that keeps no transcript is told about Envoy. */
 const NO_TRANSCRIPT_NOTE =
   "This Codex session keeps no transcript (a fork such as /side or /btw, or an ephemeral session), so the Envoy plugin does not register it with Envoy: it receives no Envoy messages and does not show on Dispatch's Agents page. Its `dispatch` tool works, acting as this session."
 

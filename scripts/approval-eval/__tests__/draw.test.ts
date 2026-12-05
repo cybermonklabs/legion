@@ -42,7 +42,6 @@ const DECIDED: NeverDecideAnswer = {
   outputTokens: 30,
 };
 
-/** One case, with only the fields the draw reads named. `issue` is the group it belongs to. */
 function caseRow(
   caseId: string,
   kind: CaseKind,
@@ -128,7 +127,6 @@ function corpus(hold: NeverDecideAnswer | null = DECIDED): DrawCase[] {
   return cases;
 }
 
-/** Which slice each case landed in. */
 function placement(draw: Draw): Map<string, string> {
   const where = new Map<string, string>();
   for (const slice of SLICES) {
@@ -252,7 +250,6 @@ describe("drawSlices", () => {
       `the case ${first.row.caseId} carries no never-decide answer, which a draw that reads no ` +
         "reserve applies to every case"
     );
-    // A question the draw would leave out for its options is refused the same way, and first.
     const question = [...corpus(), drawCase(caseRow("q-one", "question", "ISSUE-one", 1), null)];
     expect(() => drawSlices(question, 7)).toThrow(DrawError);
     expect(() => drawSlices(question, 7)).toThrow("the case q-one carries no never-decide answer");
@@ -327,10 +324,6 @@ describe("drawSlices", () => {
 describe("drawSlices under a read of the reserve", () => {
   const holds = (row: CaseRow): boolean => row.caseId.startsWith("r-");
 
-  /**
-   * The source over `cases`: the issues in `beforeCut` had an ask before the cut, and the cases in
-   * `leftOut` are the ones the command left out before rendering, as it does for such a tree.
-   */
   function source(
     cases: readonly DrawCase[],
     beforeCut: readonly string[] = [],
@@ -356,10 +349,8 @@ describe("drawSlices under a read of the reserve", () => {
     };
   }
 
-  /** One case as a draw under a read is given it: with no answer of the rule. */
   const unruled = (row: CaseRow): DrawCase => drawCase(row, null);
 
-  /** `count` issues the reserve holds whole, three approval cases each. */
   function reserved(count: number): DrawCase[] {
     const cases: DrawCase[] = [];
     for (let group = 0; group < count; group += 1) {
@@ -419,7 +410,6 @@ describe("drawSlices under a read of the reserve", () => {
     cases.push(unruled(caseRow("x-1", "question", "RES-1", 1)));
     const draw = drawSlices(cases, 7, source(cases));
     const where = placement(draw);
-    // Its tree is not eligible, so its question no arm can be scored on is left out as ever.
     expect(where.has("x-1")).toBe(false);
     expect(draw.undrawable.map((one) => [one.caseId, one.undrawableKind])).toEqual([
       ["x-1", "too-few-options"],
@@ -431,8 +421,6 @@ describe("drawSlices under a read of the reserve", () => {
 
   test("a tree with an ask before the cut gives no case to any slice", () => {
     const held = reserved(10);
-    // RES-2's cases were left out before rendering; ISSUE-a-0's reach the draw and are left out
-    // there.
     const leftOut = held.filter((one) => one.row.issueKey === "RES-2");
     const cases = [...corpus(null), ...held.filter((one) => one.row.issueKey !== "RES-2")];
     const draw = drawSlices(cases, 7, source(cases, ["RES-2", "ISSUE-a-0"], leftOut));
@@ -451,7 +439,6 @@ describe("drawSlices under a read of the reserve", () => {
   test("report takes every eligible tree whole, past its targets", () => {
     const cases = reserved(90);
     const draw = drawSlices(cases, 7, source(cases));
-    // 270 approval cases against report's 250: the final test is every eligible tree.
     expect(draw.counts.report.approval).toBe(270);
     expect(draw.finalTest?.groups).toBe(90);
     expect(draw.finalTest?.heldOutsideReport.total).toBe(0);
@@ -461,8 +448,6 @@ describe("drawSlices under a read of the reserve", () => {
   });
 
   test("an eligible tree holding a question still reaches report when its question places are full", () => {
-    // Sixty trees, each one approval request and one question: report's targets hold 50
-    // questions, and the ten trees past them are the final test's all the same.
     const cases = Array.from({ length: 60 }, (_, group) => [
       unruled(caseRow(`r-${group}-a`, "approval", `RES-${group}`)),
       unruled(caseRow(`r-${group}-q`, "question", `RES-${group}`)),
@@ -540,7 +525,6 @@ describe("drawSlices under a read of the reserve", () => {
     };
     const unreadable: NeverDecideAnswer = { ...DECIDED, fault: "the answer named no kind" };
     const unanswered = [...corpus(null), ...reserved(3)];
-    // Any answer, on a case of an eligible tree or of another, is not the draw's mode.
     for (const caseId of ["r-1-0", "a-0-0"]) {
       for (const hold of [DECIDED, held, unreadable]) {
         const cases = unanswered.map((one) =>
@@ -553,8 +537,6 @@ describe("drawSlices under a read of the reserve", () => {
         );
       }
     }
-    // The same cases with no answer, as the command hands them: no case is held, none is left
-    // out as an answer that could not be read, and every eligible tree reaches report whole.
     const draw = drawSlices(unanswered, 7, source(unanswered));
     expect(draw.held).toEqual([]);
     expect(draw.undrawableByKind["rule-unreadable"]).toBe(0);
@@ -571,7 +553,6 @@ describe("drawSlices under a read of the reserve", () => {
       unruled(caseRow("r-1-0", "question", "RES-1", 1)),
       unruled(caseRow("r-1-1", "question", "RES-1", 2, [])),
     ];
-    // The same two questions in a tree the reserve does not hold, which is not eligible.
     const elsewhere = [
       unruled(caseRow("x-5-0", "question", "ISSUE-x-5", 1)),
       unruled(caseRow("x-5-1", "question", "ISSUE-x-5", 2, [])),
@@ -591,7 +572,6 @@ describe("drawSlices under a read of the reserve", () => {
     ]);
     expect(draw.slices.report).toContain("r-1-0");
     expect(draw.slices.report).toContain("r-1-1");
-    // In a tree that is not eligible the same two questions are left out, as outside a read.
     const where = placement(draw);
     expect(where.has("x-5-0")).toBe(false);
     expect(where.has("x-5-1")).toBe(false);
@@ -599,7 +579,6 @@ describe("drawSlices under a read of the reserve", () => {
       ["x-5-0", "too-few-options"],
       ["x-5-1", "no-option-chosen"],
     ]);
-    // Outside a read, where the rule answers every case, all four are left out, as ever.
     const outside = drawSlices(
       cases.map((one) => drawCase(one.row)),
       7
@@ -636,7 +615,6 @@ describe("drawSlices under a read of the reserve", () => {
       corpusSha256: "b".repeat(64),
       treesSha256: "c".repeat(64),
     };
-    /** A directory holding a draw.json of `claimRun`, and a slices.json beside it. */
     async function drawn(claimRun: unknown): Promise<string> {
       const directory = await mkdtemp(join(tmpdir(), "draw-out-"));
       made.push(directory);
@@ -718,14 +696,12 @@ describe("the roots a draw is given", () => {
     primaryArtifactId: "document-INFRA-7",
   };
 
-  /** The directories this file made, each removed by its own exact path. */
   const made: string[] = [];
 
   afterEach(async () => {
     for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
   });
 
-  /** One `draw.json` carrying the roots named, which is the file both readers are given. */
   async function written(...issues: unknown[]): Promise<string> {
     const directory = await mkdtemp(join(tmpdir(), "draw-roots-"));
     made.push(directory);
@@ -804,11 +780,6 @@ describe("the roots a draw is given", () => {
   });
 });
 
-/**
- * What `rule.renderingCheck` is built from: the sentences the draw's own renderings said of
- * themselves, which `renderChecked` writes, under the bound an unguarded draw holds its
- * reading to.
- */
 describe("what a draw records of its renderings", () => {
   test("joins the renderings' own sentences, and puts this draw's bound after them", () => {
     const one = "The text was handed to the rule as it was rendered.";
@@ -822,8 +793,6 @@ describe("what a draw records of its renderings", () => {
     // A draw that held its renderings to that guard has met the bound already, so its
     // sentences stand without it.
     expect(renderingCheckOf([one, other], "assert-no-leak")).toBe(said);
-    // A draw that rendered nothing has no such sentence, and says that rather than leaving the
-    // bound standing over nothing.
     expect(renderingCheckOf([], "none")).toBe(
       "No case was rendered in this draw, so no text was checked."
     );
