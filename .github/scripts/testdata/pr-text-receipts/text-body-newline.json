@@ -1,0 +1,7 @@
+{
+  "text": {
+    "title": "fix(dispatch): keep the inbox order",
+    "body": "Refs LEGION-7\n"
+  },
+  "sha256": "571c472113cef868a0cb63e36fba5b449425c77fd0ed5f173b0b27f7e27cf5e5"
+}

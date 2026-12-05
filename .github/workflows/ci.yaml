@@ -6,6 +6,7 @@ name: CI
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+    branches-ignore: ['scratch/infra-7988/**'] # INFRA-7988 scratch fixture only: no ci.yaml run on a scratch pull request
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
