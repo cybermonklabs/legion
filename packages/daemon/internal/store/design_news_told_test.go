@@ -139,7 +139,7 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	}
 	r.wantTold("after the queue", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 
-	claims, err := r.store.Claims(r.ctx)
+	claims, err := everyStoredClaim(r.ctx, r.store)
 	if err != nil {
 		t.Fatalf("read the claims back: %v", err)
 	}

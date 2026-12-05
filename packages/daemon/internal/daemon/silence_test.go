@@ -120,7 +120,7 @@ func (r *podUpdateRig) goesQuiet(role claim.Role) {
 // orphan sweep's tick makes it (reconcileOrphans).
 func (r *podUpdateRig) sweepForSilence() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -1155,7 +1155,7 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 	conn := rig.workers[worker]
 	before := len(conn.Prompts())
 	// The sweep reads the claims while the worker's report explains nothing.
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}

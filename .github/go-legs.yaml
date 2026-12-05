@@ -77,9 +77,11 @@ packages/daemon:
       - internal/blockers                       # 2 s
       - internal/rolefile                       # 2 s
       - internal/testpg/testdb                  # 2 s
+      - internal/testpg/pgplan
       - internal/ghroute                        # 2 s
       - internal/testpg                         # 1 s
       - internal/projection                     # 1 s
+      - internal/textcheck/claimwalk
       - internal/config
       - internal/ghroute/ghroutetest
       - internal/ghconfig

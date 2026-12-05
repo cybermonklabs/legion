@@ -1,0 +1,54 @@
+-- psql "$DSN" -XAtq -c "vacuum claims" && psql "$DSN" -XAtq -c "explain (format json, analyze, buffers) select issue, project from claims where issue = 'LEGION-7' and project = 'legion'"
+-- PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+[
+  {
+    "Plan": {
+      "Node Type": "Index Only Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "claims_issue",
+      "Relation Name": "claims",
+      "Alias": "claims",
+      "Startup Cost": 0.29,
+      "Total Cost": 8.35,
+      "Plan Rows": 3,
+      "Plan Width": 17,
+      "Actual Startup Time": 0.086,
+      "Actual Total Time": 0.087,
+      "Actual Rows": 5.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Index Cond": "((issue = 'LEGION-7'::text) AND (project = 'legion'::text))",
+      "Rows Removed by Index Recheck": 0,
+      "Heap Fetches": 0,
+      "Index Searches": 1,
+      "Shared Hit Blocks": 3,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning": {
+      "Shared Hit Blocks": 166,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 1.308,
+    "Triggers": [
+    ],
+    "Execution Time": 0.117
+  }
+]

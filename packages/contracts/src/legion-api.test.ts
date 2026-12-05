@@ -251,6 +251,9 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-forget-session.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
+  // One page of the operator's list (contract entry 20261205113131 operator-claims-page), with the
+  // `next` cursor of a page after which more claims follow.
+  "operator-claims-page.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
   "issue-status.json": LegionEmptyResponse,
@@ -547,6 +550,21 @@ test("every Go-written fixture parses to a value equal to the file", () => {
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   }
+});
+
+// The operator's list answers a keyset page with `next`, the token of the page's last claim, while
+// more claims follow, and answers its last page, and every answer that is no page, with none
+// (contract entry 20261205113131 operator-claims-page). A schema that drops or renames the key
+// fails the first half; one that keeps a cursor on the final answer fails the second.
+test("LegionOperatorClaimsResponse keeps a page's next cursor", () => {
+  const page = fixtureBody("operator-claims-page.json");
+  expect(page.next).toBe("legion-legion-legion-209-implementer");
+  expect(LegionOperatorClaimsResponse.parse(page).next).toBe(
+    "legion-legion-legion-209-implementer"
+  );
+  const final = fixtureBody("operator-claims.json");
+  expect("next" in final).toBeFalse();
+  expect(LegionOperatorClaimsResponse.parse(final).next).toBeUndefined();
 });
 
 // The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,

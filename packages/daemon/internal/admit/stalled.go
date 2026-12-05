@@ -22,7 +22,9 @@ import (
 
 // quietTrees is the pass's measure of its trees: how long each tree of the project has been
 // still and whether any claim of it is at work (record.QuietTrees), over the records the pass
-// has already read and one read of the claims of the project (record.Store.ProjectClaims). It
+// has already read and one read of the claims of the trees' member issues (record.TreeMember,
+// record.Store.ProjectClaims): a claim of an issue that is no member moves no tree, so it is not
+// read. It
 // is one query for the whole pass, like the issues and the slots beside it: a pass that judges
 // every tree of the project may make no read per tree. The claims it read are answered beside
 // the measure, so that R6's reading of a claim at work (workingTrees) is taken over the very
@@ -49,7 +51,13 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 	if err != nil {
 		return nil, nil, err
 	}
-	claims, err := a.store.ProjectClaims(ctx, tx, project)
+	members := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if record.TreeMember(issue) {
+			members = append(members, issue.Key)
+		}
+	}
+	claims, err := a.store.ProjectClaims(ctx, tx, project, members)
 	if err != nil {
 		return nil, nil, err
 	}

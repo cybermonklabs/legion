@@ -10,20 +10,21 @@ import (
 )
 
 // guardSessionVolumeReap refuses to delete a Sandbox-owned volume when its pod
-// template does not name SQL session storage and a matching claim records a
-// session. The daemon deliberately has no session-database credentials, so the
-// template is the discriminator rather than a lookup of the session table.
+// template does not name SQL session storage and a claim whose file sessions
+// could be on it records a session. The daemon deliberately has no
+// session-database credentials, so the template is the discriminator rather
+// than a lookup of the session table.
 func (r *Runtime) guardSessionVolumeReap(ctx context.Context, s *sandbox) error {
-	matches, ok := r.sessionVolumeClaims(s)
+	kind, ok := r.sessionVolumeKind(s)
 	if !ok || sandboxStoresSessionsInDatabase(s) {
 		return nil
 	}
-	claims, err := r.store.Claims(ctx)
+	claims, err := r.sessionVolumeClaims(ctx, s, kind)
 	if err != nil {
 		return fmt.Errorf("read claims before reaping volume %s: %w", issueVolume+"-"+s.Name, err)
 	}
 	for _, c := range claims {
-		if !matches(c) || c.Session == "" {
+		if c.Session == "" {
 			continue
 		}
 		return fmt.Errorf("refuse to reap volume %s: claim %s records file-store session %s; to keep its contents, run legion sessions import first, then run legion claims forget-session --claim %s --session %s after the claim has no live process",
@@ -32,28 +33,45 @@ func (r *Runtime) guardSessionVolumeReap(ctx context.Context, s *sandbox) error 
 	return nil
 }
 
-// sessionVolumeClaims identifies the claims whose file sessions could be on
-// s's Sandbox-owned issue volume. An issue Sandbox owns such a volume when its
-// pod keeps its volume (keptVolume) or when it is of the release before the
-// pod-owned disk. A controller Sandbox always owns its working volume.
-// Repository caches and issue pods on an ephemeral disk carry no claim session.
-func (r *Runtime) sessionVolumeClaims(s *sandbox) (func(supervise.Claim) bool, bool) {
+// sessionVolumeKind is the kind of s where s owns a volume whose file sessions
+// a claim can record. An issue Sandbox owns such a volume when its pod keeps its
+// volume (keptVolume) or when it is of the release before the pod-owned disk. A
+// controller Sandbox always owns its working volume. Repository caches and issue
+// pods on an ephemeral disk carry no claim session.
+func (r *Runtime) sessionVolumeKind(s *sandbox) (podKind, bool) {
 	kind, err := podKindOf(s.Labels)
 	if err != nil || !ownsIssueVolume(s) {
 		return nil, false
 	}
 	switch kind.(type) {
-	case issuePod:
-		issue := s.Labels[labelIssue]
-		return func(c supervise.Claim) bool {
-			return c.Project == r.project && c.Issue == issue
-		}, true
-	case controllerPod:
-		token := claim.ControllerToken(r.project)
-		return func(c supervise.Claim) bool { return c.Token == token }, true
+	case issuePod, controllerPod:
+		return kind, true
 	default:
 		return nil, false
 	}
+}
+
+// sessionVolumeClaims reads the claims whose file sessions could be on s's
+// volume, in any state, since a retired claim's session can stay there until
+// the volume is reaped: for an issue Sandbox, the claims of the exact issue key
+// its pod template's workspace-init names (provisionedIssue), read by that key
+// (Store.IssueClaims); for the controller's, the controller's claim by its
+// token. The issue label is that key only up to 63 characters (labelValue), so a
+// longer key is read from the template; a template that names no issue, which no
+// pod this runtime builds carries, is read by its label.
+func (r *Runtime) sessionVolumeClaims(ctx context.Context, s *sandbox, kind podKind) ([]supervise.Claim, error) {
+	if _, controller := kind.(controllerPod); controller {
+		c, found, err := r.store.ReadClaim(ctx, claim.ControllerToken(r.project))
+		if err != nil || !found {
+			return nil, err
+		}
+		return []supervise.Claim{c}, nil
+	}
+	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
+	if !provisioned {
+		issue = s.Labels[labelIssue]
+	}
+	return r.store.IssueClaims(ctx, r.project, issue)
 }
 
 // ownsIssueVolume is whether a Sandbox owns the issue claim template. An issue

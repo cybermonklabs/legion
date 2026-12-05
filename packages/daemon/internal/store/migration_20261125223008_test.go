@@ -221,7 +221,7 @@ func TestAClaimHeldForCyberPolicyStoresOnlyWordsTheReleaseBeforeKnows(t *testing
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("the claims after the migration (token, failure_cause, pending_cause, held_for) = %v, want %v", got, want)
 		}
-		claims, err := store.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("read the migrated claims: %v", err)
 		}

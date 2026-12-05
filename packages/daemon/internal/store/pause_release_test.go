@@ -89,7 +89,7 @@ func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 		}}, nil
 	}
 
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide)
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide, nil)
 	if err != nil || marked {
 		t.Fatalf("ReleaseIdleIssue while paused = %t, %v; want nothing marked", marked, err)
 	}
@@ -104,7 +104,7 @@ func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 	if _, err := st.EndPausePodHold(ctx, "LEGION", rootIssue, PausePodHoldReady, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("end the pod's hold: %v", err)
 	}
-	marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide)
+	marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide, nil)
 	if err != nil || !marked || seen.Paused || seen.PauseHeld {
 		t.Fatalf("ReleaseIdleIssue after the resume = %t, %v (paused %t, held %t); want the release marked",
 			marked, err, seen.Paused, seen.PauseHeld)
@@ -868,7 +868,7 @@ func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 
 	want := func(when string, unused bool, roles []claim.Role, since time.Time) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
 		if err != nil || len(holds) != 1 {
 			t.Fatalf("%s: PausePodHoldsSince = %+v, %v; want the one standing hold", when, holds, err)
 		}
@@ -1018,7 +1018,7 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 	now := resumedAt.Add(30 * time.Minute)
 	read := func(since time.Duration, want map[string]time.Duration) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(since), now, nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(since), now, nil, nil)
 		if err != nil {
 			t.Fatalf("read the holds since the resume %+v: %v", since, err)
 		}
@@ -1163,7 +1163,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 		{since: -time.Minute, want: map[string]string{rootIssue: owed, nothingOwed: fmt.Sprint([]claim.Role(nil))}},
 		{since: 10 * time.Minute, want: map[string]string{rootIssue: owed}},
 	} {
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(tc.since), resumedAt.Add(time.Hour), nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(tc.since), resumedAt.Add(time.Hour), nil, nil)
 		if err != nil {
 			t.Fatalf("read the holds since the resume %+v: %v", tc.since, err)
 		}

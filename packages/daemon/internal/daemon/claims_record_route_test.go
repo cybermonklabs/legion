@@ -1,0 +1,103 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// The record route's production reader (source.Record) builds each issue's entry from the live
+// claims, its issue's claims and its live tree's members' claims, and no read of every claim of
+// the project: over the observed rig's issues in every phase, done children with retired claims
+// and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
+// other issues and trees, each issue's record equals its entry in the whole state the same source
+// answers (source.State), its slot state and stall arms included; each statement of claims the
+// record sends is a line of the inventory, none reads every claim of the project or a page of
+// them, and none names an issue of the history.
+func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newObservedRig(t)
+	seedHistory(t, r.pool, false)
+	trace := &claimsTrace{}
+	traced := tracedStore(t, r.pool.Config().ConnString(), trace)
+	src := r.src
+	src.store = traced
+	snapshot := func(read func(ctx context.Context, tx pgx.Tx) (api.State, error)) api.State {
+		t.Helper()
+		var state api.State
+		if err := store.TransactWith(ctx, traced.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+			func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				state, err = read(ctx, tx)
+				return err
+			}); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	whole := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		state, _, err := src.State(ctx, tx)
+		return state, err
+	})
+	if len(whole.Issues) == 0 {
+		t.Fatal("the whole state holds no issue: this proves nothing")
+	}
+	for _, key := range r.keys {
+		inState, recorded := whole.Issues[key]
+		if !recorded {
+			continue
+		}
+		mark := trace.mark()
+		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+			state, _, err := src.Record(ctx, tx, key, nil)
+			return state, err
+		})
+		got, err := json.Marshal(record.Issues[key])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(inState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
+		}
+		reads := claimsReads(t, trace.since(mark))
+		if every := projectReads(reads); len(every) != 0 {
+			t.Errorf("the record of %s read every claim of the project: %v", key, every)
+		}
+		for _, read := range reads {
+			if slices.ContainsFunc(read.stringArgs(), historyKey) {
+				t.Errorf("the record of %s read %v, which names an issue of the history", key, read)
+			}
+		}
+	}
+}
+
+// historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
+// to LEGION-2999, or a token of one.
+func historyKey(arg string) bool {
+	for _, prefix := range []string{"LEGION-", "legion-legion-legion-"} {
+		rest, ok := strings.CutPrefix(arg, prefix)
+		if !ok || len(rest) < 4 {
+			continue
+		}
+		digits := rest[:4]
+		if len(rest) > 4 && rest[4] != '-' {
+			continue
+		}
+		if digits >= "1000" && digits <= "2999" && strings.Trim(digits, "0123456789") == "" {
+			return true
+		}
+	}
+	return false
+}

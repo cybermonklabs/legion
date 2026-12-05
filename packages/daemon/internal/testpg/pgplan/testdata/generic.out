@@ -1,0 +1,21 @@
+-- psql "$DSN" -XAtq -c "explain (format json, generic_plan) select token from claims where issue = \$1 and project = \$2"
+-- PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+[
+  {
+    "Plan": {
+      "Node Type": "Index Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "claims_issue",
+      "Relation Name": "claims",
+      "Alias": "claims",
+      "Startup Cost": 0.29,
+      "Total Cost": 10.18,
+      "Plan Rows": 2,
+      "Plan Width": 35,
+      "Disabled": false,
+      "Index Cond": "((issue = $1) AND (project = $2))"
+    }
+  }
+]

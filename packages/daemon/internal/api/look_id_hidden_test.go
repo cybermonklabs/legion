@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,7 +59,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.ClaimsTx(ctx, tx)
+	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -109,6 +110,11 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 		Daemon: DaemonInfo{Project: testProject},
 		Issues: issues,
 	}, claims, nil
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
 }
 
 func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
