@@ -197,7 +197,7 @@ import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
-import { scopeKinds } from "./write-scope";
+import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
@@ -1562,6 +1562,13 @@ function InboxBody({
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
+  // Whether this list can hold a thread row at all, whatever the thread read answers: a list
+  // narrowed to asks cannot, and neither can one whose Type, assignee or Urgency filter rules
+  // every thread row out (`canListThreadRows`). Only a list that can waits for that read, before
+  // its column takes a row and before it says it is empty. Until the sign-in read answers the
+  // viewer is nobody, so a selection naming anyone reads as one that drops the threads; no thread
+  // read is out then either (`threads.ready` holds), and the list draws only its skeleton.
+  const listsThreads = !asksOnly && canListThreadRows(filters, selection, viewer ?? "");
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1714,7 +1721,8 @@ function InboxBody({
     pane,
     presented,
     region: regionRef,
-    rowsReady: threads.ready,
+    // A list that can hold no thread row has all its rows once the asks read lands.
+    rowsReady: !listsThreads || threads.ready,
     snoozeRefused,
     snoozing,
   });
@@ -3674,16 +3682,16 @@ function InboxBody({
     // bar's press that leaves no row hands on to it, so the Inbox's keys still work from
     // there.
     //
-    // Until the thread read has drawn every row it will (`threads.ready`, which the column waits
-    // on too), a list whose Type filter can show a thread row holds the loading skeleton and no
-    // message: that read starts only once the sign-in read has answered, so it can answer after
-    // the asks read, and saying that nothing needs the reader before it does is a statement the
-    // next commit takes back. A Type filter naming only ask types lists no thread row whatever
-    // that read answers, so its message does not wait for a read that a refusing server can keep
-    // out for up to two minutes of retries.
+    // Until the thread read has drawn every row it will (`threads.ready`), a list that can hold a
+    // thread row (`listsThreads`) holds the loading skeleton and no message, as its column takes no
+    // row until then: that read starts only once the sign-in read has answered, so it can answer
+    // after the asks read, and saying that nothing needs the reader before it does is a statement
+    // the next commit takes back. The Type, assignee and Urgency filters can each rule every
+    // thread row out, and a list that can hold none says it is empty at once, rather than waiting
+    // for a read that a refusing server can keep out through two retries.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
-    const threadRowsPending = !threads.ready && scopeKinds(filters).length > 0;
+    const threadRowsPending = listsThreads && !threads.ready;
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>

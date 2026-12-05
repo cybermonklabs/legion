@@ -7,15 +7,20 @@
  * exactly the threads `GET /api/v1/me/replies` answers under them. So the body's fields are built
  * here once and that rule is read here once: a value the list spells one way is written by that
  * same spelling, and the rows the page takes off the screen are the rows the request takes.
+ *
+ * Beside the Type filter's half of that narrowing (`scopeKinds`) sits the rule that says whether
+ * a narrowed list can hold a thread row at all (`canListThreadRows`), which the page reads before
+ * the thread read has answered.
  */
 
 import type { InboxThreadKind } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import type { InboxReadRequest, MarkInboxReadPriority, MyReplyRow } from "../../api/types";
-import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES } from "../refs/routes";
+import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES, NO_FILTER_VALUE } from "../refs/routes";
 import { type InboxFilters, inFieldFilter } from "./grouping";
 import { type InboxListRow, rowType } from "./list-row";
+import { selectionKeepsThreads } from "./sections";
 
 /** The four narrowing fields both bodies carry; the assignee filter is not among them, because a
  *  thread row is the reader's own and nobody else's, so a selection naming anyone else leaves the
@@ -65,6 +70,31 @@ export function scopeKinds(filters: InboxFilters): InboxThreadKind[] {
   const type = filters.type;
   if (type === undefined || type.length === 0) return [...INBOX_THREAD_KINDS];
   return INBOX_THREAD_KINDS.filter((kind) => type.includes(kind));
+}
+
+/**
+ * Whether a list narrowed by `filters` and the assignee `selection` can hold a thread row at all,
+ * whatever the thread read answers: its Type filter shows a kind of thread (`scopeKinds`), its
+ * selection keeps the reader's threads (`selectionKeepsThreads`), and its Urgency filter is
+ * cleared or admits `NO_FILTER_VALUE`, since a thread row has no urgency (`rowUrgency`) and the
+ * filter reads it as that value. The Inbox's empty state and its reading column wait for the
+ * thread read only where this holds.
+ *
+ * Only these three filters rule every thread row out before that read answers. Priority and
+ * project are the data's to decide: a thread row can carry any priority and any project, or
+ * none, so whether one survives either filter is known only from the rows the read answers.
+ */
+export function canListThreadRows(
+  filters: InboxFilters,
+  selection: readonly string[],
+  viewer: string
+): boolean {
+  const urgency = filters.urgency;
+  return (
+    scopeKinds(filters).length > 0 &&
+    selectionKeepsThreads(selection, viewer) &&
+    (urgency === undefined || urgency.length === 0 || urgency.includes(NO_FILTER_VALUE))
+  );
 }
 
 /** The list's own narrowing as a body carries it: the kinds the Type filter shows, and the
