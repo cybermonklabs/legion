@@ -48,16 +48,13 @@ on:
 jobs:
   proof-sdk-offline:
     runs-on: ubuntu-24.04-arm
-    # Budget (ci-budgets.md's Budgets note): 900 s, the 15 minutes this job came in with — it is
-    # new here, so no run on main has measured it — plus its slowest retried step alone — the
-    # setup-bun step's two `ci_tools_fetch` calls, 3416 s, above either frozen install's
-    # 5 x 180 + 150 = 1050 s and the ci-ok report's 2460 s. 900 + 3416 = 4316 s -> 72 min.
-    timeout-minutes: 72
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     # The hosts of the old route, named once: the proxy is started with them, and the verdict
     # below quotes them. The proxy faults each of them and every subdomain of one, and refuses
     # nothing else, so the verdict counts its refusals rather than matching this list again.
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +63,9 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 54 s (run 46694859222) leaves 14 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 14
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
       # `--port 0` takes a free port from the kernel and `--port-file` is written, whole and by
@@ -163,7 +162,9 @@ jobs:
       - name: bun install --frozen-lockfile
         id: cold_install
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 27 s (run 46694859222) leaves 14 min (floor 3 min (max 29 s + 150
+        # s)).
+        timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
@@ -177,7 +178,9 @@ jobs:
       - name: bun install --frozen-lockfile, warm
         id: warm_install
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 55 s (run 46694859222) leaves 14 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
@@ -251,9 +254,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 56 s (run 46694859222) leaves 14 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 14
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: proof-sdk-offline

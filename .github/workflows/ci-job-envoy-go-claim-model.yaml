@@ -36,17 +36,8 @@ jobs:
     # dump that names it: the job's limit is the step's and ten minutes of checkout, setup, cache
     # restore and the package's test build. The step's -timeout is twice the 19 min 18 s the step
     # took on this runner (CLAIM_MODEL_TIMEOUT in .github/scripts/ci_job_reads.py).
-    #
-    # Budget (ci-budgets.md's Budgets note): 3000 s, the 50 minutes the paragraph above derives
-    # (main's #4348), above the 19 min 18 s the step measured, plus its slowest retried step
-    # alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above
-    # install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download` at
-    # 5 x 180 + 150 = 1050 s. The first sum is 3000 + 2460 = 5460 s. The steps before the report
-    # took 240 s in main's merge-group run 46174465045 (job 141071417163), 239 s less that run's
-    # 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download step was
-    # in that run, so they count at their 1708 s and 1050 s; with the report's rounded limit of 43
-    # minutes, 2580 s, the second sum is the larger. 239 + 1708 + 1050 + 2580 = 5577 s -> 93 min.
-    timeout-minutes: 93
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 50
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -69,7 +60,7 @@ jobs:
     # (internal/dispatch/store/storetest/storetest.go), and a skip is a pass, so without the
     # service the model's rules would go unchecked against their SQL on a green run.
     env:
-      JOB_TIMEOUT_MINUTES: 93 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,6 +76,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
+        # Fits: other work 403 s (run 47450933848) leaves 43 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test, restored only: this job builds the test binary of internal/dispatch/api,
@@ -103,6 +95,7 @@ jobs:
       # that note derives.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 395 s (run 47450933848) leaves 43 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -139,6 +132,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 403 s (run 47450933848) leaves 43 min.
         timeout-minutes: 43
         env:
           STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

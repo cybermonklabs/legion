@@ -31,19 +31,13 @@ on:
 jobs:
   tool-fallback-arm:
     runs-on: ubuntu-24.04-arm
-    # The budget (.github/ci-budgets.md, "The tool-fallback-arm job", adds up its first term
-    # part by part and says what this job measures against it): 6720 s, the slowest run this
-    # job can have - the 1140 s of the two Bun halves and the 5580 s of the arm64 rows' cases
-    # after them - plus its slowest retried step alone: either install-jj step's two
-    # `ci_tools_fetch` calls and its `mise install` of the jj release, 3416 + 450 = 3866 s,
-    # above either setup-bun step's 3416 s, the ci-ok report's 2460 s and the other installs'
-    # and the rig steps' one of 1708 s each.
-    # 6720 + 3866 = 10586 s -> 177 min.
-    timeout-minutes: 177
+    # Measured runs and parts: .github/ci-budgets.md#the-tool-fallback-arm-job.
+    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 45
     # Why this job's install bounds are loud and its own limit does not reach them first:
     # .github/ci-budgets.md, "The tool-fallback-arm job".
     env:
-      JOB_TIMEOUT_MINUTES: 177 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,11 +56,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 40
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the Bun the release asset served
+        # Fits: other work 277 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64
 
@@ -77,26 +74,32 @@ jobs:
       # to the jj-aarch64 row.
       # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-crane
 
       # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 278 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-changie
 
       # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
 
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
-      - timeout-minutes: 65
+      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor 3 min (max 12 s + 150
+      # s)).
+      - timeout-minutes: 40
         uses: ./.github/actions/install-jj
 
       # install-elan's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-elan
 
@@ -105,6 +108,7 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the step and the rig source .github/scripts/ci-tools.sh,
       # and neither fetches here (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read what the release assets served of the other arm64 rows
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -130,12 +134,14 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Start the fault in front of GitHub's release assets
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh start-fault
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the fault before any install meets it
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
@@ -149,7 +155,9 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 40
 
       # --expect-refused is this half's own reading of the source: the proxy's 504 for
       # github.com after the probe is the refusal that sent this install to npm, and the
@@ -157,6 +165,7 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the Bun npm served
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64 --expect-refused github.com
 
@@ -168,6 +177,7 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Shorten the ladder of every fetch this job arranges to fail
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh shorten-ladder
 
@@ -178,17 +188,20 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Mark the fault's log before the faulted crane install
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-crane
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the crane the copy served
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -199,17 +212,20 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Mark the fault's log before the faulted changie install
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 278 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-changie
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the changie the copy served
+        # Fits: other work 277 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -220,17 +236,20 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Mark the fault's log before the faulted gotestsum install
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the gotestsum the copy served
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -241,6 +260,7 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Mark the fault's log before the faulted jj install
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
@@ -256,12 +276,15 @@ jobs:
       # the copy (.github/ci-budgets.md, "The tool-fallback-arm job").
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
-      - timeout-minutes: 65
+      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor 3 min (max 12 s + 150
+      # s)).
+      - timeout-minutes: 40
         uses: ./.github/actions/install-jj
 
       # One `ci_tools_fetch`, 1708 s: the step and the rig source .github/scripts/ci-tools.sh,
       # and neither fetches here (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the mise and the jj the copies served
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -280,6 +303,7 @@ jobs:
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Mark the fault's log before the faulted elan install
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
@@ -289,12 +313,14 @@ jobs:
 
       # install-elan's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
+      # Fits: other work 277 s (run 47242151038) leaves 40 min.
       - timeout-minutes: 29
         uses: ./.github/actions/install-elan
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Read the elan the copy served
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: |
           set -euo pipefail
@@ -315,15 +341,18 @@ jobs:
       # (ci-budgets.md's Budgets note) -> 29 min.
       - name: Stop routing this job through the fault
         if: always()
+        # Fits: other work 278 s (run 47242151038) leaves 40 min.
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 278 s (run 47242151038) leaves 40 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 40
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 40 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: tool-fallback-arm

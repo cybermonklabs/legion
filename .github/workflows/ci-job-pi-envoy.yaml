@@ -35,14 +35,10 @@ jobs:
     # under the calibrated load, or this room where the room is less: six times 98 295 ms (the
     # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
     # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
-    #
-    # Budget (ci-budgets.md's Budgets note): those 15 minutes, 900 s, are the first term, plus the
-    # job's slowest retried step alone - the setup-bun step's two `ci_tools_fetch` calls, 3416 s,
-    # above the ci-ok report's 2460 s, the tmux install's 625 + 775 = 1400 s, the workspace
-    # install's 1050 s and install-omp's 450 s. 900 + 3416 = 4316 s -> 72 min.
-    timeout-minutes: 72
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
     # through (LEGION_TEST_NATS_URL on the test step): the copy of nats:2.15.1, the version the
     # deployment runs, pinned by digest as this file's other service images are.
@@ -58,7 +54,9 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor 3 min (max 4 s + 150
+        # s)).
+        timeout-minutes: 7
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
@@ -67,19 +65,27 @@ jobs:
       # install-omp's own retry arithmetic: its fetch of the release archive,
       # 5 x 60 + 150 = 450 s -> 8 min.
       - uses: ./.github/actions/install-omp
-        timeout-minutes: 8
+        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor 3 min (max 4 s + 150
+        # s)).
+        timeout-minutes: 7
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
       # The action runs no apt where the runner's tmux works, and otherwise retries both apt phases
       # through .github/scripts/ci-retry.sh, 625 + 775 = 1400 s at most.
       - name: Install tmux
-        timeout-minutes: 5
+        # Its own retry arithmetic: the index read's 5 x 95 + 150 = 625 s and the package download's
+        # 5 x 125 + 150 = 775 s, 1400 s (.github/actions/install-tmux) -> 24 min.
+        # Cut to fit: other work 443 s (run 47242151038) leaves 7 min (floor 3 min (max 11 s + 150
+        # s)).
+        timeout-minutes: 7
         uses: ./.github/actions/install-tmux
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 443 s (run 47242151038) leaves 7 min (floor 3 min (max 10 s + 150
+        # s)).
+        timeout-minutes: 7
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -135,9 +141,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 451 s (run 47242151038) leaves 7 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 7
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-envoy

@@ -103,20 +103,8 @@ jobs:
     # .github/scripts/check-image-trigger-paths.sh admits this call-mode term.
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
-    # Budget (.github/ci-budgets.md#the-budgets-note, in the form that note gives a job whose
-    # slowest step is a build that carries its own work):
-    # the larger of two sums. The 1800 s, the 30 minutes this job carried, hold its build, and the
-    # build step's limit below is those 1800 s plus its Dockerfile's longest single ladder,
-    # 1800 + 4650 = 6450 s, its slowest retried step, above the ci-ok report's 2460 s
-    # (ci-budgets.md's Budgets note, "The ci-ok report"). The first sum is 1500 + 6450 = 7950 s:
-    # the 1800 s are not added on top of a step figure that holds them again. The second is the
-    # time the steps before the build take, at most 36 s over release.yaml's five successful runs
-    # on main from run 46222140862 to run 46232295411 (job 141256227920 among them), plus the
-    # build's own limit, 108 minutes, 36 + 6480 = 6516 s. Main's #5317 took out the step that read
-    # the TLS probe's checked-in chains with openssl and the final RUN's TLS probe, neither of
-    # which fetched through a retry, so the build only shortens and neither term moves.
-    # 1500 + 6450 = 7950 s -> 133 min.
-    timeout-minutes: 133
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of the
@@ -148,7 +136,7 @@ jobs:
       group: worker-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
-      JOB_TIMEOUT_MINUTES: 133 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The commit that is built and that the sha- tag names: the PR head on a pull request (ci.yaml's
       # call; github.sha would be the ephemeral merge commit there); the triggering commit for
       # release.yaml's call and workflow_dispatch.
@@ -267,7 +255,9 @@ jobs:
         # fetch that meets it: the `go mod download` that packages/daemon/docker/worker.Dockerfile
         # runs in its `go` stage, 5 x 900 + 150 = 4650 s, above its 600 s ladders,
         # 5 x 600 + 150 = 3150 s each. 1800 + 4650 = 6450 s -> 108 min.
-        timeout-minutes: 108
+        # Cut to fit: other work 179 s (run 47321750565) leaves 27 min (floor 13 min (max 586 s +
+        # 150 s)).
+        timeout-minutes: 27
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the pushed image: the
@@ -364,9 +354,11 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
         # report's 2460 s once for every step that runs it.
-        timeout-minutes: 43
+        # Cut to fit: other work 738 s (run 47321750565) leaves 17 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 17
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 17 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: worker-image

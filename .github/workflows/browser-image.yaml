@@ -45,29 +45,18 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the measurements there are. Three cold builds — no
-    # cache entry to read, the full apt and the Playwright base fetched — were read step by step:
-    # job 128574128282 of run 42429205771, 77 s whole; job 138418899577 of run 45386202309, 92 s;
-    # and job 139474506781 of run 45689869465, 126 s, the recipe with build-essential. Each step's
-    # maximum over the three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s
-    # buildx, 1 s login, 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the
-    # ci-ok report and 6 s the post steps. Over the 33 runs of this job that built, read from the
-    # ci.yaml runs of cybermonklabs/legion#2938 (run 42404494974 to run 42579935203), the job took
-    # 55 to 134 s, the longest being job 128712821367 of run 42468221940, and its build step 33 to
-    # 66 s. The build step carries a budget of its own, its measured build plus the longest single
-    # ladder of the Dockerfile it builds, which its own comment derives at 29 minutes, and four
-    # more steps carry one each, each for the retries it holds (the Budgets note of
-    # .github/ci-budgets.md). The job's own two terms are its measured maximum, the 134 s above,
-    # which the three builds read step by step stay under, and its slowest retried step alone —
-    # the ci-ok report at 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above the
-    # build's longest single ladder, the package set's `apt-get install` at 5 x 300 + 150 =
-    # 1650 s, and install-crane's one `ci_tools_fetch`, 1708 s, which is above the record step's
-    # two `crane manifest` reads at 2 x (5 x 60 + 150) = 900 s and the decide step's one `crane
-    # config` read of 450 s. The job holds that step at its rounded 43-minute (2580 s) limit AND
-    # the 134 s measured above it, so its key is the two together, 134 + 2580 = 2714 s -> 46 min.
-    # A run whose row already names a served digest skips the buildx, login and build steps and
-    # their post steps, and is left with 28 s of work at those maxima.
-    timeout-minutes: 46
+    # Three cold builds — no cache entry to read, the full apt and the Playwright base fetched —
+    # were read step by step: job 128574128282 of run 42429205771, 77 s whole; job 138418899577 of
+    # run 45386202309, 92 s; and job 139474506781 of run 45689869465, 126 s, the recipe with
+    # build-essential. Each step's maximum over the three: 2 s set-up, 17 s checkout, 1 s crane,
+    # 0 s row, 1 s decide, 14 s buildx, 1 s login, 71 s build and push, 2 s tag and record, 5 s
+    # the second checkout, 0 s the ci-ok report and 6 s the post steps. Over the 33 runs of this
+    # job that built in cybermonklabs/legion#2938 (run 42404494974 to run 42579935203), the job
+    # took 55 to 134 s (longest: job 128712821367 of run 42468221940), and its build step 33 to
+    # 66 s. A run whose row already names a served digest skips the buildx, login and build steps
+    # and their post steps, and is left with 28 s of work at those maxima.
+    # Main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -121,7 +110,9 @@ jobs:
       # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s
       # (the Budgets note of .github/ci-budgets.md) -> 29 min.
       - uses: ./.github/actions/install-crane
-        timeout-minutes: 29
+        # Cannot fit: other work 34 s (run 47242151038) leaves 2 min, under floor 3 min (max 1 s +
+        # 150 s).
+        timeout-minutes: 2
 
       # Where this image lives and what the package already holds for it, read from
       # .github/ci-images.yaml at run time rather than written here: that file is where this
@@ -216,7 +207,9 @@ jobs:
       # Its own retry arithmetic: the `crane config` read below, 5 x 60 + 150 = 450 s -> 8 min.
       - name: Decide whether to publish
         id: decide
-        timeout-minutes: 8
+        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 1 s +
+        # 150 s).
+        timeout-minutes: 2
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -317,7 +310,9 @@ jobs:
         # slower than that fails this step by name, which .github/docker/browser.Dockerfile's
         # header accepts of a stalled mirror. A run at the next head, or `gh run rerun --failed`,
         # builds the image again.
-        timeout-minutes: 29
+        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 13 min (1-attempt
+        # bound 611 s + 150 s).
+        timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the pushed image: the
@@ -388,7 +383,9 @@ jobs:
       # 900 s -> 16 min.
       - name: Tag and record the image this run leaves
         id: record
-        timeout-minutes: 16
+        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 0 s +
+        # 150 s).
+        timeout-minutes: 2
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -474,9 +471,11 @@ jobs:
       # 2460 s once for every step that runs it.
       - name: Report ci-ok when this is the run's last job
         if: always()
-        timeout-minutes: 43
+        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 0 s +
+        # 150 s).
+        timeout-minutes: 2
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image

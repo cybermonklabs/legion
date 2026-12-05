@@ -119,43 +119,15 @@ out.`; and the `outcome=failure` the caller's later steps read was measured in j
 129872208213, where a later step printed `steps.<id>.outcome`. The runner is about
 twelve seconds late, so a bound is a ceiling and not a stopwatch.
 
-THE KEY THE MERGE OF dispatch://INFRA-1545 WRITES. Since that issue every retried step of this job
-carries its own retry arithmetic rather than the eleven minutes above, which only the merge base's
-seven `base-*` installs keep: the rig's steps one `ci_tools_fetch`, 1708 s -> 29 min, install-jj
-3416 + 450 = 3866 s -> 65 min, setup-bun 2 x 1708 = 3416 s -> 57 min, every other install of the
-head's own actions, the three `install-helm` steps and the four `install-gotestsum` steps among
-them, 1708 s -> 29 min, the x86_64 blob check 9161 s -> 153 min and the aarch64 one 7573 s ->
-127 min (the section on what each costs), the control step 10 x 427 = 4270 s -> 72 min (its
-section), and the staging step `stage`'s loop over its own STAGED_ROWS, eleven rows each
-fetched once - crane, changie, gotestsum, mise, elan and helm, each a primary of its own and a
-ghcr-mirror copy, at 1708 s each; the jj row, whose `primary` is empty, at 1281 s; bun-linux-x64's
-one npm tarball and uv's archive, which `stage` reads from uv's primary alone, at 427 s each; and
-pulumi-docker and pulumi-cli, a primary and a second source of one request each, at 854 s each -
-6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s, thirty-three ladders of at most 427 s -> 235 min.
-Until review round 36 of
-dispatch://INFRA-1545 that figure counted the first five rows alone, 3 x 1708 + 1281 + 427 =
-6832 s -> 114 min, though elan, uv, pulumi-docker and pulumi-cli were staged since #3280 and helm
-since main's #5152; until the merge of main at b32d942f it counted the ten rows staged before
-main's #5988 added gotestsum to STAGED_ROWS, 5 x 1708 + 1281 + 427 + 427 + 2 x 854 = 12383 s ->
-207 min. The job's key is built from the part-by-part construction
-.github/ci-budgets.md's "The tool-fallback job's budget, part by part" writes: 235 + 18 = 253,
-with the ten minutes it always had 263, and one minute more, since 263 minutes, 15780 s, falls
-44 s under the Budgets note's first sum, as review round 29 of dispatch://INFRA-1545 first found the
-key 6 s under it. It clears that sum: this job's 28.7-minute run of job 129478173535, 1722 s,
-with the seven steps of the helm row added at the 5 s they took in job 137926467879
-(`install-helm` 3 s, and cases 17 and 18 2 s in all, in the merge-group run of main's #5152),
-1722 + 5 = 1727 s, with the nine steps of the gotestsum row added at the 6 s they took in job
-141072607605 (its mark and its install with nowhere to go 2 s, the head's `install-gotestsum`
-2 s, and cases 19 and 20 2 s in all, in the merge-group run of main's #5988), 1727 + 6 = 1733 s,
-plus the staging step's ladder: 1733 + 14091 = 15824 s -> 264 min. What the
-eleven minutes were derived from, and why a bound would have changed nothing in the incident that
-asked for it, is the paragraphs above and .github/ci-budgets.md's "What the tool-fallback job's
-eleven-minute installs are derived from".
-The key is above the merge queue's 180-minute check wait, so above about 180 minutes the queue's
-wait ends a queued run before this job's own limit does; that takes staged fetches that spend
-more than about 150 minutes in their ladders, a long outage of both sources (INFRA-1310's
-architect ruled the key as derived, 2026-11-23).
-
+THE JOB CEILING AND STEP LIMITS. `tool-fallback` keeps `main`'s 22-minute limit (R7 of
+`dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Each retried step carries
+its own retry arithmetic (1708 s -> 29 min for one `ci_tools_fetch`, 3416 s -> 57 min for
+`setup-bun`, 3866 s -> 65 min for `install-jj`, 9161 s -> 153 min and 7573 s -> 127 min for the
+x86_64 and aarch64 blob checks, 4270 s -> 72 min for the control step, and 14091 s -> 235 min for
+`stage`'s eleven staged rows: `6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s`), cut to the most
+that fits inside 22 minutes less the job's other measured work (9 minutes, or 11 minutes for the
+`install-crane` steps). `.github/scripts/ci-tools-proof.sh#INSTALL_BOUND` is 480 s (60 s under
+the 9-minute / 540 s step limit) so a step stopped by its own timeout cannot pass as a refusal.
 ## Why the merge base is checked out
 
 The merge base, for the negative control the seven `base-*` steps run: a second tree of this same repository,
@@ -389,13 +361,9 @@ clock as well. Without it an install that hung would satisfy its own control and
 the job green, where before those bounds the same hang held the job to its own ceiling,
 which cancels it and fails ci-ok, so somebody looked.
 
-Since dispatch://INFRA-1545 this step waits for every attempt the nine installs make, since it
-reads their own clocks: ten ladders of retries at the per-ladder ceiling
-.github/scripts/ci-tools.sh derives at the 60 s bound, 10 x 427 = 4270 s, and its key stands
-strictly above that, 72 minutes. The tenth is the one `ci_tools_fetch` of gotestsum's install,
-which main's #5988 added: until the merge of main at b32d942f the eight installs made nine,
-9 x 427 = 3843 s -> 65 min, where before that issue the same nine were 9 x 247 = 2223 s.
-
+This control step's own retry arithmetic covers ten ladders at the per-ladder ceiling
+`.github/scripts/ci-tools.sh` derives at the 60 s bound (`10 x 427 = 4270 s -> 72 min`), cut to
+9 minutes inside `tool-fallback`'s 22-minute limit.
 ## The head's own installs under the fault
 
 The head's own installs, under the same fault and with no continue-on-error: each must

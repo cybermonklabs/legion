@@ -102,25 +102,12 @@ images jobs as the third term above says:
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
-and worker builds would come to 1400 + 16449 + 4417 + 3514 + 2213 + 2213 = 30206 s, and
-with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
-to 34856 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
-build runs in a job of its own, download-retry-images-worker, once for each leg of its matrix:
-each leg is a runner job of its own, so its one key bounds one leg, at 200 + 30 + 16449 = 16679 s,
-the 30 s being its step that fetches the history the worker build's contract stamp is read from,
-and 16679 + 4650 = 21329 s, 356 minutes. The Envoy, held-port and browser runs stay in
-download-retry-images, at 1400 + 4417 + 3514 + 2213 + 2213 = 13757 s and 13757 + 3150 = 16907 s,
-282 minutes; 3150 s is the longest single ladder of the three Dockerfiles that job builds. Its
-300 s base-pull allowance holds the browser image's two bases too (the Playwright copy among them,
-990,220,611 bytes): the three images' pulls took 16 to 24 s in ten runs from run 43761695707 to
-run 43987988192, and the browser image's whole cold build, which fetches those bases inside
-BuildKit, took 71 s at most. Adding the two `alpinelinux.org` runs (`envoy-apk` at 4417 s and
-`heldport-apk` at 3514 s) to download-retry-images would reach
-13757 + 4417 + 3514 + 3150 = 24838 s, 414 minutes, above the 360-minute limit too, so they run in
-a matrix job of their own, download-retry-images-apk: `envoy-apk` costs
-300 + 200 + 4417 = 4917 s and `heldport-apk` costs 300 + 900 + 200 + 3514 = 4914 s, so with the
-same 3150 s longest ladder its key is 4917 + 3150 = 8067 s, 135 minutes. Each key is the whole
-minute strictly above its sum: 16907 s is 281.78 minutes, 8067 s is 134.45 and 21329 s is 355.48.
+and worker builds would exceed GitHub's 360-minute hosted-job cap. The four hand-run jobs of
+`.github/workflows/ci-job-download-retry.yaml` therefore run as separate jobs and keep their
+limits (`.github/ci-budgets.md#the-budgets-note`): `download-retry-images` carries 282 minutes
+(Envoy, held-port, and browser runs), `download-retry-images-apk` carries 135 minutes (the
+`envoy-apk` and `heldport-apk` matrix legs), and `download-retry-images-worker` carries 356
+minutes (one matrix leg per runner).
 
 The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
 rather than the 1200 s that key carries for its whole job: that term holds both builds and the

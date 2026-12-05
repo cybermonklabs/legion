@@ -6,23 +6,13 @@ on its line in the workflow file.
 
 ## The test job's budget
 
-Budget (ci-budgets.md's Budgets note): the 30 minutes of the job's key comment, 1800 s, plus what
-dispatch://INFRA-1545 added that the comment's 325 s of setup does not hold, because each waits out
-a time bound rather than computing: the two steps it added to the end of the list, the retry
-helper's test, 362 s measured, and the fault proxy's test, 15 s measured (job 130805958692); and
-release-push.test.sh's two npm reads that a 504 fails, which wait out retry_fetch's sleeps for
-real: the one that fails once waits the first sleep, 10 s, and the one that fails on every attempt
-waits all of them, 150 s, 151 s measured in an issue pod. Its seven other npm reads that fail on
-every attempt wait nothing, each run with a stub sleep that returns at once: three 504s whose body
-carries an E404's text, a 504 whose body holds a carriage return, a 200 that names no version, a
-refused connection and a failure that prints nothing. 2177 + 10 + 151 = 2338 s, the unretried term.
-To it the budget adds its slowest retried step alone: setup-bun's two `ci_tools_fetch` calls at
-3416 s, above the ci-ok report's 2460 s, the Go module download's and the checksum check's two
-downloads each at 2 x 1050 = 2100 s, install-changie's one at 1708 s and the workspace install's
-1050 s. The changelog render, whose run of release-push.sh carries that script's retried calls,
-runs in tooling-checks. 2338 + 3416 = 5754 s -> 96 min (and the second sum for setup-bun, which
-runs right after checkout with a 57-minute limit, is well below it).
-
+`test` keeps `main`'s 30-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Beside the tests themselves, the retry helper's test
+(362 s measured), the fault proxy's test (15 s measured, job 130805958692), and
+`release-push.test.sh`'s two 504 npm reads that wait out `retry_fetch`'s real sleeps (10 s and
+151 s) all run inside the 30-minute job (its longest measured run is 939 s). Each retried step in
+`.github/workflows/ci-job-test.yaml` carries its own retry arithmetic where it fits inside
+30 minutes less the job's other measured work, or is cut to the most that fits.
 ## The test job's Go module download
 
 The modules this job's Go steps build are downloaded once and retried before the first of them

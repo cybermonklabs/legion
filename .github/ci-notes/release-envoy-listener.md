@@ -103,81 +103,26 @@ tripwire last, as in build, docker, merge_window_docker and release_build.
 
 ## The jobs' budgets
 
-Each job's limit follows .github/ci-budgets.md#the-budgets-note. Its measured term is the budget
-the job carried before dispatch://INFRA-1545, and each line below names its slowest retried step.
+Every job keeps `main`'s limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`): `targets` 10 minutes, `build` 10 minutes, `docker`
+80 minutes, `merge_window_docker` 20 minutes, `release_build` 10 minutes, and `release_publish`
+10 minutes. Each retried step carries its own `timeout-minutes` fitted inside its job's limit less
+the job's other measured work (and `STEP_TIMEOUT_MINUTES` where it reaches
+`.github/scripts/gh-read.sh`).
 
-- `targets`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step
-  alone: the leak-guard fetch of the release-push.sh steps, 6 call sites of one 450 s fetch =
-  2700 s, above every other retried step there. 600 + 2700 = 3300 s -> 56 min, which carries the
-  whole minute that note gives a step whose own arithmetic is a whole number of minutes (the
-  tripwire's 46 min).
-- `build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step alone:
-  the setup-bun step's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s, above the leak-guard fetch
-  of the release-push.sh steps, 6 call sites of one 450 s fetch = 2700 s, and every other retried
-  step there. 600 + 3416 = 4016 s -> 67 min.
-- `docker`: 4800 s, the 80 minutes this job carried, which holds its builds (over both legs of
-  this workflow's 15 runs from run 43834530574 to run 43983059481 the smoke build took 134 to
-  234 s and the publish build
-  7 to 11 s; over both legs of its 5 runs from run 46217687433 to run 46231182753 the smoke build
-  took 144 to 213 s and the publish build 7 to 25 s, the 25 s in job 141248134998), plus its
-  slowest retried step alone: setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s. Each
-  build step carries a limit of its own, the build's own work, its measured maximum above, plus
-  the longest single ladder of packages/envoy/docker/Dockerfile, since a build runs its fetches
-  one after another and pays a fault window once, through the first fetch that meets it: the
-  `bun install`, the go-licenses install and the `go mod download` that Dockerfile runs, at
-  5 x 600 + 150 = 3150 s each. The smoke build's is 234 + 3150 = 3384 s -> 57 min. The publish
-  build after it reuses that build's layers from the same builder, so its RUN lines fetch nothing
-  again while the builder holds them; .github/ci-budgets.md#the-budgets-note prices each build
-  step at its own work plus that ladder all the same, so its limit is 25 + 3150 = 3175 s -> 53 min.
-  That build writes an OCI archive on the runner and pushes nothing, and the leg uploads the
-  archive: over both legs of the 3 dispatched runs of this layout, from run 46391468733 to run
-  46458569817, the build took 2 s and the archive's upload 4 to 7 s. Its own work stays the
-  25 s measured with the push, the larger reading, and
-  2 + 3150 = 3152 s would round to the same 53 min. setup-bun's 3416 s is above both builds'
-  figures, and above `Check this job holds no credential (tripwire)` too, which runs
-  `.github/scripts/release-push.sh` and so holds that script's leak-guard fetch at every one of
-  its call sites, 6 call sites of one 450 s fetch = 2700 s, and above the Go module download and
-  the workspace install at 5 x 180 + 150 = 1050 s each. The first sum is 4800 + 3416 = 8216 s,
-  and it counts no build twice, since setup-bun's figure holds none. The second sum is the
-  largest of three readings.
-  Over the 5 runs above, the steps before setup-bun took at most 51 s (job 141213745688), plus its
-  57 minutes, 51 + 3420 = 3471 s, and the steps before the smoke build, whose limit is the same
-  57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Over the 3 runs of this layout,
-  the steps before the tripwire, the archive's upload among them, took at most 383 s (job
-  141759901614, the amd64 leg of run 46391468733); with the 1050 s of the Go module download those
-  runs did not have, plus the tripwire's 46 minutes, that is 383 + 1050 + 2760 = 4193 s. All three
-  are below the first sum.
-  4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
-  dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
-  from the step arithmetic rather than from the figures a comment names.
-- `merge_window_docker`: 1200 s, the 20 minutes main's #6261 gave this job when it added it, above
-  its measured maximum of 83 s over both legs of its 6 successful runs on main from run
-  46340044430 to run 46374536133
-  (job 141702994500, amd64, and job 141698762063, arm64; the build step took at most 54 s), and of
-  101 s over both legs of the 3 runs of this layout, the dispatches from run 46391468733 to run
-  46458569817 (job 141843466100, arm64; the build, which writes an OCI archive there, took at most
-  55 s and the archive's upload 2 to 4 s), plus its one retried step: `Check this job holds no
-  credential (tripwire)`. That step is the docker job's own, the YAML anchor
-  `&image_credential_tripwire`, so it carries that step's 46 minutes and its STEP_TIMEOUT_MINUTES
-  wherever the alias stands, and it holds release-push.sh's leak-guard fetch, 6 call sites of one
-  450 s fetch = 2700 s. Its build step holds no ladder of this repository's helper and so no limit
-  of its own: in packages/envoy/docker/merge-window.Dockerfile, the notices script's install of
-  go-licenses and the apt install run bare, since the script finds no ci-retry.sh beside it in the
-  image, and dispatch://INFRA-6158 holds those fetches. The first sum is 1200 + 2700 = 3900 s, a
-  whole 65 minutes, so the key is the whole minute strictly above it. The second sum, the at most
-  91 s before the tripwire in this layout (job 141843466100) plus its 46 minutes,
-  91 + 2760 = 2851 s, is below it. 1200 + 2700 = 3900 s -> 66 min.
-- `release_build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step
-  alone: the leak-guard fetch of the release-push.sh steps, 6 call sites of one 450 s fetch =
-  2700 s, above every other retried step there. 600 + 2700 = 3300 s -> 56 min, which carries the
-  whole minute the Budgets note gives a step whose own arithmetic is a whole number of minutes
-  (46 min there).
-- `release_publish`: 600 s, the measured 10 minutes this job carried, plus its slowest retried
-  step alone: the leak-guard fetch of the release-push.sh steps, 12 call sites of one 450 s fetch
-  = 5400 s, above every other retried step there. 600 + 5400 = 6000 s -> 101 min, which carries
-  the whole minute that note gives a step whose own arithmetic is a whole number of minutes
-  (91 min there).
+In `docker`, each build step's own retry arithmetic adds its measured build maximum (234 s for the
+smoke build over runs 43834530574 to 43983059481; 25 s for the publish build in job 141248134998)
+to the longest single ladder of packages/envoy/docker/Dockerfile, 5 x 600 + 150 = 3150 s:
+`234 + 3150 = 3384 s -> 57 min` and `25 + 3150 = 3175 s -> 53 min`. Both fit inside `docker`'s
+80-minute limit less its other measured work.
 
+In `release_build`, all six retried steps cannot keep their floors inside `main`'s 10-minute limit
+(its longest measured run is 436 s, leaving 2 minutes for most steps and 3–5 minutes for the
+changelog and build steps); `release_build` keeps 10 minutes and is reported to the owner.
+
+In `merge_window_docker`, the tripwire step shares the `&image_credential_tripwire` anchor with
+`docker` (`timeout-minutes: 18` and `STEP_TIMEOUT_MINUTES: 18`, cut to fit `merge_window_docker`'s
+20-minute limit less 95 s of other measured work).
 `docker_push` and `merge_window_push` have no line above: each downloads its leg's two artifacts,
 logs in to ghcr.io and pushes the archive with skopeo, and no step of either holds a call of
 `.github/scripts/ci-retry.sh`, so each carries 10 minutes. Their `skopeo copy` and
@@ -252,10 +197,11 @@ step's measured duration, which holds its builds, over the 20 successful runs of
 created from 2026-11-20T23:00Z to 2026-11-21T08:25Z.
 
 - `Build envoy binary`: 54 s at most over its 40 runs, both legs (job 136709424404 of run
-  44857506208, the arm64 leg). 54 + 1050 = 1104 s -> 19 min, under `build`'s 67.
+  44857506208, the arm64 leg); retry arithmetic `54 + 1050 = 1104 s -> 19 min`, cut to 8 minutes
+  inside `build`'s 10-minute limit.
 - `Build agent-secrets binaries`: 172 s at most over its 12 runs (job 136751939257 of run
-  44873151474; the other runs released nothing and skipped it). 172 + 1050 = 1222 s -> 21 min,
-  under `release_build`'s 56.
+  44873151474); retry arithmetic `172 + 1050 = 1222 s -> 21 min`, cut to 5 minutes inside
+  `release_build`'s 10-minute limit (cannot fit its 6-minute floor).
 
 ## Why the image is built one leg per platform
 
@@ -546,9 +492,9 @@ step asks ci-caches.yaml on main to fill the Dispatch builds alone (`only: dispa
 workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and actions: write lets
 the token make it. Plain gh, as release_publish runs no script but release-push.sh
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
-and the job goes on. The dispatch is a write, as release-push.sh restart's `gh workflow run` is, and
-neither is a fetch, so the step adds one call of seconds and no retried step to release_publish,
-whose key stands: 600 + 5400 = 6000 s -> 101 min (#the-jobs-budgets).
+The dispatch is a write, as release-push.sh restart's `gh workflow run` is, and neither is a
+fetch, so the step adds one call of seconds and no retried step to `release_publish`, which keeps
+`main`'s 10-minute limit (#the-jobs-budgets).
 
 ## Why release_publish dispatches the two-build job at the tag it pushed
 

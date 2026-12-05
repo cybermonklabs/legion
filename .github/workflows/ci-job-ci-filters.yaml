@@ -32,20 +32,10 @@ env:
 jobs:
   ci-filters:
     runs-on: ubuntu-24.04-arm
-    # Budget (.github/ci-budgets.md#the-budgets-note): 600 s, the 10 minutes this job carried,
-    # above its 63 s measured maximum, plus its slowest retried step alone — the ci-ok report:
-    # its `gh api` reads of the jobs and of the queue's tip and the POST of the check run,
-    # 3 x (5 x 30 + 150) = 900 s, and two calls of runner-shutdown.sh's check-run read and
-    # annotations loop, 2 x (300 + 480) = 1560 s, 2460 s together (ci-budgets.md's Budgets note,
-    # "The ci-ok report"), above the Go module download's two workspace calls at
-    # 2 x (5 x 180 + 150) = 2100 s. That is 600 + 2460 = 3060 s. The steps before the report took
-    # 74 s at most in three merge-group runs on 2026-11-27 (the slowest, job 140285945501, at
-    # main's e40deb10), which had no module download step, so that step counts at its 2100 s:
-    # 2174 s, and with the report's rounded limit of 43 minutes, 2580 s, the second sum is the
-    # larger. 2174 + 2580 = 4754 s -> 80 min.
-    timeout-minutes: 80
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 80 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,7 +58,9 @@ jobs:
         if: ${{ !cancelled() }}
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
         # -> 36 min.
-        timeout-minutes: 36
+        # Cut to fit: other work 100 s (run 47321750565) leaves 8 min (floor 3 min (max 28 s + 150
+        # s)).
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the root workspace's Go modules" 180 -- go mod download
@@ -106,9 +98,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 122 s (run 47450933848) leaves 7 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 7
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: ci-filters

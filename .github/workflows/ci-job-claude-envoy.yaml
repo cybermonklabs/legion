@@ -25,7 +25,8 @@ jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
-    timeout-minutes: 12 # 445 s + 60 s for Zsh + 2 × (90 s + 5 s) for Bun = 695 s < 720 s.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 12
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -35,18 +36,24 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 375 s (run 47321750565) leaves 5 min (floor 3 min (max 4 s + 150
+        # s)).
+        timeout-minutes: 5
       # tests/answers-claude.test.ts runs the pinned Claude Code against a stand-in Messages
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
         # install-claude-code's own retry arithmetic: its `bun add`, 5 x 180 + 150 = 1050 s.
-        timeout-minutes: 18
+        # Cut to fit: other work 378 s (run 47321750565) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
       # Five attempts of 90 s through retry_fetch, each with a 5 s kill grace, and none after a
       # frozen lockfile that is out of date (.github/scripts/install-frozen-bun.sh).
       - name: Run bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (90 + 5) + 150 = 625 s -> 11 min.
-        timeout-minutes: 11
+        # Cut to fit: other work 373 s (run 47321750565) leaves 5 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 5
         run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
@@ -63,11 +70,18 @@ jobs:
         working-directory: packages/claude-envoy
       # The pack step packs the package's own dist/ and legion/ (release-push.sh extract-built).
       - name: Put the checked build into CI's checkout for the pack
-        timeout-minutes: 46
+        # Cut to fit: other work 378 s (run 47321750565) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 46 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
       - name: Pre-pull the NATS image the reply-grant row runs
+        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # (.github/actions/pull-test-images) -> 8 min.
+        # Cut to fit: other work 374 s (run 47450933848) leaves 5 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 5
         uses: ./.github/actions/pull-test-images
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
@@ -75,7 +89,11 @@ jobs:
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
       - name: Install zsh
-        timeout-minutes: 1
+        # Its own retry arithmetic: two `ci_tools_curl` packages at 8 x 10 + 127 = 207 s each, 414 s
+        # (.github/actions/install-zsh) -> 7 min.
+        # Cut to fit: other work 361 s (run 47321750565) leaves 5 min (floor 3 min (max 18 s + 150
+        # s)).
+        timeout-minutes: 5
         uses: ./.github/actions/install-zsh
       - name: Test Claude Envoy plugin
         run: ../../.github/scripts/bun_test_run.py test bun run test
@@ -122,9 +140,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 379 s (run 47321750565) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: claude-envoy
@@ -142,14 +162,10 @@ jobs:
   private-names:
     needs: claude-envoy
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 600 s, the 10 minutes main's #4256 gives this job,
-    # which checks out the .github cone and runs the packed-plugin action alone, plus its slowest
-    # retried step alone — the ci-ok report, which is this job's only download: 2460 s
-    # (ci-budgets.md's Budgets note, "The ci-ok report"). 600 + 2460 = 3060 s, a whole number of
-    # minutes, so the budget is the next one strictly above it -> 52 min.
-    timeout-minutes: 52
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 52 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,9 +178,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 12 s (run 46694859222) leaves 9 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 9
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: claude-envoy

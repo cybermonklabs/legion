@@ -416,9 +416,10 @@ The [longest measured remainder](https://github.com/cybermonklabs/legion/actions
 In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
-The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and the first two 90 s Bun attempts with their 5 s kill grace and the 10 s wait between them, 705 s.
-The remaining 15 s is not a limit on an individual Docker pull.
-.github/scripts/install-frozen-bun.sh makes up to five attempts through retry_fetch, with waits of 10, 20, 40 and 80 s between them, so a longer registry outage can stop the job at its limit, as the owner's answer allows (dispatch://INFRA-1310/ask/8be4b3c9-459a-4af9-96e8-6bb82a1e7114).
+`claude-envoy` keeps `main`'s 12-minute limit (`.github/ci-budgets.md#the-budgets-note`), and
+`.github/scripts/install-frozen-bun.sh` makes up to five 90 s attempts through `retry_fetch`
+(with a 5 s kill grace and waits of 10, 20, 40 and 80 s between them), cut to 5 minutes inside
+12 minutes less the job's other measured work; a sustained outage stops at the step or job limit.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 
@@ -2002,14 +2003,10 @@ from a development pod on 2026-11-26 with all seven taken as approved, 6 s of it
 the rest the merges; its 18 runs in CI took 8 s at most (job 139937626624), each finding no
 priority pull request approved or queued. 2 x 300 + 500 + 300 + 149 = 1549 s -> 26 min.
 
-The job's budget (.github/ci-budgets.md#the-budgets-note) is its measured run, 154 s, plus its
-slowest retried step alone, the ci-ok report at 2460 s (ci-budgets.md's Budgets note, "The ci-ok
-report"), above the check step's four ladders, 1400 s. The measured run is the 13 s of the
-slowest of its 18 successful runs on 2026-11-26 (job 139937626624; none of them fetched, as no
-priority pull request was approved or queued), with that run's 8 s check step replaced by the
-149 s the check step measures. The time before the report step is 152 s, that run's 3 s before
-its check step and the 149 s, and the report step's rounded limit is 43 minutes, 2580 s, so that
-note's larger sum is 152 + 2580 = 2732 s -> 46 min.
+`priority-conflicts` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), above its 8 s longest measured run. Both retried steps
+(the check step, 1549 s -> 26 min arithmetic, and the ci-ok report, 2460 s -> 43 min arithmetic)
+are cut to 9 minutes, the most that fits inside 10 minutes less the job's other measured work.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -3969,15 +3966,13 @@ The report only measures: it runs under `if: always()`, so a failed or cancelled
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
-from failing the job or its tests, since no test result may depend on the record. Each job's
-ceiling counts those 3 minutes: 38 for the legs and envoy-go-skips, 48 for
-envoy-go-race-impossible, 53 for envoy-go-natslive and 178 for envoy-go-alone. Each ceiling is the
-first term of that job's budget (.github/ci-budgets.md#the-budgets-note), and the job's section of
-.github/ci-notes/ci-job-envoy-go.md adds its slowest retried step to it for the job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES`. envoy-go-checks, which runs no go test, runs the same
-two steps, its report printing the usage line alone (`rows: "false"`, with no Postgres and no
-upload), and its ceiling is 33 minutes, the 30 its script tests are given and those 3, which the
-comment above its key in ci-job-envoy-go-checks.yaml carries into its budget.
+from failing the job or its tests, since no test result may depend on the record. Each job keeps
+`main`'s ceiling (`.github/ci-budgets.md#the-budgets-note`), which counts those 3 minutes: 45 for
+`envoy-go-legs` and `envoy-go-skips`, 55 for `envoy-go-race-impossible`, 60 for
+`envoy-go-natslive`, 185 for `envoy-go-alone`, and 33 for `envoy-go-checks` (which runs no
+`go test`, its report printing the usage line alone with `rows: "false"`). Each retried step in
+those jobs carries its own `timeout-minutes` fitted inside its job's limit less other measured
+work.
 
 With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
@@ -5052,75 +5047,44 @@ section with a `# why:` line.
 
 ## The pr-title job's budget
 
-600 s, the 10 minutes this job carried, plus its slowest retried step alone (the Budgets note of
-.github/ci-budgets.md): the text check's `gh api` ladders, 9600 s (that step's section sums them),
-a whole number of minutes, so that step's own budget takes one more, 9660 s, and this job takes
-it too. 600 + 9660 = 10260 s -> 172 min, the whole minute above a sum that is itself a whole
-number of minutes.
+`pr-title` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 9600 s ->
+161 min; inside 10 minutes less the job's other measured work (19 s), the step and its
+`STEP_TIMEOUT_MINUTES` are cut to 9 minutes.
 
 ## The changes job's budget
 
-2400 s, the 40 minutes main's #5649 gives this job above the sum of its steps' own timeouts
-before they retried (39 minutes: the filter generation's 9, 3 each for the two cache restores, the
-checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths
-filter, and 1 each for the ref, the scope and main's #5966's "Say what decided each slow suite on
-this run"), plus its slowest retried step alone (the Budgets note of
-.github/ci-budgets.md): the setup-bun step's two `ci_tools_fetch` calls, 3416 s, above the filter
-generation's 1430 s, the workspace install's 5 x 180 + 150 = 1050 s and the Go install's 675 s.
-2400 + 3416 = 5816 s -> 97 min. The steps before setup-bun carry 1 + 1 + 3 + 3 + 12 = 20 minutes
-of their own limits, and 20 + 57 = 77 minutes is under the 97.
+`changes` keeps `main`'s 40-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), above the 39 minutes of its steps' own unretried limits.
+Each retried step carries its own retry arithmetic where it fits inside 40 minutes less the job's
+other measured work, or is cut to the most that fits:
 
-The Go install's own arithmetic: .github/scripts/go-install-archive.sh retries go.dev's listing
-at 15 s an attempt and the archive at 60 s (its header derives both), 5 x 15 + 150 = 225 s and
-5 x 60 + 150 = 450 s. 225 + 450 = 675 s -> 12 min.
-
-The setup-bun step's own arithmetic: the action's two `ci_tools_fetch` calls, 2 x 1708 =
-3416 s -> 57 min. The workspace install retries at 180 s an attempt, as every Bun install here
-does (ci-budgets.md's Retries note): 5 x 180 + 150 = 1050 s -> 18 min.
-
-The filter generation's own arithmetic: ci-filters-generate.sh stops this tree's run at 300 s and
-kills it 15 s later, bounds the base's fetch at 65 s, and retries the base's install at 180 s an
-attempt, 5 x 180 + 150 = 1050 s, the base's own run sharing what this tree's left of the 300 s.
-315 + 65 + 1050 = 1430 s -> 24 min.
+- Go install: `.github/scripts/go-install-archive.sh` retries go.dev's listing at 15 s an attempt
+  (`5 x 15 + 150 = 225 s`) and the archive at 60 s (`5 x 60 + 150 = 450 s`): `675 s -> 12 min`
+  (fits).
+- `setup-bun`: `2 x 1708 = 3416 s -> 57 min`, cut to 39 minutes.
+- Workspace install: `5 x 180 + 150 = 1050 s -> 18 min` (fits).
+- Filter generation: `ci-filters-generate.sh` stops this tree's run at 300 s (+ 15 s kill),
+  bounds the base's fetch at 65 s, and retries the base's install at `5 x 180 + 150 = 1050 s`:
+  `315 + 65 + 1050 = 1430 s -> 24 min` (fits).
 
 ## The cancel-started job's budget
 
-600 s, the 10 minutes this job was written with, plus its slowest retried step alone (the Budgets
-note of .github/ci-budgets.md): the one step, which runs .github/scripts/cancel-started-act.sh,
-whose run list and force-cancel are 5 x 30 + 150 = 300 s each, 600 s together, and whose own
-budget is 720 s. 600 + 720 = 1320 s -> 23 min, the whole minute above a sum that is itself a whole
-number of minutes.
-
-The step's own budget is its retry arithmetic, so an exhausted read fails the step by name rather
-than being cut part way by the job: the run list's 300 s and the force-cancel's 300 s, 600 s
-together, and 720 s -> 12 min with the step's own calls. 720 s and not the Budgets note's
-least budget of 660 s: no pull-request run exercises
-this budget, so its first exercise is a merge-queue run, where a cut ejects the pull request
-rather than reporting
-a failure. What that extra minute holds is the step's own measured work beside the two ladders -
-about 3 s a `gh` call (the Retries note) over the run list and one force-cancel per removed group,
-at most 21 calls at the 20 groups the queue builds at once, about 63 s, which 660 s does not cover
-and 720 s does. One term per call and not one per run cancelled: the script's loop calls the
-force-cancel once per removed group, and a run of them all exhausting their retries is the outage
-the Budgets note leaves to the job's own ceiling. The run list retries at the same 30 s an attempt
-as the force-cancel: a refused list names no group at all, and every removed group's run then
-keeps its runners.
+`cancel-started` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Its step runs `.github/scripts/cancel-started-act.sh`,
+whose run list (`5 x 30 + 150 = 300 s`) and force-cancel (`300 s`) plus up to 63 s of calls give
+retry arithmetic of `720 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
+measured run in the sample, it is reported as unmeasured and its step and `STEP_TIMEOUT_MINUTES`
+take 10 minutes (the job's room).
 
 ## The ci-ok job's budget
 
-660 s, the 10 minutes this job carried without its hold step and the 1 minute its "Read ci-ok's
-classes off each job's condition" step is limited to, plus its slowest retried step alone (the
-Budgets note of .github/ci-budgets.md): the hold step, whose own arithmetic is the age it holds,
-the last pause and the last read's ladder, 10200 + 30 + 300 = 10530 s
-(#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front).
-660 + 10530 = 11190 s -> 187 min, the whole minute above. The hold counts its age from the run's
-creation, before this job began, so it ends within its 10530 s of the job's start whatever the
-steps before it took, and the 660 s carries the checkout, the classes' read and the verdict.
-Every other run's slowest retried step is the reconcile, which runs only when the hold does not:
-its check-run read and the three PATCHes its budget is written for, 300 + 3 x 300 = 1200 s, a
-whole number of minutes, so that step's own budget takes one more, 1260 s, and 660 + 1260 =
-1920 s sits far under the key.
-
+`ci-ok` keeps `main`'s 189-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), holding the verdict step's 14 minutes
+(`300 + 480 = 780 s -> 14 min`), the hold step's 176 minutes (`10200 + 30 + 300 = 10530 s ->
+176 min`, `#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front`), and the
+reconcile step's 21 minutes (`300 + 3 x 300 = 1200 s -> 21 min`, which runs only when the hold
+does not). All three fit inside 189 minutes less the job's other measured work (10 s).
 ## A cache restore comes before every step that can write a path it names
 
 In a job that restores a cache entry (actions/cache/restore, or the restore half of actions/cache),

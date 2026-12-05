@@ -74,13 +74,8 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    # Budget (the Budgets note of .github/ci-budgets.md): 2400 s, the 40 minutes
-    # this job carried, plus its slowest retried step alone — `Determine next version`, which
-    # runs .github/scripts/release-push.sh and so holds that script's leak-guard fetch at
-    # every one of its call sites, 6 call sites of one 450 s fetch = 2700 s, as the sibling
-    # release workflows word it, above install-pulumi's one `ci_tools_fetch` of 1708 s and
-    # above the Go module download's 5 x 180 + 150 = 1050 s. 2400 + 2700 = 5100 s -> 86 min.
-    timeout-minutes: 86
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 40
     permissions:
       contents: read
     outputs:
@@ -131,14 +126,18 @@ jobs:
       - name: Download the Go modules this job compiles
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor 6 min (1-attempt
+        # bound 180 s + 150 s)).
+        timeout-minutes: 17
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "envoy-infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Determine next version
-        timeout-minutes: 46
+        # Cut to fit: other work 1330 s (run 47369491891) leaves 17 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 17
         env:
-          STEP_TIMEOUT_MINUTES: 46
+          STEP_TIMEOUT_MINUTES: 17
         id: version
         run: |
           # The paths a version is cut from, as the build defines them: every directory of the
@@ -244,7 +243,9 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release-envoy-infra.md#the-build-step-whose-notices-script-the-gate-does-not-read
         # 1057 + 1050 = 2107 s -> 36 min.
-        timeout-minutes: 36
+        # Cut to fit: other work 311 s (run 47314124608) leaves 34 min (floor 20 min (max 1044 s +
+        # 150 s)).
+        timeout-minutes: 34
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -278,7 +279,9 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         # install-pulumi's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
         # 1708 s (the Budgets note of .github/ci-budgets.md) -> 29 min.
-        timeout-minutes: 29
+        # Cut to fit: other work 1329 s (run 47369491891) leaves 17 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 17
         uses: ./.github/actions/install-pulumi
       # The schema the linux/amd64 plugin serves carries the version it was built with and names
       # the release this job creates as the place Pulumi downloads the plugin from: the download
@@ -310,9 +313,11 @@ jobs:
           path: assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        timeout-minutes: 46
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 17
         env:
-          STEP_TIMEOUT_MINUTES: 46
+          STEP_TIMEOUT_MINUTES: 17
         run: .github/scripts/release-push.sh no-credential
 
   # Checks what build hands over, writes SHA256SUMS, tags the commit, attests build's archives and
@@ -326,9 +331,8 @@ jobs:
     # says; a skipped build gives `result == 'skipped'`, false.
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
-    # why: .github/ci-notes/release-envoy-infra.md#the-publish-jobs-budget
-    # 600 + 5400 = 6000 s -> 101 min.
-    timeout-minutes: 101
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:
       name: release
@@ -343,7 +347,7 @@ jobs:
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
-      JOB_TIMEOUT_MINUTES: 101 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
       # For release-push.sh and the tag, with every tag (the existing-tag check below reads them).
       # No credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
@@ -362,10 +366,12 @@ jobs:
       # tag. publish then writes SHA256SUMS over them, for a consumer that pins an archive by digest,
       # and hands the tag and the explicit lists to the steps below.
       - name: Check build's archives and write SHA256SUMS
-        timeout-minutes: 46
+        # Cut to fit: other work 270 s (run 47389668396) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
         id: assets
         env:
-          STEP_TIMEOUT_MINUTES: 46
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           archives=()
@@ -391,9 +397,11 @@ jobs:
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       - name: Tag release
-        timeout-minutes: 91
+        # Cut to fit: other work 258 s (run 47389668396) leaves 5 min (floor 3 min (max 12 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 91
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -411,9 +419,11 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create GitHub release
-        timeout-minutes: 46
+        # Cut to fit: other work 250 s (run 47389668396) leaves 5 min (floor 3 min (max 20 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 46
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.assets.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}

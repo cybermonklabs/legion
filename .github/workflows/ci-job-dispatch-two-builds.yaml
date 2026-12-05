@@ -60,19 +60,8 @@ env:
 jobs:
   dispatch-two-builds:
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 2700 s, the 45 minutes this job carried when main's
-    # #2461 added it, above its 878 s measured maximum (jobs 132706600704 and 132701468085, 878 s
-    # and 781 s) and holding the two-build step's own `-timeout 30m`, plus its slowest retried
-    # step alone — the setup-bun step's two `ci_tools_fetch` calls, 3416 s, above the previous
-    # build's and the first-rollout build's 2216 s each, install-gotestsum's one `ci_tools_fetch`
-    # at 1708 s, Playwright's 1650 s, the workspace install's and the module download's 1050 s
-    # each and the ci-ok report's 2460 s. The first sum is 2700 + 3416 = 6116 s. The steps before
-    # setup-bun took 68 s in main's merge-group run 46174465045 (job 141071417146), 67 s less that
-    # run's 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download
-    # step was in that run, so they count at their 1708 s and 1050 s; with setup-bun's rounded
-    # limit of 57 minutes, 3420 s, the second sum is the larger.
-    # 67 + 1708 + 1050 + 3420 = 6245 s -> 105 min.
-    timeout-minutes: 105
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -91,7 +80,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The Go half's database. The browser half runs on a Postgres of its own, which the harness
       # starts per step (e2e/harness-postgres.ts) from the same image digest the service runs, so
       # the service's pull is that step's too.
@@ -194,6 +183,7 @@ jobs:
         if: inputs.dispatch_two_builds_go == 'true'
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
+        # Fits: other work 708 s (run 47450933848) leaves 33 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
@@ -211,6 +201,7 @@ jobs:
       # run cost nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 701 s (run 47450933848) leaves 33 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -218,11 +209,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 706 s (run 47450933848) leaves 33 min (floor 3 min (max 2 s + 150
+        # s)).
+        timeout-minutes: 33
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 701 s (run 47450933848) leaves 33 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -266,7 +260,9 @@ jobs:
       # 1050 s for each download, beside the 116 s this step measured whole in job 132706600704,
       # 1050 + 1050 + 116 = 2216 s, the whole minute above which is 37.
       - name: Build the previous build
-        timeout-minutes: 37
+        # Cut to fit: other work 621 s (run 47450933848) leaves 34 min (floor 4 min (max 87 s + 150
+        # s)).
+        timeout-minutes: 34
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -301,7 +297,9 @@ jobs:
       - name: Build the first-rollout build
         # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        timeout-minutes: 37
+        # Cut to fit: other work 628 s (run 47450933848) leaves 34 min (floor 4 min (max 80 s + 150
+        # s)).
+        timeout-minutes: 34
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
@@ -367,6 +365,7 @@ jobs:
         # source goes with it. The download retries as that step's does, at 300 s per attempt,
         # for the reasons its own comment gives.
         # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Fits: other work 700 s (run 47450933848) leaves 33 min.
         timeout-minutes: 28
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
@@ -434,9 +433,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 708 s (run 47450933848) leaves 33 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 33
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 33 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-two-builds
@@ -472,17 +473,8 @@ jobs:
   dispatch-two-builds-same:
     if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 2700 s, the 45 minutes main's #4329 gave this job, as
-    # the job above carried when it was added, holding the two-build step's own `-timeout 30m`,
-    # plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
-    # 3416 s, above this tree's build's 2216 s, the ci-ok report's 2460 s, install-gotestsum's one
-    # `ci_tools_fetch` at 1708 s and the workspace install's and the module download's 1050 s
-    # each. The first sum is 2700 + 3416 = 6116 s. The steps before setup-bun took 57 s in main's
-    # merge-group run 46174465045 (job 141071417052), 56 s less that run's 1 s gotestsum install,
-    # and neither gotestsum's ladder nor this job's module download step was in that run, so they
-    # count at their 1708 s and 1050 s; with setup-bun's rounded limit of 57 minutes, 3420 s, the
-    # second sum is the larger. 56 + 1708 + 1050 + 3420 = 6234 s -> 104 min.
-    timeout-minutes: 104
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -501,7 +493,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 104 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
@@ -560,6 +552,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
+        # Fits: other work 440 s (run 47450933848) leaves 37 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
@@ -574,6 +567,7 @@ jobs:
       # As the job above's download step: 180 s per attempt, after the same restore.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 432 s (run 47450933848) leaves 37 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -581,11 +575,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 438 s (run 47450933848) leaves 37 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 37
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 435 s (run 47450933848) leaves 37 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -594,6 +591,7 @@ jobs:
       # each, so the budget is the job above's previous-build step's, derived the same way by hand:
       # 1050 + 1050 + 116 = 2216 s, the whole minute above which is 37.
       - name: Build this tree as the previous build
+        # Fits: other work 377 s (run 47450933848) leaves 38 min.
         timeout-minutes: 37
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
@@ -628,9 +626,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 441 s (run 47450933848) leaves 37 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 37
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 37 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-two-builds

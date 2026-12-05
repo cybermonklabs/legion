@@ -23,14 +23,10 @@ on:
 jobs:
   pi-shared:
     runs-on: ubuntu-24.04-arm
-    # Budget (ci-budgets.md's Budgets note): 660 s, the 11 minutes main's #6254 gives this job,
-    # above its 36 s measured maximum, plus its slowest retried step alone — install-jj (main's
-    # #4012), whose two `ci_tools_fetch` calls and `mise install` of the jj release are
-    # 3416 + 450 = 3866 s, above the setup-bun step's 3416 s, the workspace install's
-    # 5 x 180 + 150 = 1050 s and the ci-ok report's 2460 s. 660 + 3866 = 4526 s -> 76 min.
-    timeout-minutes: 76
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 11
     env:
-      JOB_TIMEOUT_MINUTES: 76 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 11 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,11 +34,15 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 55 s (run 46993056591) leaves 10 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 10
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 52 s (run 46993056591) leaves 10 min (floor 3 min (max 9 s + 150
+        # s)).
+        timeout-minutes: 10
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -54,7 +54,9 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 65
+        # Cut to fit: other work 55 s (run 46993056591) leaves 10 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 10
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
       # The wrapper records one bun test command per run. Run the two scripts separately and
@@ -82,9 +84,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 57 s (run 46993056591) leaves 10 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 10
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-shared

@@ -708,9 +708,9 @@ readers' key beside it; a third is room for one a failed run left. Any more stay
 how many, and the next fill deletes them, since each fill adds one entry and may delete three. A
 delete whose first attempt landed and whose answer was lost is refused
 on its retry as an entry that is gone, and fails the step by name; the next fill deletes what is
-left. The step's own budget is 300 + 3 x 300 = 1200 s, a whole number of minutes, so it takes
-the minute above, 21; the job's is 300 s, the 5 minutes main's #5141 gave it, plus that one
-retried step, 300 + 1200 = 1500 s -> 26 min.
+left. The step's own retry arithmetic is 300 + 3 x 300 = 1200 s -> 21 min; `refill-superseded`
+keeps `main`'s 5-minute limit (`.github/ci-budgets.md#the-budgets-note`), so the step is cut to
+4 minutes, the most that fits inside 5 minutes less the job's other measured work.
 
 ## The go-envoy-infra fill, and the hash in its key
 
@@ -773,13 +773,11 @@ Each read and each delete retries through `.github/scripts/ci-retry.sh` at 30 s 
 bound this repository gives a `gh` read of the API (dispatch://INFRA-1545, R1): the list is one
 ladder, 5 x 30 + 150 = 300 s, and each delete one more. A fill supersedes the one entry the fill
 before it saved, so a common run deletes one, and the script deletes three at most, in the one
-loop over three literal passes its every mode shares, so the step waits for 300 + 3 x 300 =
-1200 s at most, a whole number of minutes, and takes the minute above, 21; the job's is 300 s,
-the 5 minutes this job carried, plus that one retried step, 300 + 1200 = 1500 s -> 26 min. Any
-more stay, a warning says how many, and the next fill deletes them. Until the merge of main at
-c62975ce the step deleted every superseded entry in a `while read`, priced at the one delete a
-common run makes,
-300 + 300 = 600 s, under a step budget of 11 minutes and a job budget of 16. A delete whose
+loop over three literal passes its every mode shares, giving retry arithmetic of
+300 + 3 x 300 = 1200 s -> 21 min. `envoy-infra-superseded` keeps `main`'s 5-minute limit
+(`.github/ci-budgets.md#the-budgets-note`); with no measured run in the sample, it is reported as
+unmeasured and its step takes 5 minutes. Any more stay, a warning says how many, and the next fill
+deletes them. A delete whose
 first attempt landed and whose answer was lost is refused on its retry as an entry that is gone,
 and fails the step by name; the next fill deletes nothing more.
 
@@ -845,9 +843,9 @@ budget. Any more stay, a warning says how
 many, and the next run deletes three more, so the 25 entries other refs held on 2026-11-23 go in
 five runs at least, six a run. A delete whose first attempt landed and whose answer was lost is
 refused on its retry as an entry that is gone, and fails the step by name; the next run deletes
-what is left. The step's own budget is 300 + 3 x 300 = 1200 s, a whole number of minutes, so it
-takes the minute above, 21; the job's is 300 s, the 5 minutes main's #5182 gave it, plus that one
-retried step, 300 + 1200 = 1500 s -> 26 min.
+what is left. The step's own retry arithmetic is 300 + 3 x 300 = 1200 s -> 21 min;
+`dispatch-builds-superseded` keeps `main`'s 5-minute limit
+(`.github/ci-budgets.md#the-budgets-note`), so the step is cut to 4 minutes.
 
 ## What bun-superseded deletes
 
@@ -895,10 +893,9 @@ any more, so they are left to GitHub's eviction, seven days after they were last
 A leg deletes three entries at most, in the script's loop over three literal passes, as
 refill-superseded does and for its reason (#the-refill-superseded-job): a raise supersedes one
 entry per architecture and variant, the one the version before it left. Any more stay, a warning
-says how many, and the next run deletes them. The step's own budget is 300 + 3 x 300 = 1200 s, a
-whole number of minutes, so it takes the minute above, 21; the job's is 300 s, the 5 minutes each
-other *-superseded job carries for the same one list and three deletes, plus that one retried step,
-300 + 1200 = 1500 s -> 26 min.
+says how many, and the next run deletes them. The step's own retry arithmetic is
+300 + 3 x 300 = 1200 s -> 21 min; `bun-superseded` is added by this branch at 26 minutes (under
+45; `.github/ci-budgets.md#the-budgets-note`), so the step keeps 21 minutes.
 
 ## The elan home
 
@@ -962,11 +959,10 @@ the changes job's restore key word for word, its `steps.base.outputs.sha` this c
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
-The fill's downloads retry as the changes job's do, each step with its own limit above its
-arithmetic: the Go install's two fetches through .github/scripts/go-install-archive.sh, 675 s;
-setup-bun's two `ci_tools_fetch` calls, 3416 s; and the workspace install, 5 x 180 + 150 =
-1050 s. The job's limit is the 15 minutes main's #5649 gave it plus the slowest of those alone,
-900 + 3416 = 4316 s -> 72 min, as the comment above its key says.
+The fill's downloads retry as the changes job's do, each step with its own `timeout-minutes`
+fitted inside `fill`'s 15-minute `main` limit (`.github/ci-budgets.md#the-budgets-note`): the Go
+install's arithmetic is 675 s (12 min, cut to 11), `setup-bun`'s is 3416 s (57 min, cut to 11),
+and the workspace install's is 1050 s (18 min, cut to 11).
 
 ## Which changes-git entry stays
 
@@ -979,8 +975,8 @@ is the one saved last, whichever commit it is. That is the one the changes job's
 it takes the newest entry by prefix, and the checkout fetches what that entry lacks, so a run that
 stays on an earlier commit's objects costs it only a larger fetch. ci-caches.yaml's fills run one
 at a time, so there no entry is newer than the kept one and the same mode deletes every other.
-Its one step is that script's list and three deletes, 300 + 3 x 300 = 1200 s -> 21 min, and the
-job's limit the 5 minutes main's #5649 gave it plus that step, 300 + 1200 = 1500 s -> 26 min.
+Its one step has retry arithmetic of 300 + 3 x 300 = 1200 s -> 21 min; `superseded` keeps `main`'s
+5-minute limit (`.github/ci-budgets.md#the-budgets-note`), so the step is cut to 4 minutes.
 
 ## The envoy and envoy-test jobs' budgets
 
@@ -993,18 +989,17 @@ the save. It took 4.5 and 4.2 min cold before an 8 s save in #5600's scratch run
 That fill omitted the module zips. See [why the fills keep them](#why-the-fills-keep-the-module-zips).
 Main gave it 30 minutes, about six times the measured cold job.
 
-Each job's first term is main's figure, and the Budgets note of `.github/ci-budgets.md` adds its
-slowest retried step alone, its Go module download, 5 x 180 + 150 = 1050 s
-(#the-go-module-downloads-before-each-fills-builds). The envoy job: 600 + 1050 = 1650 s -> 28
-min. The envoy-test job: 1800 + 1050 = 2850 s -> 48 min.
+Both jobs keep `main`'s limits (`envoy`: 10 minutes; `envoy-test`: 30 minutes;
+`.github/ci-budgets.md#the-budgets-note`). Each job's Go module download has retry arithmetic of
+5 x 180 + 150 = 1050 s -> 18 min (`#the-go-module-downloads-before-each-fills-builds`): it is cut
+to 8 minutes inside `envoy` and keeps 18 minutes inside `envoy-test`.
 
 ## The elan job's budget
 
-The job's measured term is 1800 s, the 30 minutes it was written with: one toolchain download and
-one build of the model on a miss, where a run that finds the key costs the checkout alone. The
-Budgets note of `.github/ci-budgets.md` adds its single slowest retried step, install-elan's one
-`ci_tools_fetch` of the elan release tarball, 1708 s (that note's third worst case), above the Lean
-toolchain step's 750 s. 1800 + 1708 = 3508 s -> 59 min.
+`elan` keeps `main`'s 30-minute limit (`.github/ci-budgets.md#the-budgets-note`): one toolchain
+download and one build of the model on a miss, where a run that finds the key costs the checkout
+alone. Both `install-elan` (1708 s -> 29 min) and the Lean toolchain step (below) fit inside
+30 minutes less the job's other measured work (23 s).
 
 The Lean toolchain step is airlock-lean's, run here on the same miss that runs the build:
 `elan toolchain install` of the toolchain lean-toolchain names, through
@@ -1018,94 +1013,60 @@ the first fill on ubuntu-24.04-arm, where elan's download took 4.8 s and the who
 ## The bun job's budget
 
 The bun job is the bun family's one saving job (the job's own comment says why there is one leg
-per runner architecture). No run of it is measured yet, so its first term is built from what it
-runs: a checkout of one commit, 68 s at most over the 1,032 checkouts of the 25 ci.yaml runs
-created from 2026-11-21T07:46Z to 08:23Z (median 4 s), and `.github/actions/setup-bun`, 5 s at
-most over the 482 calls in those runs that restored the entry. A miss adds the release asset of
-51,794,595 bytes and the save of what it installed. 600 s holds that with room, and the Budgets
-note of `.github/ci-budgets.md` adds the job's one retried step, setup-bun's two `ci_tools_fetch`
-calls, 2 x 1708 = 3416 s (that note's terms). 600 + 3416 = 4016 s -> 67 min, above that step's own
-57. The step after it names the key setup-bun looked up by the leg's architecture, for
-bun-superseded; it runs in a moment and fetches nothing, so neither term moves.
+per runner architecture). Added by this branch on push to `main`, it takes the 45-minute ceiling
+(R7 of `dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). With no measured
+run in the sample, it is reported as unmeasured; `setup-bun`'s own arithmetic is
+2 x 1708 = 3416 s -> 57 min, so the step takes the job's 45-minute room.
 
 ## The dispatch-builds job's budget
 
 The job builds, on a miss of its key, each of the two builds ci.yaml's dispatch-two-builds job
 restores, with the script and the bounds that job's build steps run
-(.github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets): each build step is
-1050 + 1050 + 116 = 2216 s -> 37 min.
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets): each build step's own
+retry arithmetic is 1050 + 1050 + 116 = 2216 s -> 37 min.
 
-No run of it is measured yet, so its first term is built from what it runs: the checkout of the
-whole history, 96 s at most over the 753 checkouts of dispatch-two-builds that job's own comment
-counts, and 68 s at most in the window the bun job's term above reads; the read of the
-first-rollout pin out of ci-job-dispatch-two-builds.yaml with yq, seconds, which fetches nothing;
-setup-go and setup-bun, the latter 5 s at most on a restore; and the two builds, 116 s at most
-each in the window `.github/ci-notes/ci-job-dispatch-two-builds.md` reads, and 118 s at the 90th
-percentile of the 2026-11-22 count main's #5182 gives (107 s at the median). That is under 400 s,
-and 900 s holds it with room. Its slowest retried step is setup-bun's two `ci_tools_fetch` calls,
-3416 s, above each build's 2216 s. 900 + 3416 = 4316 s -> 72 min, above every step's own budget.
-
-Main's #5182 wrote a job of this name too, keyed at 30 minutes for two builds on a miss, with no
-retried step priced. The merge of main at ae758e3b keeps one job: this one's steps and key, and
-main's `if:` (main alone), its outputs, which dispatch-builds-superseded keeps, and its read of
-the pin, which takes the place of a second copy of the commit in this job's env. None of those is
-a retried step, so neither term moves.
+`dispatch-builds` keeps `main`'s 30-minute limit (`.github/ci-budgets.md#the-budgets-note`),
+holding two cold builds on a miss (107 s at the median, 118 s at the 90th percentile in
+dispatch-two-builds). Each retried step (`setup-bun` at 57 min arithmetic, the two builds at
+37 min) is cut to the most that fits inside 30 minutes less the job's other measured work.
 
 ## The daemon job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 5400 s, the 90 minutes this job
-carried while it filled go-notices too, whose build is the long one; no leg of the daemon
-build alone has been measured near it. Plus its slowest retried step alone, which is now its
-one: the daemon download, 5 x 180 + 150 = 1050 s. The notices download's two calls,
-2 x (5 x 180 + 150) = 2100 s, went to the notices job with the build they feed
-(main's #4308), and each leg of the matrix runs the same one download, so no leg adds a term.
-5400 + 1050 = 6450 s -> 108 min, which stands above that step's own 18 minutes.
+`daemon` keeps `main`'s 90-minute limit (`.github/ci-budgets.md#the-budgets-note`), and its Go
+module download (`5 x 180 + 150 = 1050 s -> 18 min`) fits inside 90 minutes less the job's other
+measured work.
 
 ## The notices job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 5400 s, the 90 minutes the daemon job
-carried for this build while it filled this family, and this job carries since main's
-#4308 gave the family a job of its own — the notices build is the long one: it writes the
-notices of, and cross-compiles, every release target of three modules on a cold module
-cache — plus its slowest retried step alone: the notices step, whose retried calls are the
-go-licenses install's 1050 s and one run of release-push.sh, 2700 s, 3750 s together
-(#the-notices-step-whose-script-the-gate-does-not-read), above the notices download's three calls,
-3 x (5 x 180 + 150) = 3150 s. The 5400 s hold the step's own build, so its measured 674 s is not
-added again. 5400 + 3750 = 9150 s -> 153 min. The second sum is below it: main's runs of this job
-carry no download step, so it counts at its 3150 s, and the steps they ran before the notices step
-took at most 99 s together over the six notices jobs of ci-caches.yaml's runs on main from run
-46224212989 to run 46234529241 (job 141246503500); with the notices step's 74 minutes that is
-99 + 3150 + 4440 = 7689 s.
+`notices` keeps `main`'s 90-minute limit (`.github/ci-budgets.md#the-budgets-note`), which holds
+the cold notices build across three modules. Both its Go module download (`3150 s -> 53 min`) and
+its notices step (`4424 s -> 74 min`, `#the-notices-step-whose-script-the-gate-does-not-read`) fit
+inside 90 minutes less the job's other measured work.
 
 ## The envoy-smoke job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 1800 s, the 30 minutes main's #5843
-wrote for it against a cold run of the three builds 232 s and the save 13 s (scratch run
-45998597537), about seven times that, plus its one retried step, the job's Go module
-download, two calls at 2 x (5 x 180 + 150) = 2100 s. 1800 + 2100 = 3900 s, a whole number of
-minutes, so the budget is the next one strictly above it -> 66 min.
+`envoy-smoke` keeps `main`'s 30-minute limit (`.github/ci-budgets.md#the-budgets-note`, about
+seven times its cold run of 232 s builds and 13 s save in run 45998597537). Its two-call Go
+module download (`2100 s -> 36 min`) is cut to 28 minutes inside 30 minutes less the job's other
+measured work.
 
 ## The envoy-race job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 1200 s, the 20 minutes main's #5662
-wrote for it against a cold run of the race build 143 s, modules 7 s and the sizing program
-15 s (probe run 45779631560), plus its one retried step, the job's Go module download,
-5 x 180 + 150 = 1050 s. 1200 + 1050 = 2250 s -> 38 min.
+`envoy-race` keeps `main`'s 20-minute limit (`.github/ci-budgets.md#the-budgets-note`, against a
+cold run of 143 s build, 7 s modules, and 15 s sizing in run 45779631560). Its Go module download
+(`1050 s -> 18 min`) is cut to 17 minutes inside 20 minutes less the job's other measured work.
 
 ## The envoy-darwin-vet job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 1800 s, the 30 minutes main's #5148
-wrote for it — the vet from nothing is the long case, 803 s on a devbox and 172 s at the
-median in envoy-go-checks, which held the vet then — plus its one retried step, the job's Go
-module download, 5 x 180 + 150 = 1050 s. 1800 + 1050 = 2850 s -> 48 min.
+`envoy-darwin-vet` keeps `main`'s 30-minute limit (`.github/ci-budgets.md#the-budgets-note`,
+against a cold vet of 803 s on a devbox and 172 s median in CI). Its Go module download
+(`1050 s -> 18 min`) fits inside 30 minutes less the job's other measured work.
 
 ## The browser-binaries job's budget
 
-Budget (the Budgets note of .github/ci-budgets.md): 1200 s, the 20 minutes this job carried,
-about eight times its cold run of 138 s, the builds 98 s of it (run 45468247148, job
-138708870226), plus its one retried step, the module download's 5 x 180 + 150 = 1050 s.
-1200 + 1050 = 2250 s -> 38 min.
-
+`browser-binaries` keeps `main`'s 20-minute limit (`.github/ci-budgets.md#the-budgets-note`, about
+eight times its cold run of 138 s in run 45468247148, job 138708870226). Its Go module download
+(`1050 s -> 18 min`) fits inside 20 minutes less the job's other measured work.
 <a id="the-notices-step-whose-script-the-gate-does-not-read"></a>
 
 ## The notices step and the go-licenses install its script retries
@@ -1127,4 +1088,4 @@ of legion targets its first loop builds, so the step carries that script's whole
 .github/ci-budgets.md#the-budgets-note prices a step whose `run:` reaches a script: its leak-guard
 fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s, as every other
 step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
-674 + 1050 + 2700 = 4424 s -> 74 min, under the job's 153.
+674 + 1050 + 2700 = 4424 s -> 74 min, which fits inside the job's 90-minute limit.

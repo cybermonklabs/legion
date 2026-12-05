@@ -51,14 +51,11 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # The checkout, two API reads at the push's head, and at most one dispatch: 600 s, the
-    # 10 minutes that gives, plus this job's slowest retried step alone, as ci-budgets.md's Budgets
-    # note derives one — the one `run:` step below, whose three retried calls are
-    # 3 x (5 x 30 + 150) = 900 s, a whole number of minutes, so that step's own budget takes one
-    # more and this job takes it too. 600 + 960 = 1560 s -> 27 min, the whole minute above a sum that is itself a whole number of minutes.
-    timeout-minutes: 27
+    # The checkout, two API reads at the push's head, and at most one dispatch.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
     # nothing here needs another scope. The checkout needs no `contents: read`, because this
     # repository is public and GitHub serves a public repository's git data to any valid token,
@@ -94,12 +91,13 @@ jobs:
           # compares every migration it held with main's tip (ci.yaml's migration-base input), so
           # an edit any commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
-          STEP_TIMEOUT_MINUTES: 16 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         # Its own retry arithmetic, so an exhausted read fails this step by name rather than
         # being cut part way by the job: the run list, the check-runs read and the dispatch, each
         # 5 x 30 + 150 = 300 s, 900 s together, a whole number of minutes, so the budget is the
         # next one strictly above it -> 16 min.
-        timeout-minutes: 16
+        # Cut to fit: other work 8 s (run 47453279566) leaves 9 min (floor 3 min (max 4 s + 150 s)).
+        timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
           # Every call below is a ladder run through gh_wait_reset, which waits out a spent API

@@ -48,26 +48,8 @@ env:
 jobs:
   # Proves the retries against the two faults they answer, a host that refuses and then serves and
   # one that stalls; the rig is .github/ci-budgets.md, "The download-retry job's rig".
-  #
-  # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
-  # when its own injected faults are the only thing wrong — the sum of the budgets the report
-  # steps enforce, plus its rig. The recover half's 2 x 153 + 2 x 178 + 1130 + 1130 + 2 x 310 +
-  # 1730 + 380 = 5652 s, the stall half's seven at 6740 s, the carried dependency's 620 s, and
-  # about 330 s for the checkout, the bypass clearing, the tool installs, the cache emptyings, the
-  # unfaulted install the stalled Playwright site needs and the 29 rig steps (every step that is
-  # neither a site nor its report): in job 138409596939 everything outside the fifteen sites'
-  # reports, 31 rig steps among it, took 7352 - 7295 = 57 s. That is 13342 s. Each faulted
-  # site's report holds it to its budget, and
-  # the term the rule adds is this job's slowest retried step: setup-bun's two `ci_tools_fetch`
-  # calls, 3416 s (ci-budgets.md's Budgets note), above every faulted site's own key
-  # (install-changie's 29 minutes the longest), the unfaulted workspace install's 1050 s and the
-  # ci-ok report's 2460 s. So 13342 + 3416 = 16758 s -> 280 min, the whole minute above the 279.3
-  # that sum gives. It was 285 until round 65 dropped the Go download's sum.golang.org run, 303
-  # until round 64 split three recover arms into a run per faulted host, 298 until round 63 gave
-  # those arms a window per host, and 305 before that, from install-jj's 3866 s, while this job
-  # installed jj for the mise install-omp ran. What this key
-  # read before, and why each site's budget carries the probe's 20 s: .github/ci-budgets.md, "The
-  # download-retry job's rig".
+  # Hand-run proof lane; keeps its 280-minute limit to hold its injected recover and stall arms
+  # (.github/ci-budgets.md#the-budgets-note).
   download-retry:
     if: inputs.download_retry_sites == 'true'
     runs-on: ubuntu-24.04
@@ -89,6 +71,7 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
+        # Fits: other work 7313 s (run 47242151038) leaves 158 min.
         timeout-minutes: 57
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -124,6 +107,7 @@ jobs:
         # install-changie's own retry arithmetic, which rule 8 reads from the declaration for
         # .github/scripts/ci-tools.sh: one `ci_tools_fetch`, four ladders, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min. The report below holds the step to far less.
+        # Fits: other work 7251 s (run 47242151038) leaves 159 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
         env:
@@ -149,6 +133,7 @@ jobs:
       - id: recover-changie-assets
         continue-on-error: true
         # install-changie's own retry arithmetic, as above: 1708 s -> 29 min.
+        # Fits: other work 7251 s (run 47242151038) leaves 159 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
         env:
@@ -177,6 +162,7 @@ jobs:
       - id: recover-omp-github
         continue-on-error: true
         # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
         env:
@@ -202,6 +188,7 @@ jobs:
       - id: recover-omp-assets
         continue-on-error: true
         # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
         env:
@@ -229,6 +216,7 @@ jobs:
       - id: recover-claude
         continue-on-error: true
         # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7239 s (run 47242151038) leaves 159 min.
         timeout-minutes: 18
         uses: ./.github/actions/install-claude-code
         env:
@@ -254,6 +242,7 @@ jobs:
         id: recover-install
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7194 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.recover-install-proxy.outputs.proxy }}
@@ -289,6 +278,7 @@ jobs:
         id: recover-go-index
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7186 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.recover-go-index-proxy.outputs.proxy }}
@@ -320,6 +310,7 @@ jobs:
         id: recover-go-zips
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7190 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.recover-go-zips-proxy.outputs.proxy }}
@@ -351,6 +342,7 @@ jobs:
         id: recover-playwright
         continue-on-error: true
         # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Fits: other work 7215 s (run 47242151038) leaves 159 min.
         timeout-minutes: 28
         working-directory: packages/dispatch
         env:
@@ -381,6 +373,7 @@ jobs:
         continue-on-error: true
         # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
         # budget is the next one strictly above it -> 6 min.
+        # Fits: other work 7245 s (run 47242151038) leaves 159 min.
         timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}
@@ -427,6 +420,7 @@ jobs:
         continue-on-error: true
         # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
         # (ci-budgets.md's Budgets note) -> 29 min.
+        # Fits: other work 7251 s (run 47242151038) leaves 159 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
         env:
@@ -451,6 +445,7 @@ jobs:
       - id: stall-omp
         continue-on-error: true
         # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
         env:
@@ -473,6 +468,7 @@ jobs:
       - id: stall-claude
         continue-on-error: true
         # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7239 s (run 47242151038) leaves 159 min.
         timeout-minutes: 18
         uses: ./.github/actions/install-claude-code
         env:
@@ -496,6 +492,7 @@ jobs:
         id: stall-install
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 6265 s (run 47242151038) leaves 175 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.stall-install-proxy.outputs.proxy }}
@@ -520,6 +517,7 @@ jobs:
         id: stall-go
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 6265 s (run 47242151038) leaves 175 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.stall-go-proxy.outputs.proxy }}
@@ -540,6 +538,7 @@ jobs:
       # the step .github/scripts/ci_job_reads.py's bun_job cites this job's install by.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7310 s (run 47242151038) leaves 158 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -554,6 +553,7 @@ jobs:
         id: stall-playwright
         continue-on-error: true
         # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Fits: other work 5665 s (run 47242151038) leaves 185 min.
         timeout-minutes: 28
         working-directory: packages/dispatch
         env:
@@ -581,6 +581,7 @@ jobs:
         continue-on-error: true
         # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
         # budget is the next one strictly above it -> 6 min.
+        # Fits: other work 7015 s (run 47242151038) leaves 163 min.
         timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}
@@ -621,6 +622,7 @@ jobs:
         id: carried
         continue-on-error: true
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work 7299 s (run 47242151038) leaves 158 min.
         timeout-minutes: 18
         env:
           http_proxy: ${{ steps.carried-proxy.outputs.proxy }}
@@ -656,6 +658,7 @@ jobs:
       - name: Report ci-ok when this is the run's last job
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 7315 s (run 47242151038) leaves 158 min.
         timeout-minutes: 43
         env:
           STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -672,9 +675,7 @@ jobs:
   # why: .github/ci-budgets.md#the-download-retry-images-jobs-rig
   # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-  # Unretried duration: 300 (base pulls) + 900 (smoke build) + 200 (rig) + 4417 + 3514 + 2213 + 2213
-  # = 13757 s; slowest retried step: 5 x 600 + 150 = 3150 s (above ci-ok's 2460 s).
-  # 13757 + 3150 = 16907 s -> 282 min.
+  # Hand-run proof lane; keeps its 282-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images:
     if: inputs.download_retry_images == 'true'
     runs-on: ubuntu-24.04
@@ -847,6 +848,7 @@ jobs:
       - name: Report ci-ok when this is the run's last job
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 964 s (run 47321750565) leaves 265 min.
         timeout-minutes: 43
         env:
           STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -861,9 +863,7 @@ jobs:
   # go mod download in download-retry-images.
   # why: .github/ci-notes/ci-job-download-retry.md#the-apk-runs-in-a-job-of-their-own
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-  # Larger leg (envoy-apk): 300 + 200 + 4417 = 4917 s (heldport-apk: 300 + 900 + 200 + 3514 = 4914 s);
-  # slowest retried step: 5 x 600 + 150 = 3150 s (above ci-ok's 2460 s).
-  # 4917 + 3150 = 8067 s -> 135 min.
+  # Hand-run proof lane; keeps its 135-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images-apk:
     if: inputs.download_retry_images == 'true'
     name: download-retry-images-${{ matrix.run }}
@@ -949,6 +949,7 @@ jobs:
       - name: Report ci-ok when this is the run's last job
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 340 s (run 47321750565) leaves 129 min.
         timeout-minutes: 43
         env:
           STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -962,8 +963,7 @@ jobs:
   # leg of its matrix.
   # why: .github/ci-notes/ci-job-download-retry.md#the-worker-images-job-of-its-own
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-  # One run: 200 (rig) + 30 (blobless fetch) + 16449 (report budget) = 16679 s; slowest retried
-  # step: 5 x 900 + 150 = 4650 s (above ci-ok's 2460 s). 16679 + 4650 = 21329 s -> 356 min.
+  # Hand-run proof lane; keeps its 356-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images-worker:
     if: inputs.download_retry_images == 'true'
     name: download-retry-images-${{ matrix.run }}
@@ -1071,6 +1071,7 @@ jobs:
       - name: Report ci-ok when this is the run's last job
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 769 s (run 46993056591) leaves 343 min.
         timeout-minutes: 43
         env:
           STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

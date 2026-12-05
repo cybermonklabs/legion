@@ -78,7 +78,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -112,8 +112,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 975 s (run 47450933848) leaves 28m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -135,6 +134,8 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Untagged tests run NATS in process. Only the natslive job needs its server images.
       - name: Pull test container images
+        # Retry arithmetic: 1 image(s) x 450 s (.github/actions/pull-test-images) -> 8 min.
+        timeout-minutes: 8 # fits: other 1023 s (run 47473133660) leaves 27m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -149,7 +150,7 @@ jobs:
         if: matrix.leg == 5
         # install-model-tools' own retry arithmetic: two `ci_tools_fetch` calls, Quint's and its
         # evaluator's, 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
-        timeout-minutes: 57
+        timeout-minutes: 28 # cut: other 979 s (run 47450933848), floor 3m (2+150 s)
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
@@ -222,10 +223,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        timeout-minutes: 28 # ci-ok report 2460 s -> 43m; cut: other 981 s (run 47450933848), floor 3m (0+150 s)
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 28 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -261,7 +261,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 185 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 185 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -281,7 +281,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        timeout-minutes: 29
+        timeout-minutes: 29 # fits: other 502 s (run 47450933848) leaves 176m
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -303,8 +303,7 @@ jobs:
           sampler: "false"
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 496 s (run 47450933848) leaves 176m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -326,6 +325,8 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # These untagged tests also run NATS in process.
       - name: Pull test container images
+        # Retry arithmetic: 1 image(s) x 450 s (.github/actions/pull-test-images) -> 8 min.
+        timeout-minutes: 8 # fits: other 497 s (run 47450933848) leaves 176m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -395,10 +396,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        timeout-minutes: 43 # ci-ok report 2460 s -> 43m; fits: other 503 s (run 47450933848) leaves 176m
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 43 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -431,7 +431,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 55 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 55 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -448,7 +448,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        timeout-minutes: 29
+        timeout-minutes: 29 # fits: other 467 s (run 47450933848) leaves 47m
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -467,8 +467,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 461 s (run 47450933848) leaves 47m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -541,10 +540,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        timeout-minutes: 43 # ci-ok report 2460 s -> 43m; fits: other 467 s (run 47450933848) leaves 47m
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 43 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -579,7 +577,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -596,7 +594,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        timeout-minutes: 29
+        timeout-minutes: 29 # fits: other 339 s (run 47450933848) leaves 39m
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -615,8 +613,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 334 s (run 47450933848) leaves 39m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -682,7 +679,7 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 65
+        timeout-minutes: 39 # cut: other 337 s (run 47450933848), floor 3m (3+150 s)
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
@@ -713,10 +710,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        timeout-minutes: 39 # ci-ok report 2460 s -> 43m; cut: other 339 s (run 47450933848), floor 3m (1+150 s)
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 39 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -751,7 +747,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -771,7 +767,7 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        timeout-minutes: 29
+        timeout-minutes: 29 # fits: other 232 s (run 47450933848) leaves 56m
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -790,8 +786,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 225 s (run 47450933848) leaves 56m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -818,6 +813,8 @@ jobs:
       # internal/bus) and of the listener's refusal of it start, and tests3.Image, pulled first for
       # the reason the action gives.
       - name: Pull test container images
+        # Retry arithmetic: 5 image(s) x 450 s (.github/actions/pull-test-images) -> 38 min.
+        timeout-minutes: 38 # fits: other 222 s (run 47450933848) leaves 56m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -886,10 +883,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        timeout-minutes: 43 # ci-ok report 2460 s -> 43m; fits: other 232 s (run 47450933848) leaves 56m
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 43 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go

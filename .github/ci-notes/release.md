@@ -661,53 +661,27 @@ a whole-run rerun of this image needs, and says there why the write is a replace
 
 ## The release jobs' budgets
 
-Each job's limit follows .github/ci-budgets.md#the-budgets-note. Its measured term is the budget
-it carried before dispatch://INFRA-1545, the measured minutes its `timeout-minutes` held, and each
-line below names its slowest retried step. publish and
-worker_image_release also set `JOB_TIMEOUT_MINUTES` to their own `timeout-minutes`, which
-gh-read.sh's wait for a spent API budget stays within (check-workflow-files.sh holds them equal).
+Every job keeps `main`'s limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`): `legion_build` 15 minutes, `pi_envoy_build` 10 minutes,
+`pi_legion_build` 10 minutes, `claude_envoy_build` 15 minutes, `publish` 10 minutes, and
+`worker_image_release` 10 minutes. `publish` and `worker_image_release` set `JOB_TIMEOUT_MINUTES`
+equal to `timeout-minutes` so `gh-read.sh`'s wait stays within the job's limit.
 
-- legion_build: 900 s, the measured 15 minutes this job carried, plus its slowest retried step
-  alone, "Resolve plugin versions for the smoke test and worker image", whose
-  .github/scripts/release-plugin-versions.sh runs .github/scripts/release-push.sh four times -
-  two `version` calls and two `pair-version` calls, each written where its version is resolved
-  rather than inside a function, so all four read as runs that step waits for - and each
-  run holds that script's leak-guard fetch at every one of its call sites, 6 x 450 = 2700 s, so
-  4 x 2700 = 10800 s, above every other retried step here. 900 + 10800 = 11700 s -> 196 min,
-  which carries the whole minute the Budgets note gives a step whose own arithmetic is a whole
-  number of minutes (that step's 181).
-- pi_envoy_build and pi_legion_build: 600 s, the measured 10 minutes each carried, plus its
-  slowest retried step alone, the setup-bun step's two `ci_tools_fetch` calls, 2 x 1708 =
-  3416 s, above the leak-guard fetch of the release-push.sh steps, 2700 s, and every other
-  retried step there. 600 + 3416 = 4016 s -> 67 min.
-- claude_envoy_build: 900 s, the measured 15 minutes it carried, plus the same setup-bun step,
-  3416 s. 900 + 3416 = 4316 s -> 72 min.
-- publish: 600 s, the measured 10 minutes it carried, plus its slowest retried step alone,
-  "Check the plugin pair npm carries", "legion: Check build's archives and write SHA256SUMS" or
-  "legion: Tag release", each running release-push.sh twice, 2 x 2700 = 5400 s, above every other
-  retried step there. 600 + 5400 = 6000 s -> 101 min, which carries the whole minute that note
-  gives a step whose own arithmetic is a whole number of minutes (those three steps' 91). The
-  second sum is below it: the steps before the last of the three, "legion: Tag release", took at
-  most 175 s over release.yaml's five runs on main from run 46222140862 to run 46232295411 (job
-  141227291823), and with its 91 minutes that is 175 + 5460 = 5635 s.
-- worker_image_release: 600 s, the measured 10 minutes it carried, plus its slowest retried step
-  alone, "Name the worker image on the legion release", which runs release-push.sh once,
-  2700 s. 600 + 2700 = 3300 s -> 56 min.
+Each retried step carries its own retry arithmetic fitted inside its job's limit less the job's
+other measured work: a step running `release-push.sh` once has retry arithmetic of
+`6 x 450 = 2700 s -> 46 min`, one running it twice has `2 x 2700 = 5400 s -> 91 min`, the
+plugin-version step (four calls) has `4 x 2700 = 10800 s -> 181 min`, `Build legion` has
+`427 + 1050 + 2700 = 4177 s -> 70 min` (`#the-legion-build-step-and-its-notices-script`),
+`install-changie` has `1708 s -> 29 min`, `setup-bun` has `3416 s -> 57 min`, and the workspace
+install has `5 x 180 + 150 = 1050 s -> 18 min`. Each step is cut to the most that fits inside its
+job's limit less other measured work (noted beside each step's limit in
+`.github/workflows/release.yaml`). In `legion_build`, the seven retried steps cannot keep their
+floors inside `main`'s 15-minute limit (longest measured run 777 s); `legion_build` keeps
+15 minutes and is reported to the owner.
 
-A step that runs release-push.sh once carries 46 minutes, the whole minute above 2700 s, which
-is itself a whole number of minutes; one that runs it twice carries 91, above 5400 s; the
-plugin-version step 181, above 10800 s; and `Build legion`, which runs it once beside its build
-and the go-licenses ladder, 70, above 4177 s (#the-legion-build-step-and-its-notices-script).
-install-changie carries its one `ci_tools_fetch`,
-1708 s -> 29 min, setup-bun its two, 3416 s -> 57 min, and the workspace install the 180 s bound
-every Bun install of this repository's CI carries (20.70 s cold on a pod, against at most 11 s
-over 180 observations in the 20 most recent successful ci.yaml push runs on main),
-5 x 180 + 150 = 1050 s -> 18 min. The "Check the plugin pair npm carries" step of the
-credentialed publish job writes its `pair-version` calls where each version is resolved, outside
-the `pair_released` function, so both read as runs the step waits for
-(dispatch://INFRA-1545, round 37); the body stays inline there, as
-.github/scripts/check-release-credentials.sh requires of a job holding a credential.
-
+The "Check the plugin pair npm carries" step of `publish` writes its `pair-version` calls outside
+the `pair_released` function so both read as runs the step waits for; the body stays inline there,
+as `.github/scripts/check-release-credentials.sh` requires of a job holding a credential.
 publish and worker_image_release hold a credential, and the credentialed publish jobs of the
 three release workflows are an exception of R2 of dispatch://INFRA-1545, so no step of either
 retries anything. They carry these keys because their steps run release-push.sh, which the build
@@ -745,8 +719,8 @@ reaches a script: its leak-guard fetch at every one of `leak_guard`'s six call s
 measured duration, which holds the cross-builds and the notices, 427 s at most over the 11 runs
 of the step in the 30 successful runs of this workflow
 created from 2026-11-20T12:23Z to 2026-11-21T08:25Z (job 136642681904 of run 44839077231; the
-other runs released no legion and skipped it). 427 + 1050 + 2700 = 4177 s -> 70 min, under
-legion_build's 196, whose slowest retried step is still the plugin-version step's 10800 s.
+other runs released no legion and skipped it). `427 + 1050 + 2700 = 4177 s -> 70 min` is the
+step's own retry arithmetic, cut inside `legion_build`'s 15-minute `main` limit.
 
 ## Why legion_build downloads its Go modules before the build
 

@@ -23,11 +23,12 @@ on:
 jobs:
   ci-images:
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
-    # 1500 + 19890 = 21390 s -> 357 min.
-    timeout-minutes: 357
+    # Raised from 15 to 25 when the tool copy joined the image copy: this job now fetches and
+    # pushes up to four release archives of its own beside the images.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 25
     env:
-      JOB_TIMEOUT_MINUTES: 357 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +37,9 @@ jobs:
       # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.
       - uses: ./.github/actions/install-crane
-        timeout-minutes: 29
+        # Cut to fit: other work 79 s (run 47242151038) leaves 23 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 23
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -47,19 +50,25 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 1 of 3)
         # Rows 1-9 of .github/ci-images.yaml (mirror_part_rows), 9 copied: 9 x 2160 = 19440 s, a whole 324 min -> 325 min.
-        timeout-minutes: 325
+        # Cut to fit: other work 76 s (run 47242151038) leaves 23 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 23
         run: .github/scripts/mirror-ci-images.sh 1
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 2 of 3)
         # Rows 10-18 of .github/ci-images.yaml (mirror_part_rows), 9 copied, one of them the tagged library/golang row with its crane config ladder: 9 x 2160 + 450 = 19890 s -> 332 min.
-        timeout-minutes: 332
+        # Cut to fit: other work 76 s (run 47242151038) leaves 23 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 23
         run: .github/scripts/mirror-ci-images.sh 2
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 3 of 3)
         # Rows 19-25 of .github/ci-images.yaml (mirror_part_rows), 6 copied and 1 built, the browser row at 0 s: 6 x 2160 = 12960 s, a whole 216 min -> 217 min.
-        timeout-minutes: 217
+        # Cut to fit: other work 77 s (run 47242151038) leaves 23 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 23
         run: .github/scripts/mirror-ci-images.sh 3
 
       # Its own retry arithmetic, which is the script's: the package mode of
@@ -77,13 +86,17 @@ jobs:
       # Why no check prices this step, so this budget and the job's ceiling are held by hand:
       # .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
       - name: Check the package holds every row of .github/ci-images.yaml
-        timeout-minutes: 143
+        # Cut to fit: other work 74 s (run 47242151038) leaves 23 min (floor 3 min (max 10 s + 150
+        # s)).
+        timeout-minutes: 23
         run: .github/scripts/check-ci-images.sh package
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every x86_64 tool asset the package does not hold (part 1 of 3)
         # 427 + 4 x 3633 = 14959 s -> 250 min.
-        timeout-minutes: 250
+        # Cut to fit: other work 75 s (run 47242151038) leaves 23 min (floor 3 min (max 6 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh x86_64 1
@@ -91,7 +104,9 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every x86_64 tool asset the package does not hold (part 2 of 3)
         # 427 + 4 x 3633 = 14959 s -> 250 min.
-        timeout-minutes: 250
+        # Cut to fit: other work 73 s (run 47242151038) leaves 23 min (floor 3 min (max 7 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh x86_64 2
@@ -99,7 +114,9 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every x86_64 tool asset the package does not hold (part 3 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
-        timeout-minutes: 189
+        # Cut to fit: other work 75 s (run 47242151038) leaves 23 min (floor 3 min (max 5 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh x86_64 3
@@ -107,7 +124,9 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every aarch64 tool asset the package does not hold (part 1 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
-        timeout-minutes: 189
+        # Cut to fit: other work 75 s (run 47242151038) leaves 23 min (floor 3 min (max 5 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh aarch64 1
@@ -115,7 +134,9 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every aarch64 tool asset the package does not hold (part 2 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
-        timeout-minutes: 189
+        # Cut to fit: other work 75 s (run 47242151038) leaves 23 min (floor 3 min (max 5 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh aarch64 2
@@ -123,7 +144,9 @@ jobs:
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Fill the copy of every aarch64 tool asset the package does not hold (part 3 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
-        timeout-minutes: 189
+        # Cut to fit: other work 75 s (run 47242151038) leaves 23 min (floor 3 min (max 5 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh aarch64 3
@@ -131,9 +154,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 80 s (run 47242151038) leaves 23 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 23
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 23 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: ci-images

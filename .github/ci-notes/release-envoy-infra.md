@@ -19,26 +19,19 @@ The budget is derived by hand.
 Beside the ladder the step holds the builds and the notices themselves, which its measured
 duration gives: 1057 s, the slowest of the 8 runs of the step in the 20 successful runs of this
 workflow created from 2026-11-20T18:55Z to 2026-11-21T08:25Z (job 136500324925 of run
-44797379894; the other runs released nothing and skipped it). 1057 + 1050 = 2107 s -> 36 min.
-
-It is not the build job's slowest retried step: that is still the `release-push.sh` steps' 2700 s,
-and the job's key, 2400 + 2700 = 5100 s -> 86 min, stands above this step's 36.
+44797379894; the other runs released nothing and skipped it). 1057 + 1050 = 2107 s -> 36 min is
+the step's own retry arithmetic. Inside `build`'s 40-minute `main` limit
+(`.github/ci-budgets.md#the-budgets-note`), the step is cut to the most that fits.
 
 ## The publish job's budget
 
 The publish job holds a credential, and the credentialed publish jobs of the three release
 workflows are an exception of R2 of dispatch://INFRA-1545: no step of it retries anything. It
-carries a priced key all the same, because it runs `.github/scripts/release-push.sh`, which the
-build job runs too and which therefore keeps its one retried fetch, the leak engine's in
-`leak_guard`, at the 60 s release-asset bound, 5 x 60 + 150 = 450 s.
-Every step that runs that script is priced at the fetch at each of `leak_guard`'s six call sites,
-6 x 450 = 2700 s, so such a step carries a `timeout-minutes` of its own, and its job a key a
-comment prices. So `Check build's archives and write SHA256SUMS` and `Create GitHub release`,
-which run the script once, carry
-46 minutes, the whole minute above 2700 s; `Tag release`, which runs it twice, carries 91, above
-5400 s; and the job carries 600 s, the 10 minutes it carried before that issue, plus that slowest
-step's 5400 s. 600 + 5400 = 6000 s -> 101 min.
-
+carries step limits on its `.github/scripts/release-push.sh` steps because that script keeps its
+retried fetch in `leak_guard` (`6 x (5 x 60 + 150) = 2700 s` per call, `5400 s` for `Tag release`
+which calls it twice). `publish` keeps `main`'s 10-minute limit
+(`.github/ci-budgets.md#the-budgets-note`), and each of those steps and its `STEP_TIMEOUT_MINUTES`
+is cut to the most that fits inside 10 minutes less the job's other measured work (5 minutes).
 Each step that runs the script, the build job's version step and tripwire among them, sets
 STEP_TIMEOUT_MINUTES to its own `timeout-minutes` in its `env:`, whichever of the script's
 commands it runs: `restart`, `release` and `release-section` make their GitHub calls through

@@ -124,7 +124,7 @@ jobs:
   repeat:
     name: ${{ matrix.lane }} lane, round ${{ matrix.round }}
     runs-on: ubuntu-24.04
-    # The job's budget is the matrix's job_minutes, whose arithmetic is beside it.
+    # Main's per-lane limits (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
     # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
     timeout-minutes: ${{ matrix.job_minutes }}
     strategy:
@@ -137,19 +137,16 @@ jobs:
         # Each lane's reruns; its slowest test step and its slowest other steps, each the largest
         # reading over the 31 runs the notes list, with the run and round that gave it (the harness
         # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
-        # #4790's, as the notes say); and the deadline, the test step's budget and the job's budget
+        # #4790's, as the notes say); and the deadline, the test step's budget and main's job_minutes
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
         # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
-        # a margin of this file's own, which the notes measure. The job also takes retry_seconds,
-        # the retry arithmetic of its single slowest retried step alone, the term
-        # .github/ci-budgets.md#the-budgets-note adds: the setup-bun step's two `ci_tools_fetch` calls at
-        # 3416 s (ci-budgets.md's Budgets note), above the workspace install's 1050 s and the
-        # harness leg's zsh install's 1400 s. check-download-retry.sh's rule 8 reads no number out
-        # of job_minutes (its paragraph A CEILING WRITTEN AS AN EXPRESSION names this job), so the
-        # budget test below holds it. The step's 60 s of slack, for the step's own start around
-        # `timeout`, rests on no reading: it sits behind the deadline and the kill-after, so it
-        # decides nothing. A budget is a hang guard only, and decides no verdict. The head says why
-        # a web or harness leg runs 20 times and a web-cold leg once.
+        # a margin of this file's own, which the notes measure. Each retried step carries its own
+        # per-lane field (setup_bun_minutes, bun_install_minutes) sized to fit inside job_minutes
+        # less the lane's other measured work (.github/ci-budgets.md#the-budgets-note). The step's
+        # 60 s of slack, for the step's own start around `timeout`, rests on no reading: it sits
+        # behind the deadline and the kill-after, so it decides nothing. A budget is a hang guard
+        # only, and decides no verdict. The head says why a web or harness leg runs 20 times and a
+        # web-cold leg once.
         # packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts holds each budget to
         # exactly its rule over the measurement beside it.
         # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
@@ -158,38 +155,43 @@ jobs:
             reruns: 20
             slowest_seconds: 1954 # run 44759854373, round 1
             other_steps_seconds: 37 # run 44751162563, round 3
-            retry_seconds: 3416 # the setup-bun step's two ci_tools_fetch calls
             deadline_seconds: 3960 # 2 x 1,954 = 3,908 s, up to the next whole minute
             step_minutes: 68 # 3,960 + 60 s kill-after + 60 s of slack = 4,080 s
-            job_minutes: 127 # 4,080 + 2 x 37 + 3,416 = 7,570 s, up to the next whole minute
+            job_minutes: 70 # 68 + 2 x 37 s = 74 s, up to the next whole minute, 2
+            setup_bun_minutes: 6 # cut to fit: other work 3834 s (run 46726238605) leaves 6 min (floor 3 min: max 4 s + 150 s)
+            bun_install_minutes: 6 # cut to fit: other work 3831 s (run 46726238605) leaves 6 min (floor 6 min: max 191 s + 150 s)
           - lane: web-cold
             reruns: 1
             slowest_seconds: 175 # run 44956324879, round 3
             other_steps_seconds: 44 # run 44814644776, round 1
-            retry_seconds: 3416 # the setup-bun step's two ci_tools_fetch calls
             deadline_seconds: 360 # 2 x 175 = 350 s, up to the next whole minute
             step_minutes: 8 # 360 + 60 s kill-after + 60 s of slack = 480 s
-            job_minutes: 67 # 480 + 2 x 44 + 3,416 = 3,984 s, up to the next whole minute
+            job_minutes: 10 # 8 + 2 x 44 s = 88 s, up to the next whole minute, 2
+            setup_bun_minutes: 3 # cut to fit: other work 408 s (run 46939949918) leaves 3 min (floor 3 min: max 4 s + 150 s)
+            bun_install_minutes: 4 # cannot fit: other work 342 s (run 46823120777) leaves 4 min, under floor 6 min (max 164 s + 150 s)
           - lane: harness
             reruns: 20
             slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
             other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
-            retry_seconds: 3416 # the setup-bun step's two ci_tools_fetch calls
             deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
-            job_minutes: 197 # 7,920 + 2 x 229 + 3,416 = 11,794 s, up to the next whole minute
+            job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8
+            setup_bun_minutes: 57 # fits: other work 4020 s (run 46726238605) leaves 73 min
+            bun_install_minutes: 18 # fits: other work 4016 s (run 46726238605) leaves 73 min
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
+      # Per-lane fit beside setup_bun_minutes above.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        timeout-minutes: ${{ matrix.setup_bun_minutes }}
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Per-lane fit beside bun_install_minutes above.
+        timeout-minutes: ${{ matrix.bun_install_minutes }}
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -206,6 +208,7 @@ jobs:
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
         # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
         # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
+        # Fits on harness: other work 4001 s (run 46726238605) leaves 73 min.
         timeout-minutes: 24
         run: |
           . .github/scripts/ci-retry.sh

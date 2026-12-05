@@ -2,9 +2,11 @@
 
 The derivations behind the budgets of `.github/workflows/ci-job-envoy-go-checks.yaml` that point
 into this file with `# why:` lines, as `.github/ci-notes/README.md` says. Each value's own
-arithmetic stays on its line in the workflow file. The file holds two jobs since main's #5175
-split envoy-go-checks in two, envoy-go-checks and envoy-go-build
-(`.github/ci-notes/ci.md#two-jobs-that-call-one-file`).
+arithmetic and fit stay beside its key in the workflow file. `envoy-go-checks` and `envoy-go-build`
+share this file because `ci.yaml` calls 45 unique reusable workflows (including
+`ci-job-download-retry.yaml`), leaving `large-pr-lanes.yaml` at
+`.github/scripts/check-workflow-files.sh#CALL_LIMIT` (46); a separate file for `envoy-go-build`
+would spend a 47th call and fail that check (`.github/ci-notes/ci.md#two-jobs-that-call-one-file`).
 
 <a id="the-two-steps-whose-scripts-the-gate-does-not-read"></a>
 
@@ -51,9 +53,9 @@ pool, below.
   step waits for one ladder. That step measured 37 s at most (the same job), so
   37 + 1050 = 1087 s -> 19 min.
 
-Neither is its job's slowest retried step: setup-bun's 3416 s is, in both jobs, and the keys are
-envoy-go-checks' 1980 + 3416 = 5396 s -> 90 min and envoy-go-build's 900 + 3416 = 4316 s -> 72 min,
-each above its own budget for the cluster harness or the pack step.
+Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 15 minutes;
+`.github/ci-budgets.md#the-budgets-note`), and each retried step carries its arithmetic where it
+fits inside its job's limit less other measured work, or is cut to the most that fits.
 
 ## The base the edited-migrations check compares with
 
@@ -102,10 +104,9 @@ builds", just before it, fetches them first through `.github/scripts/ci-retry.sh
 bound (the Retries note of `.github/ci-budgets.md`): `GOWORK=off go mod download` in packages/envoy
 for the head, and the same over the base's packages/envoy/go.mod and go.sum, which `git archive`
 takes from the base the edited-migrations step fetched, for the base build. Each is one ladder of
-5 x 180 + 150 = 1050 s, and the step's limit is the next whole minute strictly above the two,
-2 x 1050 = 2100 s -> 36 min. Neither step is the job's slowest retried step, which stays
-setup-bun's 3416 s, and both come after it, so the key stays 900 + 3416 = 4316 s -> 72 min, where
-the 15 minutes, 900 s, hold the differential's own 3 (the comment above the key).
+5 x 180 + 150 = 1050 s, giving 2 x 1050 = 2100 s -> 36 min as the step's
+own arithmetic; in `envoy-go-build` (which keeps `main`'s 15-minute limit), the step is cut to
+7 minutes, the most that fits inside 15 minutes less the job's other measured work.
 
 ## The darwin vet and its build cache
 

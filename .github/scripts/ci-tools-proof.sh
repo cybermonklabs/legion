@@ -396,38 +396,25 @@ PROBE_BOUND=15
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
 # twenty-nine installs whose control accepts a failure are the timed ones; the head's own ten,
 # which no control lets fail, are not checked against it.
-# Every install of a case carries `continue-on-error: true` and a `timeout-minutes` of its own
-# ladder's arithmetic - 29 for one `ci_tools_fetch`, 57 for setup-bun's two, 65 for install-jj's
-# two and its `mise install` - and a step the runner ends at that bound leaves `outcome=failure`
-# behind it, which is the outcome `report` holds a case to, so a hung install would otherwise
-# pass as a refusal.
-# This figure also judges the nine installs with nowhere to go, which the paragraph below
-# says and the control step of the `tool-fallback` job does through the `install-bound` verb,
-# and seven of those nine carry `timeout-minutes: 11`: the steps with the ids `base-crane`,
-# `base-changie`, `base-jj`, `base-bun`, `base-elan`, `base-uv` and `base-pulumi` of the
-# `tool-fallback` job of .github/workflows/ci-job-tool-fallback.yaml. The other two,
-# `nowhere-pulumi-docker` and `nowhere-gotestsum`, carry 29, their one `ci_tools_fetch`'s
-# 1708 s. The bound is on the install step itself, which is a bare
-# `uses:` with an id and no name, rather than on the `Mark when the install with nowhere to go
-# for <tool> began` step before it (review round 22 of dispatch://INFRA-1545 caught this comment
-# naming the mark). They are cited by id rather than by line, because a line number in this file
-# is wrong at the next edit of that one and says nothing when it is. Eleven minutes is therefore
-# the smallest bound any step this figure judges carries, a step held to it ends at about 660 s,
-# and the margin under that is 60 s. The longest single install measured over
-# 2422 executions between 2026-11-09T19:38Z and 2026-11-10T10:51Z, before the ladders stopped
-# sleeping (dispatch://INFRA-2621), is 326 s (`install-jj` on slow runs), so this leaves 274 s
-# over the slowest healthy install there has been and 60 s under the fastest a held step can
-# be, and it reads no ladder's length. Since the ladders stopped sleeping, the slowest
-# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628.
+# Every install of a case carries `continue-on-error: true` and a `timeout-minutes` fitted inside
+# the `tool-fallback` job's 22-minute limit (.github/ci-budgets.md#the-budgets-note), and a step
+# the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome `report`
+# holds a case to, so a hung install would otherwise pass as a refusal.
+# This figure also judges the nine installs with nowhere to go, which the paragraph below says and
+# the control step of the `tool-fallback` job does through the `install-bound` verb: base-crane,
+# base-changie, base-jj, base-bun, base-elan, base-uv, base-pulumi, nowhere-pulumi-docker and
+# nowhere-gotestsum in .github/workflows/ci-job-tool-fallback.yaml.
+# The smallest `timeout-minutes` any timed install step in `tool-fallback` carries is 9 minutes
+# (540 s, set by the job's 22-minute limit less its other measured work); the margin under that
+# is 60 s, giving 480 s. That stays 154 s above the slowest historical install (326 s, `install-jj`
+# over 2422 executions in 2026-11-09 to 2026-11-10) and 438 s above the slowest current timed
+# install (42 s, the Bun second-source case, job 130289341628).
 # It is the one wall-clock bound `report` and the control step judge an install by, and this line
-# is the one place it is written. Two other bounds are not it: each step's own
-# `timeout-minutes`, which the runner enforces on the step rather than reading after it, and
-# `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its nine
-# installs with nowhere to go to the same seconds, and its control step reads them from here
-# through the `install-bound` verb rather than writing a second number that nothing keeps equal
-# to this one.
-INSTALL_BOUND=600
+# is the one place it is written. Two other bounds are not it: each step's own `timeout-minutes`,
+# which the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above,
+# which bounds the probe's two requests. The `tool-fallback` job's control step reads this figure
+# through the `install-bound` verb rather than writing a second number.
+INSTALL_BOUND=480
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$root/.github/scripts/ci-tools.sh"

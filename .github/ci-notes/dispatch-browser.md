@@ -102,14 +102,10 @@ dispatch-browser-pr, on a pull request that selects both, and passes its own id 
 every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
 and each merge job reads only its own caller's legs.
 
-A step that holds a retried download, and a job that holds such a step, take their budgets from
-.github/ci-budgets.md#the-budgets-note (dispatch://INFRA-1545). The step carries its own retry
-arithmetic there instead of a measured maximum, and the job's measured term is the budget the
-measured rule above gives it, which every job derives from its own table.
-Each budget is derived by hand from that arithmetic. Where a job's line below writes
-`<a> + <b> = <c> s -> <key> min`, the first term is that measured budget and the second the
-slowest retried step's ladder.
-
+Every job keeps `main`'s limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Each retried step carries its own `timeout-minutes`
+sized from its own retry arithmetic and fitted inside its job's limit less the job's other
+measured work.
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -159,10 +155,9 @@ run that misses it builds five commands cold, which the planner measured at 3m37
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum.
 
-That 10 minutes, 600 s, is this job's first term since dispatch://INFRA-1545 put its one
-retried step in front of the build: the module download, 5 x 180 + 150 = 1050 s, so
-600 + 1050 = 1650 s -> 28 min, which stands above that step's own 18 minutes, so no job
-budget fires before a step's own.
+`binaries` keeps `main`'s 10-minute limit (`.github/ci-budgets.md#the-budgets-note`), and its Go
+module download (`5 x 180 + 150 = 1050 s -> 18 min`) is cut to 8 minutes inside 10 minutes less
+the job's other measured work.
 
 ## Why the binaries job restores go-browser-binaries
 
@@ -493,16 +488,10 @@ pull-request lane names hold 1,252, of which that lane's `@pr` grep selects 282.
 `visual` projects hold 20, which the visual job runs one row at a time, and the 54
 wall-clock rows are the alone job's.
 
-That 2,346 s, 40 minutes, 2400 s, is this job's first term, the measured half of the rule,
-which holds every step at its maximum above, the retried setup-bun and workspace install among
-them. To it the rule adds the arithmetic of this job's slowest retried step, the
-setup-bun step at 3416 s - the figure its own key derives - above the workspace install's
-5 x 180 + 150 = 1050 s. Neither first download attempt is a second term: each is a `uses:` of an
-artifact this run built, which no `retry_fetch` holds, and its 120 s is in the first term
-already. Nor is either second attempt: each one's two ladders, 300 + 900 = 1,200 s
-([its section](#why-the-second-read-of-the-binaries-is-a-script)), are under the setup-bun
-step's 3416 s. 2400 + 3416 = 5816 s -> 97 min, which stands above the largest step budget of this
-job, so no job budget fires before a step's own and every `if: always()` upload still runs.
+`shard` keeps `main`'s 40-minute limit (2,346 s rounded up; `.github/ci-budgets.md#the-budgets-note`).
+Each retried step carries its own retry arithmetic where it fits inside 40 minutes less the job's
+other measured work (`bun install --frozen-lockfile`: 18 min; the two fallback download steps:
+21 min each, `300 + 900 = 1200 s`), or is cut to the most that fits (`setup-bun`: 22 min).
 
 ## Where the leg count is written, and how it was chosen
 
@@ -1058,19 +1047,10 @@ measured term counts the browser step (180 s), four bounded artifact attempts (1
 or 17 min 48 s, rounded up to 18 minutes. The browser step's own budget fires first. Each
 second download attempt counts at its 120 s, for the reason the shard job's budget gives.
 
-That 1,068 s, 18 minutes, 1080 s, is this job's first term. To it the rule adds the
-arithmetic of this job's slowest retried step, the setup-bun step at 3416 s, above the
-workspace install's 5 x 180 + 150 = 1050 s; no download attempt is a second term, for the
-reasons the shard job's budget gives. The first sum, 1080 + 3416 = 4496 s, is not the larger.
-The second read of the binaries, 5 x 30 + 150 = 300 s for the artifact list and
-5 x 150 + 150 = 900 s for the zip, 1,200 s together, runs before the setup-bun step, and no
-measured run of this job had it, so it counts at that bound. The steps before setup-bun then take
-2 s for job setup, 355 s for the image pull, 9 s for the checkout, 120 s for the first read at
-its step's limit, 1,200 s for the second read, 1 s to place the binaries and 0 s to mark them
-executable, and setup-bun's rounded limit, 57 minutes, is 3420 s: the second sum is
-2 + 355 + 9 + 120 + 1200 + 1 + 3420 = 5107 s -> 86 min, which stands above the largest step
-budget of this job, so no job budget fires before a step's own and every `if: always()` upload
-still runs.
+`alone` keeps `main`'s 18-minute limit (1,068 s rounded up; `.github/ci-budgets.md#the-budgets-note`).
+Each retried step (`setup-bun`, `bun install --frozen-lockfile`, and the two fallback download
+steps) is cut to 15 minutes, the most that fits inside 18 minutes less the job's other measured
+work.
 
 ## The bus leg, chromium-bus
 
@@ -1304,23 +1284,12 @@ sign-in, 96 s in the steps without a budget, 313 s whole - and so does run 42614
 sign-in, 96 s in the steps without a budget, 219 s whole - that restore of
 go-envoy-test-Linux-go1.27.3, 677,668,128 bytes, taking 22 s of those 96.
 
-The install step's key is 28 minutes, which is that step's own retry
-arithmetic and no measured maximum, and the image pull is keyed at the 3 minutes the visual
-job's pull of the same digest derives, 120 x 1.15 = 138 s. The measured half of the rule gives
-this job 4 + 4 + 2 + 3 + 2 + 2 + 2 min (the install, dashboard, sign-in, pull and connections
-steps, and the two dashboard downloads) plus 181 s = 22 min 1 s -> 23 min, and that 1380 s is
-its first term: it holds the install step at the 4 minutes that step measured, not at the ladder
-the step's own budget carries, and the dashboard's second download at 2 minutes, for the
-reason the shard job's budget gives.
-To it the rule adds the arithmetic of this job's slowest retried step, the setup-bun step's two
-`ci_tools_fetch` calls at 2 x 1708 = 3416 s, above the Chromium install's one `retry_fetch`
-call, 5 x 300 + 150 = 1650 s, the dashboard's second download's 300 + 900 = 1,200 s, and the
-module download's and the workspace install's 1050 s each. The image pull is no term of it: it
-is a ghcr.io pull of a package this repository publishes, which this step makes once and never
-retries.
-1380 + 3416 = 4796 s -> 80 min, which stands above the largest step budget of this job, the
-setup-bun step's own 57, so no job budget fires before a step's own and the `if: failure()`
-upload still runs.
+`multiprocess` keeps `main`'s 22-minute limit (`.github/ci-budgets.md#the-budgets-note`). Each
+retried step carries its own retry arithmetic where it fits inside 22 minutes less the job's other
+measured work (`go mod download` and `bun install --frozen-lockfile`: 18 min each), or is cut to
+the most that fits (`setup-bun`, the Chromium install, and the fallback dashboard download:
+18 minutes). The image pull is a single ghcr.io pull of a package this repository publishes and
+does not retry.
 
 ## Why the two-process job restores go-envoy-test
 
@@ -1475,16 +1444,10 @@ which takes that job's two steps for it at that job's figures: the pull at its 3
 the connections read at its two-minute floor. The two dashboard download attempts carry 2
 minutes each, and placing the dashboard adds 1 s to the steps without a budget, 136 s.
 
-The measured half of the rule counts the dashboard's second download at 2 minutes, for the
-reason the shard job's budget gives, and the Chromium install at the 4 minutes that step
-measured rather than at the ladder the step's own budget carries: 4 + 4 + 3 + 2 + 2 + 2 min
-plus 136 s = 19 min 16 s -> 20 min, 1200 s, this job's first term. To it the rule adds the
-arithmetic of this
-job's slowest retried step, the setup-bun step's 3416 s, above the Chromium install's 1650 s,
-the dashboard's second download's 1,200 s and the module download's and the workspace install's
-1050 s each; the image pull is no term of it, for the reason the multiprocess job's budget
-gives. 1200 + 3416 = 4616 s -> 77 min, which stands
-above the largest step budget of this job, the setup-bun step's own 57.
+`embedder` keeps `main`'s 19-minute limit (`.github/ci-budgets.md#the-budgets-note`), and each
+retried step (`go mod download`, `setup-bun`, `bun install`, Chromium install, fallback dashboard
+download) is cut to 14 minutes, the most that fits inside 19 minutes less the job's other measured
+work.
 
 ## Why the embedder job builds contracts
 
@@ -1593,16 +1556,9 @@ step before it makes. So the key holds with all of it counted: (57.4 + 16.6) x 1
 85 s. `docker run` of a digest the runner already holds pulls nothing (e2e/harness-postgres.ts
 passes no --pull). The rule reads the tests: 57.4 x 1.15 = 66 s -> 2 min, the rule's own floor.
 
-The job's first term is the measured half of the rule over its steps: the
-browser step's 120 s, the Postgres pull's 180 s and the build's 600 s, each that step's own key,
-the 297 s of every step without one, and the two dashboard downloads at 120 s each, the second
-for the reason the shard job's budget gives: 120 + 180 + 600 + 297 + 120 + 120 = 1437 s
--> 24 min, so 1440 s. To it the rule adds the arithmetic of its slowest retried step, the
-setup-bun step at 3416 s, above the dashboard's second download's 300 + 900 = 1,200 s and the
-workspace install's and the module download's 5 x 180 + 150 = 1050 s each. The two image pulls
-are no term of it: each is a ghcr.io pull of a package this repository publishes, which its step
-makes once and never retries.
-1440 + 3416 = 4856 s -> 81 min, which stands above the largest step budget of this job.
+`visual` keeps `main`'s 15-minute limit (`.github/ci-budgets.md#the-budgets-note`), and each
+retried step (`go mod download`, `setup-bun`, `bun install`, fallback dashboard download) is cut
+to 11 minutes, the most that fits inside 15 minutes less the job's other measured work.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1818,26 +1774,13 @@ three's per-leg merge all grow with those. A job cancelled at this budget posts 
 so the run is red and read again from the jobs API; it cannot pass a verdict it never
 reached.
 
-Four steps carry a budget of their own since dispatch://INFRA-1545, each from its own retry
-arithmetic rather than a measured maximum: the workspace install, 5 x 180 + 150 = 1050 s
--> 18 min; the two that run .github/scripts/dispatch-browser-run-reads.sh - "Reading one, the
-rows", through .github/scripts/dispatch-browser-reading-rows.sh, and "Report a refused blob
-download as a refused read" - from that file's one ladder, which a step reaching the file
-carries whichever mode the step asks for, 5 x 40 + 150 = 350 s: the report at 6 min, and "Reading
-one, the rows"
-at 7 min, since it adds the 30 s bound of gh-read.sh's one rate_limit read after a ladder whose
-last attempt exited 1 (the paragraph above) and its own 5.75 s of work, 385.75 s; and the ci-ok
-report, 2460 s -> 43 min, the Budgets note's figure. Of the two that run that file only "Reading
-one, the rows" waits on a host at all: `blobs-refused` is one `echo` and makes no request. The
-measured half of the rule gives this job the 40 s of step maxima above, which is under the
-two-minute floor, and its first term is main's own 5 minutes, 300 s, kept rather than
-tightened: it stands far above the 34 s this job measured, so it only loosens this ceiling. To
-it the rule adds the arithmetic of this job's slowest retried step, the setup-bun step at
-3416 s, above the workspace install's 1050 s, the ci-ok report's 2460 s, the 380 s of "Reading
-one, the rows" and the report's 350 s: 300 + 3416 = 3716 s -> 62 min, which stands above the
-largest step budget of this job, the setup-bun step's own 57. The ladder "Reading one, the rows"
-waits on is .github/scripts/ci-retry.sh's now, at 40 s an attempt, where it was gh-read.sh's
-three attempts bounded at 30 s.
+`merge` keeps `main`'s 5-minute limit (`.github/ci-budgets.md#the-budgets-note`). Its retried
+steps carry their own retry arithmetic (`setup-bun`: 3416 s -> 57 min; `bun install`: 1050 s ->
+18 min; `Reading one, the rows`: 385.75 s -> 7 min; `Report a refused blob download as a refused
+read`: 350 s -> 6 min; ci-ok report: 2460 s -> 43 min), cut to 3 minutes inside 5 minutes less the
+job's other measured work (98 s). `Report a refused blob download as a refused read` cannot fit
+its 4-minute floor (one-attempt bound 40 s + 150 s) in 3 minutes and is reported to the owner
+while `merge` keeps 5 minutes.
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 
@@ -1988,8 +1931,8 @@ attempt: the slowest cold `go mod download` measured is 113 s, for packages/envo
 77 s for packages/envoy, each on an empty module cache on 2026-11-07, so the bound is 1.6 times
 the slowest of them; an attempt it kills leaves what it fetched in the module cache for the next
 one to resume from, which a tarball fetch cannot do. The cache restores before it make the
-common run cost nothing. 5 x 180 + 150 = 1050 s -> 18 min, and no job's key stands on it: each
-job's slowest retried step is larger.
+common run cost nothing. Each step's own retry arithmetic is `5 x 180 + 150 = 1050 s -> 18 min`,
+fitted inside its job's `main` limit less the job's other measured work.
 
 ## The setup-bun and workspace install steps' budgets
 
@@ -2032,7 +1975,6 @@ by its own name, so this one carries the lane.
 
 Measured inside the browser step, from the stack's first listener to the dev issuer's listening
 line: 72-120 s over the 14 passing runs the browser step's key reads, on a restored
-go-envoy-test cache. The key carries a cold build instead, as the binaries job's first term
-carries one for these same four commands: a run on main restores no other key, and a miss there
-builds them all cold, which two or three minutes would cancel. That first term is
-600 s -> 10 min.
+go-envoy-test cache. The step carries a cold build budget of 10 minutes (600 s): a run on main
+restores no other key, and a miss there builds all four commands cold, which two or three minutes
+would cancel.

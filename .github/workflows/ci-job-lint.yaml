@@ -45,25 +45,10 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
-    # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carried, above its
-    # 1050 s measured maximum, plus its slowest retried step alone — main's "Check the legion
-    # release's version paths cover every package the binary links", whose
-    # .github/scripts/check-legion-release-paths.sh runs release-push.sh twice, 2 x 2700 = 5400 s.
-    # That is above the notices step's
-    # 1050 + 2700 = 3750 s, setup-bun's two `ci_tools_fetch` calls, 3416 s, the Go module
-    # download, whose three calls are 3 x (5 x 180 + 150) = 3150 s, the changelog fragment check's
-    # one run of release-push.sh, 2700 s, the ci-ok report's 2460 s, the workspace install's,
-    # the lockfile install's and the NATS floor's module download's 1050 s each, and the
-    # quality-report check's post, post-check-run.sh's one POST, 300 s. The first sum is
-    # 1800 + 5400 = 7200 s. The steps before the version-path check took at most 286 s in the
-    # three of ci.yaml's five merge-group runs from run 46229285590 to run 46234424303 that ran
-    # it (job 141246796785), which hold neither of this job's two module download steps, so those
-    # count at their 1050 s and 3150 s; the check counts at the whole minute strictly above its
-    # 5400 s, 91 minutes, 5460 s, and this second sum is the larger.
-    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min.
-    timeout-minutes: 166
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     env:
-      JOB_TIMEOUT_MINUTES: 166 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,9 +142,11 @@ jobs:
       # which this check reads: a fragment of any other package is rendered nowhere and nothing
       # would report it, so it is refused here, on every pull request.
       - name: Check every changelog fragment belongs to a listed package
-        timeout-minutes: 46
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 46 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
@@ -230,7 +217,9 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        timeout-minutes: 57
+        # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor 3 min (max 4 s + 150
+        # s)).
+        timeout-minutes: 5
 
       # Retried like every install in this workflow (ci-budgets.md's Retries note); 180 s per
       # attempt, the bound every Bun install of this repository's CI carries
@@ -238,7 +227,9 @@ jobs:
       # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 1446 s (run 46694859222) leaves 5 min (floor 3 min (max 9 s + 150
+        # s)).
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -261,7 +252,9 @@ jobs:
       # difference here is what a reader's own `bun install` would write.
       - name: Check bun.lock agrees with the workspace manifests
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 1454 s (run 46694859222) leaves 5 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           # Retried as the frozen install above is, and bounded by the same measurement: this
@@ -292,7 +285,9 @@ jobs:
       # 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: Download the Go modules the NATS floor's command builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 1445 s (run 46694859222) leaves 5 min (floor 3 min (max 17 s + 150
+        # s)).
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -346,7 +341,9 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
-        timeout-minutes: 53
+        # Cut to fit: other work 1441 s (run 46694859222) leaves 5 min (floor 3 min (max 19 s + 150
+        # s)).
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -375,9 +372,11 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-version-path-check-and-its-two-runs-of-release-pushsh
         # 2 x 2700 = 5400 s -> 91 min.
-        timeout-minutes: 91
+        # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor 3 min (max 3 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 91 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/check-legion-release-paths.sh
 
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
@@ -402,9 +401,11 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
         # 132 + 1050 + 2700 = 3882 s -> 65 min.
-        timeout-minutes: 65
+        # Cut to fit: other work 1348 s (run 46694859222) leaves 7 min (floor 6 min (max 196 s + 150
+        # s)).
+        timeout-minutes: 7
         env:
-          STEP_TIMEOUT_MINUTES: 65 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
@@ -471,9 +472,11 @@ jobs:
         if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
         # 5 x 30 + 150 = 300 s -> 6 min.
-        timeout-minutes: 6
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 6 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_NAME: quality-report
@@ -494,9 +497,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 1454 s (run 46694859222) leaves 5 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 5
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint
@@ -509,14 +514,10 @@ jobs:
   # deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 600 s, the 10 minutes main's #4256 gives this job,
-    # which checks the repository out and runs check-private-names.sh alone, plus its slowest
-    # retried step alone — the ci-ok report, which is this job's only download: 2460 s
-    # (ci-budgets.md's Budgets note, "The ci-ok report"). 600 + 2460 = 3060 s, a whole number of
-    # minutes, so the budget is the next one strictly above it -> 52 min.
-    timeout-minutes: 52
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 52 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -531,9 +532,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 31 s (run 47321750565) leaves 9 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 9
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint

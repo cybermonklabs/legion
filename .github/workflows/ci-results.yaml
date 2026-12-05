@@ -51,14 +51,8 @@ jobs:
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carries, plus its
-    # slowest retried step alone, the Go module download's two calls at
-    # 2 x (5 x 180 + 150) = 2100 s: the first sum is 1800 + 2100 = 3900 s (whole 65 min, next
-    # whole minute strictly above is 66 min). The steps before the download (checkout, setup-go
-    # and cache restore) have no measurement of their own and sit inside those 1800 s, so with
-    # the download's rounded limit of 36 minutes, 2160 s, the second sum is at most
-    # 1800 + 2160 = 3960 s -> 66 min.
-    timeout-minutes: 66
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     permissions:
       contents: read
     services:
@@ -110,7 +104,9 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
         # -> 36 min.
-        timeout-minutes: 36
+        # Cut to fit: other work 86 s (run 47404689922) leaves 28 min (floor 9 min (1-attempt bound
+        # 360 s + 150 s)).
+        timeout-minutes: 28
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download

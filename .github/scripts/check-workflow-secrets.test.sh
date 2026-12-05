@@ -258,25 +258,25 @@ refuses "BASH_ENV in the text check's env" "step 4, the check of the pull reques
 # The text check alone carries a limit of its own and passes it to gh-read.sh as
 # STEP_TIMEOUT_MINUTES: each a whole number written as one, the two equal, and nothing else beside.
 # A third name in its env is the BASH_ENV case above.
-text_limit=$'        timeout-minutes: 156\n'
-text_step_limit='          STEP_TIMEOUT_MINUTES: 156 #'
+text_limit=$'        timeout-minutes: 9\n'
+text_step_limit='          STEP_TIMEOUT_MINUTES: 9 #'
 refuses "the text check's timeout-minutes as an expression" \
   "step 4, the check of the pull request.s text carries .timeout-minutes: .*inputs.minutes.*., not a whole number of minutes" \
   "$text_limit" $'        timeout-minutes: ${{ inputs.minutes }}\n'
 refuses "the text check's timeout-minutes as a string" \
-  "step 4, the check of the pull request.s text carries .timeout-minutes: '156'., not a whole number of minutes" \
-  "$text_limit" $'        timeout-minutes: \'156\'\n'
+  "step 4, the check of the pull request.s text carries .timeout-minutes: '9'., not a whole number of minutes" \
+  "$text_limit" $'        timeout-minutes: \'9\'\n'
 refuses "the text check's STEP_TIMEOUT_MINUTES apart from its timeout-minutes" \
-  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 150. in its env:, not its timeout-minutes, the whole number 156" \
-  "$text_step_limit" '          STEP_TIMEOUT_MINUTES: 150 #'
+  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 8. in its env:, not its timeout-minutes, the whole number 9" \
+  "$text_step_limit" '          STEP_TIMEOUT_MINUTES: 8 #'
 refuses "the text check's STEP_TIMEOUT_MINUTES as a number with a fraction" \
-  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 156\.0. in its env:, not its timeout-minutes, the whole number 156" \
-  "$text_step_limit" "          STEP_TIMEOUT_MINUTES: 156.0 #"
+  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 9\.0. in its env:, not its timeout-minutes, the whole number 9" \
+  "$text_step_limit" "          STEP_TIMEOUT_MINUTES: 9.0 #"
 refuses "the text check's STEP_TIMEOUT_MINUTES with no timeout-minutes" \
   "step 4, the check of the pull request.s text sets STEP_TIMEOUT_MINUTES in its env: but carries no timeout-minutes" \
   "$text_limit" ''
 refuses "the tree scan's timeout-minutes" "step 3, the scan of candidate/ carries timeout-minutes, which can change what it runs" \
-  "$tree_env" "$tree_env"$'        timeout-minutes: 156\n'
+  "$tree_env" "$tree_env"$'        timeout-minutes: 9\n'
 # A reason is printed on one `::error::` line, so a value of any length or shape stays on its line:
 # YAML folds a long one and writes a nested one over several lines, which cuts the reason in two.
 refuses "a long value in the tree scan's env" \
@@ -285,8 +285,8 @@ refuses "a long value in the tree scan's env" \
 refuses "a nested value in the tree scan's env" \
   "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is ..candidate., .other.., not .*/candidate" \
   "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT:\n            - candidate\n            - other\n'
-job_limit=$'    timeout-minutes: 167\n'
-job_env_limit=$'      JOB_TIMEOUT_MINUTES: 167'
+job_limit=$'    timeout-minutes: 10\n'
+job_env_limit=$'      JOB_TIMEOUT_MINUTES: 10'
 refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
   "$job_env_limit" $'      BASH_ENV: candidate/x\n'"$job_env_limit"
 refuses "job defaults" "the job carries defaults, which can change what its steps run" \
@@ -299,14 +299,14 @@ refuses "the job's timeout-minutes as an expression" \
   "the job carries .timeout-minutes: .*inputs.minutes.*., not a whole number of minutes" \
   "$job_limit" $'    timeout-minutes: ${{ inputs.minutes }}\n'
 refuses "the job's JOB_TIMEOUT_MINUTES reads the term list" \
-  "the job.s env carries .JOB_TIMEOUT_MINUTES: .*secrets.PRIVATE_NAME_TERMS.*., not its timeout-minutes, the whole number 167" \
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: .*secrets.PRIVATE_NAME_TERMS.*., not its timeout-minutes, the whole number 10" \
   "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: ${{ secrets.PRIVATE_NAME_TERMS }}'
 refuses "the job's JOB_TIMEOUT_MINUTES apart from its timeout-minutes" \
-  "the job.s env carries .JOB_TIMEOUT_MINUTES: 166., not its timeout-minutes, the whole number 167" \
-  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 166'
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: 9., not its timeout-minutes, the whole number 10" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 9'
 refuses "the job's JOB_TIMEOUT_MINUTES as a number with a fraction" \
-  "the job.s env carries .JOB_TIMEOUT_MINUTES: 167\.0., not its timeout-minutes, the whole number 167" \
-  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 167.0'
+  "the job.s env carries .JOB_TIMEOUT_MINUTES: 10\.0., not its timeout-minutes, the whole number 10" \
+  "$job_env_limit" $'      JOB_TIMEOUT_MINUTES: 10.0'
 refuses "the job's JOB_TIMEOUT_MINUTES with no timeout-minutes" \
   "the job.s env sets JOB_TIMEOUT_MINUTES but the job carries no timeout-minutes, the one value it may hold" \
   "$job_limit" ''

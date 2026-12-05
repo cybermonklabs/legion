@@ -85,21 +85,10 @@ jobs:
     # About three times the cold measurement in the header, which is what a runner that restores
     # no build cache does on every run - the supervise pins' call, a quarter more cold time on
     # the pod that measured the five against the four, left that nearly as it was.
-    #
-    # Budget (ci-budgets.md's Budgets note): those 15 minutes, 900 s, plus its slowest retried
-    # step alone — install-jj, whose two `ci_tools_fetch` calls and `mise install` of the jj
-    # release are 3416 + 450 = 3866 s, above the Go module download (three calls at
-    # 3 x (5 x 180 + 150) = 3150 s), the ci-ok report (2460 s) and install-gotestsum's one
-    # `ci_tools_fetch` (1708 s). The first sum is 900 + 3866 = 4766 s. The steps before
-    # install-jj are among the steps before the report, which took 294 s at most in this pull
-    # request's runs (job 140913863344 of run 46123624593, 269 s in job 140881911930 of run
-    # 46113397622); those runs lacked the third module download call (1050 s) and gotestsum
-    # install (1708 s), so both count at their retry arithmetic, and with install-jj's rounded
-    # limit of 65 minutes (3900 s), the second sum is the larger.
-    # 294 + 1050 + 1708 + 3900 = 6952 s -> 116 min.
-    timeout-minutes: 116
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 116 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,7 +110,9 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
-        timeout-minutes: 53
+        # Cut to fit: other work 368 s (run 47450933848) leaves 8 min (floor 4 min (max 75 s + 150
+        # s)).
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -130,7 +121,9 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        timeout-minutes: 29
+        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 8
         uses: ./.github/actions/install-gotestsum
       - name: Check the text packages/envoy pins
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-envoy.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
@@ -159,7 +152,9 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 65
+        # Cut to fit: other work 398 s (run 47450933848) leaves 8 min (floor 3 min (max 7 s + 150
+        # s)).
+        timeout-minutes: 8
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
@@ -211,9 +206,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 8
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 8 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: text-checks

@@ -65,14 +65,10 @@ jobs:
     # included (measured here, dispatch://INFRA-1413). This job restores no cache, so every run
     # compiles that command's 1,217 packages from nothing; 20 minutes is many times the cold
     # build and the 148 cases after it, and still fails a hung case well inside the hour.
-    #
-    # Budget (ci-budgets.md's Budgets note): those 20 minutes, 1200 s, plus its slowest retried
-    # step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above the Go
-    # module download's 5 x 180 + 150 = 1050 s. 1200 + 2460 = 3660 s, a whole number of
-    # minutes, so the budget is the next one strictly above it -> 62 min.
-    timeout-minutes: 62
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 20
     env:
-      JOB_TIMEOUT_MINUTES: 62 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,7 +92,9 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Cut to fit: other work 129 s (run 47242151038) leaves 17 min (floor 3 min (max 17 s + 150
+        # s)).
+        timeout-minutes: 17
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the Go workspace's modules" 180 -- go -C packages/daemon mod download
@@ -107,9 +105,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 141 s (run 47242151038) leaves 17 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 17
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 17 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: private-names-port

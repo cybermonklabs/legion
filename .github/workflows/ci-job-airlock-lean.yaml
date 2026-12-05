@@ -32,11 +32,10 @@ env:
 jobs:
   airlock-lean:
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci-job-airlock-lean.md#the-jobs-budget
-    # 170 + 1708 + 2580 = 4458 s -> 75 min.
-    timeout-minutes: 75
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 20
     env:
-      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The built model the two runs below compare the Go code against. Naming no file makes
       # FuzzAirlock, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry skip
       # (modelPath in internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the
@@ -55,7 +54,9 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
         # 1708 s (ci-budgets.md's Budgets note) -> 29 min.
-        timeout-minutes: 29
+        # Cut to fit: other work 183 s (run 46993056591) leaves 16 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 16
         uses: ./.github/actions/install-gotestsum
       # No Go test cache family: the proxyrules package imports only the standard library and
       # internal/fold, which imports only the standard library. The job downloads no Go module.
@@ -78,13 +79,16 @@ jobs:
       # install-elan's own retry arithmetic: one `ci_tools_fetch` of the release tarball, 1708 s
       # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-elan
-        timeout-minutes: 29
+        # Cut to fit: other work 183 s (run 46993056591) leaves 16 min (floor 3 min (max 1 s + 150
+        # s)).
+        timeout-minutes: 16
       # The toolchain lean-toolchain names, in a retried step of its own before `lake build`, so
       # the build downloads nothing: on a hit of the restore above it is already installed and
       # elan says so and fetches nothing, and on a miss this step downloads it.
       - name: Install the Lean toolchain lean-toolchain names
         # why: .github/ci-notes/ci-job-airlock-lean.md#the-lean-toolchain-step-and-its-bound
         # 5 x 120 + 150 = 750 s -> 13 min.
+        # Fits: other work 184 s (run 46993056591) leaves 16 min.
         timeout-minutes: 13
         run: |
           . .github/scripts/ci-retry.sh
@@ -122,9 +126,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        timeout-minutes: 43
+        # Cut to fit: other work 184 s (run 46993056591) leaves 16 min (floor 3 min (max 0 s + 150
+        # s)).
+        timeout-minutes: 16
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 16 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: airlock-lean

@@ -97,35 +97,20 @@ wait for, in its order:
   `--limit` is 20, so neither can make more than 20 calls, and each is priced at 20:
   20 x 300 = 6000 s each.
 
-300 + 300 + 10 + 300 + 20 x 300 + 20 x 300 = 12910 s. The step's `timeout-minutes` is the next
-whole minute strictly above that sum, 12960 s -> 216 min; the 50 s above the sum hold the step's
-unretried work, three runs of merge-group-cancels.sh and the jq over the list, where the whole job
-of the workflow this one replaced, three calls included, took 9 s at most (the paragraph above).
-The step's STEP_TIMEOUT_MINUTES is 216 with it, so gh-read.sh's wait for a spent API budget stays
-within the step's limit as well as the job's.
+300 + 300 + 10 + 300 + 20 x 300 + 20 x 300 = 12910 s -> 216 min is the step's own retry
+arithmetic.
 
-The job's key follows the rule .github/ci-budgets.md#the-budgets-note gives a job whose slowest
-step holds unretried work beside its calls, rather than that note's first term with its measured
-duration, which here is the 5 minutes main's #6266 wrote: at least 1500 s plus the step's figure,
-1500 + 12910 = 14410 s -> 241 min. The key adds 1500 s to the step's rounded limit instead,
-1500 + 12960 = 14460 s, itself a whole number of minutes, so the minute above it, 242 min, as
-.github/ci-notes/ci.md#the-cancel-started-jobs-budget takes the minute above its own whole sum;
-that gives the larger key, and the rule asks for at least the smaller. The Budgets note's second
-sum, the checkout before the step plus the step's 12960 s, is the smaller. JOB_TIMEOUT_MINUTES is
-242 with it.
+The job keeps `main`'s 5-minute limit (`JOB_TIMEOUT_MINUTES: 5`; R7 of
+`dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Inside 5 minutes less
+the job's other measured work (11 s, run 47475967853), the step and its `STEP_TIMEOUT_MINUTES`
+are cut to 4 minutes (above its 3-minute floor: longest measured run 12 s + 150 s = 162 s ->
+3 min).
 
-Both figures are ceilings, not spends: the step reaches its 216 minutes only when every call of
-every ladder stalls, a host that accepts the connection and then sends nothing through each
-attempt, at 20 unfinished runs on one branch. One branch names one group, and the queue builds a
-group again under the same name only after it removed the last one, so a removal meets one or two
-unfinished runs, and a branch with none costs the list alone.
-
-A STATED LIMIT, which gh-read.sh's header states too: a wait for a spent API budget is held to the
+A stated limit (also in `gh-read.sh`'s header): a wait for a spent API budget is held to the
 limits with that call's own ladder and 30 s after it, not with the calls after it, and the
-rate_limit read gh-read.sh makes after a ladder whose last attempt failed is in no ladder's
-arithmetic. So a wait followed by 5xx answers on the later calls can run the step to its 216
-minutes, which the runner reports as the step's timeout, never as a pass.
-
+`rate_limit` read `gh-read.sh` makes after a ladder whose last attempt failed is in no ladder's
+arithmetic. So a wait followed by 5xx answers on the later calls can run the step to its
+4-minute limit, which the runner reports as the step's timeout, never as a pass.
 ## Groups whose branch outlives them
 
 A group whose branch is never deleted fires no `delete` event, so this workflow never cancels its

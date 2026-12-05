@@ -94,14 +94,10 @@ permissions: {}
 jobs:
   pr-title:
     runs-on: ubuntu-24.04-arm
-    # Budget (the Budgets note of .github/ci-budgets.md): 600 s, the 10 minutes
-    # this job carried, plus its slowest retried step alone — check-pr-text.sh's own `gh api`
-    # ladders, 9300 s (that step's comment sums them), a whole number of minutes, so that step's
-    # own budget takes one more and this job takes it too. 600 + 9360 = 9960 s -> 167 min, the
-    # whole minute above a sum that is itself a whole number of minutes.
-    timeout-minutes: 167
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 167 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
       issues: read
@@ -138,10 +134,12 @@ jobs:
         # loop at 600 s and the new commits' files loop at 7200 s, the figures DECLARED_LOOPS
         # derives for those two. 900 + 300 + 300 + 600 + 7200 = 9300 s, a whole number of minutes,
         # so the budget is the next one strictly above it -> 156 min.
-        timeout-minutes: 156
+        # Cut to fit: other work 26 s (run 47242417155) leaves 9 min (floor 3 min (max 19 s + 150
+        # s)).
+        timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-          STEP_TIMEOUT_MINUTES: 156 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"

@@ -46,8 +46,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-daemon-jobs-budget
-    # 5400 + 1050 = 6450 s -> 108 min.
-    timeout-minutes: 108
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 90
     outputs:
       # The key each leg saved, under its architecture's name, for refill-superseded: a matrix
       # job's outputs are combined from its legs, and one both legs set holds the last leg's.
@@ -83,7 +83,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # fits: other 314 s (run 47474318758) leaves 84m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -131,8 +131,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-notices-jobs-budget
-    # 5400 + 3750 = 9150 s -> 153 min.
-    timeout-minutes: 153
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 90
     outputs:
       # The key this job saved, named by its architecture as the other fills' outputs are.
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
@@ -166,7 +166,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules the notices script builds
         # 3 x (5 x 180 + 150) = 3150 s -> 53 min.
-        timeout-minutes: 53
+        timeout-minutes: 53 # fits: other 431 s (run 47451658029) leaves 82m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -182,9 +182,9 @@ jobs:
       - name: Write every Go release archive's third-party notices and cross-build the commands
         # why: .github/ci-notes/ci-caches.md#the-notices-step-whose-script-the-gate-does-not-read
         # 674 + 1050 + 2700 = 4424 s -> 74 min.
-        timeout-minutes: 74
+        timeout-minutes: 74 # fits: other 297 s (run 47451658029) leaves 85m
         env:
-          STEP_TIMEOUT_MINUTES: 74 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 74 # equals timeout-minutes
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use
@@ -214,8 +214,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-envoy-and-envoy-test-jobs-budgets
-    # 600 + 1050 = 1650 s -> 28 min.
-    timeout-minutes: 28
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 10
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
       go-envoy-x64: ${{ steps.go-envoy-saved.outputs.go-envoy-x64 }}
@@ -248,7 +248,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 8 # cut: other 83 s (run 47437117542), floor 6m (180+150 s)
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -291,8 +291,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-envoy-and-envoy-test-jobs-budgets
-    # 1800 + 1050 = 2850 s -> 48 min.
-    timeout-minutes: 48
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
       go-envoy-test-x64: ${{ steps.go-envoy-test-saved.outputs.go-envoy-test-x64 }}
@@ -326,7 +326,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # fits: other 322 s (run 47470381066) leaves 24m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -394,8 +394,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-jobs-budget
-    # 1800 + 2100 = 3900 s -> 66 min.
-    timeout-minutes: 66
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     outputs:
       # The key this job saved, named by family and architecture as the other fills' are.
       go-envoy-smoke-x64: ${{ steps.saved.outputs.go-envoy-smoke-x64 }}
@@ -429,7 +429,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 2 x (5 x 180 + 150) = 2100 s -> 36 min.
-        timeout-minutes: 36
+        timeout-minutes: 28 # cut: other 92 s (run 47448583042), floor 9m (360+150 s)
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -471,8 +471,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-envoy-race-jobs-budget
-    # 1200 + 1050 = 2250 s -> 38 min.
-    timeout-minutes: 38
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
     steps:
@@ -503,7 +503,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 17 # cut: other 147 s (run 47470381066), floor 6m (180+150 s)
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -542,8 +542,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-darwin-vet-jobs-budget
-    # 1800 + 1050 = 2850 s -> 48 min.
-    timeout-minutes: 48
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     outputs:
       # The key this job saved, named by family and architecture as the other fills' are.
       go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
@@ -583,7 +583,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # fits: other 247 s (run 47470381066) leaves 25m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -629,8 +629,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-browser-binaries-jobs-budget
-    # 1200 + 1050 = 2250 s -> 38 min.
-    timeout-minutes: 38
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 20
     outputs:
       go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
     steps:
@@ -666,7 +666,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # fits: other 75 s (run 47451658029) leaves 18m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -711,9 +711,6 @@ jobs:
   # fill has saved its new one, three a leg at most, each read and each delete through the one
   # retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#the-refill-superseded-job
-  # Budget (the Budgets note of .github/ci-budgets.md): 300 s, the 5 minutes this job carried,
-  # plus its one retried step, 300 + 3 x 300 = 1200 s. 300 + 1200 = 1500 s -> 26 min, the whole
-  # minute above a sum that is itself a whole number of minutes.
   refill-superseded:
     needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
     if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
@@ -733,9 +730,10 @@ jobs:
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
           - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 26
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 5
     env:
-      JOB_TIMEOUT_MINUTES: 26 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
     permissions:
       actions: write
     steps:
@@ -751,7 +749,7 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 21
+        timeout-minutes: 4 # cut: other 10 s (run 47472447812), floor 3m (3+150 s)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -759,7 +757,7 @@ jobs:
           KEEP: ${{ needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
 
   # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
@@ -768,15 +766,9 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
     # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
-    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of, and this job
-    # 27 s and 26 s whole (runs 43586962074 and 43592826052). Each was measured before the
-    # action's fetch was split out of its build; the split fetch is `go list -deps` of the
-    # command, which fetches only the two modules that build fetched itself, so each figure holds
-    # the same work. Budget (ci-budgets.md's Budgets note): those 27 s measured, plus the action's
-    # one retried call, its Go modules at the module bound, 5 x 180 + 150 = 1050 s, so
-    # 27 + 1050 = 1077 s; the step's own budget below is 18 min, and this key strictly exceeds it
-    # -> 19 min.
-    timeout-minutes: 19
+    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -787,17 +779,15 @@ jobs:
       # comment above says what that figure holds), 13 + 1050 = 1063 s -> 18 min.
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
-        timeout-minutes: 18
+        timeout-minutes: 14 # cut: other 27 s (run 47470383253), floor 4m (79+150 s)
 
   # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
   spec-check:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 900 s, the 15 minutes this job was written with
-    # (main's #4172; no run has measured it yet), plus the action's one retried call, its Go
-    # modules at the module bound, 5 x 180 + 150 = 1050 s. 900 + 1050 = 1950 s -> 33 min.
-    timeout-minutes: 33
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -808,7 +798,7 @@ jobs:
       # 2-CPU pod (.github/scripts/build-envoy-command.sh's header), 47 + 1050 = 1097 s -> 19 min.
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
-        timeout-minutes: 19
+        timeout-minutes: 14 # cut: other 25 s (run 47472447812), floor 3m (13+150 s)
         with:
           allow-empty: 'true'
 
@@ -822,10 +812,8 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    # Budget (the Budgets note of .github/ci-budgets.md): 2700 s, the 45 minutes
-    # this job carried, plus its slowest retried step alone — packages/envoy/infra's
-    # `go mod download`, 5 x 180 + 150 = 1050 s. 2700 + 1050 = 3750 s -> 63 min.
-    timeout-minutes: 63
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 45
     outputs:
       # The key each leg looked up, and whether it filled it, under its architecture's name, for
       # envoy-infra-superseded.
@@ -872,7 +860,7 @@ jobs:
       - name: Download the Go modules this job builds
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        timeout-minutes: 18 # fits: other 42 s (run 47437117542) leaves 44m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
@@ -909,9 +897,6 @@ jobs:
   # The go-envoy-infra entries the fill above superseded, deleted once it has saved the new one,
   # three a leg at most, each read and each delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes
-  # Budget (the Budgets note of .github/ci-budgets.md): 300 s, the 5 minutes this job carried,
-  # plus its one retried step, 300 + 3 x 300 = 1200 s. 300 + 1200 = 1500 s -> 26 min, the whole
-  # minute above a sum that is itself a whole number of minutes.
   envoy-infra-superseded:
     needs: envoy-infra
     if: needs.envoy-infra.outputs.filled-x64 == 'true' || needs.envoy-infra.outputs.filled-arm64 == 'true'
@@ -920,9 +905,10 @@ jobs:
       matrix:
         arch: [x64, arm64]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 26
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 5
     env:
-      JOB_TIMEOUT_MINUTES: 26 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
     permissions:
       actions: write
       contents: read
@@ -940,13 +926,13 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 21
+        timeout-minutes: 5 # unmeasured job: room is job limit (< arithmetic)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.envoy-infra.outputs[format('key-{0}', matrix.arch)] }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 5 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
   # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
@@ -957,8 +943,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
-    # 900 + 3416 = 4316 s -> 72 min.
-    timeout-minutes: 72
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.
       previous: ${{ steps.previous-build.outputs.cache-primary-key }}
@@ -1016,13 +1002,13 @@ jobs:
         uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 2 x 1708 = 3416 s -> 57 min.
-        timeout-minutes: 57
+        timeout-minutes: 23 # cut: other 403 s (run 47437117542), floor 3m (3+150 s)
 
       - name: Build the previous build
         if: steps.previous-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        timeout-minutes: 37
+        timeout-minutes: 26 # cut: other 236 s (run 47437117542), floor 6m (170+150 s)
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -1040,7 +1026,7 @@ jobs:
         if: steps.first-rollout-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        timeout-minutes: 37
+        timeout-minutes: 23 # cut: other 406 s (run 47437117542), floor 11m (476+150 s)
         env:
           FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -1058,9 +1044,6 @@ jobs:
   # other ref, deleted once dispatch-builds has looked its keys up, three a leg at most, each read
   # and each delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
-  # Budget (the Budgets note of .github/ci-budgets.md): 300 s, the 5 minutes main's #5182 gave
-  # this job, plus its one retried step, 300 + 3 x 300 = 1200 s. 300 + 1200 = 1500 s -> 26 min,
-  # the whole minute above a sum that is itself a whole number of minutes.
   dispatch-builds-superseded:
     needs: dispatch-builds
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -1069,9 +1052,10 @@ jobs:
       matrix:
         build: [previous, first-rollout]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 26
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 5
     env:
-      JOB_TIMEOUT_MINUTES: 26 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 5 # equals timeout-minutes
     permissions:
       actions: write
     steps:
@@ -1087,13 +1071,13 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 21
+        timeout-minutes: 4 # cut: other 7 s (run 47472861206), floor 3m (3+150 s)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh build
 
   # The elan home airlock-lean restores, keyed on the content of the lean-toolchain the model names.
@@ -1102,8 +1086,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
-    # 1800 + 1708 = 3508 s -> 59 min.
-    timeout-minutes: 59
+    # main's limit (R7 of dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1120,7 +1104,7 @@ jobs:
       # 1708 s (the Budgets note of .github/ci-budgets.md) -> 29 min.
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
-        timeout-minutes: 29
+        timeout-minutes: 29 # fits: other 23 s (run 47470381066) leaves 29m
 
       # The toolchain lean-toolchain names, retried as airlock-lean's step of the same name is and
       # at its bound (.github/ci-notes/ci-job-airlock-lean.md#the-lean-toolchain-step-and-its-bound).
@@ -1128,7 +1112,7 @@ jobs:
         if: steps.elan-cache.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
         # 5 x 120 + 150 = 750 s -> 13 min.
-        timeout-minutes: 13
+        timeout-minutes: 13 # fits: other 23 s (run 47470381066) leaves 29m
         run: |
           . .github/scripts/ci-retry.sh
           toolchain=$(cat packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain)
@@ -1167,8 +1151,9 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
-    # 600 + 3416 = 4016 s -> 67 min.
-    timeout-minutes: 67
+    # 45 minutes: added by this branch on push to main (R7 of dispatch://INFRA-4858/spec;
+    # .github/ci-budgets.md#the-budgets-note).
+    timeout-minutes: 45
     outputs:
       # The key each leg saved or restored, named by its architecture as the Go fills' are.
       bun-x64: ${{ steps.saved.outputs.bun-x64 }}
@@ -1183,7 +1168,7 @@ jobs:
         uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
         # 2 x 1708 = 3416 s -> 57 min.
-        timeout-minutes: 57
+        timeout-minutes: 45 # unmeasured job: room is job limit (< arithmetic)
         with:
           save: 'true'
 
@@ -1197,10 +1182,8 @@ jobs:
   # the bun job has saved or restored the pinned one, three a leg at most, each read and each
   # delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-bun-superseded-deletes
-  # Budget (the Budgets note of .github/ci-budgets.md): 300 s, the 5 minutes each other
-  # *-superseded job carries for the same one list and three deletes, plus its one retried step,
-  # 300 + 3 x 300 = 1200 s. 300 + 1200 = 1500 s -> 26 min, the whole minute above a sum that is
-  # itself a whole number of minutes.
+  # Added by this branch at 26 min, under 45 (R7 of dispatch://INFRA-4858/spec;
+  # .github/ci-budgets.md#the-budgets-note).
   bun-superseded:
     needs: bun
     if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
@@ -1211,7 +1194,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 26
     env:
-      JOB_TIMEOUT_MINUTES: 26 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 26 # equals timeout-minutes
     permissions:
       actions: write
     steps:
@@ -1227,11 +1210,11 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 21
+        timeout-minutes: 21 # unmeasured job: fits in job limit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.bun.outputs[format('bun-{0}', matrix.arch)] }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 21 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh version bun
