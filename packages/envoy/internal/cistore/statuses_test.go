@@ -23,7 +23,10 @@ import (
 // statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
-// status is a commit status of h as the reconcile's mapping gives it (contracts.NormalizeStatusObservation).
+// status builds a commit status observation of h with every field set, which the tests record
+// as the reconcile's writer records a mapped status; TestTheNewestTerminalStatusOfAContextIsKept
+// also hands one in a pending state to contracts.NormalizeStatusObservation, which maps it to
+// nothing.
 func (h head) status(name, state, createdAt string) contracts.StatusObservation {
 	return contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,

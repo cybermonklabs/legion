@@ -402,12 +402,11 @@ func TerminalStatusState(state string) bool {
 	return false
 }
 
-// NormalizeStatusObservation lowercases the state, keeps only terminal statuses with a SHA and
-// context, and caps text from a REST read. ok is false for a status with no context or no head,
-// and for one in a state the record does not keep (TerminalStatusState): a pending status is
-// never recorded, so a newer pending status leaves the recorded one in place. Each text is capped
-// as a check run's is, and a context past the cap keeps a digest of the whole context
-// (checkName), because the record is keyed by context.
+// NormalizeStatusObservation lowercases the state and caps each text as a check run's is; a
+// context past the cap keeps a digest of the whole context (checkName), because the record is
+// keyed by context. ok is false for a status with no context or no head, and for one in a state
+// the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
+// pending status leaves the recorded one in place.
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
