@@ -928,6 +928,13 @@ export const layoutRoutes: readonly LayoutRoute[] = [
               .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
           )
           .first(),
+        // The header's count of what waits on the reader: the stress issue gives alice one item,
+        // a decision, which `useWaitingItems` draws only once the decisions document's comments
+        // answer, a read the page sends after the issue and its decisions answered. Until then the
+        // header's first line is one control short, and a reading in that time reads a header
+        // still filling: CI run 47478728527 read the labels' box 10 px wide at 761 px while the
+        // count came in, before the labels' fit could read the line again.
+        page.locator("[data-issue-page]").getByTestId("issue-whose-turn"),
       ],
       states: [
         issueDetailsOpenNew,
