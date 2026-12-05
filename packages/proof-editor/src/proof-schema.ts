@@ -1,14 +1,7 @@
 /**
- * Editor-free builder for the Proof ProseMirror schema.
- *
- * Constructs a Milkdown `Ctx` directly (`new Ctx(new Container(), new Clock())`) without calling
- * `Editor.make()` or constructing an `EditorView`, runs the exact schema plugin list in rank
- * order (`linkSchema` first so `link` keeps rank 0), configures Dispatch links, optionally
- * appends `DISPLAY_HIGHLIGHT_MARK` (`"searchHighlight"`), builds the ProseMirror `Schema`, and
- * relaxes the ask/decision content check (`relaxAskContentCheck`).
- *
+ * Editor-free builder for the Proof ProseMirror schema: builds no `Editor` and no `EditorView`.
  * Both `@legion/proof-editor/display` (`createDisplaySchema`) and `@legion/proof-editor/headless`
- * (`createHeadlessProof`) build their schema through this module so the rank order has one source.
+ * (`createHeadlessProof`) build their schema here, so the rank order has one source.
  */
 
 import { editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from "@milkdown/core";

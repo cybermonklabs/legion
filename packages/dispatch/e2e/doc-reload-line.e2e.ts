@@ -40,9 +40,9 @@ test("a reconnect admitted read-only before the issue read names the reload @web
     // A creatable version above every live process's schema version: every socket this page opens
     // is admitted read-only, whatever the issue's state. The page presents its compiled manifest
     // on each document socket - `schema_version`, what it reads, and `schema_creatable`, what it
-    // may create (web/src/features/doc/connection.ts) - and the server admits a page writable only
-    // while every live process reads what that page creates (docs.schemaFleet.admits). So this
-    // raises the creatable version one above the version the page reads, which is this server's
+    // may create (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - and the
+    // server admits a page writable only while every live process reads what that page creates
+    // (docs.schemaFleet.admits). So this raises the creatable version one above the version the page reads, which is this server's
     // own. Raising the version alone leaves the page writable, since the fleet still reads what it
     // creates (TestSchemaAdmissionFollowsTheLiveFleet, "a page one version newer that creates only
     // what every live process reads"). Rewriting `GET /api/v1/schema/blocks`, which is how this

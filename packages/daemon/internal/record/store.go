@@ -5375,31 +5375,38 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
-// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
-// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
-// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
-// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
-// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
-// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
-// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
-// over the pod, or keep one found open at the boot going, and the walk reads the dates against
-// the moment of a decline of it.
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its
+// oldest such row, as StartsWaitingForPod lists them, and each with when its wait began: the oldest
+// awaits_pod_since of the rows with that role and claim. RetryOutbox writes that column, by the
+// daemon's clock, at the first try of a row that ends in the wait and keeps it at each later one,
+// so it is the moment the wait began; a row's created_at is not, since a start may begin to wait
+// long after its row was queued. Each start's slot is the one its claim runs in (claim.Token.Slot),
+// the role's own where the row names no claim, so the walk and a launch ask the pod for the slot the
+// launch would run in, a name no role need have (`implementer-2`). It is the daemon's one read of
+// the starts that wait: the walk's, and a launch's reading of a round found open at the boot
+// (internal/daemon's startsWaitingForPod). The slots and roles open a round over the pod, or keep
+// one found open at the boot going, and the walk reads the dates against the moment of a decline.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role' order by min(id)`, project)
+		group by issue, payload->>'role', coalesce(payload->>'claim', '') order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	defer rows.Close()
 	waiting := map[string][]WaitingStart{}
 	for rows.Next() {
-		var issue string
+		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
+		slot, err := StartSlot(start.Role, claim.Token(claimed))
+		if err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		start.Slot = slot
 		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {

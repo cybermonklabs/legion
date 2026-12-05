@@ -3,17 +3,10 @@ import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import {
-  type BlockWidget,
   type ChangeDecorations,
-  positionAt,
-  type TextDecoration,
-  type TextRun,
-  textRuns,
-  topLevelBlocks,
-  widgetPlacement,
+  resolveChangeDecorations,
+  widgetElement,
 } from "./display-decorations";
-
-export type { BlockWidget, ChangeDecorations, TextDecoration };
 
 interface ChangeDecorationsState extends ChangeDecorations {
   decorations: DecorationSet;
@@ -28,60 +21,29 @@ const noChangeDecorations: ChangeDecorationsState = {
   decorations: DecorationSet.empty,
 };
 
-function widgetElement(view: EditorView, widget: BlockWidget, inline: boolean): HTMLElement {
-  // A widget drawn inside a block's text stands among that text, where only an inline element
-  // belongs; one drawn before a whole block stands among the blocks.
-  const element = view.dom.ownerDocument.createElement(inline ? "span" : "div");
-  element.className = widget.className;
-  element.textContent = widget.text;
-  // The widget is drawn beside the document, not in it: a caret must not walk into it and a
-  // redraw must not read it back as content.
-  element.setAttribute("contenteditable", "false");
-  return element;
-}
-
-/** The set the entries draw over `doc`. An entry naming a block the document does not hold, or
- *  offsets its text does not reach, names nothing to draw and is dropped; a widget naming a
- *  block that holds no text at all is drawn before that block instead (`widgetPlacement`).
- *
- *  Each block's inline content is walked once for the whole set, however many entries and
- *  widgets name it: a rewritten paragraph carries an entry for every run of words it gained and
- *  a widget for every run it lost, and the set is rebuilt on every change of the document. */
+/** The set the entries draw over `doc`. */
 function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): DecorationSet {
-  if (value.text.length === 0 && value.widgets.length === 0) return DecorationSet.empty;
-  const blocks = topLevelBlocks(doc);
-  const walked = new Map<number, readonly TextRun[]>();
-  const runsOf = (blockIndex: number): readonly TextRun[] => {
-    const cached = walked.get(blockIndex);
-    if (cached !== undefined) return cached;
-    const runs = textRuns(blocks[blockIndex]);
-    walked.set(blockIndex, runs);
-    return runs;
-  };
+  const resolved = resolveChangeDecorations(doc, value);
   const decorations: Decoration[] = [];
-  for (const entry of value.text) {
-    const block = blocks[entry.blockIndex];
-    if (block === undefined) continue;
-    if (entry.range === undefined) {
-      const to = block.start + block.node.nodeSize;
-      decorations.push(Decoration.node(block.start, to, { class: entry.className }));
-      continue;
-    }
-    const runs = runsOf(entry.blockIndex);
-    const from = positionAt(runs, entry.range.from, "from");
-    const to = positionAt(runs, entry.range.to, "to");
-    if (from === undefined || to === undefined || from >= to) continue;
-    decorations.push(Decoration.inline(from, to, { class: entry.className }));
+  for (const entry of resolved.blockClasses) {
+    decorations.push(Decoration.node(entry.from, entry.to, { class: entry.className }));
   }
-  for (const widget of value.widgets) {
-    const placement = widgetPlacement(doc, blocks, widget, runsOf);
-    if (placement === undefined) continue;
-    const { inline, position } = placement;
+  for (const entry of resolved.ranges) {
+    decorations.push(Decoration.inline(entry.from, entry.to, { class: entry.className }));
+  }
+  for (const { widget, position, inline } of resolved.widgets) {
     decorations.push(
-      Decoration.widget(position, (view) => widgetElement(view, widget, inline), {
-        ignoreSelection: true,
-        side: -1,
-      })
+      Decoration.widget(
+        position,
+        (view) => {
+          const element = widgetElement(view.dom.ownerDocument, widget, inline);
+          // The widget is drawn beside the document, not in it: a caret must not walk into it and
+          // a redraw must not read it back as content.
+          element.setAttribute("contenteditable", "false");
+          return element;
+        },
+        { ignoreSelection: true, side: -1 }
+      )
     );
   }
   return DecorationSet.create(doc, decorations);

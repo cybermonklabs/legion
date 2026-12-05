@@ -974,7 +974,7 @@ interface ParsedNode {
   type: string;
   value?: string;
   children?: ParsedNode[];
-  position?: { start: { line: number } };
+  position?: { start: { line: number } } | undefined;
 }
 
 /**

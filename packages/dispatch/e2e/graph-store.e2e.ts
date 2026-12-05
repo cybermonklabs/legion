@@ -107,8 +107,8 @@ async function newestStoredMarkdown(artifact: string): Promise<string> {
 /** The schema each document socket the page opens for `artifact` presented, in the order the page
  *  opened them: the version and the highest version that reads what the page creates, which the
  *  tab names in the socket's own URL (`schema_version` and `schema_creatable`, which
- *  `web/src/features/doc/connection.ts` hands the provider). A page presents what its own build
- *  compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
+ *  `packages/proof-editor/src/transport.ts`'s `createDocumentConnection` hands the provider). A
+ *  page presents what its own build compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
  *  decides on it. The list's length is the sockets opened. */
 function presentedSchemas(page: Page, artifact: string): string[] {
   const presented: string[] = [];

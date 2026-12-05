@@ -350,7 +350,7 @@ type sentences struct{ abandoned, ended bool }
 //
 //   - The first task the agent that replaced an abandoned session is given names that session
 //     (abandonedTask), and says that everything of the old session is gone. A record that still
-//     tells beside it is one of the fresh session's own processes (forgetSession), and that
+//     tells beside it is one of the fresh session's own processes (forgetStored), and that
 //     record's sentence follows the abandoned session's (the next item): the prompt tells both.
 //     What the abandoned session's sentence stands in place of is the old session's turn: the
 //     note of an interruption (interruptedTask) and the out-of-memory note behind it, which a
@@ -958,7 +958,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
 // sentence and nothing else, so once the record is told it has nothing to say. The claim holds
-// one in that state when its session is abandoned before the delivery's turn (forgetSession), and
+// one in that state when its session is abandoned before the delivery's turn (forgetStored), and
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
 // say once its news is read again from the record (currentNews). And a fifth: the task of a
@@ -2322,7 +2322,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // the telling back (untellInFlight). Both records are the claim's fields, so they go in the same
 // write as the confirmation, and a restart reads both or neither. The one record told anywhere
 // else is the old session's record of a let-go, which the abandonment of that session ends by no
-// delivery (forgetSession, where that rule is written).
+// delivery (forgetStored, where that rule is written).
 //
 // News of the approved design is told the same way, by the copy this write makes the delivery's
 // credit (Delivery.Carried): news, what the prompt this turn answers carried, never the news the
@@ -2555,9 +2555,10 @@ func (c Claim) sentAgain(d Delivery) bool {
 }
 
 // abandonedTask begins the first prompt given to the agent that replaced a session the claim
-// abandoned (forgetSession): one whose last turns the provider refused, one left behind by a
+// abandoned (forgetStored): one whose last turns the provider refused, one left behind by a
 // fresh session the operator or the controller asked for or by the operator's forget-session
-// (forgottenBy), one no session store holds any more, or one the daemon replaced for the project
+// (forgottenBy), one no session store holds any more, one left behind by a start for another agent
+// than the one whose session the claim held (revive), or one the daemon replaced for the project
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
@@ -2582,6 +2583,13 @@ func (c Claim) sentAgain(d Delivery) bool {
 // (workflow's namedConclusions): the quotes bound it, and a newline or a quote inside it is
 // escaped rather than ending the sentence that carries it, so no refusal text can read as an
 // instruction of the daemon's own. The abandoned session's id is quoted the same way, with %q.
+//
+// A session that was another agent's than the one the claim records now
+// (AbandonedSession.OfAnotherAgent) gets a sentence of its own: the agent it is told to is new on
+// its step, so it is told that the session was another agent's, of an earlier step, and that the
+// branch and the earlier steps' handoff records say what was done, not that work of its own was
+// lost and must not be repeated. That holds whether the start of the new agent left the session
+// behind or the earlier agent lost it before that start.
 func abandonedTask(c Claim, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
@@ -2589,13 +2597,25 @@ func abandonedTask(c Claim, last bool) string {
 	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
 		claim.IssueBranch(c.Issue), c.Issue, handoffWords())
-	sentence := fmt.Sprintf("The session this claim ran before this one, %q, was abandoned where it stood: %q. "+
-		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-		"gone, and only what it pushed and committed survives. Before you repeat any of that work, %s, and "+
-		"tell the architect your Legion addressing line names what you found, unless that is you or it names none.",
-		c.Abandoned.Session, c.Abandoned.Why, read)
-	if last {
-		sentence += " Then continue the task."
+	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
+	var sentence string
+	if another {
+		sentence = fmt.Sprintf("You are a new agent on this step. The session this claim ran before this one, %q, was another "+
+			"agent's, of an earlier step, and was left behind: %q. You start in a session of your own, and nothing of that "+
+			"session is yours: what the earlier steps did is in what they pushed and committed and in what they reported. "+
+			"Before you begin, %s.", c.Abandoned.Session, c.Abandoned.Why, read)
+		if last {
+			sentence += " Then do the task."
+		}
+	} else {
+		sentence = fmt.Sprintf("The session this claim ran before this one, %q, was abandoned where it stood: %q. "+
+			"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
+			"gone, and only what it pushed and committed survives. Before you repeat any of that work, %s, and "+
+			"tell the architect your Legion addressing line names what you found, unless that is you or it names none.",
+			c.Abandoned.Session, c.Abandoned.Why, read)
+		if last {
+			sentence += " Then continue the task."
+		}
 	}
 	return sentence + "\n\n"
 }

@@ -86,7 +86,7 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 // is its own, has not ended and has no failed init container; stuck where its node has not
 // started it past its start bound (neverStarted over startBoundFor), with how long it has gone
 // unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
-// (relaunch), and IssuePodContract and PodLacksRole (through livePod) answer live by the same
+// (relaunch), and IssuePodContract and PodLacks (through livePod) answer live by the same
 // reading.
 type podLiveness struct {
 	live, stuck                    bool

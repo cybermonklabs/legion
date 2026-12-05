@@ -715,7 +715,8 @@ test("a mounted editor does not reconnect into a document made unreadable while 
   });
 
   // The reconnect below waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-  // (`web/src/features/doc/connection.ts`), which the page's own clock spends.
+  // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`), which the page's own
+  // clock spends.
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(documentEditor(page)).toContainText("before");
