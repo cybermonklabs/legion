@@ -408,11 +408,12 @@ const (
 // the boot's repair of an owner a release before left failed (ownersAcceptanceRepair) call it. The
 // owner's owner-step waits for its claim, and nothing else starts that claim while the issue waits
 // in accepting, so the daemon starts it again at once, in the caller's transaction. The start is
-// the plain one of an issue's own architect (childArchitectStart), which a start already queued
-// stands for (architectStartQueued); it retries the claim with fresh budgets
-// (supervise.RequestRetry), in the session it recorded, or a fresh one where no store holds it any
-// more. The owner is told its acceptance again when it runs again in a session no owner-step of
-// the step's run reached (claimReady's owedOwnersStep and toldThisSession).
+// the one of an issue's own architect (childArchitectStart), with the request's task while the open
+// next change carries one (requestedTask), which a start already queued stands for
+// (architectStartQueued); it retries the claim with fresh budgets (supervise.RequestRetry), in the
+// session it recorded, or a fresh one where no store holds it any more. The owner is told its
+// acceptance again when it runs again in a session no owner-step of the step's run reached
+// (claimReady's owedOwnersStep and toldThisSession).
 //
 // No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
 // each restart is one more set of those attempts, and whoever is told of each failure stops an

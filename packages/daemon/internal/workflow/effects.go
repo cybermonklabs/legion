@@ -799,18 +799,21 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 	return queuedStartActs(run, 0, "") || queuedStartActs(run, 0, current)
 }
 
-// childArchitectStart is the plain start of issue's own architect, with no phase, entry, slot
-// mark or kept decisions: its catch-up at its launch's ready is its first instruction
-// (claimReady). A child's first phase start queues it (gateOpened), and so does its next phase
+// childArchitectStart is the start of issue's own architect, with no phase, entry, slot mark or
+// kept decisions. A child's first phase start queues it (gateOpened), and so does its next phase
 // start while the claim has failed (reviveArchitect). The restart of a failed owner at its
 // acceptance queues it too, a root's architect among them (restartFailedOwner): that start is
 // the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
 // architect's start at its tree's admission carries the task its record derives and the entry it
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's
-// owed and held work reaches a tree's root alone (ArchitectAtWork). Where the open next change
-// carries a request for new work, read in the caller's transaction (changeCarriesRequest), the
-// start carries the request's instruction as its task (D17, requestedTask), which names none of
-// the change's reasons: the first start of the change's phase names each.
+// owed and held work reaches a tree's root alone (ArchitectAtWork).
+//
+// Every start through this function, the restart at acceptance included, carries the request's
+// instruction as its task (D17, requestedTask) while the issue's open next change carries a
+// request for new work, read in the caller's transaction (changeCarriesRequest). That task names
+// none of the change's reasons: the first start of the change's phase names each. Otherwise the
+// start carries no task, and its catch-up at its launch's ready is its first instruction
+// (claimReady).
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
 	if err != nil {

@@ -4246,12 +4246,12 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // (transition on noPlanScope).
 //
 // A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the plain start (childArchitectStart), with no phase, task,
-// entry or slot mark, so it waits for the branch row as every start of the issue does and for no
-// slot. It is queued before the first worker's start because the outbox runs an issue's starts one
-// at a time, oldest first, so the architect's claim exists by that worker's launch. That is the
-// order the outbox tries, not one it holds to: a start that fails and backs off holds back none of
-// the rows behind it.
+// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
+// slot mark and a task only while the open next change carries a request (requestedTask), so it
+// waits for the branch row as every start of the issue does and for no slot. It is queued before
+// the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
+// so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
+// one it holds to: a start that fails and backs off holds back none of the rows behind it.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
