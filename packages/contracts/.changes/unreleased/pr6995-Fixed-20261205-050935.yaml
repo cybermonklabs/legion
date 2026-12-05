@@ -1,5 +1,5 @@
 kind: Fixed
-body: The shared agent-stream text cap no longer splits a surrogate pair at the cut. Applying the same cap again preserves the truncated text and its marker.
+body: The shared agent-stream text cap no longer splits a surrogate pair at the cut. Text that already ends with the truncation marker, and is at most the marker's length over the limit, now stays unchanged. Before, the cap could keep part of that marker and append another.
 time: 2026-12-05T05:09:35.025262754Z
 custom:
     Issue: pr6995
