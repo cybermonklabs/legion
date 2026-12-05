@@ -35,15 +35,25 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  * signals the filter row draws (`IssuePresets.tsx`) and the unit tests all read the same model.
  */
 
-/** One of the four filters: every control of the row but Conversation, which turns them off,
- *  Dashboard, which draws no view of the tree (dispatch://INFRA-5702/spec#b-r-new-page), and
- *  Threads, which draws the issue's threads and no view of the tree either
- *  (dispatch://INFRA-5704/spec#b-r-control). */
-export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
+/** The four filters over the tree, in the order the view row draws them. */
+export const FILTERS = [
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+] as const satisfies readonly Preset[];
 
-/** Whether `preset` is a filter rather than the page with no filter on, Dashboard or Threads. */
+/** One of the four filters over the tree. */
+export type Filter = (typeof FILTERS)[number];
+
+/** Whether `preset` is one of the four filters over the tree. */
 export function isFilter(preset: Preset): preset is Filter {
-  return preset !== "conversation" && preset !== "dashboard" && preset !== "threads";
+  return (FILTERS as readonly Preset[]).includes(preset);
+}
+
+/** Whether `preset` draws the outline and its filter by words: Conversation and the four filters. */
+export function drawsOutline(preset: Preset): boolean {
+  return preset === "conversation" || isFilter(preset);
 }
 
 /** The kinds each filter draws as rows of its own (R2). */
@@ -243,17 +253,17 @@ function filterView(
   };
 }
 
-/** What a filter control or the Threads control draws after its name (R2,
- *  dispatch://INFRA-5704/spec#b-r-control): its count, with a unit or a flag where applicable.
- *  Dashboard and Conversation draw no signal. */
+/** What a filter or Threads reports to the view row and to its own header: its count, which the
+ *  view control draws alone, and any unit or flag words, which the open view's own header draws
+ *  above its content (`view-signal-head.tsx`). Dashboard, Conversation and Documents carry none. */
 export interface PresetSignal {
   /** How many nodes of the filter's main kind it draws (R2), or for Threads how many rows Waiting
-   *  on me holds (`slots/view-row.tsx`). */
+   *  on me holds (`view-signal-head.tsx`). */
   readonly count: number;
-  /** The part of the count that asks something of the reader, with the word it is drawn with:
-   *  the checks that failed, the decisions waiting for the reader's review. */
+  /** The part of the count that asks something of the reader, with the word its view's header
+   *  draws beside it: the checks that failed, the decisions waiting for the reader's review. */
   readonly flag?: { readonly count: number; readonly word: keyof typeof FILTER_SIGNAL_WORDS };
-  /** The noun the count is drawn in, where the picture draws one ("13 steps"). */
+  /** The words the view's header draws after the count ("5 steps", "2 with new replies to you"). */
   readonly unit?: keyof typeof FILTER_SIGNAL_WORDS;
 }
 

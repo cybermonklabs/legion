@@ -201,8 +201,8 @@ test("the view row draws no count, unit word or flag while a read of the tree is
     );
     expect(
       view.getByRole("toolbar").textContent,
-      "the Plan control drew no unit word once every read had answered"
-    ).toContain(FILTER_SIGNAL_WORDS.steps);
+      "the Plan control drew a unit word once every read had answered"
+    ).not.toContain(FILTER_SIGNAL_WORDS.steps);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -237,8 +237,12 @@ test("the Threads control carries its count in R1's words while a read of the tr
       );
       expect(
         counted.getByRole("button", { name: PRESET_NAMES.threads }),
-        "the Threads control is not described by its count in R1's words"
-      ).toHaveAccessibleDescription(`3 ${FILTER_SIGNAL_WORDS.new_replies}`);
+        "the Threads control is not described by its count alone"
+      ).toHaveAccessibleDescription("3");
+      expect(
+        counted.getByRole("toolbar").textContent,
+        "the Threads control drew words beside its count"
+      ).not.toContain(FILTER_SIGNAL_WORDS.new_replies);
       await act(async () => asks.resolve([]));
       await waitFor(() =>
         expect(

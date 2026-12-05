@@ -3,6 +3,7 @@ import { type ReactNode, useMemo } from "react";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -133,6 +134,9 @@ export function MarginComposerSlot({
       take: (at) => store.carryInto(keptKey, sendKey, { owner, replyTo: null }, at),
     };
   }, [keptAside, keptKey, owner, sendKey, store]);
+  // Inside the new issue page's `NoTooltips` (`usePageWords`), the box draws Send's reason only
+  // once the reader presses Send.
+  const reasonOnPress = usePageWords() !== null;
   return (
     // The margin scrolls this into its scrollport when it opens: a composer the reader started
     // from the document renders at the top of the margin's scroll content, which can be thousands
@@ -155,6 +159,7 @@ export function MarginComposerSlot({
         onClose={() => onClose(composer)}
         onSent={() => {}}
         owner={composer.owner}
+        reasonOnPress={reasonOnPress}
         replyTo={null}
         stoppedAside={stoppedAside}
         onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}

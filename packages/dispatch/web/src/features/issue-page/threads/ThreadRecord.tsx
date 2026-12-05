@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -19,6 +17,7 @@ import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
+import { useWhoIsReading } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
@@ -133,7 +132,7 @@ export function OpenedRecord({
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
   const names = useRowNames(issue.project);
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const viewer = useWhoIsReading().data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);

@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
@@ -51,7 +51,7 @@ import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
@@ -73,6 +73,7 @@ import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
+import { useStepsAddress } from "./stage-landing";
 
 const KEY = "CORE-1";
 
@@ -5486,8 +5487,13 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
 }
 
 /** The page at `path`, its log answering `events`, and Details' history in a box of its own that
- *  it scrolls in, as Details' drawer is; each handoff's body, once read, says whose it is. */
-function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1)]): AddressedPage {
+ *  it scrolls in, as Details' drawer is, with `beside` drawn beside Details under the same router;
+ *  each handoff's body, once read, says whose it is. */
+function drawAtAddress(
+  path: string,
+  events: readonly DispatchEvent[] = [claim(1)],
+  beside: ReactNode = null
+): AddressedPage {
   const { restore: restoreReads } = stubHistoryReads(events);
   const sockets = installFakeLiveSockets();
   const near = installIntersectionObserver();
@@ -5522,6 +5528,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <DetailsAtAddress hold={hold} />
+        {beside}
       </QueryClientProvider>
     </MemoryRouter>,
     { container: box }
@@ -5857,4 +5864,82 @@ describe("an address lands as its table says", () => {
       page.restore();
     }
   });
+});
+
+/** The stage's part of `/steps` (`stage-landing.tsx`'s `useStepsAddress`) at the address the
+ *  router holds, as the page draws it beside Details. */
+function StepsAddress(): null {
+  const { pathname } = useLocation();
+  useStepsAddress(parseIssuePath(pathname) ?? { key: KEY, kind: "issue" });
+  return null;
+}
+
+// `/steps` opens Details at the issue's steps, the runs in its history (part N's R6), with the
+// focus on the newest run's entry (`stage-landing.tsx`'s `useStepsAddress`): once the history has
+// drawn that entry and brought it into Details' view (E6), never before, with no scroll of its
+// own, and once for each following of the address, so a focus the reader moves stays where they
+// put it until they follow the address again. Details' box is laid out here so that an entry
+// stands under its view until the page brings it there.
+test("/steps puts the focus on the newest run once the history has brought it into Details' view", async () => {
+  stepsRead().mockResolvedValue(
+    stepsOf([
+      stepRecord({ id: "plan-1", started_at: secondsAgo(300) }),
+      stepRecord({ id: "implement-1", started_at: secondsAgo(10) }),
+    ])
+  );
+  const steps = buildIssuePath({ key: KEY, kind: "steps" });
+  const page = drawAtAddress(steps, [claim(1)], <StepsAddress />);
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this instanceof HTMLElement && this.style.overflowY === "auto") {
+      return new DOMRect(0, 0, 320, 600);
+    }
+    const entry = this.closest("[data-history-entry]");
+    return new DOMRect(0, entry !== null && page.landed.includes(entry) ? 280 : 900, 320, 40);
+  });
+  // How many times the newest run had been brought into view as each focus came to it.
+  const landedAtFocus: number[] = [];
+  const heard = (event: FocusEvent) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-step-run="implement-1"]') !== null
+    ) {
+      landedAtFocus.push(landingsOn(page, "run:implement-1"));
+    }
+  };
+  document.addEventListener("focusin", heard);
+  try {
+    await waitFor(() =>
+      expect(document.activeElement, "/steps did not put the focus on the newest run").toBe(
+        runEntry("implement-1")
+      )
+    );
+    expect(
+      landedAtFocus,
+      "the focus came to the newest run before the history brought it into view"
+    ).toEqual([1]);
+    expect(page.landed.length, "/steps scrolled more than the history's landing").toBe(1);
+
+    // The reader moves the focus off the run: it stays where they put it for the rest of the
+    // following.
+    act(() => runEntry("implement-1").blur());
+    await settle();
+    expect(document.activeElement, "/steps took the focus back within one following").toBe(
+      document.body
+    );
+
+    // The address followed again lands again, and the focus comes back to the newest run.
+    act(() => page.hold.navigate?.(steps));
+    await waitFor(() =>
+      expect(document.activeElement, "/steps followed again left the focus off the run").toBe(
+        runEntry("implement-1")
+      )
+    );
+    expect(landedAtFocus).toEqual([1, 2]);
+  } finally {
+    document.removeEventListener("focusin", heard);
+    rect.mockRestore();
+    page.restore();
+  }
 });

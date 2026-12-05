@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { answerAsk, createAsk, getArtifact, getAsk } from "./api";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
-import { issuePage, presetRow } from "./issue-page";
+import { issuePage } from "./issue-page";
 import { longWords, READER } from "./issue-page-g";
 
 /**
@@ -25,8 +25,8 @@ import { longWords, READER } from "./issue-page-g";
  *   part, drawn with no focus on the row.
  * - **A decision's "informs" line**, each statement it shaped a link in
  *   `[data-decision-statement]`, named as the body names it (its `statementNames`).
- * - **The Decisions control's flag** `[data-preset-flag="to_review"]` in D's view row, whose
- *   number is how many decisions wait for the reader's review.
+ * - **The Decisions header's review flag** `[data-view-signal-head] [data-preset-flag="to_review"]`
+ *   above the list, whose number is how many decisions wait for the reader's review.
  *
  * `seedDecisionsLayout` is c-layout's seed: the whole issue, two long questions and a short one
  * whose words hold a link.
@@ -177,10 +177,12 @@ export function decisionsFoot(page: Page): Locator {
   return issuePage(page).locator("[data-decisions-foot] button");
 }
 
-/** The number the Decisions control of D's view row draws before "to review", where it draws
- *  the five controls apart (from 1280 px up). It is not drawn where nothing waits. */
+/** The number the Decisions view's own header draws before "to review", above the list. It is
+ *  not drawn where nothing waits. */
 export function reviewFlag(page: Page): Locator {
-  return presetRow(page).locator('[data-preset-flag="to_review"] [data-author-text]');
+  return issuePage(page).locator(
+    '[data-view-signal-head] [data-preset-flag="to_review"] [data-author-text]'
+  );
 }
 
 /** What `seedDecisionsLayout` wrote beside the whole issue. */

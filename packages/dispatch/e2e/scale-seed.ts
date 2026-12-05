@@ -554,6 +554,21 @@ async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> 
   }
 }
 
+/** Gives the planner statistics for what the seed wrote: `ANALYZE` on every table of the run's
+ *  database, so on each table a copy filled. A stack's database is a copy of one that `initdb` and
+ *  the migrations made, so its tables are never analysed, and autovacuum, whose analyses wait for
+ *  locks that the rows' resets hold, need not have analysed them by the first read. With no
+ *  statistics, the issue read's count of references to asks reads every block tuple: on the
+ *  documents copy it ran past 60 s, where it reads in 34 ms after `ANALYZE` (the issue-read part's
+ *  measurement in its own Postgres). Statistics taken while the tables are still small give the
+ *  fast plan too, so one run after a copy's writes holds for its later reads; it runs again once
+ *  the block index has taken the copies in, for the tables that index fills. */
+async function analyzeWhatTheSeedWrote(): Promise<void> {
+  const started = Date.now();
+  await sql("ANALYZE");
+  console.log(`SCALE analyze: the tables' statistics taken in ${(Date.now() - started) / 1000} s`);
+}
+
 /** Fails, naming the count, unless the API reads the copy as the census and the floors size it:
  *  the census's blocks and its largest document, read as the census read them
  *  (`GET /api/v1/artifacts/{id}/blocks`), its documents, files, children, questions and the six of
@@ -651,11 +666,13 @@ async function seedCopies(shapes: readonly CopyShape[], drained: string): Promis
   const written: WrittenCopy[] = [];
   for (const shape of shapes) {
     const copy = await writeCopy(shape);
+    await analyzeWhatTheSeedWrote();
     await expectCommentsWritten(copy);
     written.push(copy);
   }
   const took = await awaitBlockIndexDrained(written.map((copy) => copy.key));
   console.log(`SCALE drain: the block index took in ${drained} in ${took / 1000} s`);
+  await analyzeWhatTheSeedWrote();
   const copies: ScaleCopy[] = [];
   for (const copy of written) copies.push(await expectCopyWritten(copy));
   return { copies, reader: SCALE_READER };

@@ -2,11 +2,25 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  answerBoxReads,
+  askNode,
+  askRecord,
+  drawBoxPage,
+  KEY,
+  node,
+  READER,
+  replyingTo,
+  rowOf,
+  targetWords,
+  writeField,
+} from "./composer-fixture";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import {
   type Landing,
@@ -15,6 +29,7 @@ import {
   OutlineWriterProvider,
   useOutlineWriter,
 } from "./outline-writer";
+import { type AskState, NODE_STATE_WORDS } from "./page-words";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -338,3 +353,132 @@ test("a landing's first look notes every node under it, and each later look take
     "a later landing went on from the last one's look"
   ).toBe(true);
 });
+
+/** The widths INV-9 reads a Reply under a question at: R25's two ends, each pair of widths on
+ *  either side of a media query the reply's path reads, and the widths `c-phone-reply` reads. */
+const REPLY_WIDTHS = [
+  // R25's two ends.
+  320, 1920,
+  // `HEADER_SCROLLS_QUERY` (`identity-block.ts`), which the box at the foot reads
+  // (`IssueComposer.tsx`): 760 px matches it, 761 px does not.
+  760, 761,
+  // `PHONE_VIEWPORT_QUERY` (`shell/useDialog.ts`), which the history's Reply reads
+  // (`history-entries.tsx`): 767 px matches it, 768 px does not.
+  767, 768,
+  // `CONTENTS_PANE_QUERY` (`contents-frame.tsx`): 1023 px does not match it, 1024 px does.
+  1023, 1024,
+  // The view row's `ONE_CONTROL_QUERY` (`IssuePresets.tsx`): 1279 px matches it, 1280 px does
+  // not.
+  1279, 1280,
+  // The widths `c-phone-reply` reads: a phone's, and the desktop's.
+  390, 1440,
+] as const;
+
+/** Sets happy-dom's window `width` px wide, which its `matchMedia` answers every query from, and
+ *  answers the function that puts the width back, as `SelectionBar.test.tsx`'s does. */
+function windowWidth(width: number): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width });
+  return () => window_.happyDOM.setViewport({ width: was });
+}
+
+// R25 and INV-9: at every width, a Reply on a question's row, whatever state the question stands
+// in, aims the box at the foot at that question and sends the reply under it, with the question's
+// `ask_id`. The states are every key of `NODE_STATE_WORDS.ask`, so a state added later is read
+// too. The cause R25 names lies in the layout, which happy-dom does not make: a focused row taller
+// than the room between the band and the box has its acts under the box, where a tap lands in the
+// box's own field. The browser rows read that; this case reads the writer's part of the path at
+// each width a media query on it turns at. Details' history takes no pass here: it holds no turn
+// under a question (`agents-only.ts`, `history-model.ts`), so its Reply never aims at a question.
+// One case for each width, so each width's draws run under a deadline of their own.
+for (const width of REPLY_WIDTHS) {
+  test(`Reply under a question aims the line at it and sends its ask_id in every state a question stands in, at every width: ${width} px`, async () => {
+    const states = Object.keys(NODE_STATE_WORDS.ask) as AskState[];
+    const id = "ask-1";
+    const asked = askRecord(id);
+    const user = userEvent.setup();
+    // The send stays out: Dispatch never answers it, so each draw ends on the request it sent.
+    const createComment = spyOn(api, "createComment").mockImplementation(
+      () => new Promise<never>(() => {})
+    );
+    const restoreWidth = windowWidth(width);
+    try {
+      for (const state of states) {
+        const at = `in the state ${state} at ${width} px`;
+        // The question as the asks read sends it in this state: answered by bob, or closed by
+        // its asker in the way the state names, which the read sends as `resolved` with that
+        // resolution.
+        const record: IssueAskRow =
+          state === "open"
+            ? asked
+            : state === "answered"
+              ? {
+                  ...asked,
+                  answer: { at: asked.created_at, selected: ["Yes"], text: "", user: "bob" },
+                  state,
+                }
+              : {
+                  ...asked,
+                  resolution: {
+                    actor: asked.author,
+                    at: asked.created_at,
+                    kind: state,
+                    reason: "",
+                  },
+                  state: "resolved",
+                };
+        const reads = { asks: [record], comments: [] };
+        const answered = answerBoxReads(reads);
+        const client = new QueryClient({
+          defaultOptions: {
+            mutations: { retry: false },
+            queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+          },
+        });
+        client.setQueryData(["whoami"], { kind: "user", login: READER });
+        const question = { ...askNode(id, "open"), question: state === "open", state };
+        const page = drawBoxPage(
+          client,
+          reads,
+          {},
+          node({ children: [question], id: KEY, type: "issue" })
+        );
+        createComment.mockClear();
+        try {
+          const row = rowOf(id);
+          expect(row.dataset.nodeState, `the question's row is not drawn ${at}`).toBe(state);
+          await act(async () => row.focus());
+          const reply = row.querySelector<HTMLElement>('[data-row-act="reply"]');
+          if (reply === null) throw new Error(`the question's row drew no Reply ${at}`);
+          await user.click(reply);
+          await waitFor(() =>
+            expect(targetWords(), `the box names no question ${at}`).toBe(
+              replyingTo("carol", "ask")
+            )
+          );
+          await waitFor(() =>
+            expect(writeField(), `the box's field holds no caret ${at}`).toHaveFocus()
+          );
+          const words = `Under it, ${width}.`;
+          await user.keyboard(`${words}{Enter}`);
+          await waitFor(() => expect(createComment, `nothing was sent ${at}`).toHaveBeenCalled());
+          expect(
+            createComment.mock.calls.map(([issue, input]) => [issue, input]),
+            `the reply ${at} was not sent under the question`
+          ).toEqual([[KEY, { ask_id: id, body: words }]]);
+        } finally {
+          page.view.unmount();
+          client.clear();
+          answered.restore();
+        }
+      }
+    } finally {
+      restoreWidth();
+      createComment.mockRestore();
+    }
+  });
+}

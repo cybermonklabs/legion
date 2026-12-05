@@ -78,6 +78,7 @@ import {
   MARGIN_SECTION_NAMES,
   PROPERTY_LABELS,
 } from "./page-structure";
+import { TYPED_BLOCK_WORDS } from "./page-words-n";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 
 export * from "./page-words-dashboard";
@@ -285,11 +286,10 @@ export function sentenceCase(name: string): string {
   return name === "" ? name : `${name[0]?.toUpperCase() ?? ""}${name.slice(1)}`;
 }
 
-/** The six controls of the filter row in the order the row draws them (R2): Dashboard, which the
+/** The eight controls of the filter row in the order the row draws them (R2): Dashboard, which the
  *  page opens on (dispatch://INFRA-5702/spec#b-r-new-page), then Conversation, which is the page
- *  with no filter on, then the four filters in the order of his answer of 2026-11-11 20:57Z, "the
- *  spec, the verification, the plan, the decisions"
- *  (dispatch://INFRA-1098/ask/b1fe0ff5-3b4a-4f6d-9b2a-e1f1e146779b). */
+ *  with no filter on, then the four filters (the spec, the verification, the plan, the
+ *  decisions), then Threads and Documents. */
 export const PRESET_ORDER = freeze([
   "dashboard",
   "conversation",
@@ -298,11 +298,12 @@ export const PRESET_ORDER = freeze([
   "plan",
   "decisions",
   "threads",
+  "documents",
 ] as const);
 
 /** One control of the filter row, by its own token: `dashboard`, `conversation`, which turns
- *  every filter off, or one of the four filters. Each has an address of its own
- *  (`issue-address.ts`). */
+ *  every filter off, one of the four filters, `threads` or `documents`. Each has an address of
+ *  its own (`issue-address.ts`). */
 export type Preset = (typeof PRESET_ORDER)[number];
 
 /** The name of each control of the filter row. Verification is his word for the filter that
@@ -311,6 +312,7 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
   conversation: "Conversation",
   dashboard: "Dashboard",
   decisions: "Decisions",
+  documents: "Documents",
   plan: "Plan",
   spec: "Spec",
   threads: "Threads",
@@ -1100,8 +1102,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** What a row's byline, a parent line and a chip say after an edited post's time or words:
    *  ` · edited` (INFRA-1523, R2), as every surface's byline says it. */
   post_edited: POST_MARK_WORDS.edited,
-  /** The row of six controls, Dashboard, Conversation and the four filters, as a reader hears it
-   *  named (R2). */
+  /** The row of eight controls, Dashboard, Conversation, the four filters, Threads and Documents,
+   *  as a reader hears it named (R2). */
   presets: "Filters",
   /** What the priority says before the key of the issue it is inherited from, after the level:
    *  "P0 · from ACME-1" (`PrioritySource`), in the header's priority and in Details' row. */
@@ -1252,8 +1254,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
  * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
  * by the attribute's own name there. The page shows a label where it names an attribute in its
  * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
- * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
- * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
+ * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header on today's pages shows each
+ * attribute under its schema token (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`),
+ * while on the new issue page (`OpenedDocument.tsx` and `StagedDocument.tsx`) it draws the
+ * sentence-case label of `TYPED_BLOCK_WORDS.attributes` (`typedBlockAttributeWord`) through
+ * `renderNamedTypedBlock`.
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
@@ -1327,6 +1332,28 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
 export function blockAttributeLabel(name: string): string {
   const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
   return labels[name] ?? name.replaceAll("_", " ");
+}
+
+/**
+ * The word a typed block's header on the new issue page draws for block kind `token`
+ * (`TYPED_BLOCK_WORDS.types`), in sentence case. A kind the table does not declare falls back to
+ * `sentenceCase(nodeTypeName(token))`; `page-words.test.ts` reads the block schema and fails until
+ * the kind has a word there.
+ */
+export function typedBlockTypeWord(token: string): string {
+  const words: Readonly<Record<string, string>> = TYPED_BLOCK_WORDS.types;
+  return words[token] ?? sentenceCase(nodeTypeName(token));
+}
+
+/**
+ * The label a typed block's header on the new issue page draws for attribute `name`
+ * (`TYPED_BLOCK_WORDS.attributes`), in sentence case. An attribute the table does not declare
+ * falls back to `sentenceCase(blockAttributeLabel(name))`; `page-words.test.ts` reads the block
+ * schema and fails until the attribute has a word there.
+ */
+export function typedBlockAttributeWord(name: string): string {
+  const words: Readonly<Record<string, string>> = TYPED_BLOCK_WORDS.attributes;
+  return words[name] ?? sentenceCase(blockAttributeLabel(name));
 }
 
 /**

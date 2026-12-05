@@ -15,10 +15,16 @@ import type {
   Comment,
   Decision,
   DecisionKeep,
+  IssueAskRow,
   IssueDecisions,
 } from "../../../api/types";
-import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
-import { pageInkText } from "../../../theme/shell-classes";
+import {
+  pageFocusedRow,
+  pageOwnWordsRule,
+  pageStateText,
+  textMutedOnCanvas,
+} from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -669,6 +675,20 @@ test("the foot's heading agrees with how many decisions it holds", () => {
   expect(words(footControlOf(view))).toBe(`1 ${DECISIONS_WORDS.agents_one}`);
 });
 
+// Part N's R13: the page draws only its own colours, so the line that says the issue holds no
+// ask and no decision is in the page's muted grey, as the Spec view's is, and not in today's
+// slate.
+test("the line for an issue that holds no ask and no decision is in the page's muted grey", () => {
+  const view = renderBody({ children: [statement("s1")] });
+  try {
+    const line = view.getByText(EMPTY_LINE);
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    view.unmount();
+  }
+});
+
 // R2: a part that holds nothing is not drawn, and an issue that holds no ask and no decision
 // says so in the page's one line for that. A read refused before it first answers says so in a
 // line of its own instead, with a Retry, and the focus stays in the list.
@@ -962,6 +982,119 @@ test("a read refused after the tree took the focus gives that focus to its Retry
     } finally {
       spy.mockRestore();
     }
+  }
+});
+
+const LOADING_DECISIONS = "Loading the decisions and the questions…";
+
+function decisionsLoading(view: RenderResult): string | null {
+  return words(view.container.querySelector('[data-decisions-body] > [role="status"]'));
+}
+
+function holdDecisionReads() {
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  const asks = Promise.withResolvers<IssueAskRow[]>();
+  const decisionsRead = spyOn(api, "getIssueDecisions").mockReturnValue(decisions.promise);
+  const asksRead = spyOn(api, "listIssueAsks").mockReturnValue(asks.promise);
+  const view = renderBody({ asks: null, children: [], made: null }, {}, { stage: true });
+  return {
+    asks,
+    decisions,
+    decisionsRead,
+    view,
+    close: () => {
+      view.unmount();
+      view.client.clear();
+      asksRead.mockRestore();
+      decisionsRead.mockRestore();
+    },
+  };
+}
+
+test("while its reads are out the view draws the loading line that names what it waits for", () => {
+  const { close, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    expect(view.queryByText(EMPTY_LINE)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("the loading line gives way to the view when the reads answer", async () => {
+  const { asks, close, decisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.resolve(decisionsRead([]));
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("a failed read draws its line with Retry, not the loading line", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.reject(new Error("refused"));
+    await view.findByText(STATE_LINES.issue_decisions_unreadable);
+    const retry = view.getByRole("button", { name: "Retry" });
+    const next = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(next.promise);
+    await userEvent.click(retry);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(retry);
+    expect(decisionsLoading(view)).toBeNull();
+    next.resolve(decisionsRead([]));
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    // No element the page draws holds role="status"; the case's own probe of the address is an
+    // `<output>`, whose implicit role is status too.
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("the line names each read still out", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    decisions.resolve(decisionsRead([]));
+    await waitFor(() => expect(decisionsLoading(view)).toBe("Loading the questions…"));
+    const refresh = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(refresh.promise);
+    await act(async () => {
+      void view.client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    expect(requestDecisions).toHaveBeenCalledTimes(2);
+    expect(decisionsLoading(view)).toBe("Loading the questions…");
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("a refetch of a drawn view draws no loading line", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.resolve(decisionsRead([]));
+    asks.resolve([]);
+    const empty = await view.findByText(EMPTY_LINE);
+    const refresh = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(refresh.promise);
+    await act(async () => {
+      void view.client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    expect(requestDecisions).toHaveBeenCalledTimes(2);
+    expect(view.getByText(EMPTY_LINE)).toBe(empty);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
   }
 });
 

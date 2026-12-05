@@ -486,13 +486,17 @@ test("the chord that opens a view with no row reaches its failed read's Retry fr
   }
 });
 
-// The chord scrolls the tree to the screen's top once it has focused it (`reachPart`), which left
-// the Retry the stage gave the chord's focus to, standing over the tree, above the screen: the
-// stage brings that Retry on screen in the next frame. happy-dom lays nothing out, so the Retry's
-// box is given, 100 px above the screen, and every other box is empty.
-test("the chord that opens a view with no row brings its failed read's Retry on screen in the next frame", async () => {
+// A view opens at the top of the page (part N's R1: "a press that turns a view on scrolls the page
+// 0 px"): the chord that opens a view gives its tree the view's opening focus and shows nothing
+// (`reachPart`), and the stage hands that focus to the failed read's Retry as the view's opening
+// focus too, which brings nothing on screen. happy-dom lays nothing out, so the Retry's box is
+// given, 100 px above the screen, where bringing it on screen would scroll, and every other box
+// is empty.
+test("the chord that opens a view with no row leaves the page at 0 px with the focus on its failed read's Retry", async () => {
   const user = userEvent.setup();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  // On Element, which owns the method: a spy on HTMLElement leaves an own property behind once
+  // restored, which hides every later spy on Element.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches(FAILED_READ_RETRY) ? new DOMRect(0, -100, 80, 24) : new DOMRect();
@@ -511,12 +515,7 @@ test("the chord that opens a view with no row brings its failed read's Retry on 
     const retry = await page.findByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
     await frames(2);
-    // Its top is brought 8 px below the band, which nothing publishes here (`bringOnScreen`). The
-    // move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
-    expect(scrolled, "the Retry the chord reached was left above the screen").toHaveBeenCalledWith(
-      0,
-      -108
-    );
+    expect(scrolled, "the Retry the chord reached scrolled the page").not.toHaveBeenCalled();
   } finally {
     page.unmount();
     boxes.mockRestore();

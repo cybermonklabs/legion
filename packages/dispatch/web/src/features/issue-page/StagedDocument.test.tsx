@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
@@ -17,6 +17,7 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import * as resilience from "../shell/DeploymentResilience";
 import {
   DocumentAdmissionProvider,
   type DocumentAdmissions,
@@ -50,6 +51,23 @@ interface Drawn {
   readonly runtime?: DocumentRuntimeValue;
 }
 
+/** `fake`'s runtime, whose editors are handed `beforeBuild` as the real `createEditor`
+ *  (`features/doc/editor.ts`) hands it: after `installTypedBlocks` and before the build draws a
+ *  block, which is the moment the fake hands its construction over (`onConstructed`). */
+function building(fake: FakeDocumentRuntime): DocumentRuntimeValue {
+  return {
+    ...fake.runtime,
+    createEditor: (root, options) =>
+      fake.runtime.createEditor(root, {
+        ...options,
+        onConstructed: (construction) => {
+          options.beforeBuild?.(construction.view);
+          options.onConstructed?.(construction);
+        },
+      }),
+  };
+}
+
 /** The page's editor of `artifact`, its room `fake` unless `runtime` names another, under the
  *  page's admissions, drawn while `drawn` on an issue closed while `isClosed`. It hands back what
  *  the page holds of the document's admission and every editor the document handed the row. */
@@ -58,7 +76,7 @@ function renderStaged(fake: FakeDocumentRuntime) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const seen: { admissions?: DocumentAdmissions } = {};
   const handed: (EditorHandle | undefined)[] = [];
-  const draw = ({ drawn = true, isClosed = false, runtime = fake.runtime }: Drawn) => (
+  const draw = ({ drawn = true, isClosed = false, runtime = building(fake) }: Drawn) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
@@ -245,6 +263,130 @@ test("the editor tells the page no admission while the issue is closed", async (
     ).toBe(false);
   } finally {
     staged.view.unmount();
+  }
+});
+
+// A row's editor draws typed blocks in the new issue page's sentence-case words (`BLOCK_NAMES`
+// through `ask-block.ts`'s `nameTypedBlocks`), as the opened document does.
+test("a row's editor installs named typed-block views in the page's words", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    const editor = fake.editors.at(-1);
+    const nodeViews = editor?.viewProps.nodeViews as
+      | Readonly<Record<string, (node: unknown) => { dom: HTMLElement }>>
+      | undefined;
+    expect(nodeViews?.plan_task, "no named plan_task node view installed").toBeFunction();
+    const rendered = nodeViews?.plan_task({
+      attrs: {
+        blockId: "b-t1",
+        needs: ["dispatch://CORE-1/artifact/plan-md#b-t0"],
+        serves: ["dispatch://CORE-1/spec#b-r1"],
+      },
+      type: { name: "plan_task" },
+    });
+    expect(rendered?.dom.getAttribute("data-proof-block-type")).toBe("plan_task");
+    expect(rendered?.dom.querySelector("[data-proof-block-name]")?.textContent).toBe("Task");
+    expect(
+      Array.from(rendered?.dom.querySelectorAll("dl[data-proof-block-attributes] > dt") ?? []).map(
+        (dt) => dt.textContent
+      )
+    ).toEqual(["Needs", "Serves"]);
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+// The words go in as the editor is constructed, before its build draws a block: the handle comes
+// only after the build's last batch, and words installed on it drew every typed block again under a
+// reader already in the editor (`useNamedDocumentRuntime`).
+test("a row's editor takes the page's words as it is constructed, before its build answers", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const release = fake.holdBuilds();
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    expect(staged.handed, "the held build answered its handle").toEqual([]);
+    const nodeViews = fake.editors[0]?.viewProps.nodeViews as
+      | Readonly<Record<string, (node: unknown) => { dom: HTMLElement }>>
+      | undefined;
+    const rendered = nodeViews?.plan_task?.({
+      attrs: { blockId: "b-t1", needs: [], serves: [] },
+      type: { name: "plan_task" },
+    });
+    expect(
+      rendered?.dom.querySelector("[data-proof-block-name]")?.textContent,
+      "the page's words wait for the build's last batch"
+    ).toBe("Task");
+    release();
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+/** Stands in for each import of a module the page makes (`importWhenOnline`): it fails as an
+ *  import fails online, a dropped network's or a chunk a deploy took away, until `reachable`
+ *  says the module can be loaded again. */
+function stubImports(reachable: () => boolean) {
+  return spyOn(resilience, "importWhenOnline").mockImplementation((load) =>
+    reachable() ? load() : Promise.reject(new TypeError("Failed to fetch"))
+  );
+}
+
+// The page's words for typed blocks come from `ask-block.ts`, which the page imports on its own
+// (`useNamedDocumentRuntime`) before it makes the editor that draws in them. While that import
+// fails no editor is made, so none is left open or handed to the row, and the document says that
+// it could not load.
+test("no editor is made while the page's words do not import, and the document says so", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const imports = stubImports(() => false);
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    expect((await staged.view.findByRole("alert")).textContent).toBe(
+      "This document could not load: Failed to fetch"
+    );
+    expect(fake.editors, "an editor was made without the page's words").toHaveLength(0);
+    expect(staged.handed, "an editor was handed to the row").toEqual([]);
+  } finally {
+    staged.view.unmount();
+    imports.mockRestore();
+  }
+});
+
+// An import that failed once is no answer for the life of the tab: the next editor of the page -
+// here the row's editor drawn again - imports the page's words again, and is made with them.
+test("an editor made after the page's words failed to import imports them again", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  let reachable = false;
+  const imports = stubImports(() => reachable);
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    expect((await staged.view.findByRole("alert")).textContent).toBe(
+      "This document could not load: Failed to fetch"
+    );
+    reachable = true;
+    staged.redraw({ drawn: false });
+    staged.redraw({});
+    await admitAndSync(fake, 2, false);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    expect(fake.editors.at(-1)?.destroyed).toBe(false);
+    const nodeViews = fake.editors.at(-1)?.viewProps.nodeViews as
+      | Readonly<Record<string, (node: unknown) => { dom: HTMLElement }>>
+      | undefined;
+    const task = nodeViews?.plan_task?.({
+      attrs: { blockId: "b-t1", needs: [], serves: [] },
+      type: { name: "plan_task" },
+    });
+    expect(task?.dom.querySelector("[data-proof-block-name]")?.textContent).toBe("Task");
+  } finally {
+    staged.view.unmount();
+    imports.mockRestore();
   }
 });
 

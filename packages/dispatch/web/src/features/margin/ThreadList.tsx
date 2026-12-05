@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { cardTopOnIssuePage } from "../issue-page/margin-card-top";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -133,6 +134,12 @@ export function ThreadList({
       const mark = anchorElementFor(thread);
       if (mark === null) {
         return placement.top;
+      }
+      // On the new issue page the document scrolls in a box of its own and the cards stand in a
+      // fixed drawer, so the mark is read in the page's layout (`margin-card-top.ts`).
+      const onIssuePage = cardTopOnIssuePage(mark, origin);
+      if (onIssuePage !== undefined) {
+        return onIssuePage;
       }
       return mark.getBoundingClientRect().top - origin;
     },

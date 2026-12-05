@@ -2,7 +2,7 @@ import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageQuietText } from "../../theme/shell-classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -192,6 +192,7 @@ export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
       {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}
       deleted={deleted}
       marks={{ own: pageChrome, theirs: authorText }}
+      textClassName={pageMutedText}
     />
   );
 }

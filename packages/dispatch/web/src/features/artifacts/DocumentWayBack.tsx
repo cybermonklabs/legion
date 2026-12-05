@@ -13,6 +13,7 @@ import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
+import { usePageWords } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -100,6 +101,7 @@ export function CorrectTitle({
   const [title, setTitle] = useState(artifact.name);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
+  const page = usePageWords();
   const rename = useKeyedWrite({
     inline: true,
     // The press carries the document it corrects: the indicator names it, the route takes its
@@ -148,6 +150,7 @@ export function CorrectTitle({
       idle={
         <RefusableButton
           look="secondary-compact"
+          marks={page?.pageChrome}
           onPress={() => {
             setTitle(artifact.name);
             setCorrecting(true);
@@ -234,6 +237,7 @@ export function RemoveDocument({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
+  const page = usePageWords();
   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
   const remove = useKeyedWrite({
     inline: true,
@@ -282,6 +286,7 @@ export function RemoveDocument({
       <RefusableButton
         busy={remove.isPending ? "Removing…" : undefined}
         look="secondary-compact"
+        marks={page?.pageChrome}
         // A press of Remove while its refusal is on screen is the Retry of the press that refusal
         // is about (`retry`). Where the reader stopped that removal and it had landed, the Retry
         // finds no document, which `write` takes for the removal done.

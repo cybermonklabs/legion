@@ -9,6 +9,7 @@ import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
+import { pageMutedText, textMutedOnSurface } from "../../theme/shell-classes";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
@@ -434,10 +435,66 @@ test("a row of a deleted citing post reads as deleted, an edited one says so, an
   const [deleted, edited, standing] = sources as [HTMLElement, HTMLElement, HTMLElement];
   expect(deleted.querySelector("[data-post-deleted]")?.textContent).toContain("Deleted by alice");
   expect(deleted.textContent).not.toContain("edited");
+  expect(deleted.querySelector("[data-post-deleted]")?.className).toBe(
+    `italic ${textMutedOnSurface} mt-1 block text-sm`
+  );
   expect(edited.textContent).toContain("· edited");
   expect(edited.querySelector("[data-post-deleted]")).toBeNull();
   expect(standing.textContent).not.toContain("edited");
   expect(standing.querySelector("[data-post-deleted]")).toBeNull();
+});
+
+// Under the page's palette a deleted citing post's line takes the page's muted grey
+// (`LIST_TOKENS.page`), in place of today's muted grey that `DeletedBody` draws by default.
+test("a deleted citing post's row draws the page's muted grey under the page's palette", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const deletedComment: GraphEdge = {
+    created_at: createdAt,
+    direction: "in",
+    kind: "mentions",
+    node: {
+      ...graphNodeFields(),
+      deleted_at: "2026-10-20T11:00:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+      id,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${id}`,
+    },
+    source_seq: 11,
+  };
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [deletedComment],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReferencedBy palette="page" reference="dispatch://CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  const line = await waitFor(() => {
+    const found = panel.querySelector("[data-post-deleted]");
+    if (found === null) throw new Error("the deleted citing comment's row is not drawn yet");
+    return found;
+  });
+  expect(line.textContent).toContain("Deleted by alice");
+  expect(line.className).toBe(`italic ${pageMutedText} mt-1 block text-sm`);
 });
 
 test("parts of one ask citing the node are rows under that ask, named as the ask rather than as an artifact", async () => {

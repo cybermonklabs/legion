@@ -1,3 +1,4 @@
+import { isIdPrefix } from "@legion/contracts";
 import { useEffect, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -35,9 +36,13 @@ export function useDrawerPage(issue: IssueDetails | undefined): void {
         const route = parseIssuePath(pathname, search);
         if (route === undefined) return undefined;
         const address = issueAddress(route, search, hash, specSlug);
-        return address.target?.kind === "item"
-          ? { besideDocument: address.documentItem !== undefined, id: address.target.id }
-          : undefined;
+        if (address.target?.kind !== "item") return undefined;
+        // A `?mark=` id written short names no card yet: the stage writes the whole id in its
+        // place, or lists the items it names where it names several (`stage-landing.tsx`), so
+        // Details does not open over that list for a card the short id happens to start.
+        const { documentItem } = address;
+        if (documentItem?.kind === "mark" && isIdPrefix(documentItem.id)) return undefined;
+        return { besideDocument: documentItem !== undefined, id: address.target.id };
       },
       takesLeaveFocus: () => {
         const asked = leaveFocus.current;

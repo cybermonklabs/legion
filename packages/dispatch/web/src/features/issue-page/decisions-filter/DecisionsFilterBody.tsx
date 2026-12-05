@@ -13,7 +13,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
-import { textMutedOnCanvas } from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
@@ -28,6 +28,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusOnDocument } from "../../shell/roving";
+import { contentColumn } from "../content-column";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -45,6 +46,7 @@ import {
   isReader,
   PRESET_NAMES,
   STATE_LINES,
+  VIEW_LOADING_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
@@ -52,6 +54,8 @@ import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
+import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
@@ -199,9 +203,8 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
-    { issue, reader, root, view }
-  );
+  const { failures, out, parts, readsHeld, retry, retrying, unreadable, writeUps } =
+    useDecisionsEntries({ issue, reader, root, view });
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
   // focused row name its keeper by: a name, never an id (R9, R22).
   const agentText = useAgentText();
@@ -769,7 +772,7 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className={`${pageColumn} mt-3.5 mb-[120px] flex min-w-0 flex-col max-[761px]:mt-2.5`}
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.
@@ -779,7 +782,9 @@ export function DecisionsFilterBody({
       // A press in the list, whose focus a row takes once the press is over (`press`).
       onMouseDown={press.onMouseDown}
       ref={body}
+      {...contentColumn("decisions")}
     >
+      <ViewSignalHead preset="decisions" />
       {/* Each line, as the page's one line for a failed read draws it, in the order above. The
           lines stand over the tree and never in it: a tree holds rows and groups of rows alone.
           A refused read's line stands in place of the entries the read would give: the tree is
@@ -797,6 +802,9 @@ export function DecisionsFilterBody({
           retrying={line.retrying}
         />
       ))}
+      {unreadable.length === 0 && out.length > 0 ? (
+        <ViewLoadingLine names={out.map((read) => VIEW_LOADING_LINES.decisions[read])} />
+      ) : null}
       {/* The foot's rows stand after its control, outside this element, and are this tree's
           all the same (`aria-owns`), so the page holds one tree. The element itself takes the
           focus only to pass it on (`passFocus`), and only from a script: a press on it outside
@@ -917,13 +925,14 @@ export function DecisionsFilterBody({
           reads that say which questions and decisions there are hold their answers
           (`decisions-entries.ts`), a list with nothing in it may be one whose entries have not
           arrived, or whose read was refused and says so in its own line, so no line says the
-          issue holds nothing, as the outline draws none then (`slots/body.tsx`). */}
+          issue holds nothing, as the outline draws none then (`slots/body.tsx`). The line is in
+          the page's muted grey, as the Spec view's is (part N's R13). */}
       {readsHeld &&
       parts.open_questions.length === 0 &&
       parts.review.length === 0 &&
       parts.yours.length === 0 &&
       parts.agents.length === 0 ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 text-sm ${pageMutedText}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}

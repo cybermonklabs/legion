@@ -10,7 +10,14 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import {
+  disclosureButtonText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -66,6 +73,65 @@ test("AskRecipients folds its routing list at rest and still names the count", a
     view.unmount();
     listAgents.mockRestore();
     getIssueSubscribers.mockRestore();
+  }
+});
+
+// Part N's R13: the new issue page draws the Reaches control in its own colours, and only where
+// it asks (`palette="page"`); every other surface keeps today's.
+test("AskRecipients draws its Reaches control in today's colours, and the page's only where the new page asks", async () => {
+  const classesOf = (element: Element | null) => (element?.getAttribute("class") ?? "").split(" ");
+  const expectClasses = (element: Element | null, classes: string, where: string) =>
+    expect(
+      classes.split(" ").filter((name) => !classesOf(element).includes(name)),
+      `${where} lacks classes`
+    ).toEqual([]);
+  for (const page of [false, true]) {
+    const drawn = await renderRecipients({ props: page ? { palette: "page" } : {} });
+    try {
+      const toggle = within(screen.getByRole("region", { name: "Recipients" })).getByRole(
+        "button",
+        { name: /^Reaches/ }
+      );
+      const where = page ? "the new page's toggle" : "today's toggle";
+      expectClasses(toggle, page ? pageMutedText : textMutedOnSurface, where);
+      expectClasses(
+        toggle.querySelector("svg")?.parentElement ?? null,
+        page ? pageQuietText : disclosureButtonText,
+        `${where}'s chevron`
+      );
+    } finally {
+      drawn.unmount();
+    }
+  }
+});
+
+// The opened list's colours (`LIST_TONES`): with no palette, each chip, its remove control and
+// the line over the subscribers draw exactly the classes `main`'s lines set.
+test("AskRecipients draws its opened list in today's classes where no palette is handed", async () => {
+  const drawn = await renderRecipients({
+    props: { followers: [followers[0] as AskFollower] },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
+    const follower = within(within(section).getByRole("list", { name: "Followers" })).getByRole(
+      "listitem"
+    );
+    const subscribed = within(viaIssue).getByRole("listitem");
+    expect(follower.className).toBe(sessionChipClassName);
+    expect(subscribed.className).toBe(sessionChipClassName);
+    expect(within(follower).getByRole("button", { name: "Unfollow" }).className).toBe(
+      sessionRemoveButtonClassName
+    );
+    expect(within(subscribed).getByRole("button", { name: "Unsubscribe" }).className).toBe(
+      sessionRemoveButtonClassName
+    );
+    expect(viaIssue.previousElementSibling?.className).toBe(
+      `mt-1.5 text-xs italic ${textMutedOnSurface}`
+    );
+  } finally {
+    drawn.unmount();
   }
 });
 

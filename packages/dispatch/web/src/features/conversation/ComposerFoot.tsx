@@ -9,6 +9,7 @@ export function ComposerFoot({
   footId,
   footTone,
   hint,
+  onRefusedPress,
   pills,
   sendBusy,
   submitReason,
@@ -20,6 +21,8 @@ export function ComposerFoot({
   readonly footTone: string;
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
+  /** Hears a press of Send while it refuses (`RefusableButton`). */
+  readonly onRefusedPress?: () => void;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly sendBusy: string | undefined;
   readonly submitReason: string | undefined;
@@ -38,6 +41,7 @@ export function ComposerFoot({
       {children}
       <RefusableButton
         busy={sendBusy}
+        onRefusedPress={onRefusedPress}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

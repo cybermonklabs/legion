@@ -1,15 +1,18 @@
 import { createContext, useContext } from "react";
 
 /**
- * What a chosen entry of the Contents list does to the box the list is drawn in: the Outline
- * sheet closes, and the pane, which stays, does nothing (`contents-frame.tsx` provides it). It
- * is a file of its own, importing no slot, because the list that calls it is a slot
- * (`slots/contents.tsx`) and the frame that provides it draws that slot.
+ * What closes the Outline sheet when a control inside it acts (`contents-frame.tsx` provides it),
+ * optionally running `after` once the sheet has closed and returned focus to its opener. Outside
+ * the sheet - in the Contents pane or the desktop view row - it leaves nothing to close and runs
+ * `after` at once. It is a file of its own, importing no slot, because `slots/contents.tsx` calls
+ * it and `contents-frame.tsx` draws that slot.
  */
-export const ContentsChosen = createContext<() => void>(() => {});
+export const ContentsChosen = createContext<(after?: () => void) => void>((after) => {
+  after?.();
+});
 
-/** The function the Contents list calls when the reader chooses an entry (`slots/contents.tsx`):
- *  it closes the Outline sheet the list is drawn in, and does nothing in the pane. */
-export function useContentsChosen(): () => void {
+/** Closes the Outline sheet this control stands in, running `after` once the sheet has closed;
+ *  outside the sheet, runs `after` immediately (or does nothing when omitted). */
+export function useContentsChosen(): (after?: () => void) => void {
   return useContext(ContentsChosen);
 }

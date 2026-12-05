@@ -179,7 +179,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         await page.evaluate(() => {
           const body = document.querySelector("[data-decisions-body]")?.cloneNode(true);
           if (!(body instanceof Element)) return null;
-          for (const row of body.querySelectorAll("[data-node-row]")) row.remove();
+          for (const row of body.querySelectorAll("[data-node-row], [data-view-signal-head]")) {
+            row.remove();
+          }
           return {
             paragraphs: body.querySelectorAll("p").length,
             text: (body.textContent ?? "").replace(/\s+/gu, ""),
@@ -341,9 +343,8 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws no Keep and Change ${at}`
         ).toHaveText([CONTROL_LABELS.keep_decision, CONTROL_LABELS.change_decision]);
       }
-      // The Decisions control's flag holds those two and neither other decision, where the
-      // controls stand apart (part D's view row, from 1280 px up).
-      if (size === DESKTOP) await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
+      // The Decisions header's flag holds those two and neither other decision.
+      await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
       // The other two are in the filter's foot, with no Keep and no Change.
       expect(
         await decisionsPartRows(page, "agents"),
@@ -386,14 +387,13 @@ test("only a decision that changed a statement waits for review @phone", async (
         `${block} draws a Keep or a Change in the outline`
       ).toHaveCount(0);
     }
-    await expect(reviewFlag(page)).toHaveText("2");
   });
 });
 
 // The tester's F6, under R7 and R35: a Change sent on a decision is a comment anchored to the
 // decision's words. Once it is sent the decision says a change was asked for, leaves the review
 // list for the reader's own decisions, takes no Keep and no Change, and draws the change under
-// its words with a link to it; the Decisions control's flag drops by one. At 390 px a new load
+// its words with a link to it; the Decisions header's flag drops by one. At 390 px a new load
 // draws the decision the same way. An address that names the change opens the view on the
 // change's own row, first and in no part, with the focus on it. With no filter on the decision
 // says the same and the change hangs under it.
@@ -457,7 +457,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     // At 390 px, from a new load and with no second Change, the decision stands with the
     // reader's own, says so, takes no Keep and no Change, and draws the change under its words.
-    // The flag is not read here: the view row draws it from 1280 px up alone.
+    // The flag in the Decisions header reads one here too, as it does at every width.
     await page.setViewportSize(PHONE);
     await openPreset(page, seeded.key, "decisions");
     await expect
@@ -465,6 +465,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
         message: "the changed decision is not among the reader's own at 390 px",
       })
       .toEqual([changed]);
+    await expect(reviewFlag(page), "the flag did not move at 390 px").toHaveText("1");
     expect(rowOf(await drawnRows(page), changed), "the changed decision at 390 px").toMatchObject({
       state: "change_requested",
       stateWord: NODE_STATE_WORDS.decision.change_requested,
@@ -521,7 +522,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       });
     const outlined = await focusRow(page, changed);
     await expect(outlined.locator("button[data-row-action]")).toHaveCount(0);
-    await expect(reviewFlag(page)).toHaveText("1");
   });
 });
 
@@ -748,7 +748,8 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
 // seed writes into one question. A statement on an "informs" line is named within 32 characters
 // and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
 // question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 960 px wide; at 390 px nothing is wider than the screen.
+// drawn whole, in a list 1328 px wide, the width inside the page's inset, which every view draws
+// its content at (R24); at 390 px nothing is wider than the screen.
 // SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
 // loaded and every row read off the page's layout at two widths, with the foot's unfolding and
 // the cut waited on.
@@ -857,8 +858,8 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         ).toMatchObject({ more: null, wordsHidden: 0 });
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
-          Math.abs(width - 960),
-          `${where}: the list is ${width} px wide, not 960`
+          Math.abs(width - 1328),
+          `${where}: the list is ${width} px wide, not 1328`
         ).toBeLessThanOrEqual(1);
       } else {
         const widths = await page.evaluate(() => ({

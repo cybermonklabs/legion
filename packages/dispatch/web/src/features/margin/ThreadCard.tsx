@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords } from "../../components/tooltips";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   calloutSuccessBorder,
@@ -140,6 +141,10 @@ export interface ThreadCardProps {
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
    *  click into a silent no-op; the margin queues the click instead. */
   pendingAction: boolean;
+  /** The card's editor and reply box draw Send's reason only once the reader presses Send, as
+   *  they do inside the new issue page's `NoTooltips` (`usePageWords`): for a card of that page
+   *  its host draws outside it - the phone's Thread dialog in the page's Details. */
+  reasonOnPress?: boolean;
   /** Renders the root and reply delivery attempts where the owner has event-sourced deliveries. */
   renderDeliveries?(comment: ThreadComment): ReactNode;
   /** The host's own control that opens this thread again, which the card names when it keeps a
@@ -376,6 +381,7 @@ export function ThreadCard({
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
+  reasonOnPress: reasonOnPressAsked = false,
   renderDeliveries,
   reopenControl,
   replyMutationKey,
@@ -431,6 +437,7 @@ export function ThreadCard({
   // whatever held one open: the comment reads as deleted, and an edit kept for it waits under it
   // (`DeletedCommentEdit`).
   const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
+  const reasonOnPress = usePageWords() !== null || reasonOnPressAsked;
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
@@ -443,6 +450,7 @@ export function ThreadCard({
       onClose={() => setEditingId(undefined)}
       onSent={() => setEditingId(undefined)}
       owner={composerOwner(owner)}
+      reasonOnPress={reasonOnPress}
       saveEdit={onEdit}
     />
   );
@@ -491,6 +499,7 @@ export function ThreadCard({
           onClose={onToggle}
           onSent={() => {}}
           owner={composerOwner(owner)}
+          reasonOnPress={reasonOnPress}
           replyParent={root}
           replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
         />

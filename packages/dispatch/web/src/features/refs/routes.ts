@@ -423,6 +423,10 @@ function pageRoutes(
   if (route === undefined || (isProjectRoute(route) && route.kind !== "document")) {
     return undefined;
   }
+  // An issue's Documents address is a list, no node: as before the route read it, no page.
+  if (route.kind === "issue-documents") {
+    return undefined;
+  }
   // A handoff's page names nothing in text, as the server's `text` reads it (`parseIssuePath`).
   if (route.kind === "handoff") {
     return undefined;
@@ -522,6 +526,11 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   }
   if (route.kind === "decisions") {
     return `${issue}/artifact/${DECISIONS_DOCUMENT_SLUG}`;
+  }
+  // An issue's Documents is the new page's list of what today's Artifacts tab lists, so it is
+  // the issue, as that tab and every other tab is.
+  if (route.kind === "issue-documents") {
+    return issue;
   }
   if (route.kind === "artifact") {
     return `${issue}/artifact/${encodeURIComponent(route.slug)}${
@@ -751,6 +760,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} comment${block}`;
     case "message":
       return `${route.key} message${block}`;
+    case "issue-documents":
+      return `${route.key} artifacts`;
   }
 }
 

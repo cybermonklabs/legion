@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { usePageWords } from "../../components/tooltips";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 
@@ -51,6 +52,7 @@ function TitleFields({
   titleBox,
 }: TitleFieldsProps & TitleControl & { readonly titleBox: Ref<HTMLInputElement> }): ReactNode {
   const [draft, setDraft] = useState("");
+  const page = usePageWords();
   return (
     <form
       aria-label={formLabel}
@@ -82,6 +84,7 @@ function TitleFields({
       <RefusableButton
         busy={pending ? busyLabel : undefined}
         className="min-h-11 shrink-0"
+        marks={page?.pageChrome}
         refusal={refusal}
         refusalShownBy={refusalShownBy}
         type="submit"
@@ -91,6 +94,7 @@ function TitleFields({
       <button
         className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
         disabled={pending}
+        {...page?.pageChrome}
         onClick={onCancel}
         type="button"
       >
