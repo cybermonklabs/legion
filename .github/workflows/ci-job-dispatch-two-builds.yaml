@@ -220,14 +220,6 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-      # A restored directory holds the complete build of that commit, which the script leaves as it
-      # is. The runner context is not available in a job's env, so each step that reads the build's
-      # directory names it in its own.
-      - name: Build the previous build
-        env:
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go, which holds the same commit). The
@@ -252,10 +244,31 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
-      - name: Build the first-rollout build
+      # The previous build, the first-rollout build and the dashboard of the browser steps below
+      # need none of each other, so they build at once, each into a log of its own that prints in a
+      # group once all three end. A restored directory holds the complete build of that commit,
+      # which the script leaves as it is. The runner context is not available in a job's env, so
+      # each step that reads a build's directory names it in its own. The dashboard is A's web/dist,
+      # built once for both browser steps: they run `e2e:multiprocess:run` and not
+      # `e2e:multiprocess`, which would build the contracts and A's dashboard again
+      # (packages/dispatch/package.json); no step sets DISPATCH_BUILD, so its build id is
+      # GITHUB_SHA (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`). B's dashboard is no
+      # build of this tree: both steps name the earlier build's own web/ on DISPATCH_E2E_WEB_DIST_B.
+      # why: .github/ci-notes/ci.md#the-earlier-builds-and-the-dashboard-build-at-once
+      - name: Build the previous build, the first-rollout build and the dashboard at once
         env:
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
+        run: |
+          logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
+          build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
+          build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & builds=("previous:$!")
+          build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & builds+=("first-rollout:$!")
+          build dashboard env -C packages/dispatch bun run build:web & builds+=("dashboard:$!")
+          failed=()
+          for b in "${builds[@]}"; do wait "${b#*:}" || failed+=("${b%%:*}"); echo "::group::${b%%:*}"; cat "$logs/${b%%:*}.log"; echo "::endgroup::"; done
+          ((${#failed[@]} == 0)) || { echo "::error::These builds failed, each with its log in its group above: ${failed[*]}"; exit 1; }
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -292,17 +305,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # A's dashboard, web/dist, built once for the two browser steps below. They run
-      # `e2e:multiprocess:run` and not `e2e:multiprocess`: that script builds the contracts and A's
-      # dashboard before it runs, which is what a person's own command must still do, while this
-      # job makes the first in the step above and the second here (packages/dispatch/package.json).
-      # One build serves both: each would build it from the same tree, and no step sets
-      # DISPATCH_BUILD, so its build id is GITHUB_SHA in each
-      # (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`). B's dashboard is no build of
-      # this tree: both steps name a B build's own web/ on DISPATCH_E2E_WEB_DIST_B.
-      - name: Build the dashboard
-        run: bun run build:web
-        working-directory: packages/dispatch
       - name: Build the Dispatch server
         # Dispatch A's; run-server.sh builds it too, inside the harness's boot wait for each server
         # (e2e/harness-start.ts, bounded by the listener's bootMs); built here, A finds it current
@@ -504,7 +506,10 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
-      # No cache: the head is a new commit in every run.
+      # No cache: the head is a new commit in every run. After the `bun install` above, the script
+      # builds this tree in the checkout itself (checkout mode), so the Go step below reuses the
+      # compile of the server's packages; the header of build-dispatch-build.sh says when it falls
+      # back to the archive.
       - name: Build this tree as the previous build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same

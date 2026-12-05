@@ -25,7 +25,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
          {"mode": "build"}),
     ]),
 ], reads=reads(
-    ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
+    ("packages/dispatch/**", at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP) + " builds the SPA the rows read and "
      + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
      + " runs them, in packages/dispatch"),
     ("packages/proof-editor/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names, and the upstream modules the tarball beside it installs"),
