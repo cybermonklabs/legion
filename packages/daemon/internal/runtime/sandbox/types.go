@@ -562,18 +562,20 @@ type Options struct {
 	LaunchTook runtime.LaunchTook
 	// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a
 	// role of an issue (runtime.PauseStopCovers, R7 of dispatch://INFRA-6576): whether one of them
-	// covers a live pod of the issue. relaunch asks it under the pod's launch turn of a live pod a
-	// round covers that the launch would replace for a reason of its own (took, launchReplacement),
-	// and ensureSandbox of the live pod of a Running Sandbox it would suspend to relabel it for the
-	// issue's new tree. A yes has a launcher of the pod read every head of its disk first
-	// (pauseStopRead): a read that finds work that origin lacks, or that cannot be made, keeps the
-	// pod, and the launch touches nothing and waits for the pod's update round
-	// (runtime.AwaitingPodRound); a clean read lets the act go on. In relaunch a no is asked again
-	// after the launch's own ordinary read (launchTaken), and a yes then keeps the pod the same way,
-	// since no read of every head was made: the stop came during the read (pauseStopRecheck). The
-	// relabel makes no read of its own and asks once. An error fails the launch before
-	// anything of the pod is touched. The daemon builds the runtime before its supervision opens, so
-	// it binds this through the holder RoundPodEnds goes through (internal/daemon's launchRounds).
+	// covers a pod of the issue. relaunch asks it under the pod's launch turn of a pod a round covers
+	// that the launch would replace for a reason of its own (took, launchReplacement), and
+	// ensureSandbox of the pod of a Running Sandbox it would suspend to relabel it for the issue's
+	// new tree: the Sandbox's live pod, or a pod of its own that is not live and not already being
+	// deleted. A yes has a launcher of a live pod read every head of its disk first, and is a read
+	// that cannot be made for a pod that is not live (pauseStopRead): a read that finds work that
+	// origin lacks, or that cannot be made, keeps the pod, and the launch touches nothing and waits
+	// for the pod's update round (runtime.AwaitingPodRound); a clean read lets the act go on. In
+	// relaunch a no for a live pod is asked again after the launch's own ordinary read
+	// (launchTaken), and a yes then keeps the pod the same way, since no read of every head was
+	// made: the stop came during the read (pauseStopRecheck). The relabel makes no read of its own
+	// and asks once. An error fails the launch before anything of the pod is touched. The daemon
+	// builds the runtime before its supervision opens, so it binds this through the holder
+	// RoundPodEnds goes through (internal/daemon's launchRounds).
 	// nil covers no pod, as no stop covered one before the hook existed.
 	PauseStopCovers runtime.PauseStopCovers
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello

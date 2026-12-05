@@ -95,23 +95,44 @@ const (
 
 // stoppedLaunchCase is one reading of the stops over P and the read of P's disk a launch makes
 // before its act: the launcher's answer, the question the stop over P is made at (noStop,
-// stopBefore, stopDuringRead), whether the launch keeps P, and what the read of every head's line
+// stopBefore, stopDuringRead), whether P is not live (notLive: its workspace-init failed, so no
+// launcher of it reads anything), whether the launch keeps P, what the read of every head's line
 // says it found (launchRead.attrs), or, for a stop made during the read, what the launch's
-// ordinary read found.
+// ordinary read found, and, for a read that could not be made, what its error says (because).
 type stoppedLaunchCase struct {
-	name   string
-	answer shimwire.WorkspaceWorkResult
-	stopAt int
-	keeps  bool
-	found  string
+	name    string
+	answer  shimwire.WorkspaceWorkResult
+	stopAt  int
+	notLive bool
+	keeps   bool
+	found   string
+	because string
 }
 
 var stoppedLaunchCases = []stoppedLaunchCase{
 	{name: "a_commit_no_bookmark_names", answer: unbookmarkedRead, stopAt: stopBefore, keeps: true, found: "found work"},
-	{name: "a_launcher_that_does_not_affirm_the_read_of_every_head", answer: unaffirmedRead, stopAt: stopBefore, keeps: true, found: "failed"},
+	{name: "a_launcher_that_does_not_affirm_the_read_of_every_head", answer: unaffirmedRead, stopAt: stopBefore, keeps: true, found: "failed", because: "did not affirm"},
 	{name: "a_clean_read_of_every_head", answer: cleanRead, stopAt: stopBefore, found: "found no work"},
 	{name: "a_stop_made_during_the_read", answer: unaffirmedRead, stopAt: stopDuringRead, keeps: true, found: "found no work"},
+	{name: "a_pod_that_is_not_live", answer: cleanRead, stopAt: stopBefore, notLive: true, keeps: true, found: "failed", because: "is not live"},
 	{name: "control:_no_stop_covers_the_pod", answer: oneCommitRead, stopAt: noStop},
+	{name: "control:_no_stop_covers_the_pod_that_is_not_live", answer: cleanRead, stopAt: noStop, notLive: true},
+}
+
+// failWorkspaceInit has P, the pod name, show its workspace-init failed past its restart grace
+// (initRestartGrace), so it is not live (podLiveness), and waits for the runtime's pod store to
+// hold it so.
+func failWorkspaceInit(g *rig, name string) {
+	g.t.Helper()
+	g.editPod(name, "the pod store to see P's failed workspace-init", func(p *corev1.Pod) {
+		p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: initContainer, RestartCount: initRestartGrace + 1,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
+		}}}
+	})
+	if g.r.livePod(g.sandbox(name), g.r.storedPod(name)) {
+		g.t.Fatalf("P, %s, is live after its failed workspace-init, so this case proves nothing", name)
+	}
 }
 
 // withStoppedLaunch hands the runtime stops as its PauseStopCovers, has its log written as JSON to
@@ -140,13 +161,14 @@ func readScopes(g *rig, tokens ...claim.Token) []bool {
 // wantStoppedRead holds the launch of tc over pod P of issue to its questions to the daemon about
 // P, to the reads it sent the launchers of tokens, and to its lines. ordinary is the scopes of the
 // reads the act makes of its own with no stop over P (false for the ordinary read): one for a
-// replacement (launchTaken), none for a relabel. An act that makes a read of its own asks the
-// daemon again after that read where its first question found no stop; one that makes none asks
-// once.
+// replacement of a live pod (launchTaken), none for a relabel or for a pod that is not live. An act
+// that makes a read of its own asks the daemon again after that read where its first question
+// found no stop; one that makes none asks once.
 //
 //   - A stop made before the launch: one question, the one read of every head of P's disk with no
 //     ordinary read, and one line of that read, which names P's uid, the read's scope and what it
-//     found: the keep's line where tc keeps P, the clean read's otherwise.
+//     found: the keep's line where tc keeps P, the clean read's otherwise. Over a P that is not
+//     live no read is sent, and the keep's line names a read of every head that failed.
 //   - A stop made during the read (a replacement's alone): two questions, the first answered no and
 //     the second, after the ordinary read, yes; and one line that says the stop came during the
 //     read, which names P's uid and the ordinary read and what it found.
@@ -163,7 +185,7 @@ func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, t
 	}
 	kept, clean, during := logged(t, logs, pauseStopReadKeptLine), logged(t, logs, pauseStopReadCleanLine), logged(t, logs, pauseStopDuringReadLine)
 	wantScopes := ordinary
-	if tc.stopAt == stopBefore {
+	if tc.stopAt == stopBefore && !tc.notLive {
 		wantScopes = []bool{true}
 	}
 	if scopes := readScopes(g, tokens...); !slices.Equal(scopes, wantScopes) {
@@ -196,8 +218,8 @@ func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, t
 		if line["uid"] != pod || line["workspaceReadPod"] != pod || line["workspaceReadScope"] != "allHeads" || line["workspaceRead"] != tc.found {
 			t.Errorf("the read's line is %+v, want of pod %s, of scope allHeads, and that it %s", line, pod, tc.found)
 		}
-		if tc.found == "failed" && !strings.Contains(stringOf(line["workspaceReadError"]), "did not affirm") {
-			t.Errorf("the read's line names the error %v, want the launcher's reply that did not affirm the read of every head", line["workspaceReadError"])
+		if tc.because != "" && !strings.Contains(stringOf(line["workspaceReadError"]), tc.because) {
+			t.Errorf("the read's line names the error %v, want one that says %q", line["workspaceReadError"], tc.because)
 		}
 	}
 }
@@ -258,8 +280,10 @@ func suspensions(t *testing.T, g *rig, name string) int {
 // records and patches nothing, and waits for P's update round. The clean read lets the replacement
 // go on, and the daemon is told of that read, with no second, ordinary read made. A stop made
 // while the launch makes its ordinary read, after its first question found none, keeps P the same
-// way, though that read found nothing: it was no read of every head. The control, with no stop over
-// P, replaces P over the ordinary read, as before.
+// way, though that read found nothing: it was no read of every head. A P that is not live, its
+// workspace-init failed, runs no launcher that could read its disk, so a stop over it keeps it with
+// no read sent: the read could not be made. The controls, with no stop over P, replace P as before:
+// a live P over the ordinary read, and a P that is not live with no read.
 func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanReadOfEveryHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range stoppedLaunchCases {
@@ -275,6 +299,9 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 			}))...)
 			testerLoc := g.spawn(workerSpec(t))
 			name, pod := testerLoc.Sandbox.Name, testerLoc.Sandbox.PodUID
+			if tc.notLive {
+				failWorkspaceInit(g, name)
+			}
 			if tc.stopAt != noStop {
 				stops.cover(pod, tc.stopAt)
 			}
@@ -300,13 +327,23 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 				if reviewerLoc.Sandbox.PodUID == pod || suspensions(t, g, name) != 1 {
 					t.Fatalf("the reviewer started in pod %s after %d suspensions, want one suspension and a pod in P's place, %s", reviewerLoc.Sandbox.PodUID, suspensions(t, g, name), pod)
 				}
-				want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
-				if tc.stopAt == stopBefore {
+				repo := workerSpec(t).Repository.String()
+				switch {
+				case tc.notLive:
+					took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod), Repository: repo}, "not live", "not live")
+				case tc.stopAt == stopBefore:
+					want := readTaken(otherToken, pod, runtime.PodAct(pod), repo)
 					want.Work = runtime.WorkspaceWork{Head: stoppedHead, PodUID: pod}
+					took.want(t, want, "not bound", "")
+				default:
+					took.want(t, readTaken(otherToken, pod, runtime.PodAct(pod), repo), "not bound", "")
 				}
-				took.want(t, want, "not bound", "")
 			}
-			wantStoppedRead(t, g, logs, &stops, tc, testTree, pod, []bool{false}, workerToken, otherToken)
+			ordinary := []bool{false}
+			if tc.notLive {
+				ordinary = nil
+			}
+			wantStoppedRead(t, g, logs, &stops, tc, testTree, pod, ordinary, workerToken, otherToken)
 		})
 	}
 }
@@ -319,8 +356,9 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 // relabel nor the suspension, and waits for P's update round. The clean read lets the relabel
 // suspend the Sandbox, once. The relabel makes no read of its own, so it asks the daemon once, and
 // a stop made after that question comes during no read of the relabel's: the case of a stop made
-// during the read is the replacement's alone. The control, with no stop over P, suspends it with no
-// read, as before.
+// during the read is the replacement's alone. A P that is not live, its workspace-init failed,
+// runs no launcher that could read its disk, so a stop over it keeps it with no read sent and no
+// patch. The controls, with no stop over P, suspend it with no read, as before, live or not.
 func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-209-architect")
@@ -341,6 +379,9 @@ func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t
 				return stored != nil && pod != nil && stored.UID == pod.UID
 			})
 			pod := string(g.pod(name).UID)
+			if tc.notLive {
+				failWorkspaceInit(g, name)
+			}
 			if tc.stopAt != noStop {
 				stops.cover(pod, tc.stopAt)
 			}

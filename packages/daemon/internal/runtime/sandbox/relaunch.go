@@ -263,20 +263,23 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // tells the issue's architect. A replacement that keeps the issue's kept volume and its Sandbox
 // takes no disk and is handed nothing.
 //
-// Such a live pod may be one in which a project's pause stopped a role, whose work may lie on a
-// head no working copy and no bookmark reaches. Where a stop of a pause covers it
-// (Options.PauseStopCovers, R7 of dispatch://INFRA-6576), the launch has a launcher of the pod read
-// every head of its disk before anything else (pauseStopRead). A read that finds work that origin
-// lacks, or that cannot be made, keeps the pod: the launch writes, records and patches nothing, and
-// answers runtime.AwaitingPodRound naming the pod, so its claim waits for the pod's update round,
-// which replaces the pod only over a clean read of every head too. A clean read lets the
-// replacement go on, and is the read the daemon is told of (launchTaken). The launch logs the
-// read either way, with the pod's uid, its scope and what it found. Where no stop covered the pod
-// at that first ask, a pause may stop a role in it while the launch makes its ordinary read
-// (launchTaken), since a stop takes no launch turn: the launch reads the stops again after that
-// read and before anything takes the pod, and a stop that covers the pod now keeps it in the same
-// way, with a line that says the stop came during the read (pauseStopRecheck, D4 of
-// dispatch://INFRA-6576).
+// Such a pod may be one in which a project's pause stopped a role, whose work may lie on a head no
+// working copy and no bookmark reaches. Where a stop of a pause covers a pod the act would end —
+// its live pod, or one of its own that is not live and not already being deleted, in a Sandbox
+// not suspended (Options.PauseStopCovers, R7 of dispatch://INFRA-6576) — the launch reads the
+// stops before anything else (pauseStopRead). A live pod has a launcher of it read every head of
+// its disk; a pod that is not live has no launcher to read it, so that read cannot be made. A read
+// that finds work that origin lacks, or that cannot be made, keeps the pod: the launch writes,
+// records and patches nothing, and answers runtime.AwaitingPodRound naming the pod, so its claim
+// waits for the pod's update round, which replaces the pod only over a clean read of every head
+// too. A clean read lets the replacement go on, and is the read the daemon is told of
+// (launchTaken). The launch logs the read either way, with the pod's uid, its scope and what it
+// found. A pod already being deleted goes whatever the launch does, and the launch asks nothing of
+// it. Where no stop covered a live pod at that first ask, a pause may stop a role in it while the
+// launch makes its ordinary read (launchTaken), since a stop takes no launch turn: the launch reads
+// the stops again after that read and before anything takes the pod, and a stop that covers the
+// pod now keeps it in the same way, with a line that says the stop came during the read
+// (pauseStopRecheck, D4 of dispatch://INFRA-6576).
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
@@ -513,19 +516,24 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// the configured image, whose plugins are already current, so nothing is installed into it.
 		l.spec.Plugins = nil
 	}
-	// A live pod a round covers that this launch would replace on its own account (took) may be
-	// one in which a project's pause stopped a role, whose work may lie on any head of its disk,
-	// under no working copy and no bookmark. Where a stop covers the pod (Options.PauseStopCovers,
-	// R7 of dispatch://INFRA-6576), a launcher of the pod reads every head of its disk first
-	// (pauseStopRead): a read that finds work or cannot be made keeps the pod, and the launch,
-	// having written, recorded and patched nothing, waits for the pod's update round; a clean read
-	// is the read launchTaken hands the daemon. A pod that is not live has no process in it to read,
-	// and the round's own replacement (roundReplacement) has read the disk on the daemon's side.
+	// A pod a round covers that this launch would replace on its own account (took) may be one in
+	// which a project's pause stopped a role, whose work may lie on any head of its disk, under no
+	// working copy and no bookmark. The pods the replacement ends are its live pod, and a pod of the
+	// Sandbox's own that is not live, which the suspension takes with its disk
+	// (suspendRecordingEnd): not one already being deleted, which goes whatever the launch does, nor
+	// one of a Sandbox already Suspended, whose suspension is not this launch's. Where a stop covers
+	// such a pod (Options.PauseStopCovers, R7 of dispatch://INFRA-6576), a launcher of a live pod
+	// reads every head of its disk first, and a pod that is not live, which no launcher can read, is
+	// a read that cannot be made (pauseStopRead): a read that finds work or cannot be made keeps the
+	// pod, and the launch, having written, recorded and patched nothing, waits for the pod's update
+	// round; a clean read is the read launchTaken hands the daemon. The round's own replacement
+	// (roundReplacement) has read the disk on the daemon's side.
 	act := "replace it (" + took + ")"
-	stopChecked := took != "" && kind == launchReplacement && live
+	stopChecked := took != "" && kind == launchReplacement &&
+		(live || (ownedBy(pod, s.UID) && s.mode() != modeSuspended && pod.DeletionTimestamp == nil))
 	var stopped *runtime.WorkspaceWork
 	if stopChecked {
-		read, keep, err := r.pauseStopRead(bounded, l, pod, act)
+		read, keep, err := r.pauseStopRead(bounded, l, pod, live, act)
 		switch {
 		case err != nil:
 			return fail("read whether a stop of a project's pause covers its pod", err)
@@ -535,13 +543,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		stopped = read
 	}
 	taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live, stopped)
-	// Where no stop covered the pod at that first ask, a pause may have stopped a role in it while
-	// the launch read its disk (launchTaken's ordinary read) or after the ask: the stops are read
-	// again once that read is made and before anything takes the pod, and a stop that covers it
-	// now keeps the pod as the first keep does, since no read of every head was made
+	// Where no stop covered a live pod at that first ask, a pause may have stopped a role in it
+	// while the launch read its disk (launchTaken's ordinary read) or after the ask: the stops are
+	// read again once that read is made and before anything takes the pod, and a stop that covers
+	// it now keeps the pod as the first keep does, since no read of every head was made
 	// (pauseStopRecheck, R7 and D4 of dispatch://INFRA-6576). A clean read of every head answers
-	// any stop already, so it is asked nothing more.
-	if stopChecked && stopped == nil {
+	// any stop already, so it is asked nothing more, and a pod that is not live gets no ordinary
+	// read for a stop to come during.
+	if stopChecked && live && stopped == nil {
 		var read launchRead
 		if taken != nil {
 			read = launchRead{made: true, work: taken.Work, err: taken.Err}
@@ -791,9 +800,11 @@ func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
 //     runs under the pod's launch turn, which it does not take: no turn voids it, and the launch
 //     waits for nothing else. A read with no such launcher fails, and the daemon is told so. A pod
 //     that is not live (live false) has no process in it to read, and no read is made. Where a stop
-//     of a project's pause covers the pod, the launcher has already read every head of its disk and
-//     found nothing that origin lacks (stopped, pauseStopRead), and that read is the one the daemon
-//     is told of, with no second, ordinary read made; stopped is nil where no such read was made.
+//     of a project's pause covers a live pod, the launcher has already read every head of its disk
+//     and found nothing that origin lacks (stopped, pauseStopRead), and that read is the one the
+//     daemon is told of, with no second, ordinary read made; stopped is nil where no such read was
+//     made. A pod a stop covers that is not live, and not already being deleted, never reaches
+//     here: no launcher can read every head of its disk, so the launch kept it (pauseStopRead).
 func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *corev1.Pod, kind replacementKind,
 	replacement sandboxReplacement, took string, live bool, stopped *runtime.WorkspaceWork) *runtime.TakenPod {
 	if took == "" || kind == roundReplacement {
@@ -847,26 +858,29 @@ const (
 	pauseStopDuringReadLine = "sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
 )
 
-// pauseStopRead is the launcher's read of every head of the disk of pod, the live pod of l's issue,
-// before an act of the launch's own that ends it (act, in the words the refusal names it by: a
-// replacement for a reason of the launch's own, relaunch's took, or the relabel's suspension of
-// the Sandbox for the issue's new tree, ensureSandbox), where a stop of a project's pause that
-// stopped a role of the issue covers that pod (Options.PauseStopCovers, R7 of
-// dispatch://INFRA-6576). Where the runtime holds no such reading, or no stop covers the pod, it
-// answers nothing, and the act goes on: relaunch to its ordinary read (launchTaken) and then to
-// pauseStopRecheck, and the relabel to its patch, since it makes no read of its own.
+// pauseStopRead is the launcher's read of every head of the disk of pod, a pod of l's issue that an
+// act of the launch's own would end (act, in the words the refusal names it by: a replacement for a
+// reason of the launch's own, relaunch's took, or the relabel's suspension of the Sandbox for the
+// issue's new tree, ensureSandbox), where a stop of a project's pause that stopped a role of the
+// issue covers that pod (Options.PauseStopCovers, R7 of dispatch://INFRA-6576). live is whether the
+// pod is live (livePod): a pod that is not live runs no launcher that could read its disk. Where
+// the runtime holds no such reading, or no stop covers the pod, it answers nothing, and the act
+// goes on: relaunch to its ordinary read of a live pod (launchTaken) and then to pauseStopRecheck,
+// and the relabel to its patch, since it makes no read of its own.
 //
-// The read goes through any launcher connected and authenticated for the pod that says it reads a
-// workspace, whatever the bindings of the other roles say (launcherWorkspaceWork with allHeads), as
-// launchTaken's ordinary read does, under the pod's launch turn, which it does not take. A read
-// that finds work that no branch or tag on origin holds, or that cannot be made — no such launcher,
-// or a reply that does not affirm the read of every head, as an older launcher gives — keeps the
-// pod: the answer is the refusal (pauseStopKeep), which the launch returns having touched nothing.
-// A clean read is the answer, for launchTaken to hand the daemon in place of an ordinary read of
-// its own; it answers any stop, so the launch reads the stops no more. Either way one line names
-// the pod's uid, the read's scope and what it found (launchRead.attrs). An error is the reading's
-// own failure, which fails the launch before anything of the pod is touched.
-func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, act string) (*runtime.WorkspaceWork, *runtime.AwaitingPodRound, error) {
+// The read of a live pod goes through any launcher connected and authenticated for the pod that
+// says it reads a workspace, whatever the bindings of the other roles say (launcherWorkspaceWork
+// with allHeads), as launchTaken's ordinary read does, under the pod's launch turn, which it does
+// not take. A pod that is not live is a read that cannot be made, and none is sent. A read that
+// finds work that no branch or tag on origin holds, or that cannot be made — a pod that is not
+// live, no such launcher, or a reply that does not affirm the read of every head, as an older
+// launcher gives — keeps the pod: the answer is the refusal (pauseStopKeep), which the launch
+// returns having touched nothing. A clean read is the answer, for launchTaken to hand the daemon in
+// place of an ordinary read of its own; it answers any stop, so the launch reads the stops no more.
+// Either way one line names the pod's uid, the read's scope and what it found (launchRead.attrs).
+// An error is the reading's own failure, which fails the launch before anything of the pod is
+// touched.
+func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, live bool, act string) (*runtime.WorkspaceWork, *runtime.AwaitingPodRound, error) {
 	if r.pauseStopCovers == nil {
 		return nil, nil, nil
 	}
@@ -875,7 +889,12 @@ func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, 
 	if err != nil || !covered {
 		return nil, nil, err
 	}
-	work, err := r.launcherWorkspaceWork(ctx, l.spec.Issue, uid, true)
+	var work runtime.WorkspaceWork
+	if live {
+		work, err = r.launcherWorkspaceWork(ctx, l.spec.Issue, uid, true)
+	} else {
+		err = fmt.Errorf("pod %s is not live, so no launcher of it can read every head of its disk", pod.Name)
+	}
 	read := launchRead{made: true, allHeads: true, work: work, err: err}
 	attrs := append([]any{"issue", l.spec.Issue, "claim", l.spec.Claim, "pod", pod.Name, "uid", uid, "act", act}, read.attrs(uid)...)
 	if err == nil && !work.HoldsWork() {
@@ -1517,12 +1536,14 @@ func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s 
 // role of it, but the issue's suspension never ran, since the issue had moved — is suspended in the
 // same patch, so the relaunch waits its pod out; that pod's end is recorded as the daemon's own
 // before the patch (meanToEndPodOf), so its roles are charged as any end of the daemon's is. Where
-// that pod is live and a stop of a project's pause covers it, a launcher of it first reads every
-// head of its disk (pauseStopRead, R7 of dispatch://INFRA-6576): a read that finds work or cannot
-// be made keeps the pod, sends no patch at all and answers runtime.AwaitingPodRound naming the
-// pod, and a clean read lets the patch go as before. The relabel asks once, since it makes no read
-// of its own that a later stop could come during. One a claim of the old tree may still run in is a
-// refusal, since replacing it would end that claim. An
+// a stop of a project's pause covers that pod — live, or its own and not live and not already
+// being deleted — the launch reads the stops first (pauseStopRead, R7 of dispatch://INFRA-6576): a
+// launcher of a live pod reads every head of its disk, and a pod that is not live is a read that
+// cannot be made. A read that finds work or cannot be made keeps the pod, sends no patch at all
+// and answers runtime.AwaitingPodRound naming the pod, and a clean read lets the patch go as
+// before. A pod already being deleted goes whatever the launch does, and is asked nothing. The
+// relabel asks once, since it makes no read of its own that a later stop could come during. One a
+// claim of the old tree may still run in is a refusal, since replacing it would end that claim. An
 // issue Sandbox of another disk shape than the launch renders (supersededDisk) reaches here and is
 // returned as it is: one of the release before the pod-owned disk, or one that a change of
 // keep_volume, the issue's sandbox or the volume's class, size or access modes left behind. The
@@ -1584,16 +1605,20 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
 				}
-				// The suspension ends the old tree's live pod, with its disk, and a project's pause
-				// may have stopped a role in that pod whose work lies on a head no working copy and
-				// no bookmark reaches. Where a stop of a pause covers the pod, a launcher of it reads
-				// every head of its disk first (pauseStopRead, R7 of dispatch://INFRA-6576): a read
-				// that finds work or cannot be made keeps the pod, and the launch sends no patch at
-				// all, neither the relabel nor the suspension, and waits for the pod's update round.
-				// The relabel asks once: it makes no read of its own, so a stop made after this ask
-				// comes during no read of the relabel's.
-				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
-					_, keep, err := r.pauseStopRead(ctx, l, pod, "suspend its Sandbox to relabel it for the issue's new tree")
+				// The suspension ends the old tree's pod, with its disk, and a project's pause may
+				// have stopped a role in that pod whose work lies on a head no working copy and no
+				// bookmark reaches. Where a stop of a pause covers the pod, live or its own and not
+				// live, a launcher of a live pod reads every head of its disk first, and a pod that is
+				// not live, which no launcher can read, is a read that cannot be made (pauseStopRead,
+				// R7 of dispatch://INFRA-6576): a read that finds work or cannot be made keeps the pod,
+				// and the launch sends no patch at all, neither the relabel nor the suspension, and
+				// waits for the pod's update round. A pod already being deleted goes whatever the
+				// launch does, and is asked nothing. The relabel asks once: it makes no read of its
+				// own, so a stop made after this ask comes during no read of the relabel's.
+				pod := r.storedPod(s.Name)
+				live := r.livePod(s, pod)
+				if live || (ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil) {
+					_, keep, err := r.pauseStopRead(ctx, l, pod, live, "suspend its Sandbox to relabel it for the issue's new tree")
 					switch {
 					case err != nil:
 						return nil, fmt.Errorf("sandbox %s, made for tree %s: read whether a stop of a project's pause covers its pod: %w", l.name, s.Labels[labelTree], err)
