@@ -1279,3 +1279,61 @@ test("only Dispatch's own refusal discards a Claude native receipt after failed 
   expect(session.state.nativeWritten(key)).toBe(false)
   expect(mod.calls).toEqual([])
 })
+
+test("a recovery pass while a Send's accept is in flight keeps its reservation and confirms its write", async () => {
+  // The channel runs `recover()` at restore and on every heartbeat. Dispatch answers a recover of
+  // an attempt whose accept has not committed yet with 409 ACCEPT_ALREADY_ACCEPTED ("this session
+  // has no accepted reservation to recover", message_delivery.go). That refusal is about an accept
+  // still on its way, not one that will never commit: the reservation must survive it, or the
+  // written receipt is never posted and Dispatch shows the Send as not delivered.
+  const releaseAccept = Promise.withResolvers<void>()
+  const acceptStarted = Promise.withResolvers<void>()
+  const modes: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          modes.push("required")
+          acceptStarted.resolve()
+          await releaseAccept.promise
+          return { ...accepted("words in flight"), write_receipt: "pending" }
+        },
+        recoverMessageDelivery: async () => {
+          modes.push("recover")
+          throw new DispatchServiceError(
+            "ACCEPT_ALREADY_ACCEPTED",
+            409,
+            "this session has no accepted reservation to recover",
+          )
+        },
+        confirmMessageDeliveryWritten: async () => {
+          modes.push("written")
+          return { ...accepted("words in flight"), write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+  })
+  const write = session.router.route(frame(personSends("words in flight")))
+  try {
+    await acceptStarted.promise
+    await session.recover()
+    releaseAccept.resolve()
+    expect(await write).toBe(true)
+    session.observe({
+      kind: "append",
+      uuid: "native-row-in-flight",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "words in flight" }] },
+    })
+    await session.state.idle()
+    await settled()
+    expect(modes).toEqual(["required", "recover", "written"])
+    expect(session.state.receiptAttempts()).toEqual([])
+  } finally {
+    releaseAccept.resolve()
+    await write
+  }
+})
