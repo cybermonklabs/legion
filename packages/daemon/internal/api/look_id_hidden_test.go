@@ -156,7 +156,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,
-		RoleFor:           workflow.RoleFor,
 		Tokens:            handoffTokens{},
 		GitHubAPI:         github.url,
 	}).Handler

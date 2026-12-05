@@ -982,8 +982,8 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		spec      func(*testing.T) runtime.SpawnSpec
 		session   string
-		pinned    string            // the image the restarted daemon is configured with
-		stored    func(*corev1.Pod) // what the stored pod is edited to carry before the restart
+		pinned    string
+		stored    func(*corev1.Pod)
 		plugins   *runtime.PluginInstall
 		suspended bool // the Sandbox is suspended before the start, as a stopped issue's is
 		replaced  bool
@@ -1053,7 +1053,7 @@ func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 	if err != nil || s == nil {
 		t.Fatalf("read sandbox %s: %+v, %v", name, s, err)
 	}
-	if err := r.suspend(g.ctx, s); err != nil {
+	if _, err := r.suspend(g.ctx, s); err != nil {
 		t.Fatalf("suspend sandbox %s: %v", name, err)
 	}
 	g.eventually("the sandbox store to see "+name+" suspended", func() bool {
@@ -1097,12 +1097,12 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 }
 
-// Stage 4b's finished-idle-planner-death: `kill 1` in an issue pod's `roles` container ends its launcher,
-// the kubelet restarts the container under restartPolicy Always, and the new launcher connects
-// before the pod status drops the killed instance's terminated state. The replacement generation
-// is judged by its own launcher, not by that stale status: reading it as dead reported every
-// relaunch Gone the moment it started, until the claim's launch budget ran out and the resident
-// role never came back.
+// `kill 1` in an issue pod's `roles` container ends its launcher, the kubelet restarts the
+// container under restartPolicy Always, and the new launcher connects before the pod status drops
+// the killed instance's terminated state. The replacement generation is judged by its own
+// launcher, not by that stale status: reading it as dead would report every relaunch Gone the
+// moment it started, until the claim's launch budget ran out and the resident role never came
+// back.
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -1286,7 +1286,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.r.suspend(g.ctx, read); err == nil {
+	if _, err := g.r.suspend(g.ctx, read); err == nil {
 		t.Fatal("a patch fenced to another uid was applied")
 	}
 	if g.sandbox(name).mode() != modeRunning {
@@ -1403,13 +1403,13 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	g.eventually("the store to hold the controller's condition", func() bool {
-		u, err := g.r.storedObject(name)
-		if err != nil || u == nil {
+	g.eventually("the store to hold the Running Sandbox with Ready=False PodSchedulingBlocked", func() bool {
+		s, err := g.r.storedSandbox(name)
+		if err != nil || s == nil || s.mode() != modeRunning {
 			return false
 		}
-		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-		return len(conditions) > 0
+		ready := s.condition(conditionReady)
+		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
 	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
 	fc.Advance(g.r.bootTimeout)

@@ -24,6 +24,7 @@ const (
 type Verdict struct {
 	Status, Detail, Trace    string
 	Counterexample, Searched bool
+	Exploration
 }
 
 func Unavailable(out checker.Output, detail string) Verdict {
@@ -39,9 +40,17 @@ var (
 	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
 )
 
-func quintProblem(out checker.Output, text string) Verdict {
-	if m := fetch.FindStringSubmatch(text + manifest.NormalizeLines(out.Stderr)); m != nil {
-		return Verdict{Status: NoResult, Detail: "Quint tried to fetch " + m[1] + m[2]}
+// Fetched names the tool a Quint command tried to download, or "" when it fetched none.
+func Fetched(out checker.Output) string {
+	if m := fetch.FindStringSubmatch(manifest.NormalizeLines(out.Text) + manifest.NormalizeLines(out.Stderr)); m != nil {
+		return m[1] + m[2]
+	}
+	return ""
+}
+
+func quintProblem(out checker.Output) Verdict {
+	if tool := Fetched(out); tool != "" {
+		return Verdict{Status: NoResult, Detail: "Quint tried to fetch " + tool}
 	}
 	if out.Incomplete() {
 		return Unavailable(out, "Quint did not complete")
@@ -50,7 +59,7 @@ func quintProblem(out checker.Output, text string) Verdict {
 }
 
 func Typecheck(out checker.Output, resultPath string) Verdict {
-	if v := quintProblem(out, manifest.NormalizeLines(out.Text)); v.Status != "" {
+	if v := quintProblem(out); v.Status != "" {
 		return v
 	}
 	var result struct {
@@ -77,7 +86,7 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 
 func QuintTest(out checker.Output) Verdict {
 	text := manifest.NormalizeLines(out.Text)
-	if v := quintProblem(out, text); v.Status != "" {
+	if v := quintProblem(out); v.Status != "" {
 		return v
 	}
 	if quintFailed.MatchString(text) {

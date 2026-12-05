@@ -4,25 +4,23 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 // TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain holds the left-out line to a
 // change of state, not a beat: a github-app profile whose installation does not
 // hold two of its permissions is released twice, the installation unchanged between the two, and
-// the process writes one ProfilePermissionLeftOutMessage line for each (profile, account,
+// the machine writes one ProfilePermissionLeftOutMessage line for each (profile, account,
 // permission), at the first release, and none at the second. Each release's answer still names
 // every entry it left out (Release.GitHubLeftOut), since that answer is the caller's own and no
 // log line.
 func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog).
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
+	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	machine.Minters = map[string]Minter{
 		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
@@ -46,19 +44,14 @@ func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.
 			t.Fatalf("%s: the answer's left-out entries = %v, want %v on every release", release, got.GitHubLeftOut, leftOut)
 		}
 	}
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, leftOutLine) {
-			lines = append(lines, line)
-		}
-	}
+	lines := linesOf(capture, leftOutLine)
 	if len(lines) != 2 {
 		t.Fatalf("two releases over an unchanged installation wrote %d %q lines, want 2, one for each entry at the first release and none at the second:\n%s",
-			len(lines), leftOutLine, strings.Join(lines, "\n"))
+			len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		if line := lines[i]; !strings.Contains(line, "name=APP_KEY") || !strings.Contains(line, "account=ada") || !strings.Contains(line, "permission="+entry) {
-			t.Fatalf("line %d = %q; want one naming APP_KEY, ada and %s", i, line, entry)
+		if line := lines[i]; line["name"] != "APP_KEY" || line["account"] != "ada" || line["permission"] != entry {
+			t.Fatalf("line %d = %v; want one naming APP_KEY, ada and %s", i, line, entry)
 		}
 	}
 }

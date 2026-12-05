@@ -101,7 +101,7 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 	var guardTLS guardTLSTimeout
 	guard := leakguard.New(leakguard.Options{
 		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
-		OnTLSTimeout: guardTLS.told,
+		OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean
@@ -138,6 +138,9 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 // prints nothing here, and so does one cleared with no rule file named: the guard then ran the
 // shared check alone, where one runs, and the daemon's boot has said once that the deployment
 // names no rule file.
+// Separately, a push can print one `legion leak-check:` line if the guard could not read a fork
+// parent, and one if it could not remove a scratch repository. Neither line refuses the push.
+//
 // A refusal prints the guard's own report. One by the private-name rules — the deployment's rule
 // file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
 // rule's description, the text that matched and the line it stands on: the agent about to make

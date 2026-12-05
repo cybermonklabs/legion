@@ -312,9 +312,9 @@ func TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy(t *testi
 // lapsed grant once the group is stale: refused as no longer live, the group's refusal beneath,
 // and no broken-chain line written.
 func TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoBrokenChainLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := captureRecords(t)
+	t.Parallel()
 	f := newGroupFixture(t)
+	capture := captureRecords(f.m)
 	_, grantID := f.approvedTeamKey(t)
 	if _, err := f.m.Values(context.Background(), grantID, f.asker, ReleaseCall{}); err != nil {
 		t.Fatalf("Values while the group is fresh = %v, want the value", err)
@@ -360,9 +360,9 @@ func requireLines(t *testing.T, capture *logtest.Recorder, mark, chainMark int, 
 // naming the grant, its record, its secret, the decider, the group and where; a fresh group's
 // refusal writes exactly one broken-chain line beside it, and a stale group's none.
 func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := captureRecords(t)
+	t.Parallel()
 	f := newGroupFixture(t)
+	capture := captureRecords(f.m)
 	ctx := context.Background()
 	recordID, grantID := f.approvedTeamKey(t)
 	lapsedSoFar := func() int { return len(loggedLines(t, capture, GrantApproverLapsedMessage)) }
@@ -592,9 +592,9 @@ func (f *groupFixture) retag(t *testing.T, name string, secret memory.Secret) {
 // the one that can fail, since the reuse path is where a lapsed line was once written from the
 // policy's approver rather than the record's.
 func TestTheLapseLineFollowsTheRecordsGroup(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := captureRecords(t)
+	t.Parallel()
 	f := newGroupFixture(t)
+	capture := captureRecords(f.m)
 	ctx := context.Background()
 	recordID, grantID := f.approvedTeamKey(t)
 	f.retag(t, "TEAM_KEY", policytest.Secret("TEAM_KEY", groupOwner, policy.TierHuman, "team-v1"))

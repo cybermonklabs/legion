@@ -1280,6 +1280,32 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
+    const results = Array.from({ length: 65 }, (_, i) =>
+      storedSpecResult(99 - i, "pass", "linux", 1)
+    );
+    const fetchImpl = (async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.pathname === "/api/v1/projects/ACME/results") {
+        expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
+        return Response.json({ results });
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+    const result = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--json"],
+      {
+        DISPATCH_HOST: host,
+        ENVOY_SESSION_ID: host === "claude" ? "ses-1" : undefined,
+        CODEX_THREAD_ID: host === "codex" ? "ses-1" : undefined,
+      },
+      "",
+      { fetchImpl }
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(results);
+  });
+
   // No length check stands between the body and Dispatch: the whole text is posted, and what the
   // person reads is the server's refusal, printed as it came.
   test("a body with a block over the server's bound is posted and refused in the server's words", async () => {

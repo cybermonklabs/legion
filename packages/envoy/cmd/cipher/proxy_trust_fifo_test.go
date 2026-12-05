@@ -21,6 +21,7 @@ import (
 // TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory: the directory holds the root and a
 // named pipe; the pipe is passed over, the root is read, and the answer comes.
 func TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory(t *testing.T) {
+	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -45,6 +46,7 @@ func TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory(t *testing.T) {
 // is, so the decision answers, and answers false. The swap is made in the open itself, through the
 // open the readers make (trustSourceOpen).
 func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInAfterTheLook(t *testing.T) {
+	// Not parallel: swaps trustSourceOpen
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -85,6 +87,7 @@ func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInAfterTheLook(t *testing.T) 
 // it is opened without waiting, and as a directory (openDirNoWait), so the open fails rather than
 // wait, and the decision answers false.
 func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInForACertificateDirectory(t *testing.T) {
+	// Not parallel: swaps trustSourceOpen
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -150,6 +153,7 @@ func runPrepareAirlock(t *testing.T, what string, environ []string, caPEM string
 // run whose broker URL is https, agent-secrets' own connection to the broker reads SSL_CERT_FILE
 // before prepareAirlock does, and waits on such a pipe until its timeout (readTrustFile).
 func TestPrepareAirlockDoesNotWaitOnANamedPipeWithNoWriter(t *testing.T) {
+	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	root := proxyTestRoot(t, "test proxy root")
 	system := writeLoginFile(t, "ca-certificates.crt", root)
 	useSystemTrustFiles(t, system)
@@ -192,6 +196,7 @@ func pipeSending(t *testing.T, body string) string {
 // nothing, and so does not stand for the system roots; and a pipe or a device that sends more
 // than proxyCertFileMaxBytes is read no further and adds nothing.
 func TestPrepareAirlockReadsAPipeOrDeviceATrustSettingNames(t *testing.T) {
+	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	proxy := proxyTestRoot(t, "test proxy root")
 	systemRoot := proxyTestRoot(t, "test system root")
 	corp := proxyTestRoot(t, "test corporate authority")

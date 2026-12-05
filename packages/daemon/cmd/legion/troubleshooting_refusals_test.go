@@ -395,7 +395,7 @@ func troubleshootingRows(t *testing.T) []string {
 		}
 		says := strings.TrimSpace(cells[1])
 		if says == "It says" || strings.Trim(says, "- ") == "" {
-			continue // the header row and the one under it
+			continue
 		}
 		rows = append(rows, says)
 	}
@@ -412,11 +412,11 @@ func troubleshootingRows(t *testing.T) []string {
 // from (tmuxCheckKeys, kubernetesCheckKeys, kubernetesCheckRuntime, checkConfigKubeconfig), so a
 // key a passing file needs is written once for both.
 type refusalFile struct {
-	kubernetes bool     // the kubernetes base rather than the tmux one
-	drop       []string // base lines whose text starts with one of these are left out
-	top        string   // extra top-level lines
-	pod        string   // extra lines of the runtime.kubernetes block, four spaces in
-	project    string   // extra lines of projects.DEMO, four spaces in
+	kubernetes bool
+	drop       []string
+	top        string
+	pod        string
+	project    string
 }
 
 // refuse runs the real `legion config check` over the file and answers the one refusal it

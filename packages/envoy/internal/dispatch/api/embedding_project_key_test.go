@@ -169,8 +169,8 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // anotherFillTry moves the fill's clock to its next try, once the try before it has armed its
-// wait: the loop waits embeddingProjectKeyFillRetry, jittered, between two tries, and that wait
-// is the only timer armed on this clock, so moving to it is one more try and costs no wall clock.
+// wait: runLeasedFill waits the fill's retry, jittered, between two tries, and that wait is the
+// only timer armed on this clock, so moving to it is one more try and costs no wall clock.
 func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)

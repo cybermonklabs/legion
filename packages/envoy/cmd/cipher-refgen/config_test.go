@@ -86,7 +86,8 @@ func TestConfigReadsEachProvidersVariables(t *testing.T) {
 }
 
 // TestSettingsFieldsAreDocumented: GET /v1/settings's body lists each store's own fields, each
-// with the text its SettingsFields struct documents it by, beside the fields every store answers.
+// with the text its SettingsFields struct documents it by, beside the fields every store answers;
+// and the kinds it lists, with each kind's name and variables documented too.
 func TestSettingsFieldsAreDocumented(t *testing.T) {
 	g, err := newGraph(repoRoot())
 	if err != nil {
@@ -101,14 +102,18 @@ func TestSettingsFieldsAreDocumented(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := map[string]string{}
+	var kinds *structRef
 	for _, f := range read {
 		fields[f.Name] = f.Doc
+		if f.Name == "kinds" {
+			kinds = f.Object
+		}
 	}
 	if len(fields) == 0 {
 		t.Fatal("UNKNOWN: settingsResponse has no field, so this checks nothing")
 	}
 	for _, name := range []string{
-		"store", "secrets_prefix", "secret_type_tag",
+		"store", "secrets_prefix", "secret_type_tag", "kinds",
 		"kms_key_arn", "aws_account_id", "aws_region",
 		"kms_key_name", "gcp_project",
 		"memory_secrets_file",
@@ -120,6 +125,23 @@ func TestSettingsFieldsAreDocumented(t *testing.T) {
 		}
 		if strings.TrimSpace(doc) == "" {
 			t.Errorf("GET /v1/settings's field %s has no documentation", name)
+		}
+	}
+	if kinds == nil {
+		t.Fatal("GET /v1/settings's field kinds holds no object whose fields the page lists")
+	}
+	kind, err := g.fields(*kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"name", "variables"} {
+		at := slices.IndexFunc(kind, func(f jsonField) bool { return f.Name == name })
+		if at < 0 {
+			t.Errorf("GET /v1/settings documents no field %s of each kind", name)
+			continue
+		}
+		if strings.TrimSpace(kind[at].Doc) == "" {
+			t.Errorf("the field %s of each kind GET /v1/settings lists has no documentation", name)
 		}
 	}
 }

@@ -1,9 +1,11 @@
 package manifest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +44,27 @@ func PatchPaths(path string) (map[string]bool, error) {
 	return paths, nil
 }
 
+// AbsoluteLinkRefusal says why a fault must not patch one of the paths it
+// names, or "" when it may patch each of them. A fault may retarget only a
+// relative link: a scratch tree copies no absolute link, and the preimage of
+// such a patch is a path of the machine that wrote it.
+func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		path := filepath.Clean(name)
+		full := filepath.Join(root, path)
+		info, err := os.Lstat(full)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(full)
+		if err != nil || !filepath.IsAbs(target) {
+			continue
+		}
+		return fmt.Sprintf("retargets %s, a symlink whose target %s is absolute; a fault may retarget only a relative link", path, target)
+	}
+	return ""
+}
+
 type readPath struct{ path, role string }
 type validationRead struct{ glob, model, role string }
 
@@ -71,7 +94,7 @@ func faultPatchPaths(model object) ([]readPath, error) {
 	return paths, nil
 }
 
-func validationPaths(m object, root string) ([]readPath, error) {
+func validationPaths(ctx context.Context, m object, root string) ([]readPath, error) {
 	var paths []readPath
 	add := func(value any, role string) error {
 		if !relative(value) {
@@ -173,8 +196,65 @@ func validationPaths(m object, root string) ([]readPath, error) {
 		paths = append(paths, readPath{module, goModuleDirectory},
 			readPath{filepath.Join(module, "go.mod"), "Go module file"},
 			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		if RegularFile(filepath.Join(root, module, "go.mod")) {
+			workspace, err := Workspace(ctx, root, module)
+			if err != nil {
+				return nil, err
+			}
+			for _, local := range workspace.Directories[1:] {
+				paths = append(paths, readPath{local, "Go replacement module"})
+			}
+			// The walk reads each go.mod where Go does: a linked one at its
+			// target, which Resolve names, with each link on the way added to
+			// the inputs.
+			for _, local := range workspace.Directories {
+				pin := filepath.Join(local, "go.mod")
+				read, err := workspace.Resolve(pin)
+				if err != nil {
+					return nil, err
+				}
+				if read != pin {
+					paths = append(paths, readPath{read, "Go module file"})
+				}
+			}
+			for _, input := range workspace.Inputs {
+				paths = append(paths, readPath{input, "Go replacement path"})
+			}
+			// The walk reads where a replacement target is missing too, and a
+			// change there can make it a module of the workspace; like any
+			// missing read, it is covered by its nearest existing directory.
+			for _, missing := range workspace.Missing {
+				paths = append(paths, readPath{missing, "Go replacement target"})
+			}
+		}
 	}
 	return paths, nil
+}
+
+// ValidationInputs lists the source paths a nested command needs to load the
+// complete manifest before it applies model selection.
+func ValidationInputs(ctx context.Context, root string) ([]string, error) {
+	m, err := read(root)
+	if err != nil {
+		return nil, err
+	}
+	var inputs []string
+	for _, item := range m.models {
+		model, ok := item.(object)
+		if !ok {
+			return nil, errors.New("expected a model object")
+		}
+		paths, err := validationPaths(ctx, model, root)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if path.role != goModuleDirectory && !(path.role == "fault patch target" && path.path == ".") {
+				inputs = append(inputs, path.path)
+			}
+		}
+	}
+	return inputs, nil
 }
 
 // A path's first unspellable component and everything below it are covered by
@@ -190,7 +270,7 @@ func globSpelling(root, path string) string {
 }
 
 // manifestReads reads just enough of the manifest to derive paths, without validation or output.
-func manifestReads(root string) ([]validationRead, error) {
+func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -210,7 +290,7 @@ func manifestReads(root string) ([]validationRead, error) {
 		if !ok {
 			return nil, v.error("id", "expected a model id")
 		}
-		paths, err := validationPaths(model, root)
+		paths, err := validationPaths(ctx, model, root)
 		if err != nil {
 			return nil, v.error("", err.Error())
 		}
@@ -223,6 +303,7 @@ func manifestReads(root string) ([]validationRead, error) {
 			path := p.path
 			full := filepath.Join(root, path)
 			switch {
+			case p.role == "Go replacement path":
 			case fileKind(full, "file"):
 			case !fileKind(full, "path"):
 				path = filepath.Join(nearestExistingParent(root, path), "**")
@@ -242,8 +323,8 @@ func manifestReads(root string) ([]validationRead, error) {
 }
 
 // DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
-func DerivedReads(root string) (string, error) {
-	entries, err := manifestReads(root)
+func DerivedReads(ctx context.Context, root string) (string, error) {
+	entries, err := manifestReads(ctx, root)
 	if err != nil {
 		return "", err
 	}

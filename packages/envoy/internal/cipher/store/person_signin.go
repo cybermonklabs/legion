@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // A person's sign-ins are rows of 0025's person_signins, one per box key: the person, the RFC
@@ -54,6 +55,9 @@ var ErrNoSignIn = errors.New("store: no sign-in of this person has that id")
 // account ends it by; the box signs in again, which makes a key of its own.
 var ErrSignInSubjectChanged = errors.New("store: this sign-in was made by another account")
 
+// ErrApproveNeedsNewSignIn is a flagged trade of a sign-in that opened no approve request.
+var ErrApproveNeedsNewSignIn = errors.New("store: this sign-in did not ask for approve; sign in again with a new box key")
+
 // SignInTrade is one trade of a person's sign-in as the exchange hands it over.
 type SignInTrade struct {
 	// Person is the login the person's own Google identity token names.
@@ -72,6 +76,10 @@ type SignInTrade struct {
 	// nothing, as before the release; a revoke of any account at the address still ends it
 	// (SubjectSignInsTx), since it records none.
 	EndUnrecorded bool
+	// AskApprove opens an approve request only on the first trade of a sign-in.
+	AskApprove bool
+	// NewCode draws a code in the machine login's user-code format when a request opens.
+	NewCode func() (string, error)
 }
 
 // PersonSignIn is one live person_signins row as a person reads it on their own list.
@@ -89,14 +97,23 @@ type PersonSignIn struct {
 	// traded a token.
 	CreatedAt  time.Time
 	LastUsedAt time.Time
+	Approve    bool
+}
+
+// SignInState is the sign-in and optional approve request after a successful trade.
+type SignInState struct {
+	Ended   bool // The trade replaced a sign-in that recorded no account.
+	Approve bool
+	Request *ApproveRequest
 }
 
 // RecordPersonSignIn records, in tx, that in.Person signed in on the machine in.MachineAccount
-// names with the box key in.Thumbprint, as the account in.Account, and answers whether it ended a
-// sign-in that recorded no account to do so. It answers ErrSubjectReplaced when that
-// account no longer holds the person's address, ErrSignInRevoked when that person has revoked
-// that key, ErrSignInMachineChanged when the sign-in that key belongs to was made on another
-// machine, and ErrSignInSubjectChanged when it was made by another account.
+// names with the box key in.Thumbprint, as the account in.Account. It returns the sign-in's
+// approve state and whether it ended a sign-in that recorded no account to do so. It answers
+// ErrSubjectReplaced when that account no longer holds the person's address, ErrSignInRevoked
+// when that person has revoked the key, ErrSignInMachineChanged when the key belongs to a sign-in
+// on another machine, and ErrSignInSubjectChanged when another account made that sign-in.
+// A flagged trade of an existing sign-in that opened no request is ErrApproveNeedsNewSignIn.
 //
 // A row's account is written once, when the row is inserted, and never changes: migration 0048's
 // trigger refuses any update of issuer or subject
@@ -142,26 +159,26 @@ type PersonSignIn struct {
 // revoke), and Postgres's lower() folds Unicode, which would store U+212A KELVIN SIGN's login as
 // another person's k. The table's check refuses any login that is not lowercase. machineAccount,
 // a service account's address, is lowered here as it always was.
-func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (bool, error) {
+func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInState, error) {
 	if err := LockPersonAs(ctx, tx, in.Person, in.Account); err != nil {
-		return false, err
+		return SignInState{}, err
 	}
-	ended := false
+	var state SignInState
 	if in.EndUnrecorded {
 		deleted, err := tx.Exec(ctx, `delete from person_signins
 			where person = $1 and thumbprint = $2 and revoked_at is null and subject is null and machine_account = lower($3)`,
 			in.Person, in.Thumbprint, in.MachineAccount)
 		if err != nil {
-			return false, err
+			return SignInState{}, err
 		}
-		ended = deleted.RowsAffected() > 0
+		state.Ended = deleted.RowsAffected() > 0
 	}
-	if ended {
+	if state.Ended {
 		if _, err := tx.Exec(ctx, endSignInTokensSQL, in.Person, in.Thumbprint); err != nil {
-			return false, err
+			return SignInState{}, err
 		}
 	}
-	var recorded int
+	var inserted bool
 	err := tx.QueryRow(ctx, `insert into person_signins (person, thumbprint, machine_account, issuer, subject)
 		values ($1, $2, lower($3), $4, $5)
 		on conflict (person, thumbprint) do update
@@ -170,25 +187,41 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (bool, e
 				and person_signins.machine_account = excluded.machine_account
 				and ((person_signins.issuer, person_signins.subject) = (excluded.issuer, excluded.subject)
 					or (not $6 and person_signins.subject is null))
-		returning 1`, in.Person, in.Thumbprint, in.MachineAccount, in.Account.Issuer, in.Account.Subject, in.EndUnrecorded).Scan(&recorded)
+		returning xmax = 0, approve`, in.Person, in.Thumbprint, in.MachineAccount, in.Account.Issuer, in.Account.Subject, in.EndUnrecorded).
+		Scan(&inserted, &state.Approve)
 	if err == nil {
-		return ended, nil
+		switch {
+		case inserted && in.AskApprove:
+			state.Request, err = openSignInApprove(ctx, tx, in)
+		case !inserted && state.Approve:
+			// The database guard allows approve only when this sign-in's request is approved.
+			state.Request = &ApproveRequest{Person: in.Person, Thumbprint: in.Thumbprint, State: oauthwire.ApproveRequestApproved}
+		case !inserted:
+			state.Request, err = signInApproveForTrade(ctx, tx, in.Person, in.Thumbprint)
+			if err == nil && state.Request == nil && in.AskApprove {
+				err = ErrApproveNeedsNewSignIn
+			}
+		}
+		if err != nil {
+			return SignInState{}, err
+		}
+		return state, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return SignInState{}, err
 	}
 	var revoked, moved bool
 	if err := tx.QueryRow(ctx, `select revoked_at is not null, machine_account <> lower($3) from person_signins
 		where person = $1 and thumbprint = $2`, in.Person, in.Thumbprint, in.MachineAccount).Scan(&revoked, &moved); err != nil {
-		return false, err
+		return SignInState{}, err
 	}
 	switch {
 	case revoked:
-		return false, ErrSignInRevoked
+		return SignInState{}, ErrSignInRevoked
 	case moved:
-		return false, ErrSignInMachineChanged
+		return SignInState{}, ErrSignInMachineChanged
 	}
-	return false, ErrSignInSubjectChanged
+	return SignInState{}, ErrSignInSubjectChanged
 }
 
 // endSignInTokensSQL ends every live access token of person $1 bound to box key $2: the tokens
@@ -200,7 +233,7 @@ const endSignInTokensSQL = `update oauth_access_tokens set active = false
 // PersonSignIns lists the live sign-ins of person, newest first: one per machine the person has
 // signed in on and not revoked. A person with none has an empty list and no error.
 func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignIn, error) {
-	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at
+	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at, approve
 		from person_signins where person = $1 and revoked_at is null order by created_at desc, id`, person)
 	if err != nil {
 		return nil, err
@@ -209,7 +242,7 @@ func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignI
 	var out []PersonSignIn
 	for rows.Next() {
 		var in PersonSignIn
-		if err := rows.Scan(&in.ID, &in.Person, &in.Thumbprint, &in.MachineAccount, &in.CreatedAt, &in.LastUsedAt); err != nil {
+		if err := rows.Scan(&in.ID, &in.Person, &in.Thumbprint, &in.MachineAccount, &in.CreatedAt, &in.LastUsedAt, &in.Approve); err != nil {
 			return nil, err
 		}
 		out = append(out, in)

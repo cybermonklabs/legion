@@ -19,7 +19,7 @@ func TestSimulationViolationDecidesOnlyNamedHolds(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	if other := QuintSearch(out, props[0], false, true); other.Status != NoResult || other.Counterexample {
+	if other := QuintSearch(out, props[0], "", false, true); other.Status != NoResult || other.Counterexample {
 		t.Fatal(other)
 	}
 }
@@ -47,7 +47,7 @@ func TestFaultRequiresCounterexampleOfNamedProperty(t *testing.T) {
 		{"fetch", "Downloading Apalache\nError: Invariant first is violated.\n", NoResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Fault(QuintSearch(checker.Output{Text: tc.text}, prop, true, false)); got.Status != tc.want {
+			if got := Fault(QuintSearch(checker.Output{Text: tc.text}, prop, "", true, false)); got.Status != tc.want {
 				t.Fatal(got)
 			}
 		})

@@ -1908,8 +1908,8 @@ func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 	}
 	for _, place := range []struct {
 		name    string // the component the role left a link at, one per case so the cases do not meet
-		plant   string // what replaced puts back at that component's own name: a dir or a link
-		target  string // the path under the root the walk is asked to make, relative to it
+		plant   string
+		target  string
 		dir     bool
 		wantErr bool
 	}{

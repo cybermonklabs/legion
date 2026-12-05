@@ -55,6 +55,50 @@ func TestQuintTestsRequireCompletionAndRefuseFetch(t *testing.T) {
 	}
 }
 
+// Captured from quint 0.35.0: quint test --backend=typescript --seed=0x51a7 --verbosity=2,
+// the verbosity scripted tests use with that evaluator, because it crashes at --verbosity=3.
+const typescriptFailureAtVerbosity2 = `
+  demo_test
+    ok passingTest passed 1 test(s)
+    1) failingTest failed after 1 test(s)
+
+  1 passing (5ms)
+  1 failed
+
+  1) failingTest:
+       Error [QNT508]: Assertion failed
+        at /tmp/tmp.TEX1vydjc2/qt/demo_test.qnt:8:51
+        8:   run failingTest = init.then(advance).then(all { assert(counter == 0), counter' = counter })
+                                                             ^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x51a7 --match=failingTest to repeat.
+
+
+  Use --verbosity=3 to show executions.
+  Further debug with: quint test --verbosity=3 qt/demo_test.qnt
+`
+
+func TestQuintTestReadsATypeScriptFailureAtVerbosity2(t *testing.T) {
+	got := QuintTest(checker.Output{Text: typescriptFailureAtVerbosity2, Code: 1})
+	if got.Status != Fail {
+		t.Fatalf("%+v, want %s", got, Fail)
+	}
+	for _, want := range []string{"1) failingTest:", "Error [QNT508]: Assertion failed", "demo_test.qnt:8:51"} {
+		if !strings.Contains(got.Trace, want) {
+			t.Fatalf("trace %q does not keep %q", got.Trace, want)
+		}
+	}
+	passing := QuintTest(checker.Output{Text: "\n  demo_test\n    ok passingTest passed 1 test(s)\n\n  1 passing (7ms)\n"})
+	if passing.Status != Pass {
+		t.Fatalf("%+v, want %s", passing, Pass)
+	}
+	// Control: the same output without its failure summary reads as a pass, so the verdict
+	// above comes from the output and not from the shape of this test.
+	truncated := strings.Replace(typescriptFailureAtVerbosity2, "\n  1 failed\n", "\n", 1)
+	if control := QuintTest(checker.Output{Text: truncated, Code: 1}); control.Status != Pass {
+		t.Fatalf("%+v, want %s", control, Pass)
+	}
+}
+
 func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	dir, proofs := t.TempDir(), "Proofs.lean"
 	path := filepath.Join(dir, proofs)

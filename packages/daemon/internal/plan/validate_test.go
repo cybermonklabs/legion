@@ -595,8 +595,8 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		got    []Refusal
-		at     int    // the reason that quotes the word, among the reasons the plan gets
-		task   string // that reason's task
+		at     int
+		task   string
 		quote  string // the word as that reason quotes it
 		quotes int    // how many times the reason names that quote
 	}{

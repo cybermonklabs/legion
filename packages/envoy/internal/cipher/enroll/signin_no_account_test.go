@@ -49,7 +49,7 @@ func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *tes
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com", Account: account,
 		EndUnrecorded: true,
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {
@@ -115,7 +115,7 @@ func TestATradeUnderASignInRecordingNoAccountKeepsItWithoutDispatch(t *testing.T
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person},
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {
@@ -178,7 +178,7 @@ func TestATradeUnderASignInRecordingNoAccountLeavesAnotherCredentialOfItsKey(t *
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}, EndUnrecorded: true,
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {

@@ -8,6 +8,7 @@ import {
   Fragment,
   type ReactNode,
   type SyntheticEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -35,7 +36,9 @@ import {
   pressArmed,
   pressIsArmedOwn,
   pressOfWrite,
+  registerBarSelection,
   repeatTookFocusFrom,
+  scrollToNearest,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -1817,8 +1820,9 @@ test("the armed press says whether a press on a control its write holds took the
       clickPress(startNext());
       read["a second press, which focused the held Start next"] = repeatTookFocusFrom(barLine);
       read["out of sight, the focused Start next in sight"] = focusedOutOfSight();
-      // The page scrolled past the row: its Start next stands above the window's top edge, which
-      // the press reads at its next frame.
+      // The page scrolled past the row: the window scrolled 400 px down, and its Start next stands
+      // above the window's top edge, which the press reads at its next frame.
+      window.scrollTo(0, 400);
       placeAt(startNext(), -400);
       await frameAndTasks();
       read["out of sight, the focused Start next scrolled above the window"] = focusedOutOfSight();
@@ -1840,6 +1844,7 @@ test("the armed press says whether a press on a control its write holds took the
       read["once the press has ended"] = repeatTookFocusFrom(barLine);
       read["out of sight, once the press has ended"] = focusedOutOfSight();
     } finally {
+      window.scrollTo(0, 0);
       view.unmount();
       host.remove();
     }
@@ -1859,6 +1864,54 @@ test("the armed press says whether a press on a control its write holds took the
     "once the press has ended": false,
     "out of sight, once the press has ended": false,
   });
+});
+
+/** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
+ *  sight 100 px down the window, after the window had stood scrolled 900 px down and Two had then
+ *  gone 900 px down, below the window's bottom edge: moved there by the page's own draw, with the
+ *  window still at 900 px, or by the reader's scroll of the window back to its top. The press's
+ *  write is held through it, so the press reads what the reader can see of Two at each frame
+ *  (`readSight`). Three, the control drawn at Two's place once Two goes, stands in sight. */
+function takenAwayAfterMove(
+  move: "the page's own draw" | "a scroll of the window"
+): Promise<string | null> {
+  return inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE });
+    window.scrollTo(0, 900);
+    try {
+      placeAt(line.button("Two"), 100);
+      placeAt(line.button("Three"), 140);
+      clickPress(line.button("Two"));
+      const answered = holdHandOff();
+      await frameAndTasks();
+      if (move === "a scroll of the window") window.scrollTo(0, 0);
+      placeAt(line.button("Two"), 1_000);
+      // The press reads Two out of sight at its next frame.
+      await frameAndTasks();
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      return landing();
+    } finally {
+      window.scrollTo(0, 0);
+      line.remove();
+    }
+  });
+}
+
+// A control the press noted in sight that the page's own draw then moves out of sight, with no
+// scroll of the window or of a box around it, is not one the reader scrolled away (`readSight`,
+// which holds the measured case of the project List's Merge). The commit that then takes the
+// control away hands the focus on, to the control now at its place, which is in sight, and not to
+// the page's body.
+test("a control the page's own draw moved out of sight with no scroll is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterMove("the page's own draw")).toBe("Three");
+});
+
+// The same move made by the reader's scroll of the window is theirs: the control is one they
+// scrolled out of their sight (`outOfSight`), so its going moves nothing, and the focus stays on
+// the page.
+test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
 });
 
 // (du) Armed, and the press's commit takes away the line with its control - its container gone,
@@ -2122,6 +2175,88 @@ test("a landing on a control the box's right edge cuts scrolls the box across by
   });
 });
 
+/** Where a landing's scroll to show a checkbox 13 px tall at `top` px down the window wholly above
+ *  `foot`, an element fixed over the bottom edge of the window whose box is `cover` - by default
+ *  one line from 600 to 660 px under the checkbox's columns - leaves it (`scrollToNearest`'s
+ *  `foot`), every move of the box - a write of its `scrollTop`, by how far it moved the box - and
+ *  every scroll asked of the window. `inBox` puts the checkbox in a box that scrolls, standing
+ *  from 100 to 700 px down the window, as the Inbox's list column does from 1280 px. happy-dom
+ *  lays nothing out and scrolls nothing, so a scroll moves the checkbox by hand. */
+function shownAboveFoot(
+  top: number,
+  { cover = new DOMRect(8, 600, 374, 60), inBox = false } = {}
+): { bottom: number; box: ScrollToOptions[]; window: unknown[] } {
+  const foot = document.createElement("div");
+  foot.getBoundingClientRect = () => cover;
+  const box = document.createElement("div");
+  // happy-dom does not expand the `overflow` shorthand: the two values a scroll box computes.
+  box.style.overflowX = "auto";
+  box.style.overflowY = "auto";
+  box.getBoundingClientRect = () => new DOMRect(0, 100, 400, 600);
+  const mark = document.createElement("input");
+  mark.type = "checkbox";
+  let markTop = top;
+  mark.getBoundingClientRect = () => new DOMRect(10, markTop, 13, 13);
+  if (inBox) {
+    box.append(mark);
+    document.body.append(box, foot);
+  } else {
+    document.body.append(mark, foot);
+  }
+  // The landing moves through readers-place.ts's moveTheBox, which writes a box's `scrollTop`
+  // and scrolls the window by (across, down): each moves the checkbox by as much.
+  const boxMoves: ScrollToOptions[] = [];
+  let boxTop = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => boxTop,
+    set: (value: number) => {
+      boxMoves.push({ top: value - boxTop });
+      markTop -= value - boxTop;
+      boxTop = value;
+    },
+  });
+  const windowScroll = spyOn(window, "scrollBy").mockImplementation(
+    (across?: ScrollToOptions | number, down?: number) => {
+      if (typeof across === "number") markTop -= down ?? 0;
+    }
+  );
+  try {
+    scrollToNearest(mark, null, undefined, null, foot);
+    return {
+      bottom: mark.getBoundingClientRect().bottom,
+      box: boxMoves,
+      window: [...windowScroll.mock.calls],
+    };
+  } finally {
+    windowScroll.mockRestore();
+    mark.remove();
+    box.remove();
+    foot.remove();
+  }
+}
+
+// The selection bar at the foot of the screen covers its bottom edge (`SelectionBar`'s
+// `barAtFoot`): a landing shows its checkbox wholly above the bar's top edge by the least scroll -
+// the checkbox's bottom on that edge - in the window, and in a box whose scrollport the bar stands
+// over, as the Inbox's list column from 1280 px; one already wholly above it moves nothing. A bar
+// beside the checkbox rather than under it, or with no box, covers nothing.
+test("a cover at the bottom edge scrolls the window, or a box it stands over, the least that stands the control's bottom on its top edge, and nothing for a control wholly above it or a cover beside it", () => {
+  expect({
+    "cut by the cover": shownAboveFoot(595),
+    "cut by the cover in a box": shownAboveFoot(595, { inBox: true }),
+    "cut by a cover beside it": shownAboveFoot(595, { cover: new DOMRect(200, 600, 100, 60) }),
+    "cut by a cover with no box": shownAboveFoot(595, { cover: new DOMRect(0, 0, 0, 0) }),
+    "wholly above it": shownAboveFoot(500),
+  }).toEqual({
+    "cut by the cover": { bottom: 600, box: [], window: [[0, 8]] },
+    "cut by the cover in a box": { bottom: 600, box: [{ top: 8 }], window: [] },
+    "cut by a cover beside it": { bottom: 608, box: [], window: [] },
+    "cut by a cover with no box": { bottom: 608, box: [], window: [] },
+    "wholly above it": { bottom: 513, box: [], window: [] },
+  });
+});
+
 // Empty space inside a selection bar root whose held press's write is out: clicking the bar's
 // `tabindex="-1"` line focuses that line and acts on no control, so it must neither end the held
 // press nor replace it with an unheld one; when the bar then goes with the rows, the focus on the
@@ -2215,20 +2350,41 @@ test("a pointer press on empty space inside a held selection bar keeps the press
   }
 });
 
+/** What the view in `BarOverView` draws as its first checkbox: the row's own mark, ticked where the
+ *  page's selection holds the row (`mark`); one of a question's own options, ticked (`option`); or
+ *  no checkbox at all, as the Inbox's reading view draws none (`none`). */
+type ViewBox = "mark" | "none" | "option";
+
 /** A selection bar's root, which arms the hand-off at a press inside it as the bar does, handing
  *  the press the rows its list names where `names` says so (`armOnPress`'s `rows`), with its own
- *  Snooze selected asks, and beside it a view of one row as the Inbox draws its reading view below
- *  1280 px: a `<div>` with no row marker, whose first checkbox is its own mark, ticked where
- *  `marked` says so, and which draws its own Snooze, held while `held`, its Pinned, held all along,
- *  and its Open, which nothing holds. */
+ *  Snooze selected asks, and which registers the page's own selection for its element as the bar
+ *  does (`registerBarSelection`): the view while `marked` says the page holds its row, else
+ *  nothing. Beside it a view of one row as the Inbox draws its reading view below 1280 px: a
+ *  `<div>` with no row marker, whose first checkbox is as `box` says (its own mark by default),
+ *  and which draws its own Snooze, held while `held`, its Pinned, held all along, and its Open,
+ *  which nothing holds. */
 function BarOverView(props: {
+  readonly box?: ViewBox;
   readonly held: boolean;
   readonly marked: boolean;
   readonly names: boolean;
 }): ReactNode {
   const view = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const marked = useRef(props.marked);
+  useLayoutEffect(() => {
+    marked.current = props.marked;
+  });
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (element === null) return;
+    return registerBarSelection(element, () =>
+      marked.current && view.current !== null ? [view.current] : []
+    );
+  }, []);
   const rows = () => (view.current === null ? [] : [view.current]);
   const arm = (event: SyntheticEvent) => armOnPress(event, props.names ? rows : undefined);
+  const box = props.box ?? "mark";
   return createElement(
     Fragment,
     null,
@@ -2238,6 +2394,7 @@ function BarOverView(props: {
         "data-control": CONTROL.selectionBar,
         onChangeCapture: arm,
         onClickCapture: arm,
+        ref: bar,
         role: "toolbar",
       },
       createElement("button", { type: "button" }, "Snooze selected asks")
@@ -2245,12 +2402,14 @@ function BarOverView(props: {
     createElement(
       "div",
       { ref: view },
-      createElement("input", {
-        "aria-label": "Select CORE-1",
-        checked: props.marked,
-        readOnly: true,
-        type: "checkbox",
-      }),
+      box === "none"
+        ? null
+        : createElement("input", {
+            "aria-label": box === "mark" ? "Select CORE-1" : "Ledger first",
+            checked: box === "mark" ? props.marked : true,
+            readOnly: true,
+            type: "checkbox",
+          }),
       createElement(
         "button",
         { "aria-disabled": props.held || undefined, type: "button" },
@@ -2263,13 +2422,15 @@ function BarOverView(props: {
 }
 
 // A control the selection bar's running action holds in a row its list names, where no row marker
-// makes that element a row, is the bar's press's own while that row's own mark, its first
-// checkbox, is ticked, as a control held in a marked row is: the bar's root hands the press it
-// arms those rows (`armOnPress`'s `rows`), as the Inbox's bar hands it its reading view, whose
-// head's Snooze the bar's Snooze holds. A pointer press on that held Snooze leaves the press armed.
-// A control of the view held before the arm, one nothing holds, the same Snooze with the view's
-// mark unticked, and the same Snooze where the bar hands the press no rows are the reader's next
-// act.
+// makes that element a row, is the bar's press's own while the page's selection holds that row, as
+// a control held in a marked row is: the bar's root hands the press it arms those rows
+// (`armOnPress`'s `rows`), as the Inbox's bar hands it its reading view, whose head's Snooze the
+// bar's Snooze holds. A pointer press on that held Snooze leaves the press armed. A control of the
+// view held before the arm, one nothing holds, the same Snooze with the row out of the page's
+// selection, and the same Snooze where the bar hands the press no rows are the reader's next act.
+// The selection is the page's alone (`registerBarSelection`), never a checkbox drawn in the view:
+// a ticked option of a question drawn there first marks nothing, and a view that draws no checkbox
+// at all is marked while the page holds its row.
 test("a control the bar's action holds in a marked row the bar's root names, with no row marker, is the bar's press's own, and no other control there is", () => {
   const read: Record<string, boolean> = {};
   const view = render(createElement(BarOverView, { held: false, marked: true, names: true }));
@@ -2277,7 +2438,11 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
   const named = (label: string) => view.getByRole("button", { name: label });
   /** The bar's Snooze selected asks pressed over the view drawn as `drawn` says, and the snooze it
    *  sends held: its write holds the view's Snooze, and a hold keeps the press live. */
-  const snoozeFromBar = (drawn: { readonly marked: boolean; readonly names: boolean }) => {
+  const snoozeFromBar = (drawn: {
+    readonly box?: ViewBox;
+    readonly marked: boolean;
+    readonly names: boolean;
+  }) => {
     release();
     disarm();
     view.rerender(createElement(BarOverView, { ...drawn, held: false }));
@@ -2296,6 +2461,13 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
     read["the view's held Snooze, its mark unticked"] = pressIsArmedOwn(named("Snooze"));
     snoozeFromBar({ marked: true, names: false });
     read["the view's held Snooze, the bar naming no rows"] = pressIsArmedOwn(named("Snooze"));
+    snoozeFromBar({ box: "option", marked: false, names: true });
+    read["the view's held Snooze, a ticked option its first checkbox, its row not selected"] =
+      pressIsArmedOwn(named("Snooze"));
+    snoozeFromBar({ box: "none", marked: true, names: true });
+    read["the view's held Snooze, its row selected, no checkbox drawn in it"] = pressIsArmedOwn(
+      named("Snooze")
+    );
   } finally {
     release();
     disarm();
@@ -2308,5 +2480,7 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
     "armed after a pointer press on the view's held Snooze": true,
     "the view's held Snooze, its mark unticked": false,
     "the view's held Snooze, the bar naming no rows": false,
+    "the view's held Snooze, a ticked option its first checkbox, its row not selected": false,
+    "the view's held Snooze, its row selected, no checkbox drawn in it": true,
   });
 });

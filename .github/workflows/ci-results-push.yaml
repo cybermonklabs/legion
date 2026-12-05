@@ -1,0 +1,40 @@
+name: CI results push
+
+# The push's caller of .github/workflows/ci-results.yaml: on a push of a branch, its one job calls
+# main's copy of that reusable workflow, which runs the program checks of .dispatch/spec that name
+# one of its jobs on the pushed commit, and each job uploads its report as an artifact named
+# spec-report--<job id>--${{ github.run_attempt }}. Dispatch reads the run and the attempt's
+# artifact with its own GitHub App and writes each result. It takes only a run of main's copy, one
+# whose referenced workflows name ci-results.yaml at refs/heads/main, so this job calls main's copy
+# and not the branch's own: a local path, or a call pinned to a commit SHA or at the branch, runs a
+# copy that gives no result. A pusher can edit this file on the branch, so Dispatch reads it at the
+# run's commit and takes the run only where its one job has exactly the shape below.
+#
+# A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
+# this file of any branch, and main's results are those of ci-results.yaml's schedule, so
+# branches-ignore is what keeps a push of main out, and a branch of a fork never reaches this
+# repository's push. Rule 27 (k) of .github/scripts/check-ci-filters.sh holds this trigger, and
+# rule 27 (p) holds the one job below, key by key.
+on:
+  push:
+    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+
+# A newer push of a branch replaces the older push run of that branch, whose results the newer
+# commit's own results stand in for.
+concurrency:
+  group: ci-results-push-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The call, exactly as rule 27 (p) holds it: it grants the called jobs contents: read and no other
+  # scope, since a called job holds no permission its caller's job does not grant and they need
+  # none but the read of the repository; it calls main's copy; and it passes no secret, since no
+  # called job reads one. With no with:, the call runs at the depth ci, and with no name:, each
+  # called job's check run is named `ci-results / <job id>`.
+  ci-results:
+    permissions:
+      contents: read
+    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main

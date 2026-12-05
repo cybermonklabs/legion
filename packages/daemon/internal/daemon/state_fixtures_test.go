@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -227,6 +228,11 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
+	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
+	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
+	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
+	// allow.
+	armed bool
 }
 
 // served is GET /legion/v1/state of the daemon c describes over s's store, asked as `legion state`
@@ -257,7 +263,13 @@ func (s *seeding) served(c composition) []byte {
 	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
 	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
 	// the state route never reads. The image probe's report is set after, as run sets it.
-	supervising := newSupervision(cfg, log, p, nil, supervisorOf(s.t, claims...), claims, reports)
+	var machines *supervisor
+	if c.armed {
+		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+	} else {
+		machines = supervisorOf(s.t, claims...)
+	}
+	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
@@ -497,6 +509,24 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 		if !known {
 			s.t.Fatalf("seed the step of claim %s: the store holds no such claim", c.Token)
 		}
+	}
+	return c
+}
+
+// claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
+// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
+// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims). A zero at leaves the row as
+// claimAs wrote it, at the wall clock.
+func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	c = s.claimAs(c)
+	if at.IsZero() {
+		return c
+	}
+	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c
 }

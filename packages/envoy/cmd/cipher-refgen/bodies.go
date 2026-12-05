@@ -121,8 +121,12 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 		if err != nil {
 			return nil, err
 		}
-		if options == "omitempty" {
-			field.Type += " or absent"
+		// encoding/json leaves a field of either option out of an answer where it is empty or zero.
+		for option := range strings.SplitSeq(options, ",") {
+			if option == "omitempty" || option == "omitzero" {
+				field.Type += " or absent"
+				break
+			}
 		}
 		out = append(out, field)
 	}

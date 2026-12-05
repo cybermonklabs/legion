@@ -16,11 +16,13 @@ import (
 var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // roleGrammar is the grammar of an issue's role, one of Roles or a role the deployment defines:
-// the grammar isStepRole in packages/contracts takes, which Dispatch's step write takes too
-// (internal/dispatch/workflowstore), every name of it but the controller's, sub-owner included.
-// The daemon's claim.IsRole also refuses sub-owner, the name it reserves for a task's sub-owner, so
-// the daemon builds no token of it. The controller's name is of the grammar and is no role of an
-// issue (IsRole).
+// the role grammar, which Dispatch's step write takes too (internal/dispatch/workflowstore), every
+// name of it but the controller's, sub-owner included. The daemon's claim.IsRole also refuses
+// sub-owner, the name it reserves for a task's sub-owner, so the daemon builds no token of it.
+// claim.IsRole and isStepRole in packages/contracts both refuse the names an issue pod uses for
+// itself (claim.PodNames), which the daemon's loader refuses as a role's name, so no claim or step
+// of such a role exists for this package to read. The controller's name is of the grammar and is
+// no role of an issue (IsRole).
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // MaxRoleBytes is the longest name the role grammar takes.

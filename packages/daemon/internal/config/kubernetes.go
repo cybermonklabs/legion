@@ -236,6 +236,16 @@ func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 type MemoryGuardConfig struct {
 	IssuePods     MemoryGuardPodConfig
 	ControllerPod MemoryGuardPodConfig
+	// IssuePodsActPercentSet is whether the file sets `issue_pods.act_percent`, which the daemon
+	// hands the runtime (sandbox.Options.IssuePodsActPercentSet). Where it does, every issue pod
+	// launcher is sent IssuePods.ActPercent, so a deployment's value reaches each one; where it
+	// does not, an issue pod launcher whose hello does not say that its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp) is sent IssuePods' other settings at
+	// shimwire.MemoryGuardIssueEarlierActDefault, 85: such a guard reads nothing after a give-up
+	// while the reading stays at or above the mark, where at 75 a busy pod rests. The loader
+	// settles it from issue_pods' block alone (readMemoryGuard), and no key names it. The
+	// controller pod's launcher is sent ControllerPod whatever its hello says.
+	IssuePodsActPercentSet bool
 }
 
 // MemoryGuardPodConfig is one kind of pod's memory guard: whether it runs at all, and the four
@@ -265,22 +275,32 @@ type MemoryGuardPodConfig struct {
 }
 
 // DefaultMemoryGuard is the memory guard's settled configuration when the file sets none: on for
-// issue pods and for the controller's pod alike, each at the wire's own defaults
-// (shimwire.MemoryGuardActDefault and its three siblings) rather than copies of them, but for the
-// controller pod's own wait after a kill, shimwire.MemoryGuardControllerWaitDefault (R4 of
-// INFRA-3531). Those are also what each kind's launcher's guard runs by before any acknowledgement
-// reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults), so the one change a
-// measurement may make to a default moves both the launcher's start and every deployment's
-// setting.
+// issue pods and for the controller's pod alike, each at the wire's own defaults rather than copies
+// of them. Issue pods act at shimwire.MemoryGuardIssueActDefault, 75% of the limit, and the
+// controller's pod at shimwire.MemoryGuardControllerActDefault, 85%, with its own wait after a
+// kill, shimwire.MemoryGuardControllerWaitDefault (R4 of INFRA-3531); the floor and the interval of
+// both, and the wait of issue pods, are the wire's other defaults. Issue pods act lower because the
+// readings of gVisor issue pods put every kill point above 75% of the limit, and a stopped command
+// costs one command where a whole-pod kill costs every role's turn. A deployment that sets
+// `issue_pods.act_percent` keeps its own value, as a project whose pods have a larger limit, and
+// lose more room at 75% than they need, may. Those are also what each kind's launcher's guard runs
+// by before any acknowledgement reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults
+// and, for the controller's pod in the launcher's roles-dir form,
+// memoryguard.ControllerRolesDirStart, an issue pod's wait with the controller's act share), so the
+// one change a measurement may make to a default moves both the launcher's start and every
+// deployment's setting. The defaults set no act share (IssuePodsActPercentSet false), so an issue
+// pod launcher whose hello does not say that its guard acts again after a give-up is sent
+// shimwire.MemoryGuardIssueEarlierActDefault, 85, which is no launcher's start.
 func DefaultMemoryGuard() MemoryGuardConfig {
 	issue := MemoryGuardPodConfig{
 		Enabled:              true,
-		ActPercent:           shimwire.MemoryGuardActDefault,
+		ActPercent:           shimwire.MemoryGuardIssueActDefault,
 		FloorPercent:         shimwire.MemoryGuardFloorDefault,
 		WaitSeconds:          shimwire.MemoryGuardWaitDefault,
 		IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault,
 	}
 	controller := issue
+	controller.ActPercent = shimwire.MemoryGuardControllerActDefault
 	controller.WaitSeconds = shimwire.MemoryGuardControllerWaitDefault
 	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}
 }
@@ -564,7 +584,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	}
 	// Not echoed either: the URL refused here fits no grammar of the key, and what stands as its
 	// host can be a token pasted after the scheme.
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
@@ -733,8 +753,8 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-// isLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
-func isLoopbackHost(host string) bool {
+// IsLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
+func IsLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
@@ -1457,7 +1477,10 @@ func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 // group, and the default (DefaultMemoryGuard) for every member the file leaves out, so the guard
 // runs wherever the file says nothing. Each kind is settled from its own block and its own
 // defaults, so a value written under one never moves the other. Any other member is refused by
-// name.
+// name. Whether `issue_pods` sets an act share is kept beside it (IssuePodsActPercentSet): a share
+// the block sets is the one every issue pod launcher is sent, one whose hello does not say that its
+// guard acts again after a give-up too, so the deployment's value reaches each; where the block
+// sets none, that launcher is sent the earlier launchers' default.
 func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	const key = kubernetesKey + ".memory_guard"
 	settled := DefaultMemoryGuard()
@@ -1471,10 +1494,10 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	if err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.IssuePods, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
+	if settled.IssuePods, settled.IssuePodsActPercentSet, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.ControllerPod, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
+	if settled.ControllerPod, _, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
 	return settled, nil
@@ -1486,7 +1509,8 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // the file reads a null. `enabled` is read from the settled default rather than from the key's
 // presence, because the default is on: an operator writing `enabled: true` back must get the
 // guard, and a value that is no YAML boolean — `off` and `yes` among them, which this loader's
-// reader tags as strings — is refused rather than read as a word nobody meant.
+// reader tags as strings — is refused rather than read as a word nobody meant. It also answers
+// whether the block sets `act_percent`, which readMemoryGuard reads for `issue_pods`.
 //
 // described is the kind's own key-table group, read by that kind's members reader below
 // (issuePodsGuardMembers, controllerPodGuardMembers), as readObjectSource takes its place's group:
@@ -1502,24 +1526,25 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // (INFRA-3531 R4 of spec version 43); a range narrowed here alone loads nothing the launcher
 // refuses. A refusal names the whole key and both ends of its range, as the loader's other range
 // refusals do (agent_secrets' token_expiry_seconds).
-func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, error) {
+func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, bool, error) {
 	if value == nil || value.Tag == "!!null" {
-		return settled, nil
+		return settled, false, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return MemoryGuardPodConfig{}, fmt.Errorf("%s must be a mapping", key)
+		return MemoryGuardPodConfig{}, false, fmt.Errorf("%s must be a mapping", key)
 	}
 	fields, err := described(value, key)
 	if err != nil {
-		return MemoryGuardPodConfig{}, err
+		return MemoryGuardPodConfig{}, false, err
 	}
 	if enabled := fields["enabled"]; enabled != nil {
 		var on bool
 		if enabled.Tag != "!!bool" || enabled.Decode(&on) != nil {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.enabled must be true or false", key)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.enabled must be true or false", key)
 		}
 		settled.Enabled = on
 	}
+	setsAct := false
 	for _, number := range []struct {
 		field    string
 		min, max int
@@ -1532,17 +1557,18 @@ func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConf
 	} {
 		read, err := readInt(fields[number.field], key+"."+number.field)
 		if err != nil {
-			return MemoryGuardPodConfig{}, err
+			return MemoryGuardPodConfig{}, false, err
 		}
 		if read == nil {
 			continue
 		}
 		if *read < number.min || *read > number.max {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
 		}
 		*number.into = *read
+		setsAct = setsAct || number.field == "act_percent"
 	}
-	return settled, nil
+	return settled, setsAct, nil
 }
 
 // The two members readers a pod kind's block names (readMemoryGuardPod): `issue_pods`' and
@@ -1949,7 +1975,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if isLoopbackHost(server) || isUnspecifiedHost(server) {
+	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2760,12 +2786,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if isLoopbackHost(cfg.Bind) {
+		if IsLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if isLoopbackHost(host) || isUnspecifiedHost(host) {
+	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2786,7 +2812,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case isLoopbackHost(host):
+		case IsLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"

@@ -590,6 +590,7 @@ var (
 	BrokerApproverIsGroup          = Condition{"APPROVER_IS_GROUP relayed from the secrets broker"}
 	BrokerApproverReplaced         = Condition{"APPROVER_REPLACED relayed from the secrets broker"}
 	BrokerApproverRequired         = Condition{"APPROVER_REQUIRED relayed from the secrets broker"}
+	BrokerBrowserSignInRequired    = Condition{"BROWSER_SIGN_IN_REQUIRED relayed from the secrets broker"}
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
@@ -602,6 +603,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}

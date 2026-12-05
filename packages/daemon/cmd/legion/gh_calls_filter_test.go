@@ -16,7 +16,7 @@ var ghOwnStderrParts = []string{
 	"! Warning: a note of gh's own\n",
 	"* a bullet gh prints itself\n",
 	"[a bracketed note]\n",
-	"Downloading", // a partial line, which a debug line follows
+	"Downloading",
 	" done\n",
 	"error connecting to api.github.com\n",
 	"check your internet connection or https://githubstatus.com\n",
@@ -44,7 +44,7 @@ func ghDebugStream() (stream, own string) {
 		ghOwnStderrParts[2],
 		"* Request took 1.2s\n",
 		ghOwnStderrParts[3],
-		ghDebugAtLine, // glued onto gh's own partial line
+		ghDebugAtLine,
 		"* Request to https://api.github.com/repos/acme/widgets/commits/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567/check-runs\n",
 		"* Request took 850µs\n",
 		ghOwnStderrParts[4],
@@ -141,8 +141,8 @@ func TestGhDebugFilterPassesGhsOwnLinesThatOnlyHoldRequestText(t *testing.T) {
 	midTook := "a log line * Request took 3ms\n"
 	odd, oddCounted := ghOddRequests()
 	stream := ownBefore +
-		ghDebugAtLine + midTo + // an `at` taken, its `to` to come
-		"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" + midTook + // a request open
+		ghDebugAtLine + midTo +
+		"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" + midTook +
 		"* Request took 90ms\n" + odd
 	want := ownBefore + midTo + midTook
 	wantREST := maps.Clone(oddCounted)

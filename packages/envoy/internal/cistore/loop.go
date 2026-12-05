@@ -65,9 +65,10 @@ type SummaryObserver interface {
 // attempted at the first instant at or after it falls due, and looked at again
 // at the next instant after each attempt, so an attempt that did not settle it
 // is retried there. A store feeds one loop at a time (attachSummary): the loop
-// detaches from it once its context ends, and a loop started on the store after
-// that starts afresh.
-func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) {
+// detaches from it once its context ends and its pass in flight returns, and
+// then closes the channel StartSummaryLoop returns; a loop started on the store
+// after that starts afresh.
+func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	if tick <= 0 {
 		// A non-positive tick has no grid; it panics in the caller, as time.NewTicker does.
 		panic("cistore: non-positive tick for StartSummaryLoop")
@@ -79,7 +80,9 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 	z := newSummarizer(store, debounce)
 	z.observer = store.summaryObserver
 	backlog := &backlogHeld{gauge: held}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		// armed is the k of the instant start + k*tick the timer is set for, 0 while it is stopped.
 		armed := int64(1)
 		timer := clk.NewTimer(tick)
@@ -116,6 +119,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 			}
 		}
 	}()
+	return done
 }
 
 // expiryRetry is how long the expiry sweep waits before it asks the bucket's MaxAge again after a
@@ -639,11 +643,12 @@ func (line owedLine) headFields() []slog.Attr {
 // the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
 // a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
 // check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
-// and running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`,
-// with ` conclusion=<conclusion>` after a completed one (a workflow run waiting for approval),
-// (sorted by id); and whether no check has a run id (no_run_id). It is WARN where the record holds a
-// check and every one is terminal (every_check_finished, as terminal reads it), and INFO otherwise,
-// which a long job and a lost completion both give.
+// and running_count); each suite that holds it (suiteHolds), sorted by id, as `<id> app=<app id>
+// status=<status>`, with ` conclusion=<conclusion>` after every one that has a conclusion, whatever
+// its status, so a workflow run waiting for approval reads `status=waiting
+// conclusion=action_required` (approvalWaitStatus); and whether no check has a run id (no_run_id).
+// It is WARN where the record holds a check and every one is terminal (every_check_finished, as
+// terminal reads it), and INFO otherwise, which a long job and a lost completion both give.
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
@@ -671,7 +676,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	for i, id := range suiteIDs {
 		suite := st.Suites[id]
 		suites[i] = fmt.Sprintf("%s app=%s status=%s", id, suite.AppID, suite.Status)
-		if suite.Status == "completed" {
+		if suite.Conclusion != "" {
 			suites[i] += " conclusion=" + suite.Conclusion
 		}
 	}

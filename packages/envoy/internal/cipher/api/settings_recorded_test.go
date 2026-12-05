@@ -19,6 +19,11 @@ package api_test
 // indents and a closing newline), which the test holds the file to, and names itself here with the
 // lines of the records that moved. The field is part of the settings every deployed CLI reads, so
 // that pull request's review decides whether it may move.
+//
+// The change that has GET /v1/settings list the kinds the profiles file declares added kinds to
+// both records, after judge_keys: the six kinds of policytest.Kinds, which judgedPolicy's file
+// declares, in that file's order, each with its variables. The member is lines 16 to 48 of the AWS
+// record and lines 15 to 47 of the GCP record, and each line after it moved 33 lines down.
 
 import (
 	"bytes"

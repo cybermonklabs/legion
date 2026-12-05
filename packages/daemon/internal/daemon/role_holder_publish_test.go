@@ -278,7 +278,7 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 		role    claim.Role
 		session string
 		file    string
-		skip    supervise.HoldKind // the kind of name left unheld; "" holds every name
+		skip    supervise.HoldKind
 	}{
 		{claim.RoleArchitect, "ses-whole", "/state/sessions/2026-11-17T00-00-00-000Z_ses-whole.jsonl", ""},
 		{claim.RolePlanner, "ses-no-file-name", "/state/sessions/2026-11-17T00-00-00-000Z_ses-no-file-name.jsonl", supervise.HoldFileName},

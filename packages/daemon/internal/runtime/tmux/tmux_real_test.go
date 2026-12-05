@@ -448,7 +448,7 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.Duration) error {
+func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) error {
 	return errors.New("the stream stub does not adopt working copies")
 }
 
@@ -588,6 +588,7 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		ControllerCredential: staticControllerCredential,
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
+		ClaimRole:            claimNamedRole,
 	}
 	for _, f := range adjust {
 		f(&opts)
@@ -879,7 +880,7 @@ func procEnviron(t *testing.T, pid int) map[string]string {
 }
 
 // descendant is the first process under root, walking children breadth first, whose argv[0] is
-// named name — how the Stage 2 proof finds a pane's OMP.
+// named name.
 func descendant(t *testing.T, root int, name string) int {
 	t.Helper()
 	found := 0

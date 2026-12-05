@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -234,9 +233,9 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// names the request whose grant it ended, which is not the revoked grant's, and the
 	// enrollment that grant hung off.
 	for _, e := range withheld.ended {
-		logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
+		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
 	}
-	logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
+	m.logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
 	return nil
 }
 
@@ -471,7 +470,7 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // asks nothing: the operator's revoke stands on the operator's arm alone, and a login no arm admits
 // is refused whatever it is, so a group read that comes to admit login between this read and the
 // transaction's admits nothing unasked. A machine with no client of Dispatch asks nothing, and
-// every approver stands as before.
+// every approver stands as the grant names it.
 //
 // It fails open only while Dispatch does not answer (projectaccess.Unanswered: the read's bound or
 // deadline passing, a transport failure, a 408 or a 429, a gateway's 502, 503 or 504, one of
@@ -516,7 +515,7 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 		return approverStanding{}, err
 	}
 	if ctx.Err() == nil {
-		slog.Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
+		m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
 	}
 	return approverStanding{approves: true, unchecked: true}, nil
 }

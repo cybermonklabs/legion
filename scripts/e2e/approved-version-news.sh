@@ -101,16 +101,18 @@
 # gateway-token check mints it into a key file of the run's own scratch, mode 600, before anything
 # is built, and a refresher in the background mints it again whenever the token in that file has
 # gateway_keep_seconds left, until the script ends (mint_gateway_token, refresh_gateway_token). A
-# run of part two with no key in the file and no audience is refused with exit 2. The driver reads
-# the key file at the start of each run of part two and gives the key to that run's panes'
-# environment alone, so a run that starts late reads the token minted last. This script exports
+# run of part two with no key in the file and no audience is refused with exit 2. Part two's
+# driver reads the key file in its counting proxy at each model request and adds the key to the
+# request it forwards, so a request made late carries the token minted last; each pane holds only
+# a placeholder, so a session that prints its environment shows no key. This script exports
 # no key and prints no token, and it unsets the caller's ANTHROPIC_API_KEY before either part, so
-# no build, broker or service it starts holds one. Each of its functions that holds the key or the
-# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, key_leaks), and the
-# loopback guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under
-# `bash -x` traces no part of the key, the token or the DSN. Once part two ran, the key-leak check
-# counts in the evidence directory, without printing them, the key file's first 8 characters, or,
-# for a minted token, the header of each token the run minted, and fails the run on any.
+# no build, broker or service it starts holds one. Each function it runs that holds the key or the
+# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, and key_leaks,
+# lib/live-daemon-proof.sh's), and the loopback guard reads LEGION_TEST_PG_DSN by its name
+# (require_loopback_env), so a run under `bash -x` traces no part of the key, the token or the DSN.
+# Once part two ran, the key-leak check counts in the evidence directory, without printing them,
+# the first 8 characters of the key file's key, or its header where that key is a JWT, or, for a
+# minted token, the header of each token the run minted, and fails the run on any.
 #
 # Three variables narrow part two to the runs one measurement needs, and the script passes them to
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
@@ -385,21 +387,6 @@ control_verdict() {
   return 1
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Both parts boot the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
-}
-
 # news_base sets base_sha to the base where no --base-commit names one: the first parent of the
 # first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
 # that carries none. The news marks are the text between the quotes of every sessions…Mark
@@ -582,23 +569,6 @@ refresh_gateway_token() {
       note "the identity token for the audience $gateway_audience was not minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ): $gateway_said; the token in $key_file has $((gateway_exp - now)) seconds left, and the next try is in $gateway_retry_seconds s" >&2
     fi
   done
-}
-
-# key_leaks prints how many times the first 8 characters of the key in key_file occur in the
-# evidence directory (the key-leak check), and prints nothing of the key: grep reads those
-# characters from a pipe, and only the count of matches leaves it. The key stands in a variable of
-# this function alone, which turns the shell's xtrace off for itself (`local -`) before it reads
-# the file, so a run under `bash -x` writes no part of the key into its transcript. It fails, and
-# prints no count, where the key file cannot be read or holds nothing: its caller runs it in a
-# command substitution, where bash clears -e, so a read that failed would otherwise count the
-# empty key's no characters and pass the check.
-key_leaks() {
-  local -
-  set +x
-  local key
-  key=$(<"$key_file") || return 1
-  [ -n "$key" ] || return 1
-  { grep -rFoa -f <(printf '%s\n' "${key:0:8}") "$version_news_evidence" || true; } | wc -l
 }
 
 # head_only_why WORD prints the why of WORD's entry of head_only, and answers 1 for a step that
@@ -866,8 +836,8 @@ check_jj
 # the variable and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # A caller's own model key reaches nothing the run starts, in either part: no build, no Dispatch
-# and no daemon holds it, and part two's driver reads the key file and gives the key to each pane
-# alone.
+# and no daemon holds it. Part two's driver reads the key file in its counting proxy alone, which
+# adds the key to each model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
@@ -1068,20 +1038,21 @@ proof=$part_two/proof.log
 
 # The key, counted in every file the run kept and printed nowhere: grep reads what it looks for from
 # a pipe or a file, and only the count of matches leaves it. For a key file's key that is the key's
-# first 8 characters (key_leaks). For the identity token it is the header of each token the run
-# minted, which mint_gateway_token lists: the first 8 characters of a JWT are those of every JWT
-# whose header names its algorithm first, while the header of a token Google signs also names the
-# key it signs with, and every token signed with that key opens with it, so the list stands for
-# every token a run of part two read.
+# first 8 characters, or its header where the key is a JWT (lib/live-daemon-proof.sh's key_leaks).
+# For the identity token it is the header of each token the run minted, which mint_gateway_token
+# lists: the first 8 characters of a JWT are those of every JWT whose header names its algorithm
+# first, while the header of a token Google signs also names the key it signs with, and every token
+# signed with that key opens with it, so the list stands for every token a run of part two read.
 begin key-leak
 if [ -n "$gateway_audience" ]; then
   leaks=$({ grep -rFoa -f "$gateway_tree/headers" "$version_news_evidence" || true; } | wc -l)
   note "the headers of the identity tokens the run minted occur $leaks times in $version_news_evidence"
   [ "$leaks" -eq 0 ] || fail "the header of an identity token the run minted is in the evidence directory $leaks times"
 else
-  leaks=$(key_leaks) || fail "the key-leak check could not read the model key file $key_file"
-  note "the key's first 8 characters occur $leaks times in $version_news_evidence"
-  [ "$leaks" -eq 0 ] || fail "the model key's first 8 characters are in the evidence directory $leaks times"
+  leaks=$(key_leaks "$key_file" "$version_news_evidence") ||
+    fail "the key-leak check could not read the model key file $key_file"
+  note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 fi
 pass
 

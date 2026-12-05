@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -58,6 +60,22 @@ type Agent struct {
 	Place int
 }
 
+// AgentID is an agent in one string, the identity a start names it by and a claim records the
+// agent of its session by: `key:<key>` for the agent of a key, and `step:<place>:<task>` for the
+// agent of a step with no key, its place first, so no task id can make two agents one string. Two
+// agents are one exactly when their AgentIDs are equal. "" names no agent. It is not the agent's
+// name (claim.Agent), which is the last part of its claim's token and which two agents of an issue
+// can hold in turn.
+type AgentID string
+
+// ID is the identity of a (AgentID).
+func (a Agent) ID() AgentID {
+	if a.Key != "" {
+		return AgentID("key:" + a.Key)
+	}
+	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
+}
+
 // AgentOf is the agent of step place (from 1) of task, whose step is s.
 func AgentOf(task string, place int, s Step) Agent {
 	if s.Key != "" {
@@ -68,6 +86,17 @@ func AgentOf(task string, place int, s Step) Agent {
 
 // Owner says whether a is the owner of its task.
 func (a Agent) Owner() bool { return a.Key == "owner" }
+
+// StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
+// is stored. A step of the key owner names no agent, since its agent is the issue's own architect,
+// whatever architect runs now (record.OwnerClaim), named by the issue's key and no name on the
+// issue; every other step holds its stored name.
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
+	if (Agent{Key: key}).Owner() {
+		return ""
+	}
+	return stored
+}
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
@@ -80,16 +109,22 @@ type Task struct {
 	ID string
 	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
 	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
-	// it names, moves a word that names an element to ElementNeeds, and keeps a word that names
-	// no task in Unresolved.
+	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
+	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.
 	ElementNeeds []string
-	// Unresolved are the `needs` words that name no task of the plan and no element of it, in the
-	// block's order, as FromBlocks leaves them; Validate refuses each one.
+	// Unresolved are the `needs` words that name no task of the plan and no element of it, and are
+	// no reference into another issue, in the block's order, as FromBlocks leaves them; Validate
+	// refuses each one.
 	Unresolved []string
+	// OutsideIssue are the `needs` words that are `dispatch://` references into an issue other
+	// than the plan's, in the block's order, as FromBlocks leaves them: a task needs only tasks of
+	// its own plan, and an issue waits for another issue by a link between the two issues.
+	// Validate refuses each one.
+	OutsideIssue []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
@@ -278,14 +313,18 @@ func (p Plan) WriterOf(task string) Giver {
 	return ""
 }
 
-// Line is the phases a task walks in this release, where each step runs as the phase of its
-// role: the steps' phases in their order, then Legion's own retro and merge, which no plan names
-// and no plan leaves out. A role d does not define has no phase and stands in the line as
-// "", which no row of the workflow moves into, so the caller walks only a plan Validate took.
-func Line(steps []Step, d Deployment) []phase.Phase {
+// Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
+// step for a role the deployment defines, then Legion's own retro and merge where the task
+// merges, which no plan names. The work of an issue merges once, at the end of the one task no
+// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
+// done at its last step.
+func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
-		line = append(line, d.Roles[step.Role].Phase)
+		line = append(line, RunsAs(step.Role))
+	}
+	if !merges {
+		return line
 	}
 	return append(line, phase.Retro, phase.Merging)
 }
@@ -295,14 +334,47 @@ func Line(steps []Step, d Deployment) []phase.Phase {
 // since a task moves back from a phase of its line to any phase before it (workflow's
 // backwardRows). The set is read off those two checks, over every order of every choice of
 // Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 42 pairs of two different workflow phases (phase.MovePairs).
-// The other 14 are a move back of no line: each step phase to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
-// accepting, since every tester, reviewer and acceptance step comes after the implementer's
-// (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires.
+// In this release it holds 28 of the 56 pairs of phase.MovePairs, each a pair of two different
+// phases of today's line. Of the other 28, 14 are a move back of no line: each step phase to retro
+// or to merging, and retro to merging, since the retro and the merge end every line that holds
+// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
+// acceptance step comes after the implementer's (stepReasons). The last 14 are the pairs of step,
+// the phase a role the deployment defines runs as: no task this release takes holds such a step,
+// since register_plan and a project's default_steps judge a plan against Legion's roles alone, so
+// they come with the piece that lets register_plan take a role of the deployment. The
+// configuration loader takes a hook's moves from this set alone (config's readHookMoves), so no
+// hook names a move that never fires, and refuses each other pair with the reason MoveBackRefusal
+// gives.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
+}
+
+// MoveBackRefusal is why from-to, a pair of phase.MovePairs, is no move back CanMoveBack takes, and
+// "" for a pair it takes. A pair of step is refused for its step while the set holds no pair of
+// step (movesBackOfStep), which is while no task this release takes holds a step that runs as
+// step; every other pair the set refuses is a move back of no line. The words stand here, beside
+// the set, so a release whose checks move the set moves them with it; the configuration loader
+// prints them when it refuses a hook that names the pair (config's readHookMoves).
+func MoveBackRefusal(from, to phase.Phase) string {
+	switch {
+	case CanMoveBack(from, to):
+		return ""
+	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
+		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
+	}
+	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+}
+
+// movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
+// release takes holds a step that runs as step, since the line of such a task puts that step
+// before its retro, and the move from the retro back to it is in the set.
+func movesBackOfStep() bool {
+	for _, p := range phase.Order {
+		if CanMoveBack(phase.Step, p) || CanMoveBack(p, phase.Step) {
+			return true
+		}
+	}
+	return false
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
@@ -314,7 +386,9 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps, d)
+			// The plan's one task is the one no task needs, so it merges, and its line ends with
+			// the retro and the merge; a task another task needs walks the same line without them.
+			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
 					found[phase.Pair(from, to)] = true

@@ -2505,7 +2505,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			earlier, later := sessionTokens[i-1], sessionTokens[i]
 			earlierExpiry := r.tokens[earlier].expiry()
 			if earlierExpiry.IsZero() {
-				continue // the loop below reports a zero expiry
+				continue
 			}
 			halfLife := earlierExpiry.Add(-proxyLifetime / 2)
 			renewed := presented[later][0].At

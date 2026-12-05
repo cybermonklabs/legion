@@ -43,10 +43,16 @@ GATE = gate("envoy_session_stall", STALL, runs=[
              ENVOY, ["./cmd/dispatch", "./internal/testnats/cmd/calloutd", "./cmd/cipherd", "./cmd/dev-oidc-issuer",
                      "./cmd/dev-proxy-stands", "./cmd/cipher", "./cmd/ci-report", "./cmd/spec-check"], mode="build"),
     ceiling_run(STALL),
+], exact=[
+    pinned_step(STALL, "Build natsd and the listener the Envoy stacks start", ENVOY,
+                'go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener', [
+                    (ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+                     "the natsd and listener binaries the Envoy stacks start", {"mode": "build"}),
+                ]),
 ], reads=reads(
     ("packages/envoy-client/**", f"{at(STALL, STALL_CLIENT)}: src/__tests__/nats-stall.test.ts and test/*.ts, which the other two import"),
     ("packages/pi-envoy/**", at(STALL, "Stall test of pi-envoy")),
-    (TEST_FIXTURES_SRC, "packages/pi-envoy/extensions/envoy.test.ts imports @legion/test-fixtures/environment"),
+    (TEST_FIXTURES_SRC, "the stall steps preload @legion/test-fixtures/row-deadline, their files wait through @legion/test-fixtures/wait, and packages/pi-envoy/extensions/envoy.test.ts imports @legion/test-fixtures/environment"),
     ("packages/claude-envoy/**", f"{at(STALL, 'Stall test of claude-envoy')} (tests/envoy-channel-stall.test.ts runs bin/envoy-channel.ts)"),
     ("packages/pi-shared/src/**", "packages/pi-envoy and packages/claude-envoy import @legion/pi-shared/*"),
     ("packages/contracts/**", at(STALL, "Build contracts for the stall suites")),

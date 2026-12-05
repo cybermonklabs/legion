@@ -206,7 +206,7 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 	reached := 0
 	betweenUnlinkAndOpen = func(name string) {
 		if !strings.HasPrefix(name, "n") {
-			return // the entry itself
+			return
 		}
 		reached++
 		if err := os.Mkdir(filepath.Join(entry, fmt.Sprintf("n%d", reached+1)), 0o755); err != nil {

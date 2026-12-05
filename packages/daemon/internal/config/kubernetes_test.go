@@ -2084,14 +2084,13 @@ func TestLoadForValidationRefusesTheOperatorRouteWithItsAccountUnfilled(t *testi
 	}
 }
 
-// The Stage 4b proof's configuration (the LEGION-208 Stage 4b plan, decisions 1, 2, 4, 5, 6, 7),
-// with placeholder hosts for Dispatch, the Envoy listener, and NATS: the daemon on the devbox's
-// private address driving namespace legion through the restricted role's kubeconfig and context,
-// with the gate off, a linger of 0.3 hours, and pods routed to middleman by the harnesses'
-// operator pod, the fixture itself. Its sessions are in the session database every
-// `runtime: kubernetes` deployment names (session_store, session_dsn_secret). No node selector and
-// no requests: the pool's floor sizes the node.
-func TestLoadForValidationAcceptsTheStage4bProofConfig(t *testing.T) {
+// A daemon outside the cluster, with placeholder hosts for Dispatch, the Envoy listener, and NATS,
+// drives namespace legion from a private address through the restricted role's kubeconfig and
+// context, with the gate off, a linger of 0.3 hours, and pods routed to middleman by the operator
+// pod fixture. Its sessions are in the session database every `runtime: kubernetes` deployment
+// names (session_store, session_dsn_secret). No node selector and no requests: the pool's floor
+// sizes the node.
+func TestLoadForValidationAcceptsAnOutOfClusterDaemonConfig(t *testing.T) {
 	path := writeConfigFile(t, `project: LEGSMOKE
 port: 13372
 worker_stream_port: 13373

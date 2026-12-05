@@ -21,8 +21,10 @@ margin holds Comments and Pinned. Each issue-owned anchored comment thread is on
 replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
 behind `Resolved (N)`. Project-document thread replies are handled by the margin-by-owner
 surface. Below the `xl` breakpoint, navigation is a drawer and the margin is a bottom sheet;
-opening a thread uses a full-height view with a bottom-pinned composer. Controls use 44 px
-minimum touch targets.
+opening a thread uses a full-height view with a bottom-pinned composer. Below the `xl` breakpoint
+(1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
+is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
+by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
@@ -162,6 +164,9 @@ the SPA first, or the Playwright command itself, as in
 `bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
+
+For a spec you add or change, the applicable [browser CI checks](../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
+must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -1279,9 +1284,9 @@ every recording no row writes any more.
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
+The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
+takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
 last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -1320,10 +1325,12 @@ as `_`, which that file's row of a name with spaces expects.
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
 phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
 `e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
-`e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, and the
+`e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
-selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone
-opens those pages in.
+`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, and the phone
+layout and interaction rows of `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts` and
+`e2e/inbox.e2e.ts`, selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is
+the engine a phone opens those pages in.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
@@ -1341,22 +1348,21 @@ and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary con
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
+thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
+`chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
+subscription budget and times a sleeping conversation's wake.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
-Each sets `default: false`, so a run that names no project holds none of their 51 rows, and each
-caps its own workers at one.
-What holds a reading to a quiet machine is the run being one worker wide, and the three files
-reach that in two ways: `e2e/main-thread-hold.ts` fails a measuring row of
-`e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
-since four workers on one machine make a second of wall clock unmeasurable, and the rows of
-`e2e/agent-workspace-timing.e2e.ts`, which read a clock of their own, take that one worker from
-the command that runs them.
-`bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
-beside them; one file in one engine is
-`bun run e2e -- --project=chromium-alone e2e/heavy-bodies.e2e.ts --workers=1`, which names that
-worker count itself rather than taking the configuration's default, and which writes the project
-as `--project=<name>`, since the option is variadic and would read the file after a space as a
-second project name.
+Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
+its own workers at one.
+Run wall-clock tests with one worker so that other rows do not affect the readings.
+`e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
+read their own clocks and take the one worker from the command that runs them.
+Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
+workspace budget check, use
+`bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
+Use `--project=<name>` because the option takes multiple values and would read the file after
+a space as a second project name.
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the

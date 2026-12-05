@@ -7,8 +7,8 @@ import (
 	"sync"
 )
 
-// The socket is only a probe: Quint owns the actual server. Keep an in-process
-// reservation until the checker exits so another probe cannot reuse that port.
+// The socket is only a probe: the Apalache server owns the port. Keep an in-process reservation
+// until the server exits so another probe cannot reuse that port.
 var tlcPorts endpoints
 
 type endpoints struct {
@@ -26,7 +26,7 @@ func probePort() (int, error) {
 	return port, listener.Close()
 }
 
-func (e *endpoints) reserve(ctx context.Context) (string, func(), error) {
+func (e *endpoints) reserve(ctx context.Context) (int, func(), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	probe := e.probe
@@ -36,7 +36,7 @@ func (e *endpoints) reserve(ctx context.Context) (string, func(), error) {
 	for ctx.Err() == nil {
 		port, err := probe()
 		if err != nil {
-			return "", nil, err
+			return 0, nil, err
 		}
 		if e.held[port] {
 			continue
@@ -45,11 +45,11 @@ func (e *endpoints) reserve(ctx context.Context) (string, func(), error) {
 			e.held = make(map[int]bool)
 		}
 		e.held[port] = true
-		return fmt.Sprintf("--server-endpoint=localhost:%d", port), func() {
+		return port, func() {
 			e.mu.Lock()
 			delete(e.held, port)
 			e.mu.Unlock()
 		}, nil
 	}
-	return "", nil, fmt.Errorf("interrupted")
+	return 0, nil, fmt.Errorf("interrupted")
 }

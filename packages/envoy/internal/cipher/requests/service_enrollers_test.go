@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestADaemonEnrolledWorkerPodAsksAsItsService pins BROKER_SERVICE_ENROLLERS at a request, on the
@@ -128,7 +127,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 // that logs the claimed service as service: the first row then reads service=legion-daemon and
 // the second service=other-launcher.
 func TestTheGitHubAppAnswerLineNamesTheServiceThePodAsksAs(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	const (
 		daemonService = "legion-daemon"
 		workerService = "legion-worker"
@@ -148,8 +147,7 @@ func TestTheGitHubAppAnswerLineNamesTheServiceThePodAsksAs(t *testing.T) {
 		{name: "a pod a login the setting lists nothing for enrolled", launcherService: otherService, wantService: ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(m)
 			launcherService, account := row.launcherService, workerAccount
 			pod := enrollmentRow{ID: "pod-of-" + row.launcherService, Kind: "pod", Service: &launcherService, Subject: &account}
 			m.logGitHubAppAnswer(context.Background(), "request", "LEGION_IMPLEMENT_APP", "GITHUB_READ", pod,

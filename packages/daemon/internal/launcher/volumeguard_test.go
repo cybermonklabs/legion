@@ -728,9 +728,9 @@ func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
 type guardTree struct {
 	Self   string // the test binary, which the namespace child re-enters for its processes
 	Copy   string // that binary copied into the tree: the one process's exe and mapping
-	Open   string // the file one process holds open
+	Open   string
 	Mapped string // the file one process maps and holds no descriptor on
-	Cwd    string // the directory one process and its threads work in
+	Cwd    string
 	Root   string // the directory one process chroots into
 	Unused string // the negative control: a path of the tree no process of it uses
 	Ready  string // where each process writes its marker once it is holding what it holds

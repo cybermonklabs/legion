@@ -2092,6 +2092,11 @@ ENV_ALLOWED = frozenset({
     # directory. Each is read at run time by the test that writes it. So go compiles the same
     # files and runs the same tests with it set as without.
     "LEGION_E2E_DAEMON_LOG", "LEGION_E2E_STEP_MODELS_EVIDENCE",
+    # packages/envoy-client/test/envoy-stack.ts and packages/pi-envoy/scripts/smoke-role-takeover.sh
+    # read it at run time. When it is set, each starts natsd and the listener from that directory
+    # instead of building the same packages the pinned build step builds. go reads it nowhere,
+    # and that step uses it only to name its output directory.
+    "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
     # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
@@ -2105,6 +2110,12 @@ ENV_ALLOWED = frozenset({
     # and they hold no secret, and this check reads every step of a called file beside the go
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
+    # The workflow revision every step "Read the service's settings back" sets in its own env:,
+    # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings
+    # list it holds the job's Postgres service to (check-workflow-files.sh's rule 7 requires both).
+    # Each job with a Postgres service runs go commands after that step, and around_job reads the
+    # env of every step of the job. go reads neither name.
+    "WORKFLOW_REPOSITORY", "WORKFLOW_SHA",
 })
 
 # The wrapper ci-job-envoy-go.yaml's jobs run each Go test binary through, which records the CPU
