@@ -54,10 +54,11 @@ const (
 	// ghKindCredential is `legion gh auth git-credential`, git's credential helper: a line of the
 	// call log, and a line on the container's log only where it observed a fork read.
 	ghKindCredential
-	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
-	// of the call log, since the call that ran the guard writes one naming the read's source; its
-	// counts go to that call's line (handGuardCounts), or, where that call names no file for them,
-	// on a line of its own.
+	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead), and the
+	// shared check's own visibility read and fork-parent lookup, which runGh answers
+	// (answerVisibilityRead, answerParentLookup): no line of the call log, since the call that ran
+	// the guard writes one naming the read's source; its counts go to that call's line
+	// (handGuardCounts), or, where that call names no file for them, on a line of its own.
 	ghKindGuardRead
 	// ghKindPrePush owns the pre-push process's guard and parent reads. It writes no gh call
 	// log, and no container line unless it made or refused a request.

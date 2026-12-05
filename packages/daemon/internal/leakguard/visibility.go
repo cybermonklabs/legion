@@ -533,6 +533,20 @@ func VisibilityReadArgs(slug string) []string {
 	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--jq", ".visibility"}
 }
 
+// parentLookupJq is the jq program of the shared public leak check's fork-parent lookup
+// (ParentLookupArgs): the repository's full name, whether it is a fork, and its parent's full name
+// and visibility, as one line of four tab-separated fields.
+const parentLookupJq = "[.full_name, .fork, .parent.full_name, .parent.visibility] | @tsv"
+
+// ParentLookupArgs is the shared public leak check's exact argv for its lookup of slug's fork
+// parent, gh's own name aside. It is exported beside VisibilityReadArgs because `legion gh`
+// answers exactly this call itself, with one run of the real gh and no guard (cmd/legion's
+// sharedCheckParentLookup): a lookup matched against a second copy of these words could part from
+// the one the check makes, and the check's lookup would then be guarded whole again.
+func ParentLookupArgs(slug string) []string {
+	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--jq", parentLookupJq}
+}
+
 // VisibilityReadWithHeadersArgs is the guard's own visibility read. It is separate from the
 // shared check callback because it needs headers for rate-limit handling.
 func VisibilityReadWithHeadersArgs(slug string) []string {
