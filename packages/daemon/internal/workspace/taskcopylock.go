@@ -23,17 +23,18 @@ const taskCopyLockPoll = 100 * time.Millisecond
 
 // LockTaskCopy takes the lock of the working copy of a task at dir, across processes and within
 // one, and returns the function that lets it go. It is the one lock of that working copy that
-// Legion's provisions, adoptions and workspace reads take; a role's own jj commands do not take it.
-// ProvisionTask takes it before any jj or git command on the working copy and before the clone's
-// lock (CloneLock), and holds it to its return. A role's adoption in the working copy
-// (internal/shim's adoptionDir) takes it before any jj or git command on the working copy, holds
-// it across its provision (ProvisionLockedTask, which does not take it again) and across every
-// command of its own, and lets it go once its last one has ended. The workspace read's snapshot of
-// the working copy (SnapshotTaskWorkingCopies) only tries it (tryLockTaskCopy). The lock is an
-// exclusive flock of the file <dir>.lock, taken through an open file of this call's own. A flock
-// belongs to the open file it was taken through, so two holders in one process exclude each other
-// as two processes do, and the kernel lets it go when its holder exits, so a killed provision or
-// adoption leaves nothing held.
+// Legion's provisions, adoptions and workspace reads run under; a role's own jj commands do not
+// take it. Every provision of the working copy (ProvisionLockedTask) runs under it and takes it no
+// second time: its caller takes it before any jj or git command on the working copy and before the
+// clone's lock (CloneLock). A role's adoption in the working copy (internal/shim's adoptionDir) is
+// that caller: it takes it before any jj or git command on the working copy, holds it across its
+// provision and across every command of its own, and lets it go once its last one has ended, so a
+// second adoption of the same working copy waits for it, holding nothing and running no command.
+// The workspace read's snapshot of the working copy (SnapshotTaskWorkingCopies) only tries it
+// (tryLockTaskCopy). The lock is an exclusive flock of the file <dir>.lock, taken through an open
+// file of this call's own. A flock belongs to the open file it was taken through, so two holders in
+// one process exclude each other as two processes do, and the kernel lets it go when its holder
+// exits, so a killed provision or adoption leaves nothing held.
 //
 // The file is beside the working copy, never the working copy's directory nor a file inside it: the
 // first provision of a working copy finds no directory to lock, since the add (createWorkspace)
@@ -84,13 +85,14 @@ func LockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 }
 
 // tryLockTaskCopy takes the lock of the working copy of a task at dir without waiting
-// (LockTaskCopy), returning the function that lets it go. A lock held by another holder, such as
-// an in-flight ProvisionTask checkout or a role's adoption in the working copy, is returned as an
-// error rather than waited on: the workspace read (SnapshotTaskWorkingCopies) takes this before
-// snapshotting a task's working copy so it never waits on jj's working-copy lock while holding jj's
-// git import and export lock of the whole clone, nor on this lock while a shim's read holds the
-// workspace lock of the issue's own working copy, and treats a busy lock as a read that cannot be
-// made, so the pod is kept.
+// (LockTaskCopy), returning the function that lets it go. A lock held by another holder, such as a
+// role's adoption in the working copy, through its provision's checkout (ProvisionLockedTask) and
+// its own commands, is returned as an error rather than waited on: the workspace read
+// (SnapshotTaskWorkingCopies) takes this before snapshotting a task's working copy so it never
+// waits on jj's working-copy lock while holding jj's git import and export lock of the whole clone,
+// nor on this lock while a shim's read holds the workspace lock of the issue's own working copy,
+// and treats a busy lock as a read that cannot be made, which keeps the pod except in an update
+// round over a drift that breaks it.
 func tryLockTaskCopy(dir string) (func(), error) {
 	file, err := openTaskCopyLock(dir)
 	if err != nil {

@@ -21,9 +21,15 @@ body: |-
     and a jj command that snapshots the same workspace and commits while the adoption runs no
     longer leaves it stale, or with the previous author, behind an answer of success; `@`'s
     change can stay divergent with a commit of the adoption's own, which the role can abandon.
-    The adoption, the shim's workspace read and its start at the branch each hold the new
-    workspace lock (`.jj/legion-workspace.lock`) for their whole run, the adoption waits for
-    jj's working-copy lock before its first command and before its check after the change, and
+    In the issue's own working copy, the adoption, the shim's workspace read and its start at the
+    branch each hold the new workspace lock (`.jj/legion-workspace.lock`) for their whole run. An
+    adoption in the working copy of a task's own branch holds that working copy's lock
+    (`<task's working copy>.lock`, which its provision takes too) instead, from before its
+    provision runs to its last command, and the provision runs no `jj workspace update-stale` on
+    a working copy that is there, except before the checkout of one whose checkout never
+    finished, which holds no file; the workspace read only tries that lock and is refused while
+    an adoption holds it. The adoption waits for jj's working-copy lock before its first command
+    and before its check after the change, and
     it is done only when that check reads the working copy fresh and `@` undescribed and
     authored by the requested identity. Otherwise it runs again, at most three times in all, and
     an update names the divergent commit that already holds the edits too. Where another jj

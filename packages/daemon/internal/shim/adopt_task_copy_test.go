@@ -23,7 +23,7 @@ import (
 // working copy that is already there, beside the issue's (adoptionDir).
 //
 //	                     the issue's        a task's new            a task's existing
-//	adoption             W wait, then A     T wait, then Pn, A      T wait, then Pe, A
+//	adoption             W wait, then A     T wait, then Pn, A      T wait (4), then Pe, A
 //	workspace read       W wait, then R     see (1)                 see (2)
 //	start at the branch  W wait, then S     cannot happen (3)       cannot happen (3)
 //
@@ -34,7 +34,8 @@ import (
 //   - T is the lock of the task's working copy, the flock of <task's working copy>.lock
 //     (lockTaskCopy, workspace.LockTaskCopy), a wait bounded by the adoption's budget, taken before
 //     any jj or git command on that working copy and held until the adoption's last command has
-//     ended. The adoption in a task's working copy takes no W at all.
+//     ended. The adoption in a task's working copy takes no W at all. Every provision of a task's
+//     working copy runs under the T its adoption holds, and takes no T of its own.
 //
 // What runs, in order:
 //
@@ -44,7 +45,8 @@ import (
 //     reserve (bringUpToDate), naming each commit it leaves the unrecorded edits in; the read of
 //     whether @ is described (describedArgs); the metaedit (adoptionArgs) or `jj new`; jj's
 //     working-copy lock awaited again and the check after the change, for up to adoptionRounds
-//     rounds. Every jj command of it but the update runs with --ignore-working-copy.
+//     rounds. Every jj command of it but the update runs with --ignore-working-copy. No frame runs
+//     `jj workspace update-stale` without that check, but for the one exception in Pe.
 //   - Pn, the provision of a new working copy (workspace.ProvisionLockedTask): the clone's lock
 //     (a wait, CloneLock); `jj git fetch` of the task's branch into the clone; `jj workspace add`
 //     with no file and the checkout marker (createWorkspace); the git worktree entry locked; the
@@ -55,9 +57,12 @@ import (
 //     marker removed from a whole working copy, or a marked unfinished one reset and made again as
 //     in Pn; the git worktree entry restored where a prune deleted it, and locked; the clone's lock
 //     let go; and, only where the checkout did not finish and the working copy was not reset,
-//     `jj workspace update-stale`, which can take no edit off a working copy that holds no sparse
-//     pattern, then `jj sparse reset`. A whole working copy gets no `jj workspace update-stale`
-//     from Pe: A updates it where it reads it stale.
+//     `jj workspace update-stale`, then `jj sparse reset`. That update is the one exception to "no
+//     update-stale without the freshness check": the one `jj workspace update-stale` of any frame
+//     that runs with no check before it. It is safe, since such a working copy holds no sparse
+//     pattern, so no file of its tree is on disk and no edit can be lost to the update; and it is
+//     needed, since `jj sparse reset` refuses a stale working copy. A whole working copy gets no
+//     `jj workspace update-stale` from Pe: A updates it where its check reads it stale.
 //   - R, the workspace read (readWorkspaceWork), in the issue's working copy under its W:
 //     `jj workspace list --ignore-working-copy`; then, for each task's working copy that is there,
 //     T as a try (workspace.SnapshotTaskWorkingCopies), and where the try takes it `jj log -r @`
@@ -73,11 +78,17 @@ import (
 //     and the read refuses, naming the working copy and its lock, with no command run there; one
 //     that is not registered yet, or has no directory, is not read, and nothing runs in it.
 //  2. As in (1): T as a try, under the issue's W. Where the try takes it, `jj log -r @` snapshots
-//     the working copy and T is let go; where an adoption in it or a provision of it holds T, the
-//     read refuses with no command run there, and the daemon keeps the pod.
+//     the working copy and T is let go; where an adoption in it holds T, through its provision and
+//     its own run, the read refuses with no command run there, a read that cannot be made: the
+//     daemon keeps the pod but in an update round over a drift that breaks it.
 //  3. The start runs only in the issue's working copy: startsAtBranch refuses any branch but the
 //     issue's own before any lock is taken and before any command runs, so no start reaches a
 //     task's working copy, new or existing.
+//  4. Every role of a task works that task's one working copy, so two roles' adoptions of it can
+//     overlap. The second waits for T, holding nothing and running no jj or git command there,
+//     until the first has let T go after its last command; it then runs Pe and A as the first did,
+//     on the working copy the first left: where the first's update left the unrecorded edits in a
+//     commit, the first's answer names it, and no edit is lost.
 //
 // No frame waits for a lock of the shim's while it holds another: the read holds W and only tries
 // T, the adoption in a task's working copy holds T alone, and the adoption and the start in the
@@ -209,14 +220,20 @@ func (c taskCopy) snapshots(t *testing.T) int {
 // identity. log is the adopting shim's log.
 func (c taskCopy) requireAdopted(t *testing.T, got shimwire.AdoptWorkingCopyResult, log *syncBuffer) {
 	t.Helper()
+	c.requireAdoptedBy(t, got, adoptEmail, log)
+}
+
+// requireAdoptedBy is requireAdopted for a frame whose identity's email is email.
+func (c taskCopy) requireAdoptedBy(t *testing.T, got shimwire.AdoptWorkingCopyResult, email string, log *syncBuffer) {
+	t.Helper()
 	if !got.OK {
 		t.Fatalf("the adoption of %s answered %#v, want success; log:\n%s", c.branch, got, log)
 	}
 	if status, err := c.try(t, "status"); err != nil || strings.Contains(strings.ToLower(status), "stale") {
 		t.Errorf("jj status in the working copy of %s after the adoption ended %v and printed:\n%s\nwant exit 0 and no stale working copy", c.branch, err, status)
 	}
-	if at := c.run(t, "--ignore-working-copy", "log", "-r", "@", "--no-graph", "-T", `description ++ "|" ++ author.email()`); at != "|"+adoptEmail {
-		t.Errorf("@ of the working copy of %s after the adoption is %q (description|author), want an undescribed commit authored by %s", c.branch, at, adoptEmail)
+	if at := c.run(t, "--ignore-working-copy", "log", "-r", "@", "--no-graph", "-T", `description ++ "|" ++ author.email()`); at != "|"+email {
+		t.Errorf("@ of the working copy of %s after the adoption is %q (description|author), want an undescribed commit authored by %s", c.branch, at, email)
 	}
 }
 
@@ -248,11 +265,10 @@ func (c taskCopy) requireEditsHeld(t *testing.T, got shimwire.AdoptWorkingCopyRe
 // the role's next `jj status` finds the working copy fresh, with @ undescribed and authored by the
 // frame's identity.
 //
-// Its control is the provision's own update-stale run on the adoption's path:
-// workspace.ProvisionLockedTask running `jj workspace update-stale` on a working copy that is there,
-// as workspace.ProvisionTask does (`exists && !held` read as `exists` in provisionTask). The update
-// then runs before the freshness check, which reads the working copy fresh, and the edits are in a
-// commit the answer does not name: the row fails.
+// Its control is the provision's update run on every working copy that is there (`exists &&
+// unfinished` read as `exists` in workspace.ProvisionLockedTask). The update then runs before the
+// freshness check, which reads the working copy fresh, and the edits are in a commit the answer
+// does not name: the row fails.
 func TestTheAdoptionOfAStaleTasksWorkingCopyNamesTheCommitThatHoldsItsEdits(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -283,16 +299,17 @@ func TestTheAdoptionOfAStaleTasksWorkingCopyNamesTheCommitThatHoldsItsEdits(t *t
 
 // A task's working copy whose checkout did not run, and that another workspace's rewrite then made
 // stale, is checked out by the next adoption, which then runs in it. The working copy is
-// registered with no file (`--sparse-patterns empty`), as workspace.ProvisionTask leaves it when
-// the adoption's budget or a stop of the shim cuts its checkout short, and carries no checkout
-// marker, so the provision checks it out where it stands rather than make it again. The adoption
-// answers success naming no commit, the files of the rewritten working-copy commit are on disk,
-// the branch's and the other workspace's, and the role's next `jj status` finds the working copy
-// fresh, with @ undescribed and authored by the frame's identity.
+// registered with no file (`--sparse-patterns empty`), as workspace.ProvisionLockedTask leaves it
+// when the adoption's budget or a stop of the shim cuts its checkout short, and carries no checkout
+// marker, so the provision checks it out where it stands rather than make it again: its one
+// update-stale with no freshness check before it (Pe). The adoption answers success naming no
+// commit, the files of the rewritten working-copy commit are on disk, the branch's and the other
+// workspace's, and the role's next `jj status` finds the working copy fresh, with @ undescribed
+// and authored by the frame's identity.
 //
-// Its control is the provision's update of such a working copy removed (`held && exists &&
-// unfinished` read as `false` in provisionTask): the checkout then meets the stale working copy,
-// and the row fails.
+// Its control is the provision's update of such a working copy removed (`exists && unfinished`
+// read as `false` in workspace.ProvisionLockedTask): the checkout then meets the stale working
+// copy, and the row fails.
 func TestTheAdoptionChecksOutAStaleTasksWorkingCopyWhoseCheckoutDidNotRun(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -328,8 +345,8 @@ func TestTheAdoptionChecksOutAStaleTasksWorkingCopyWhoseCheckoutDidNotRun(t *tes
 // parent, and the role's next `jj status` finds the working copy fresh, with @ undescribed and
 // authored by the frame's identity.
 //
-// Its control is the restore of the git worktree entry left out of the adoption's provision
-// (`restoreGitWorktree` run only where `!held` in provisionTask), which fails the row.
+// Its control is the restore of the git worktree entry left out of the adoption's provision (the
+// call of restoreGitWorktree removed from workspace.ProvisionLockedTask), which fails the row.
 func TestTheAdoptionOfAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedNamesTheCommitThatHoldsItsEdits(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -363,11 +380,11 @@ func TestTheAdoptionOfAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedNamesT
 // gone, and an edit on disk that a snapshot of the read's would have taken in is left for the role.
 //
 // Its controls are the lock let go by the adoption once its provision has returned (adoptionDir
-// calling the release right after workspace.ProvisionLockedTask, as workspace.ProvisionTask lets
-// it go at its return), and the try of the lock removed from
-// workspace.SnapshotTaskWorkingCopies: either way the read's try takes the lock, its snapshot runs
-// in the task's working copy beside the adoption, and the read answers success, which fails the
-// row.
+// calling the release right after workspace.ProvisionLockedTask), and the try of the lock removed
+// from workspace.SnapshotTaskWorkingCopies: either way the read's try takes the lock, its snapshot
+// runs in the task's working copy beside the adoption, and the read answers success, which fails
+// the row. The lock dropped from the adoption altogether (lockTaskCopy answering a release that
+// does nothing, at once) fails it the same way.
 func TestTheWorkspaceReadRefusesATasksWorkingCopyThatAnAdoptionHolds(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -412,6 +429,134 @@ func TestTheWorkspaceReadRefusesATasksWorkingCopyThatAnAdoptionHolds(t *testing.
 	}
 }
 
+// The identity of a second role of the task, whose adoption of the task's working copy overlaps
+// the first's (TestTwoOverlappingAdoptionsOfATasksWorkingCopyTakeTurnsAndLoseNoEdit).
+const (
+	secondRoleUser  = "legion-reviewer[bot]"
+	secondRoleEmail = "reviewer@example.test"
+)
+
+// Two adoptions of one task's working copy that overlap take turns, and lose no edit (cell 4).
+// Every role of a task works that task's one working copy, so two roles' adoptions of it can
+// overlap. A role left a changed tracked file and a new file on disk with no jj command after them,
+// and another workspace of the clone rebased the task's working-copy commit, so jj reads the
+// working copy stale. A first adoption holds the lock of the working copy, and a gated jj holds it
+// at the freshness check's first read, before any update. A second role's adoption, sent then to
+// another shim of the issue, writes the lock's wait line to its shim's log, naming the working
+// copy, and runs no jj command. Let go, the first runs to its end, and every jj command of the
+// second, its provision's first, runs after the first's last one: the recording jj logs each
+// command with the email it runs under, the frame's identity for an adoption's own commands and
+// the pod's user's for a provision's. Both answer success; each edit is held by a commit one of
+// the answers names, or is still on disk as the role wrote it; and the role's next `jj status`
+// finds the working copy fresh, with @ undescribed and authored by the second's identity.
+//
+// Its control is the lock dropped from the adoption (lockTaskCopy answering a release that does
+// nothing, at once): the second then writes no wait line, and its provision's first command runs
+// while the first is held, before the first's last command, which fails the row.
+func TestTwoOverlappingAdoptionsOfATasksWorkingCopyTakeTurnsAndLoseNoEdit(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	first, firstShim := pod.shimAt(t, pod.issue, nil)
+	c := newTaskCopy(t, pod, first, "legion/INFRA-1.d")
+	c.rewriteFromTheIssue(t)
+	edits := map[string]string{"f.txt": "f, edited by a role\n", "new.txt": "a file no jj command recorded\n"}
+	c.write(t, edits)
+	scratch := t.TempDir()
+	release, tagged := filepath.Join(scratch, "release"), filepath.Join(scratch, "tagged")
+	// A row that fails before it lets the first adoption go still lets it go, before its shims stop.
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	c.recordJJ(t, "*) printf '%s %s\\n' \"$JJ_EMAIL\" \"$*\" >> "+shellQuoted(tagged)+"\n"+
+		"case \" $* \" in *' debug working-copy '*) while [ ! -e "+shellQuoted(release)+" ]; do sleep 0.01; done ;; esac ;;\n")
+	second, secondShim := pod.shimAt(t, pod.issue, nil)
+	// ran is each command the recording jj logged, its email first.
+	ran := func() []string {
+		data, err := os.ReadFile(tagged)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var lines []string
+		for line := range strings.Lines(string(data)) {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+		return lines
+	}
+	byFirst := func(line string) bool { return strings.HasPrefix(line, adoptEmail+" ") }
+	waits := func() bool {
+		for line := range strings.Lines(secondShim.log.String()) {
+			if strings.Contains(line, "the adoption waits at most ") && strings.Contains(line, "Another holder keeps the lock of the working copy "+c.dir+":") {
+				return true
+			}
+		}
+		return false
+	}
+
+	first.send(t, shimwire.AdoptWorkingCopy{ID: "first", JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: c.branch})
+	held := 0
+	testwait.Until(t, "the first adoption to reach its freshness check", func() ([]string, bool) {
+		lines := ran()
+		held = len(lines)
+		return lines, slices.ContainsFunc(lines, func(line string) bool { return byFirst(line) && strings.Contains(line, " debug working-copy ") })
+	})
+	second.send(t, shimwire.AdoptWorkingCopy{ID: "second", JJUser: secondRoleUser, JJEmail: secondRoleEmail, TimeoutMs: 120_000, Branch: c.branch})
+	// Either the second is seen waiting for the lock, or it runs a jj command without it, which
+	// ends the wait too, and the checks below fail.
+	testwait.Until(t, "the second adoption to wait for the lock of the working copy, or to run a jj command", func() (string, bool) {
+		return secondShim.log.String(), waits() || len(ran()) > held
+	})
+	waited := waits()
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	firstGot, isFirst := first.next(t).(shimwire.AdoptWorkingCopyResult)
+	secondGot, isSecond := second.next(t).(shimwire.AdoptWorkingCopyResult)
+	commands := ran()
+	t.Logf("the first answered %+v and the second %+v; jj ran, each command after its email:\n%s", firstGot, secondGot, strings.Join(commands, "\n"))
+	if !isFirst || !isSecond {
+		t.Fatalf("the shims answered %#v and %#v, want the adoptions' results", firstGot, secondGot)
+	}
+	if !slices.ContainsFunc(commands, func(line string) bool { return strings.HasPrefix(line, secondRoleEmail+" ") }) {
+		t.Fatalf("the recording jj logged no command under the second's email %s: the row cannot tell the adoptions' commands apart, its own premise", secondRoleEmail)
+	}
+
+	if !waited {
+		t.Errorf("the second adoption's shim logged no wait for the lock of the working copy %s while the first adoption held it, want `the adoption waits at most <time>: Another holder keeps the lock of the working copy %s: …`; its log:\n%s", c.dir, c.dir, secondShim.log)
+	}
+	// Every line from held on that is not the first's is the second's: its provision's, under the
+	// pod's user's email, and its own, under its frame's. The first line of the first's after the
+	// second's first is an overlap.
+	since := -1
+	for i := held; i < len(commands); i++ {
+		if !byFirst(commands[i]) {
+			if since < 0 {
+				since = i
+			}
+			continue
+		}
+		if since >= 0 {
+			t.Errorf("the first adoption ran %q (line %d) after the second's first jj command %q (line %d), want every jj command of the second after the first's last", commands[i], i, commands[since], since)
+			break
+		}
+	}
+
+	if !firstGot.OK {
+		t.Errorf("the first adoption of %s answered %#v, want success; log:\n%s", c.branch, firstGot, firstShim.log)
+	}
+	named := append(slices.Clone(firstGot.EditsCommits), secondGot.EditsCommits...)
+	for name, body := range edits {
+		onDisk, err := os.ReadFile(filepath.Join(c.dir, name))
+		kept := err == nil && string(onDisk) == body
+		for _, commit := range named {
+			if in, err := c.try(t, "--ignore-working-copy", "file", "show", "-r", commit, "--", name); err == nil && strings.TrimSpace(in) == strings.TrimSpace(body) {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Errorf("the edit %s, %q, is neither on disk nor in a commit an answer names (%q): it is lost", name, body, named)
+		}
+	}
+	c.requireAdoptedBy(t, secondGot, secondRoleEmail, secondShim.log)
+}
+
 // The adoption of a task's working copy that is there and fresh snapshots nothing. A role left an
 // edit on disk that no jj command recorded. Every jj command the shim runs for the adoption, the
 // provision's and the adoption's own, carries --ignore-working-copy, no `jj workspace update-stale`
@@ -420,7 +565,7 @@ func TestTheWorkspaceReadRefusesATasksWorkingCopyThatAnAdoptionHolds(t *testing.
 // undescribed and authored by the frame's identity. The provision's commands reach the recording
 // jj too: its read of the working copy's sparse patterns (workspace.CheckedOut) is in its log.
 //
-// Its control is the provision's own update-stale run on the adoption's path, as for
+// Its control is the provision's update run on every working copy that is there, as for
 // TestTheAdoptionOfAStaleTasksWorkingCopyNamesTheCommitThatHoldsItsEdits: the update then runs on
 // the fresh working copy, without --ignore-working-copy, and snapshots the edit, which fails the
 // row.

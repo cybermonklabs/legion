@@ -63,7 +63,7 @@ func TestTheAdoptionOfATasksBranchMakesItsWorkingCopy(t *testing.T) {
 }
 
 // A task's working copy whose checkout did not run — registered with no file, as
-// workspace.ProvisionTask leaves it when the adoption's budget or a stop of the shim cuts its
+// workspace.ProvisionLockedTask leaves it when the adoption's budget or a stop of the shim cuts its
 // checkout short, since it registers the workspace with no sparse pattern and checks it out after
 // — is checked out by the next adoption, which then runs in it: its files are there, and its
 // working copy carries the frame's identity.
@@ -300,8 +300,9 @@ func newTaskPod(t *testing.T) *taskPod {
 			t.Fatal(err)
 		}
 	}
-	// ProvisionTask runs its jj and git under the process's own environment (workspace's
-	// execRunner), so the process reads the fixture's home and identity, as the shim does.
+	// workspace.ProvisionLockedTask runs its jj and git under the process's own environment
+	// (workspace's execRunner), so the process reads the fixture's home and identity, as the shim
+	// does.
 	for _, entry := range append(fixtureenv.Home(pod.home), "JJ_USER="+pod.user, "JJ_EMAIL="+pod.email) {
 		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)

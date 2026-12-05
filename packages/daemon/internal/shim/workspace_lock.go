@@ -34,14 +34,15 @@ import (
 // own triggers: the workspace read and the start at the branch snapshot, the start writes the
 // working copy too, and the daemon sends each with no order against an adoption.
 //
-// In a task's working copy it is the lock every provision of that working copy takes, the flock
-// of the file beside it (lockTaskCopy, workspace.LockTaskCopy), and no second lock: the adoption
-// there takes it before any jj or git command on that working copy, holds it across the
-// provision (workspace.ProvisionLockedTask) and its whole run, and lets it go once its last command
-// has ended. The workspace read's snapshot of that working copy
-// (workspace.SnapshotTaskWorkingCopies) only tries it, and where another holds it refuses the read
-// rather than snapshot beside the adoption's change. The start at the branch never runs there
-// (startsAtBranch).
+// In a task's working copy it is the lock every provision of that working copy runs under, the
+// flock of the file beside it (lockTaskCopy, workspace.LockTaskCopy), and no second lock: the
+// adoption there takes it before any jj or git command on that working copy, holds it across the
+// provision (workspace.ProvisionLockedTask, which takes it no second time) and its whole run, and
+// lets it go once its last command has ended. Every role of a task works that one working copy, so
+// a second adoption there waits for the first's to end. The workspace read's snapshot of that
+// working copy (workspace.SnapshotTaskWorkingCopies) only tries it, and where another holds it
+// refuses the read rather than snapshot beside the adoption's change. The start at the branch
+// never runs there (startsAtBranch).
 //
 // The locks are taken in one order, so no two frames wait on each other. The workspace read holds
 // the issue's workspace lock and only tries each task's lock, never waiting for one. An adoption
@@ -170,7 +171,7 @@ func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error
 }
 
 // lockTaskCopy takes the lock of the working copy of a task at dir for the adoption in it, the
-// flock of the file beside it that every provision of that working copy takes too
+// flock of the file beside it that every provision of that working copy runs under
 // (workspace.LockTaskCopy), and answers the release the adoption calls once its last jj command has
 // ended. The workspace read's snapshot of that working copy tries the same lock, so a read sent
 // while the adoption holds it refuses rather than snapshot beside it. An adoption that finds the

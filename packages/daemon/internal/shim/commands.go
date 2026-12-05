@@ -510,8 +510,9 @@ func (o openedWorkspace) adopted(request shimwire.AdoptWorkingCopy) (found strin
 //
 // The lock is the working copy's own, one for each working copy (workspace_lock.go): the
 // workspace lock of the role's workspace (lockWorkspace), and for a task's working copy the lock
-// every provision of it takes (lockTaskCopy), which adoptionDir takes before any jj or git command
-// on that working copy, and which the adoption then holds across the provision and its whole run.
+// every provision of it runs under (lockTaskCopy), which adoptionDir takes before any jj or git
+// command on that working copy, and which the adoption then holds across the provision and its
+// whole run, so a second adoption of the same working copy waits for the first's to end.
 //
 // A task's working copy goes through workspace.ProvisionLockedTask at every adoption, under that
 // lock, with the git and jj of PATH, started through the shim's guard as every child it waits for
