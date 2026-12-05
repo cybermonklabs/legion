@@ -126,11 +126,12 @@ const owedWorkCounts = `
 // reference_excerpt_freshness (20261204150510), the two counts a seed has to be told about: the
 // mentions stamped below their document's latest version whose document's freshness is missing or
 // below that version too, which it would owe again, and the documents holding a mention whose
-// freshness is missing or below their latest version (its staleExcerptDocumentsQuery), whose
-// freshness row it would write. The documents with 28 versions make the first the common case for
-// a seed that stamped its excerpts at version 1, and the second is the one a seed that stamped
-// them at the latest version but recorded no freshness fails on: such a seed owes no mention, and
-// a server's first pass would still write the freshness row of every document holding one.
+// freshness is missing or below their latest version (its staleExcerptDocumentsQuery), which it
+// would list and whose freshness row it would write where no row of the document is owed after it.
+// The documents with 28 versions make the first the common case for a seed that stamped its
+// excerpts at version 1, and the second is the one a seed that stamped them at the latest version
+// but recorded no freshness fails on: such a seed owes no mention, and a server's first pass would
+// still list every document holding one and write its freshness row.
 // Each document's latest version and freshness are read through their keys, as
 // MarkStaleExcerpts reads them.
 const staleExcerptCounts = `

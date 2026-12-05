@@ -2127,6 +2127,97 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 	}
 }
 
+// A restart of this build during main's own race, in two orders, against a twin database written
+// by main's statements alone. main's reconciliation reads a mention's cut A at version 1, an upload
+// too large to cut; this build uploads version 2, also too large to cut, which changes the cut to B
+// and owes the row (ClearExcerpts), leaving the document's freshness below 2. A process of this
+// build starts - in the first order after that upload, in the second before it, while version 1 is
+// the latest - and its MarkStaleExcerpts lists the document and owes no row, the mention being owed
+// already, as main's marking on the twin owes none. main then records A at version 1, its race,
+// and this build's block-index pass at version 2 writes B stamped 2, as main's pass does on the
+// twin, whose guard writes every row stamped below its version. The pass writes that row by rule 3
+// alone, which the freshness keeps on while it is below 2: a marking that moved a document's
+// freshness to its latest version while the document held an owed row would, in the first order,
+// leave the pass writing only the rows still owed, and the row serving A until the next version
+// write, where the twin serves B. After each step, what StoredExcerpts, the owed mentions and the
+// drift answer equals what the twin answers, and every stamped row meets I (requireInvariant);
+// right after main's record both serve A, the exception to I; after the pass each mention row
+// holds B stamped 2 on both databases.
+func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) {
+	t.Parallel()
+	mention := issueTarget("CORE-1")
+	textOf := func(body string) oracleText {
+		return oracleText{parts: []part{{"mention", "paragraph", body}}}.large()
+	}
+	first := textOf("The mention, as version 1 has it, cites dispatch://CORE-1.")
+	second := textOf("The mention, as version 2 has it, cites dispatch://CORE-1.")
+	for _, run := range []struct {
+		name             string
+		startBeforeLarge bool
+	}{
+		{"this build starts between the upload of version 2 and main's record", false},
+		{"this build starts between main's read and the upload of version 2", true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ours := excerptSide{"this build", thisBuild, database}
+			mainsOnFirst := excerptSide{"main during the roll", mainBuild, database}
+			twin := excerptSide{"main alone", mainBuild, storetest.Open(t)}
+			o := newExcerptOracle(t, ours, twin)
+			document := o.create("raced", 1, false)
+			step := func(name string) {
+				t.Helper()
+				o.requireAlike(name)
+				o.requireInvariant(name, database)
+			}
+			o.version(ours, document, 1, first, false)
+			o.version(twin, document, 1, first, false)
+			step("version 1, an upload too large to cut")
+			read, twinRead := o.read(mainsOnFirst, document), o.read(twin, document)
+			start := func() {
+				t.Helper()
+				if counts := []int64{o.mark(ours, nil), o.mark(twin, nil)}; !slices.Equal(counts, []int64{0, 0}) {
+					t.Errorf("the markings at the process start owed %v mentions on this build and on the twin; want none, the mention being owed already", counts)
+				}
+				step("the process start's marking")
+			}
+			upload := func() {
+				t.Helper()
+				o.version(ours, document, 2, second, false)
+				o.version(twin, document, 2, second, false)
+				step("version 2, an upload too large to cut that changes the mention's cut")
+			}
+			if run.startBeforeLarge {
+				start()
+				upload()
+			} else {
+				upload()
+				start()
+			}
+			cutA := read.excerpts[mention]
+			o.record(read)
+			o.record(twinRead)
+			step("main's record of its read of version 1")
+			for _, s := range o.sides {
+				if got, served := o.excerptOf(s, mention, document); !served || got != cutA {
+					t.Errorf("right after main's raced record, %s serves %+v (%t); want version 1's cut %+v, main's own race", s.name, got, served, cutA)
+				}
+			}
+			o.replay(ours, document)
+			o.replay(twin, document)
+			step("the block-index pass at version 2")
+			for _, s := range o.sides {
+				cutB := o.cut(s.database, document, second).excerpts
+				for target, row := range stampedRows(t, s.database.Pool, document) {
+					if want := stamped(2, cutB[target]); row != want {
+						t.Errorf("after the block-index pass at version 2, %s's mention of %s/%s holds %+v; want version 2's cut %+v", s.name, target.Kind, target.ID, row, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // ruleOneSkip is the history the two tests of a rule-1 skip open with, on three databases: this
 // build's, and two twins written by main's statements alone, one whose reconciliation reads the
 // document only once version 2 is written (no race), and one whose read of version 1 records after

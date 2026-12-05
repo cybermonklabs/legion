@@ -1032,9 +1032,11 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 // a rendered version, a replay of it, the reconciliation's record, a version too large to cut
 // (which checks nothing), the block-index pass that records it, a reconciliation's read a newer
 // version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
-// and over a document main wrote, which has none - the document holds one row at the version it
-// was last checked at. ForgetDocument deletes the row of the document it removes, and rebuild-refs'
-// orphan sweep the row of a document that is gone, each leaving every other document's.
+// (which owes the rows stamped below it and so checks nothing, leaving the version for the
+// reconciliation's record of it) and over a document main wrote, which has none - the document
+// holds one row at the version it was last checked at. ForgetDocument deletes the row of the
+// document it removes, and rebuild-refs' orphan sweep the row of a document that is gone, each
+// leaving every other document's.
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1098,7 +1100,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	if _, err := MarkStaleExcerpts(ctx, database.Pool); err != nil {
 		t.Fatalf("mark stale excerpts: %v", err)
 	}
-	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 4)
+	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 3)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", mains, 1)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", kept, 1)
 	writeInTx(t, ctx, database.Pool, record(4))

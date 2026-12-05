@@ -106,9 +106,12 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // document compares under rule 3 and rewrites, as that build's own next version would. A row this
 // build writes takes its row lock in its own update, and that build's guard then skips it, as on
 // that build alone. Its guard also admits a row a version too large to cut marked owed
-// (ClearExcerpts) while it read the older version, and stores the older read's cut there until the
-// block-index pass the large version owes writes the latest cut (rule 3 here, its guard there);
-// rule 1 under the owner lock keeps this build's own reconciliation out of that race.
+// (ClearExcerpts), or that MarkStaleExcerpts owed, while it read an older version, and stores the
+// older read's cut there until the recorder of the latest version - the block-index pass the large
+// version owes, or the reconciliation - writes the latest cut (rule 3 here, its guard there): no
+// writer of this build moves the document's freshness to that version before that recorder, since
+// ClearExcerpts writes none and MarkStaleExcerpts writes none while the document holds an owed row.
+// Rule 1 under the owner lock keeps this build's own reconciliation out of that race.
 //
 // It returns the targets whose excerpt the route answers differently after the write, in kind and
 // id order: the route serves a row's stored block and text only once its version is set and its
@@ -600,7 +603,7 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 // staleExcerptsBatch is how many documents one transaction of MarkStaleExcerpts takes. A batch
 // then holds at most that many owner locks, and a version write of one of its documents waits for
 // one batch at most: for each document a read of its latest version and freshness through their
-// keys, one update through refs_pkey and one freshness write.
+// keys, one update and one read of its rows through refs_pkey, and at most one freshness write.
 const staleExcerptsBatch = 100
 
 // staleExcerptsWalkStart is where MarkStaleExcerpts' walk of artifacts' primary key starts: the
@@ -649,17 +652,30 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // version, where that document's freshness (reference_excerpt_freshness) is missing or below that
 // version too, and returns how many mentions it owed. A document whose freshness is its latest
 // version was checked at that version by a recorder of this build, so each of its rows stamped
-// below it holds that version's cut (RecordExcerpts), and none of them is owed. The first call
-// after the deploy owes the stale rows of every document holding a mention, since none has a
-// freshness row yet, and gives each a freshness row; a document the previous build wrote is stamped
-// on each row at its latest version, so nothing of it is owed again. A later call writes the
-// documents the previous build wrote since, whose rows that build stamped at their latest version
-// so that it owes none of them and moves their freshness alone; the documents of a version written
-// with no record; new documents; and each document whose latest version, too large to cut or
-// unrendered, no recorder has recorded yet. ClearExcerpts left that document's rows owed and its
-// freshness behind, so the next call lists it, owes again only a row stamped below that version
-// since, a write of the previous build's reconciliation that read an older one, and moves its
-// freshness to that version. The reconciliation runs it once per process, in its first pass.
+// below it holds that version's cut (RecordExcerpts), and none of them is owed. It moves the
+// freshness of a document it lists to that document's latest version only where it owes none of
+// the document's rows and finds none of them owed already. The first call after the deploy owes
+// the stale rows of every document holding a mention, since none has a freshness row yet, and
+// gives a freshness row to each document that holds no owed row after it: a document the previous
+// build wrote is stamped on each row at its latest version, so nothing of it is owed again and its
+// freshness row is written. A later call lists the documents the previous build wrote since, whose
+// rows that build stamped at their latest version so that it owes none of them and moves their
+// freshness alone; the documents of a version written with no record, whose stale rows it owes;
+// new documents; and each document whose latest version, too large to cut or unrendered, no
+// recorder has recorded yet. ClearExcerpts left that document's rows owed and its freshness
+// behind, so each call lists it, owes again only a row stamped below that version since, a write
+// of the previous build's reconciliation that read an older one, and leaves its freshness behind.
+//
+// A document that holds an owed row after the marking keeps its freshness behind its latest
+// version so that rule 3 stays on for the recorder of that version, the block-index pass or the
+// reconciliation, whose rule 5 then moves the freshness. A row the previous build's reconciliation
+// writes meanwhile with the cut of an older read, over a row ClearExcerpts or the marking owed, is
+// then rewritten with the latest cut, as the previous build's own block-index pass, whose guard
+// writes every row stamped below its version, rewrites it; a freshness moved to the latest version
+// over that owed row would turn rule 3 off for the recorder, which would write only the rows still
+// owed and leave that row serving the older cut until the next version write. The cost: a later
+// process start's marking lists such a document again, until a recorder records it. The
+// reconciliation runs it once per process, in its first pass.
 //
 // It walks, in id order and staleExcerptsBatch documents to a transaction, the documents that hold
 // a mention and whose freshness is missing or below their latest version
@@ -670,13 +686,13 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // takes it), which orders the batch against every version write, reconciliation and block-index
 // pass of those documents. Under the locks it reads each document's latest version and freshness
 // again and, where the freshness is missing or below that version, sets null each of the
-// document's rows stamped below it and moves the freshness to it, a document with no stale row
-// included (markStaleDocumentStatement). So each document's rows become owed in one commit, and a
-// read between two batches finds each document as the previous build's single update leaves it
-// before that update or after it. It runs every batch before it returns. Where a version write
-// commits between two batches, its count is the one that update returns for another order of the
-// same commits: a document a batch owed and a version then recorded counts, and one a version
-// recorded before its batch does not.
+// document's rows stamped below it, and moves the freshness to it where it set none of them null
+// and found none owed already, a document with no stale row included (markStaleDocumentStatement).
+// So each document's rows become owed in one commit, and a read between two batches finds each
+// document as the previous build's single update leaves it before that update or after it. It runs
+// every batch before it returns. Where a version write commits between two batches, its count is
+// the one that update returns for another order of the same commits: a document a batch owed and a
+// version then recorded counts, and one a version recorded before its batch does not.
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
@@ -727,11 +743,23 @@ const staleExcerptDocumentsQuery = `
 	limit $2`
 
 // markStaleDocumentStatement owes the rows of the document $1 stamped below its latest version,
-// where its freshness is missing or below that version, moves its freshness to that version, and
-// answers how many rows it owed, reading the latest version, the freshness and the rows each
-// through its key. A document whose latest version its freshness holds, or that is gone, is left as
-// it is. Each row it sets null announces itself on dispatch_excerpts_owed at commit
-// (refs_excerpts_owed_notify, migration 0153).
+// where its freshness is missing or below that version, and answers how many rows it owed,
+// reading the latest version, the freshness and the rows each through its key. It moves the
+// freshness to that version (checked) only where the document holds no owed row once its update
+// has run: no row was owed before the statement (every part of one statement reads the snapshot
+// from before its update), and the update set no row null (owed returns one row for each row it
+// sets). It reads the rows owed before it among all the document's rows, through refs_pkey's key,
+// as every read of refs the marking makes: a probe of the owed rows alone would be planned through
+// refs_excerpt_drift, the partial index that holds exactly those rows. Otherwise the freshness
+// stays behind, so rule 3 (RecordExcerpts) stays on for the block-index pass or the reconciliation
+// that records the document at its latest version, and that recorder's rule 5 moves it: a row the
+// previous build's reconciliation writes in between with the cut of an older read, over a row a
+// version too large to cut owed (ClearExcerpts) or this statement owed, is then rewritten with the
+// latest cut, as the previous build's own block-index pass rewrites it. The cost is that the
+// marking at a later process start lists the document again, until a recorder records it. A
+// document whose latest version its freshness holds, or that is gone, is left as it is. Each row it
+// sets null announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify,
+// migration 0153).
 const markStaleDocumentStatement = `
 	with document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) as latest,
@@ -746,6 +774,8 @@ const markStaleDocumentStatement = `
 	checked as (
 		insert into reference_excerpt_freshness as f (artifact_id, version)
 		select $1::text::uuid, latest from stale
+		where not exists (select 1 from owed)
+		  and not (select coalesce(bool_or(r.excerpt_version is null), false) from refs r where r.from_kind = 'artifact' and r.from_id = $1::text)
 		` + raiseFreshness + `
 	)
 	select count(*) from owed`

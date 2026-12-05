@@ -11,8 +11,9 @@
 -- Its writers: every recorder of this build (refs.QueueRecordExcerpts, which a version write, the
 -- block-index pass, the forms drain and the seed queue, and refs.RecordExcerpts, the excerpt
 -- reconciliation's) sets it to the version it records where it is missing or below that version,
--- and refs.MarkStaleExcerpts sets it to the document's latest version once it has owed the rows
--- stamped below it. Its readers: each recorder, which writes a row stamped below its version whose
+-- and refs.MarkStaleExcerpts sets it to the document's latest version where no row of the document
+-- is owed or stamped below that version, and leaves it behind for the recorder of that version
+-- otherwise. Its readers: each recorder, which writes a row stamped below its version whose
 -- cut changed only where this row is missing or below that version (refs.ExcerptsMoved reads it
 -- for the same rule in a version write's read phase), refs.MarkStaleExcerpts, which owes a
 -- document's rows only where this row is missing or behind its latest version, and the seed's
