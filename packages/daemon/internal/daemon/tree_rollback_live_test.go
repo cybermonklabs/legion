@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -57,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // treeHiddenParent is the Dispatch client of this release's daemon in the rollback proof: the
@@ -416,11 +418,28 @@ func (r *treeDaemon) rollbackStep() []string {
 			name, sql = page, blocks[0].text
 		}
 		path := filepath.Join(dir, name+".sql")
-		if err := os.WriteFile(path, []byte(sql), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(named.Replace(sql)), 0o600); err != nil {
 			t.Fatalf("write the way back of %s: %v", name, err)
 		}
 		run(name, path)
 	}
+	wayBack(20261204000600, "", "")
+	// Main's reader is still installed here, even when the destination predates tree_run and
+	// its way back below will remove that function. It must read the gate run the stopped
+	// transitions below left on a stored root, and the stored root's run for a member.
+	if n := treeCount(t, store.NewPool(r.pool), `select count(*) from issues where key = $1 and tree = key
+		and generation > tree_generation
+		and design_news_current(key, 'architect', tree_generation, tree_generation)
+		and not design_news_current(key, 'architect', generation, tree_generation)`, r.world.key(t, "F")); n != 1 {
+		t.Fatal("after the gate_run way back, main's tree_run does not read the gate holder's architect on the gate run kept by its next change")
+	}
+	if n := treeCount(t, store.NewPool(r.pool), `select count(*) from issues member join issues root on root.key = member.tree
+		where member.key = $1 and member.key <> root.key and member.generation = member.tree_generation
+		and design_news_current(member.key, 'holder', member.generation, root.tree_generation)`, r.world.key(t, "A2")); n != 1 {
+		t.Fatal("after the gate_run way back, main's tree_run does not read the member's new generation under its stored root's run")
+	}
+	wayBack(20261204000500, "", "")
+	wayBack(20261204000400, "", "")
 	wayBack(20261204000300, "", "")
 	wayBack(20261204000201, "", "")
 	wayBack(20261204000200, "", "")
@@ -430,6 +449,7 @@ func (r *treeDaemon) rollbackStep() []string {
 	wayBack(20261203110224, "", "")
 	wayBack(20261203085337, "", "")
 	wayBack(migrations.OutboxKinds, "20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table")
+	wayBack(20261201223437, "", "")
 	wayBack(20261201160224, "", "")
 	var held []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(printed)), "\n") {
@@ -618,6 +638,50 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		r.registerAll()
 		r.labelLaunches()
 		r.d.stop()
+		// Exercise both production lifecycle transitions with the daemon stopped, so no pass
+		// races the records prepared for the rollback. F is a gate holder this release added;
+		// A2 is still a member whose stored tree the release before reads is A.
+		records := record.NewStore()
+		engine := workflow.New(records, workflow.Config{Project: world.Project,
+			Steps: []record.DesignStep{record.DesignStepSpec}, Clock: time.Now}, nil)
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			root, err := records.Issue(ctx, tx, f)
+			if err != nil {
+				return err
+			}
+			member, err := records.Issue(ctx, tx, a2)
+			if err != nil {
+				return err
+			}
+			if root == nil || !root.HoldsGate || member == nil || member.Parent == nil {
+				return fmt.Errorf("gate-run rollback needs a gate holder and its recorded member: %s=%+v, %s=%+v", f, root, a2, member)
+			}
+			ctx = engine.OpenFact(ctx)
+			if err := engine.StartNextChange(ctx, tx, *root, nil, workflow.ChangeInPlace(*root)); err != nil {
+				return err
+			}
+			if err := engine.NewRun(ctx, tx, *member, intake.DispatchIssue{Key: a2, Parent: *member.Parent,
+				Title: member.Title, Status: "todo", Rank: member.Rank, Seq: member.LastDispatchSeq + 1}); err != nil {
+				return err
+			}
+			changed, err := records.Issue(ctx, tx, f)
+			if err != nil {
+				return err
+			}
+			rerun, err := records.Issue(ctx, tx, a2)
+			if err != nil {
+				return err
+			}
+			if changed.Generation != root.Generation+1 || changed.TreeRun() != root.TreeRun() ||
+				rerun.Generation != member.Generation+1 || rerun.TreeRun() != rerun.Generation {
+				return fmt.Errorf("gate-run rollback transitions = root %d/%d, member %d/%d; want %d/%d and %d/%d",
+					changed.Generation, changed.TreeRun(), rerun.Generation, rerun.TreeRun(),
+					root.Generation+1, root.TreeRun(), member.Generation+1, member.Generation+1)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("prepare the gate holder's next change and member's new run: %v", err)
+		}
 		var generation uint64
 		if err := r.pool.QueryRow(t.Context(), `select generation from issues where key = $1`, w).Scan(&generation); err != nil {
 			t.Fatalf("read the run of %s: %v", w, err)

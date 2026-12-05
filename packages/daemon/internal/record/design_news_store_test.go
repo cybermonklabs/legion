@@ -588,7 +588,7 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 	var facts NewsFacts
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		facts, err = TreeNewsFacts(ctx, records, tx, []DesignStep{DesignStepSpec}, root.Key)
+		facts, _, err = ReadTreeNewsFacts(ctx, records, tx, []DesignStep{DesignStepSpec}, root.Project, root.Key)
 		must(t, err)
 	})
 	if want := map[string]bool{root.Key: false, stacked.Key: false, merged.Key: true}; !reflect.DeepEqual(facts.Merged, want) {

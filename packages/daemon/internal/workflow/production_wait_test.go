@@ -25,7 +25,7 @@ import (
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -501,33 +501,6 @@ func TestARootsProductionCheckOpensAfterItsLastChildLeft(t *testing.T) {
 	bounds := issueOutboxOf(t, rig.pool, waitRoot, "check_bound")
 	if len(bounds) != 1 || !bounds[0].nextAt.Equal(check.OpenedAt.Add(48*time.Hour)) {
 		t.Fatalf("the root's bound rows = %+v, want one due %s", bounds, check.OpenedAt.Add(48*time.Hour))
-	}
-}
-
-// A tree that lingers past its deadline waits for each open production check of its members
-// (lingerExpired). A member that waits in verifying has its check's close re-arm the tree's close,
-// a LingerClose due now, as any member's check close does, and the close deletes nothing of the
-// member's pod there: its close on its checks does that.
-func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.mergeChild()
-	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
-	if check := rig.check(waitChild); !check.Open() {
-		t.Fatalf("the member's check after its first read = %+v, want it open", check)
-	}
-	rig.now = until.Add(time.Minute)
-	rig.report(waitChild, 1, "pass", "the check passed in production", nil)
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if closes := issueOutboxOf(t, rig.pool, waitRoot, "linger_close"); len(closes) != 1 || !closes[0].nextAt.Equal(rig.now) {
-		t.Fatalf("the root's linger_close rows after its member's check closed = %+v, want one due now, %s", closes, rig.now)
-	}
-	if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
-		t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want none", got)
 	}
 }
 

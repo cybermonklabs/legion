@@ -29,7 +29,6 @@ func TestEachDoorToDone(t *testing.T) {
 		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
 		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
 		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
-		{"5/TestAMemberOfALingeringTreeClosesOnItsChecks", TestAMemberOfALingeringTreeClosesOnItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
 		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
 		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
@@ -60,16 +59,17 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A merge in a tree a person parked stands its member in verifying: the member has not closed, so
-// nobody is told child-closed, and its checks are read as in a running tree.
+// A merge under a parent a person parked stands the child in verifying: each issue acts on its own
+// status, so the parent's backlog takes only the parent out of Legion's work, the child has not
+// closed, nobody is told child-closed, and its checks are read as under a parent at work.
 func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-	if !rig.issue(waitRoot).Lingers() {
-		t.Fatalf("the parked root does not linger")
+	if root := rig.issue(waitRoot); record.InLegionsWork(root) || root.Status != "backlog" {
+		t.Fatalf("the parked root stands in %s with status %s, want it out of Legion's work in backlog", root.Phase, root.Status)
 	}
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")

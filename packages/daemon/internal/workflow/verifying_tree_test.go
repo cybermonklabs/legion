@@ -1,23 +1,19 @@
 package workflow
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The workflow's half of the rules beneath a merged issue (D10 of the done-by-checks plan): a
 // child held under its root starts at the root's merge, a child in verifying holds the close and
-// not the sign-off, a filed child in backlog holds the close, and a next change in a closed tree
-// is not adopted.
+// not the sign-off, and a filed child in backlog holds the close.
 
 // lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
 // an admission pass reads it (record.ReadLineFacts, record.Waiting).
@@ -62,9 +58,16 @@ func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
 
-	root, child := rig.issue(waitRoot), rig.issue(waitChild)
-	members := []record.Issue{root, child}
-	if !record.HeldUnderAccepted(child, recordsByKey(members)) {
+	var held bool
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		chains, err := record.ReadChains(t.Context(), tx, record.NewStore(), "LEGION", nil)
+		if err != nil {
+			return err
+		}
+		held = record.HeldUnderAccepted(chains, rig.issue(waitChild))
+		return nil
+	})
+	if !held {
 		t.Fatalf("%s is not held under %s in merging: this case is the hold the merge ends", waitChild, waitRoot)
 	}
 	if lineOffersASlot(t, rig, waitChild) {
@@ -83,15 +86,6 @@ func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
 	if got := rig.beneath(waitRoot); !slices.Equal(got, []string{waitChild}) {
 		t.Fatalf("the stored wait's issues beneath %s = %v, want %s", waitRoot, got, waitChild)
 	}
-}
-
-// recordsByKey indexes members by key, as the acceptance rules walk the chain over.
-func recordsByKey(members []record.Issue) map[string]record.Issue {
-	byKey := make(map[string]record.Issue, len(members))
-	for _, member := range members {
-		byKey[member.Key] = member
-	}
-	return byKey
 }
 
 // A child whose own close waits in verifying holds its parent's close and not its sign-off: the
@@ -158,61 +152,4 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 
 	closedOnChecks(t, rig, waitRoot)
-}
-
-// A child's next change waits at admitted in a tree whose root is done and no longer lingers.
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
-// as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
-func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-		adoptable  bool
-	}{
-		{name: "its next change waits", nextChange: changeGeneration},
-		{name: "control: no change of its own", adoptable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Done, "done")
-			rig.seedChild(waitChild, phase.Admitted, "todo")
-			closed := rig.issue(waitRoot)
-			lingered := rig.now.Add(-time.Hour)
-			closed.LingerUntil = &lingered
-			seedIssue(t, rig.pool, closed)
-			member := rig.issue(waitChild)
-			member.Generation, member.NextChange = changeGeneration, tc.nextChange
-			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
-			other := otherRoot(t, rig.pool)
-
-			var refusal *intake.Refusal
-			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				var err error
-				refusal, err = rig.engine.AdoptionRefusal(context.Background(), tx, before, other.Key)
-				return err
-			})
-
-			if tc.adoptable {
-				if refusal != nil {
-					t.Fatalf("the adoption of the control = %+v, want it taken: its tree closed and it started nothing", refusal)
-				}
-				return
-			}
-			if refusal == nil {
-				t.Fatalf("the adoption of %s, whose next change waits, was taken; want it refused", waitChild)
-			}
-			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
-				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
-					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
-			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
-			}
-		})
-	}
 }

@@ -4374,11 +4374,6 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture(issue), forgetNothing)
 			return err
 		}},
-		// Each issue is its own tree's root, so its tree's clear covers it alone.
-		{"ClearTreeGeneration", func(tx pgx.Tx, issue string) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation, forgetNothing)
-			return err
-		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue string) error {
 			return records.ClearChangeGeneration(ctx, tx, issue, issueFixture(issue).Generation)
 		}},

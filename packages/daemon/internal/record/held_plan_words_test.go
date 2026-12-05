@@ -186,12 +186,12 @@ func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
 	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
 	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
 	issues := []Issue{verifying, merging}
-	held := heldFactsOf(issues, planHoldFacts([]string{"LEGION-85", "LEGION-86"}))
+	facts := planHoldFacts(issues, copyOf(issues...))
 
-	if word, heldBy := HeldReasonOf(held.ByKey["LEGION-85"], held); word != HeldCloseWaits || heldBy != nil {
+	if word, heldBy := HeldReasonOf(verifying, false, facts); word != HeldCloseWaits || heldBy != nil {
 		t.Fatalf("HeldReasonOf(a verifying issue) = %s %v, want close_waits naming nobody", word, heldBy)
 	}
-	if word, _ := HeldReasonOf(held.ByKey["LEGION-86"], held); word != HeldAtWork {
+	if word, _ := HeldReasonOf(merging, false, facts); word != HeldAtWork {
 		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
 	}
 }

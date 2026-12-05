@@ -85,7 +85,7 @@ func TestAnEarlierCallsRowInFlightWritesNothingOverTheControllersLaterCall(t *te
 				if e.seq <= 6 && e.status != tc.second {
 					continue
 				}
-				fact := intake.OwnStatusWrite(dispatch.Issue{Key: key, Project: "LEGION", Status: e.status, Title: key, ResolvedRepo: "acme/widgets", LastSeq: e.seq, HandedOver: true})
+				fact := intake.OwnStatusWrite(dispatch.Issue{Key: key, Project: "LEGION", Status: e.status, Title: key, ResolvedRepo: "acme/widgets", LastSeq: e.seq, HandedOver: true}, "", "")
 				fact.StatusMove = false
 				if _, err := intake.ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("echo-%s-%d", e.status, e.seq), fact, engine, admission); err != nil {
 					t.Fatalf("apply the echo of %s at %d: %v", e.status, e.seq, err)

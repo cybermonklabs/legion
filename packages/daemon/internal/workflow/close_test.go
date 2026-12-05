@@ -55,18 +55,11 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
-			if tc.check {
-				landClose(t, pool, engine, "LEGION-209")
-			}
 			if got := issueAt(t, pool, "LEGION-208"); got != phase.Implementing {
 				t.Fatalf("root phase=%s, want implementing", got)
 			}
-			wantPhase := phase.Merging
-			if tc.check {
-				wantPhase = phase.Done
-			}
-			if got := issueAt(t, pool, "LEGION-209"); got != wantPhase {
-				t.Fatalf("child phase = %s, want %s: a stop keeps the phase, the merge's close ends the run", got, wantPhase)
+			if got := issueAt(t, pool, "LEGION-209"); got != phase.Merging {
+				t.Fatalf("child phase = %s, want merging: a stop keeps the phase", got)
 			}
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {

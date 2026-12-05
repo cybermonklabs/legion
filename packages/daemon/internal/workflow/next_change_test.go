@@ -1017,7 +1017,7 @@ func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
 func newCapWaitRig(t *testing.T, reviewRoundCap int) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ReviewRoundCap: reviewRoundCap, Clock: func() time.Time { return rig.now }}, nil)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -1420,7 +1420,7 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 	}
 }
 
-// openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
+// openStore is the daemon's store over the rig's pool, for the reads of each issue's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
 	st, err := store.Open(t.Context(), rig.pool.Config().ConnString())
@@ -1431,39 +1431,39 @@ func openStore(t *testing.T, rig *waitRig) *store.Store {
 	return st
 }
 
-// putMemberClaim records key's architect claim in the rig's tree at the rig's generation, in state.
+// putMemberClaim records key's own architect claim at the rig's generation, in state.
 func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
+	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect,
 		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state, SuspendedBy: by}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}
 }
 
 // creditsCounted is how many of the design-news items of key told to audience at the rig's
-// generation in the tree's run treeRun still count (design_news_credits).
+// generation under waitRoot at gate run treeRun still count (design_news_credits_under).
 func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.DesignAudience, treeRun uint64) int {
 	t.Helper()
 	carried, err := json.Marshal(map[string]any{"items": []map[string]any{{"issue": key, "audience": string(audience), "step": string(record.DesignStepSpec),
-		"from": 1, "to": 2, "generation": waitGeneration, "tree_generation": treeRun}}})
+		"from": 1, "to": 2, "generation": waitGeneration, "root": waitRoot, "tree_generation": treeRun}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var counted int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from design_news_credits($1::jsonb)`, carried).Scan(&counted); err != nil {
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from design_news_credits_under($1::jsonb, null)`, carried).Scan(&counted); err != nil {
 		t.Fatalf("read the credits of %s: %v", key, err)
 	}
 	return counted
 }
 
-// The workflow's half of the fences of a tree's run: a root's next change, through the judge and
-// StartNextChange, raises the root's own generation and not its tree's. A member's queued idle
-// release still tears its pod down, the suspension of a member that left done still acts, and a
-// member's design-news credit still counts, each read before the change too.
+// The workflow's half of the per-issue fences and gate run: a gate holder's next change, through
+// the judge and StartNextChange, raises its own generation and leaves its gate's run. Another
+// issue's queued idle release still tears its pod down, the suspension of one that left done
+// still acts, and its design-news credit under that gate still counts, each read before the change too.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	const leftDone = "LEGION-210"
@@ -1484,13 +1484,11 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 
 	fences := func(when string) {
 		t.Helper()
-		release, err := st.IssueRelease(t.Context(), "legion", store.IssueReleased{Issue: waitChild, Tree: waitRoot, IssueGeneration: waitGeneration,
-			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
+		release, err := st.IssueRelease(t.Context(), "legion", store.IssueReleased{Issue: waitChild, Generation: waitGeneration, Row: 10}, record.OutOfWorkflow)
 		if err != nil || release.Act != store.ReleaseActs {
 			t.Errorf("%s: the idle release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
 		}
-		act, err := st.IssueSuspension(t.Context(), "legion", store.IssueClose{Issue: leftDone, Tree: waitRoot, IssueGeneration: waitGeneration,
-			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
+		act, err := st.IssueSuspension(t.Context(), "legion", store.IssueClose{Issue: leftDone, Generation: waitGeneration, Row: 10}, record.OutOfWorkflow)
 		if err != nil || !act {
 			t.Errorf("%s: the suspension of %s = %t, %v; want it to act", when, leftDone, act, err)
 		}
@@ -1507,15 +1505,15 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 
 	root := rig.started(waitRoot, changeGeneration, 1)
 	if root.TreeRun() != treeRun {
-		t.Errorf("the tree's run after the root's next change = %d, want %d", root.TreeRun(), treeRun)
+		t.Errorf("the gate's run after the root's next change = %d, want %d", root.TreeRun(), treeRun)
 	}
 	fences("after the root's next change")
 }
 
-// A root in verifying whose tree's architect holds a pending task it has not confirmed, and a gate
+// A root in verifying whose gate's architect holds a pending task it has not confirmed, and a gate
 // request in flight: its approval ask open and its catch-up fact not yet applied. A computed fail
 // starts the root's next change. The pending task stands (ArchitectStartPending answers that the
-// architect has not taken it), the gate request's catch-up fact at the tree's run is taken, no
+// architect has not taken it), the gate request's catch-up fact at the gate's run is taken, no
 // architect start is queued, and one next-change notice reaches the architect.
 func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	t.Parallel()
@@ -1526,14 +1524,14 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleArchitect, Entry: entry, EntryTask: "Work the tree."})
 	treeRun := rig.issue(waitRoot).TreeRun()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Work the tree.", Generation: treeRun, Entry: entry}
-	run := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: waitRoot, GivenEntry: entry - 1, Pending: &pending}}
+	run := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateIdle, GivenEntry: entry - 1, Pending: &pending}}
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
 	root := rig.started(waitRoot, changeGeneration, 1)
 	row := issuePhaseRow(t, rig, waitRoot, claim.RoleArchitect)
 	if row.Entry != entry || row.EntryTask == "" {
-		t.Fatalf("the tree's architect's row after the change = %+v, want its entry %d kept", row, entry)
+		t.Fatalf("the gate's architect's row after the change = %+v, want its entry %d kept", row, entry)
 	}
 	if reason, waits := ArchitectStartPending(root, row.Entry, run); !waits {
 		t.Fatalf("ArchitectStartPending after the root's next change = %t (%q), want the pending task standing", waits, reason)
@@ -1553,6 +1551,6 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 		return err
 	})
 	if mirrored == nil {
-		t.Fatalf("the gate request's catch-up fact at the tree's run %d mirrored nothing, want it taken", treeRun)
+		t.Fatalf("the gate request's catch-up fact at the gate's run %d mirrored nothing, want it taken", treeRun)
 	}
 }

@@ -789,11 +789,11 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, record.OwnSlots(issues, slots), facts, nil, now)
+		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, record.OwnSlots(issues, slots), facts, nil)
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
-		_, claims, err := admission.quietTrees(ctx, tx, issues, now)
+		_, claims, err := admission.quietTrees(ctx, tx, issues, facts.Chains, now)
 		if err != nil {
 			t.Fatalf("read the claims of the project: %v", err)
 		}

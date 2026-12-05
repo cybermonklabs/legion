@@ -1033,7 +1033,12 @@ that phase and its worker starts again at the same generation, in the same pod a
 in the admission line. Where the pull request's head is red, the issue goes on to implementing
 instead, and a held review whose round is already decided goes where that decision sends it; the
 board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session.
+does the same at the cost of that session. A `backlog` and then a `todo` of an issue, a person's
+or an operator's, stops it and brings it back to the phase it stood in at the same generation,
+with its count of returns raised, rather than running it over.
+An issue whose work merged and that waits in `verifying` comes back to `verifying` at the same
+phase entry, where its close waits as it did, and no next change starts.
+A `todo` on an issue at `done` opens a new run of it, from its first phase.
 
 **The Dispatch claim of a session the daemon leaves behind.** A fresh session leaves the claim's
 old session behind, and so does a retry or any other start of the claim in a new session. The

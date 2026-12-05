@@ -14,9 +14,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// rootsNextChange raises root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutIssue writes a record of the same tree with the tree_generation the store
-// holds. It returns the root as the store reads it back, its architect still on the tree's run
+// The tests of this file are main's of the tree's run (#5975), ported to this release, which
+// stores no tree (dispatch://INFRA-4730): the architect of an issue that holds its own design gate
+// runs on the gate's run, issues.tree_generation, which the issue's next change leaves
+// (record.Issue.ArchitectGeneration, claim.StartGeneration).
+
+// seedGateRootArchitect seeds f's root as seedArchitectWakeRoot does and marks it, and its
+// architect's claim where it has one, as holding its own design gate, as the daemon marks a root
+// it records (record.Store.MarkHoldsGate).
+func seedGateRootArchitect(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
+	t.Helper()
+	seedArchitectWakeRoot(t, pool, f)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().MarkHoldsGate(context.Background(), tx, []string{f.key}); err != nil {
+			t.Fatalf("mark %s as holding its gate: %v", f.key, err)
+		}
+		if _, err := tx.Exec(context.Background(), `update claims set holds_gate = true where issue = $1 and role = 'architect'`, f.key); err != nil {
+			t.Fatalf("mark the architect claim of %s as holding its gate: %v", f.key, err)
+		}
+	})
+	if root := readRoot(t, pool, f.key); !root.HoldsGate {
+		t.Fatalf("%s after the mark holds no gate", f.key)
+	}
+}
+
+// architectStartsOf is every architect start the outbox holds for root, oldest first.
+func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.SuperviseRequest {
+	t.Helper()
+	var starts []record.SuperviseRequest
+	for _, effect := range effects(t, pool) {
+		if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == root &&
+			start.Op == "start" && start.Role == claim.RoleArchitect {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
+
+// rootsNextChange raises root's own generation as its next change does, and leaves its gate's run
+// where it stands: PutIssue writes the record with the tree_generation the store holds. It returns
+// the root as the store reads it back, its architect still on the gate's run
 // (record.Issue.ArchitectGeneration).
 func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	t.Helper()
@@ -63,9 +100,9 @@ func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request r
 	})
 }
 
-// treeRunStart is the start of a root's architect of the entry its phases row names, on run, as
-// the sweep's send writes it (workflow.Engine.SendArchitectStart).
-func treeRunStart(root string, run uint64) record.SuperviseRequest {
+// gateRunStart is the start of a gate root's architect of the entry its phases row names, on run,
+// as the sweep's send writes it (workflow.Engine.SendArchitectStart).
+func gateRunStart(root string, run uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Generation: run, Task: seededArchitectTask(root), Entry: seededEntry}
 }
 
@@ -93,25 +130,25 @@ func startsAt(starts []record.SuperviseRequest) []string {
 	return named
 }
 
-// A root's next change raises the root's own generation and leaves its tree's run, which its
+// A gate root's next change raises the root's own generation and leaves its gate's run, which its
 // architect runs on, so the sweep owes that architect no start for it. The sweep sends a root's
 // architect the entry its phases row names only where no start of the role is queued
 // (workflow.OwedEntry, ArchitectStartPending), and it reads the queued starts from the architect's
-// run (readSlotHolders, record.Store.RoleRuns). A start of the tree's run queued before the change
+// run (readSlotHolders, record.Store.RoleRuns). A start of the gate's run queued before the change
 // and not yet run is such a start, and the sweep writes none beside it.
-func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
+func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheGatesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root = "ACME-1"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.claimed = 1, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
+	seedGateRootArchitect(t, pool, fixture)
+	queueRootArchitect(t, pool, root, gateRunStart(root, 1))
 	raised := rootsNextChange(t, pool, root)
 
 	applySweep(t, pool, admission, "after-the-next-change")
 	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
-		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the tree's run %d. "+
+		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the gate's run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
 			root, startsAt(starts), raised.ArchitectGeneration(), raised.Generation)
 	}
@@ -119,44 +156,44 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 
 // The boot's report of the claims nothing will wake leaves out a failed root architect whose start
 // is queued: StartFor counts it, from the architect's run (workflow.Stranded, record.Store.RoleRuns).
-// After the root's next change that run is still the tree's run, so a start of it queued before
-// the change is the start that wakes the claim, and the report names nothing.
-func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
+// After the gate root's next change that run is still the gate's run, so a start of it queued
+// before the change is the start that wakes the claim, and the report names nothing.
+func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheGatesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	pool := migratedPool(t)
 	const root = "ACME-2"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
+	seedGateRootArchitect(t, pool, fixture)
+	queueRootArchitect(t, pool, root, gateRunStart(root, 1))
 	raised := rootsNextChange(t, pool, root)
 
 	if named := strandedNow(t, pool); len(named) != 0 {
-		t.Fatalf("Stranded names %+v. Want nothing: the start of the tree's run %d is queued. "+
+		t.Fatalf("Stranded names %+v. Want nothing: the start of the gate's run %d is queued. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
 			named, raised.ArchitectGeneration(), raised.Generation)
 	}
 }
 
-// A stop of a root's architect serves the root's own generation (the outbox's supervise fence
+// A stop of a gate root's architect serves the root's own generation (the outbox's supervise fence
 // holds every supervise row but an architect's start to it), and one queued after a start undoes
-// that start (workflow's actingStop). So the run of a root's architect after the root's next change
-// holds its starts of the tree's run and its stops of the root's own generation together. A failed
-// architect whose queued start a newer suspend undoes is one nothing will wake, and the report
-// names it.
-func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
+// that start (workflow's actingStop). So the run of a gate root's architect after the root's next
+// change holds its starts of the gate's run and its stops of the root's own generation together. A
+// failed architect whose queued start a newer suspend undoes is one nothing will wake, and the
+// report names it.
+func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheGatesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
 	pool := migratedPool(t)
 	const root = "ACME-3"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
+	seedGateRootArchitect(t, pool, fixture)
+	queueRootArchitect(t, pool, root, gateRunStart(root, 1))
 	raised := rootsNextChange(t, pool, root)
 	queueRootArchitect(t, pool, root, record.SuperviseRequest{Op: "suspend", Generation: raised.Generation,
 		Reason: "the root's own run stops its architect"})
 
 	named := strandedNow(t, pool)
 	if token := architectToken(t, root); len(named) != 1 || named[0].Token != token {
-		t.Fatalf("Stranded names %+v. Want the failed architect %s: the suspend of the root's generation %d undoes the start of the tree's run %d queued before it",
+		t.Fatalf("Stranded names %+v. Want the failed architect %s: the suspend of the root's generation %d undoes the start of the gate's run %d queued before it",
 			named, token, raised.Generation, raised.ArchitectGeneration())
 	}
 }

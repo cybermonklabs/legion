@@ -11,10 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The cases here are two traces, and the final credit they stand on. In each trace, a delivery's
@@ -249,4 +251,101 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	if got := r.held(ofKind(record.OutboxKindDesignChanges)); len(got) != 0 {
 		t.Fatalf("the sweep queued %d design_changes rows after the tester's turn ran, want none: nothing is news again", len(got))
 	}
+}
+
+// A next change keeps the gate holder's architect and every member's standing news credit on
+// their gate run. Raising tree_generation with this change would tell those members the same
+// version again. A new run must do the opposite: the earlier run's deliveries count no news in
+// it, so each member is told again when the gate reopens.
+func TestAGateHoldersNextChangeKeepsItsArchitectAndEachMembersNews(t *testing.T) {
+	gateRunNews(t, false)
+}
+
+func TestAGateRootsNewRunOwesEachMemberItsNewsAgain(t *testing.T) {
+	gateRunNews(t, true)
+}
+
+func gateRunNews(t *testing.T, newRun bool) {
+	t.Helper()
+	r := newNewsReconcileRig(t)
+	root := r.member(reconcileRoot, "", phase.Verifying)
+	root.HoldsGate, root.Status, root.DispatchStatus = true, "testing", "testing"
+	putChainIssue(t, r.pool, r.records, root)
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		rootNow, err := r.records.Issue(r.ctx, tx, root.Key)
+		if err == nil {
+			root = *rootNow
+		}
+		return err
+	})
+	before := root.ArchitectGeneration()
+	members := []string{reconcileChild, "LEGION-302"}
+	st := r.claimStore()
+	for _, key := range members {
+		r.member(key, reconcileRoot, phase.Implementing)
+		r.told(key, record.AudienceHolder, 3)
+		token := r.holder(key, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		news, err := json.Marshal(record.DeliveryNews{Task: "Implement the plan.", Items: []record.DeliveryNewsItem{
+			reconcileItem(key, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, 3, 5)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC()
+		if err := st.PutDelivery(r.ctx, token, supervise.Delivery{ID: "gate-run:" + key, Generation: 1,
+			Task: "Implement the plan.", Phase: phase.Implementing, News: news, Carried: news, QueuedAt: at, ConfirmedAt: at}); err != nil {
+			t.Fatalf("confirm %s's design news: %v", key, err)
+		}
+		if took, _ := r.toldOf(key, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {
+			t.Fatalf("%s before the transition took version %d, want its standing credit of version 5", key, took)
+		}
+	}
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now}, nil)
+	r.inTx(func(tx pgx.Tx) error {
+		if newRun {
+			return engine.NewRun(r.ctx, tx, root, intake.DispatchIssue{Key: root.Key, Status: "todo", Title: root.Title,
+				Rank: root.Rank, Seq: root.LastDispatchSeq + 1})
+		}
+		return engine.StartNextChange(r.ctx, tx, root, nil, workflow.ChangeInPlace(root))
+	})
+	// A new run registers its gate again; no version changed, so only the run can make its
+	// members owe the same news again.
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc,
+			LatestVersion: 5, ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 31}, EverOpened: true})
+	})
+	r.inTx(func(tx pgx.Tx) error {
+		after, err := r.records.Issue(r.ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		wantRun := before
+		if newRun {
+			wantRun = before + 1
+		}
+		if after.Generation != root.Generation+1 || after.ArchitectGeneration() != wantRun {
+			t.Fatalf("the gate holder after the transition = generation %d, architect run %d; want %d and %d",
+				after.Generation, after.ArchitectGeneration(), root.Generation+1, wantRun)
+		}
+		facts, chains, err := record.ReadTreeNewsFacts(r.ctx, r.records, tx, config.DesignGateRootIssues.Steps(), "LEGION", reconcileRoot)
+		if err != nil {
+			return err
+		}
+		news := record.OwedNews(facts)
+		for _, key := range members {
+			member, ok := chains.Record(key)
+			if !ok || member.Generation != 1 {
+				t.Fatalf("the transition moved another issue's run: %s = %+v", key, member)
+			}
+			owed, _ := news.Member(key)
+			if newRun {
+				if len(owed.Items) != 1 || owed.Items[0].To != 5 {
+					t.Fatalf("%s after the gate root's new run owes %+v, want version 5 again", key, owed.Items)
+				}
+			} else if len(owed.Items) != 0 {
+				t.Fatalf("%s after its gate holder's next change owes %+v, want no news again", key, owed.Items)
+			}
+		}
+		return nil
+	})
 }

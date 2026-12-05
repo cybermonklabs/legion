@@ -267,14 +267,16 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 	}
 }
 
-// A tree root's architect starts at the tree's run, which a next change of the root leaves behind
-// the root's own generation (record.Issue.GenerationOf). A cancelled release queued the architect's
-// start at that run, as the daemon's builder writes it (releaseResume), and the claim reads
-// `released` until that start runs. A delivery for the architect in that time looks for the start
-// at the run it serves (deliveryWake, store.Store.TakeDeliveryWake). So it takes no wake, records
-// no resume, resumes nothing in process and waits as a routine wait. The control is a tester of
-// the same root, whose start serves the root's own generation.
-func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *testing.T) {
+// The architect of a root that holds its own design gate starts at the gate's run, which a next
+// change of the root leaves behind the root's own generation (record.Issue.GenerationOf). A
+// cancelled release queued the architect's start at that run, as the daemon's builder writes it
+// (releaseResume), and the claim reads `released` until that start runs. A delivery for the
+// architect in that time looks for the start at the run it serves (deliveryWake,
+// store.Store.TakeDeliveryWake). So it takes no wake, records no resume, resumes nothing in process
+// and waits as a routine wait. The control is a tester of the same root, whose start serves the
+// root's own generation. (Main's case of the tree's run, ported to this release, which stores no
+// tree.)
+func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheGatesRun(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {
 		t.Run(string(role), func(t *testing.T) {
@@ -282,19 +284,22 @@ func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *te
 			rig := newIdleRig(t)
 			ctx := context.Background()
 			machine := rig.releasedRole(t, role)
-			if _, err := rig.pool.Exec(ctx, `update issues set generation = 2 where key = $1`, rig.issue.Key); err != nil {
+			if _, err := rig.pool.Exec(ctx, `update issues set generation = 2, holds_gate = true where key = $1`, rig.issue.Key); err != nil {
 				t.Fatalf("move the root's generation on: %v", err)
+			}
+			if _, err := rig.pool.Exec(ctx, `update claims set holds_gate = true where issue = $1 and role = 'architect'`, rig.issue.Key); err != nil {
+				t.Fatalf("mark the root's architect as holding its gate: %v", err)
 			}
 			root, err := rig.runner.issue(ctx, rig.issue.Key)
 			if err != nil {
 				t.Fatalf("read the root: %v", err)
 			}
-			if root.Tree != rig.issue.Key || root.Generation != 2 || root.TreeGeneration != 1 {
-				t.Fatalf("the root after its next change = generation %d, tree's run %d; want 2 and 1: the case's premise",
-					root.Generation, root.TreeGeneration)
+			if !root.HoldsGate || root.Generation != 2 || root.TreeGeneration != 1 {
+				t.Fatalf("the root after its next change = generation %d, gate's run %d, holding its gate %t; want 2, 1 and true: the case's premise",
+					root.Generation, root.TreeGeneration, root.HoldsGate)
 			}
 			row, err := rig.runner.releaseResume(rig.issue.Key, rig.issue.Tree)(role,
-				store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration}, store.DroppedWake{})
+				store.IssueRun{Generation: root.Generation, TreeGeneration: root.TreeGeneration, HoldsGate: root.HoldsGate}, store.DroppedWake{})
 			if err != nil {
 				t.Fatalf("build the cancel's start of the %s: %v", role, err)
 			}

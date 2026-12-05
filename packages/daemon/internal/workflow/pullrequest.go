@@ -812,6 +812,7 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 func closedIssue(issue record.Issue) bool {
 	return issue.Status == record.DoneStatus || issue.Phase == phase.Done
 }
+
 // otherIssueBaseReason tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 // root says the issue is a root on its Dispatch chain (record.Chains.IsRoot), which a person

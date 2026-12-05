@@ -153,7 +153,7 @@ func TestUnrecordedChildTodoByWriter(t *testing.T) {
 		seedRunning(t, pool, parent, "")
 		seedSessionClaims(t, pool, agent)
 		written := dispatch.Issue{Key: child, Title: child, Status: "todo", Parent: new(parent), Rank: child, LastSeq: 2, ResolvedRepo: "acme/widgets"}
-		event := intake.OwnStatusWrite(written)
+		event := intake.OwnStatusWrite(written, "", "")
 		fact := intake.ObservedIssue(written)
 		fact.Delivered = &event
 		applyAsTheDaemon(t, pool, admission, "outbox", "release-children-todo", fact, admission.engine)

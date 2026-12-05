@@ -1342,7 +1342,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
+	tree := noticeSnapshot{noticeRoute: routingChains(t, []record.Issue{root}, nil, []string{root.Key}), root: root.Key}
 	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 72
@@ -1393,7 +1393,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), State: supervise.StateFailed}, ""); err != nil {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
-	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
+	tree := noticeSnapshot{noticeRoute: routingChains(t, []record.Issue{root}, nil, []string{root.Key}), root: root.Key}
 	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 74
@@ -1477,7 +1477,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 		}
 	}}
 	runner := &outbox{supervisor: sup, records: landing, pool: pool, log: quietLogger()}
-	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
+	tree := noticeSnapshot{noticeRoute: routingChains(t, []record.Issue{root}, nil, []string{root.Key}), root: root.Key}
 	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 73

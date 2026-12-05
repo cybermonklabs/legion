@@ -85,7 +85,7 @@ func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands
 	by supervise.SuspendSource, given int64,
 ) claim.Token {
 	t.Helper()
-	seedTreeAndMember(t, pool, root, key, stands, changeGeneration, false)
+	seedTreeAndMember(t, pool, root, key, stands, changeGeneration)
 	role := phase.RoleFor(stands)
 	token := putWorkerClaim(t, pool, root, key, role, changeGeneration, state, by)
 	nextChangeRecord(t, pool, key, role, token)

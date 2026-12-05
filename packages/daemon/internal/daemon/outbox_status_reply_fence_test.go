@@ -74,7 +74,7 @@ func TestOutboxStatusReplyRefusesAnEarlierReturnAtCommit(t *testing.T) {
 				t.Errorf("a reply from before the return applied %+v, want no fact", got)
 			}
 			// The actual event is not an outbox effect and is still eligible to apply.
-			if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "own-status-event", intake.OwnStatusWrite(written), facts.outboxFactHandler); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "own-status-event", intake.OwnStatusWrite(written, "", ""), facts.outboxFactHandler); err != nil {
 				t.Fatal(err)
 			}
 			if got := facts.facts(); len(got) != 1 {

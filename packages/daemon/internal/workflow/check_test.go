@@ -764,9 +764,9 @@ func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 			merge: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rig.clock.now.Add(time.Hour)) },
 		},
 		{
-			name: "a re-admitted root", issue: "LEGION-208", mergeSHA: "merge-45",
+			name: "a root reopened at a new run", issue: "LEGION-208", mergeSHA: "merge-45",
 			setup: func(t *testing.T) checkRig {
-				rig := readmittedRootRig(t)
+				rig := reopenedRootRig(t)
 				parent := "LEGION-208"
 				seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 				return rig

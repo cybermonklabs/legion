@@ -154,10 +154,10 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
-	all := append(slices.Clone(every), string(record.OutboxKindRetentionEnd))
-	slices.Sort(all)
-	if !slices.Equal(held, all) {
-		t.Fatalf("after every migration outbox_kinds holds %v, want %v", held, all)
+	kinds := append(slices.Clone(every), string(record.OutboxKindRetentionEnd))
+	slices.Sort(kinds)
+	if !slices.Equal(held, kinds) {
+		t.Fatalf("after every migration outbox_kinds holds %v, want %v", held, kinds)
 	}
 	if err := queue("merge_holds_changed", `{"project": "LEGION"}`); !refusedForItsKind(err) {
 		t.Fatalf("queueing a merge_holds_changed row after every migration = %v, want the foreign key to refuse it (23503)", err)

@@ -125,7 +125,7 @@ func TestTheClaimReadsOfTheAdmissionPassUseAnIndex(t *testing.T) {
 			return err
 		}, "claims_project"},
 		{"RoleRuns", func(tx pgx.Tx) error {
-			_, err := records.RoleRuns(ctx, tx, []RoleRunKey{{Token: claim.Token("claim-3607"), Issue: issue, Role: claim.RoleArchitect}})
+			_, err := records.RoleRuns(ctx, tx, []RoleRunKey{RunKey(claim.Token("claim-3607"), Issue{Key: issue}, claim.RoleArchitect)})
 			return err
 		}, "claims_pkey"},
 		{"ClaimSession", func(tx pgx.Tx) error {

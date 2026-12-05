@@ -78,7 +78,7 @@ func TestAStatusCallsWriteGoesOnOverTheDaemonsOwnStatusMoveInFlight(t *testing.T
 	}
 	echo := func(id string, status string, seq int64) {
 		t.Helper()
-		fact := intake.OwnStatusWrite(dispatch.Issue{Key: key, Project: "LEGION", Status: status, Title: key, ResolvedRepo: "acme/widgets", LastSeq: seq, HandedOver: true})
+		fact := intake.OwnStatusWrite(dispatch.Issue{Key: key, Project: "LEGION", Status: status, Title: key, ResolvedRepo: "acme/widgets", LastSeq: seq, HandedOver: true}, "", "")
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil {
 			t.Fatalf("apply the echo of %s at %d: %v", status, seq, err)
 		}

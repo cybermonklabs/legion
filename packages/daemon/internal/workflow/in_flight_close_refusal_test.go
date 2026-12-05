@@ -1,56 +1,42 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tester's red test of INFRA-4730 at 19287708: an in-flight close refusal from before a stop and
-// return of a merged issue in merging.
+// The tester's red test of INFRA-4730 at 19287708: an in-flight close refusal from before a stop
+// and return. Its setup uses the verifying/count-close lifecycle under the architect's ruling
+// dispatch://INFRA-4730/comment/7061f6e2-f530-4589-b990-c627cd5cb5e6; its assertions are unchanged.
 // Ruling 1c8109ec: "Every return raises it, and every queued effect carries it beside the generation
 // and the entry. record.LateAt refuses an effect whose count is below the issue's." / "An effect in
 // flight is refused where it commits, not only where it is read, as decision 10 already does for the
 // entry." R20: "so each one of the entry before the stop is refused: a stop, a close status and a
 // cleanup among them".
 //
-// A merged issue in merging queues its close (Close Row #1, returns=0, PendingClose={gen:1, entry:E}).
-// While Close Row #1 is in flight at Dispatch, a person stops (backlog: drops row, clears PendingClose)
-// and returns (in_progress: raises returns to 1, entry stays E, closeAwaitingMerge queues Close Row #2
-// with returns=1 and PendingClose={gen:1, entry:E}). Now Close Row #1's PARENT_STATUS_CONFLICT commits
-// intake.CloseRefused{Issue, Generation: 1, Entry: E}. It belongs to the entry before the stop and
-// MUST NOT mark Close Row #2's PendingClose as Refused or send the architect a stale message-refused notice.
+// A passing check read queues close 1 in verifying. A stop drops that close; the return keeps
+// the entry and raises Returns, and another passing read queues close 2. Close 1's refusal then
+// changes nothing of close 2. Equal entries leave the count of returns as the only stale fence.
 func TestAnInFlightCloseRefusalOfTheEntryBeforeAStopRefusesNothingOfTheCloseAfterTheReturn(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	cwSeedParent(t, pool, cwParent, phase.Merging, 42, func(issue *record.Issue) {
-		issue.HandedOver, issue.HoldsGate = true, true
-	})
-	rwSeedRows(t, pool)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/" + cwParent, HeadSHA: "head", MergeSHA: "c0de", Failing: []string{}})
-
-	// Queue Close Row #1 at returns=0.
-	onStored(t, pool, engine, cwParent, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		return engine.closeAwaitingMerge(ctx, tx, issue)
-	})
+	rig := newWaitRig(t, "")
+	pool, engine := rig.pool, rig.engine
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.read(cwParent, answerOf(cwParent, nil, passing("c-after", waitRootMerge)))
 	before := rcFence(t, pool, cwParent)
 	p1 := storedIssue(t, pool, cwParent).PendingClose
 	if p1 == nil || p1.Refused {
 		t.Fatalf("premise: want PendingClose non-nil and not refused before stop, got %+v", p1)
 	}
 
-	// Stop then return (merged issue in merging: raises returns to 1, entry stays before.Entry, queues Close Row #2).
-	applyFacts(t, pool, engine)("red8-close-stop", rcReading(cwParent, 2, "backlog"))
+	// Stop and return in verifying: the entry stays equal and Returns rises by one.
+	rig.fact(rcReading(cwParent, 2, "backlog"))
 	afterStop := rcLastID(t, pool)
-	applyFacts(t, pool, engine)("red8-close-return", rcReading(cwParent, 3, "in_progress"))
+	rig.fact(rcReading(cwParent, 3, "in_progress"))
+	rig.read(cwParent, answerOf(cwParent, nil, passing("c-after", waitRootMerge)))
 	afterReturn := rcFence(t, pool, cwParent)
 	p2 := storedIssue(t, pool, cwParent).PendingClose
 	if afterReturn.Returns != before.Returns+1 || afterReturn.Entry != before.Entry || p2 == nil || p2.Refused {

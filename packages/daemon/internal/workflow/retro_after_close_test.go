@@ -1048,7 +1048,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.at(time.Hour + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2)
-			lingering(t, r.pool, "LEGION-208")
+			leftIn(t, r.pool, "LEGION-208", "done", phase.Done)
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
 				t.Fatalf("issue_suspend rows of the root at its close = %d, want none: the retro's agent holds the pod", len(got))
@@ -1581,48 +1581,6 @@ func TestEveryEndOfARetroAfterACloseStopsWhatItKeptOfItsOwnIssueAlone(t *testing
 					}
 				}
 			})
-		}
-	}
-}
-
-// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
-// takes the root's pod and the child's own (suspendRootPod, stopIssueAfterRetro), each by an
-// IssueSuspend at the tree's run, which store.IssueSuspension acts on. The root here had a next
-// change before its close, which raised its own generation to 2 and left its tree's run at 1, so
-// a suspension that named the root's generation as the tree's run would be dropped and the pod
-// would wait for a backstop.
-func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-208", "LEGION-209"
-	r := newRetroRig(t)
-	r.root(t, phase.Implementing)
-	r.member(t, child, root, phase.Admitted, 43)
-	r.runTo(t, child, phase.Implementing)
-	r.person(t, child, "done")
-	r.person(t, root, "done")
-	lingering(t, r.pool, root)
-	if result := r.report(t, root, 1); result.Refusal != nil {
-		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
-	}
-	// The root's next change before its close: its own generation raised, its tree's run kept.
-	if _, err := r.pool.Exec(t.Context(), `update issues set generation = 2, tree_generation = 1 where key = $1`, root); err != nil {
-		t.Fatalf("raise the root's generation past its tree's run: %v", err)
-	}
-	r.at(10 * time.Minute)
-	mark := r.mark(t)
-	if result := r.report(t, child, 3); result.Refusal != nil {
-		t.Fatalf("the report of the child's retro was refused: %+v", result.Refusal)
-	}
-	for _, tc := range []struct {
-		key        string
-		generation uint64
-	}{{root, 2}, {child, 3}} {
-		if got := rowsSince(t, r.pool, tc.key, string(record.OutboxKindIssueSuspend), mark); len(got) != 1 {
-			t.Fatalf("issue_suspend rows of %s at the end of the child's retro = %d, want one", tc.key, len(got))
-		}
-		suspensions := issueSuspensions(t, r.pool, tc.key)
-		if last := suspensions[len(suspensions)-1]; last.Generation != tc.generation || last.TreeGeneration != 1 {
-			t.Fatalf("%s's suspension at the end of the child's retro = %+v, want its generation %d and the tree's run 1", tc.key, last, tc.generation)
 		}
 	}
 }

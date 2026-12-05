@@ -51,7 +51,7 @@ type waitRig struct {
 func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -65,13 +65,12 @@ func (r *waitRig) fact(fact intake.Fact) intake.Result {
 	return r.apply(fmt.Sprintf("wait-fact-%d", r.facts), fact)
 }
 
-// seedRoot records the root standing at at with status, in a tree that runs, with its merger's row
-// and its open pull request #42 from legion/LEGION-208 into main at headOne.
+// seedRoot records the root standing at at with status, with its merger's row and its open pull
+// request #42 from legion/LEGION-208 into main at headOne.
 func (r *waitRig) seedRoot(at phase.Phase, status string) {
 	r.t.Helper()
 	seedIssue(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
-	seedTreeLifecycle(r.t, r.pool, waitRoot)
+		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", HoldsGate: true, LastDispatchSeq: 1})
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
 		Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne, Failing: []string{}})
@@ -364,8 +363,8 @@ func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 }
 
 // From verifying, a fresh read of all passes, with the production check of the issue's generation
-// recorded at the newest merge, closes the issue: done in Dispatch, its tree lingers, and the close
-// is marked as one on its checks.
+// recorded at the newest merge, closes the issue: done in Dispatch, and the close is marked as one
+// on its checks.
 func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -374,23 +373,24 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
-	if got := rig.rows(waitRoot, "linger_close"); got != 1 {
-		t.Fatalf("linger_close rows = %d, want the root's tree lingering", got)
-	}
 }
 
-// closedOnChecks fails the test unless issue closed on its checks: done on the record and in one
-// status write, closed_on_checks_at set, and close-wait.md's last version saying it closed, queued
-// before the status write of done.
+// closedOnChecks fails the test unless issue closed on its checks: one status write of done
+// queued as the close on the checks (record.PendingClose), closed_on_checks_at set, and
+// close-wait.md's last version saying it closed, queued before the status write of done. The
+// close then lands as Dispatch's echo of that write lands it (landClose), and the record stands
+// at done.
 func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	t.Helper()
-	rig.stands(issue, phase.Done, "done")
 	if got := rig.statusWrites(issue, "done"); got != 1 {
 		t.Fatalf("%s's done status writes = %d, want one", issue, got)
 	}
 	closed := rig.issue(issue)
 	if closed.ClosedOnChecksAt == nil {
 		t.Fatalf("%s is not marked closed on its checks", issue)
+	}
+	if closed.PendingClose == nil || closed.PendingClose.Kind != closeKindChecks {
+		t.Fatalf("%s's queued close = %+v, want the close on its checks", issue, closed.PendingClose)
 	}
 	if stored := rig.stored(issue); stored.Closed == nil || !stored.Closed.Equal(*closed.ClosedOnChecksAt) {
 		t.Fatalf("%s's stored wait = %+v, want it closed at %s", issue, stored, closed.ClosedOnChecksAt)
@@ -399,6 +399,8 @@ func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	if publish == 0 || done == 0 || publish > done {
 		t.Fatalf("close-wait.md's last row %d and the done write %d, want the document's row first", publish, done)
 	}
+	landClose(t, rig.pool, rig.engine, issue)
+	rig.stands(issue, phase.Done, "done")
 }
 
 // lastID is the id of issue's newest outbox row of kind, 0 for none.
@@ -428,45 +430,26 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 // entry into verifying: the architect withdraws a defect in merging, which stores the withdrawal
 // and queues nothing because a row already waits, the pull request merges before that row runs,
 // and the entry builds the wait afresh (waitOf). The entry keeps it, so the one version the row
-// writes names the withdrawn defect and its reason, and so does a lingering tree's merge, which
-// writes the wait on a path of its own (closeMerged).
+// writes names the withdrawn defect and its reason.
 func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		linger  bool
-		merging func(rig *waitRig)
-	}{
-		{name: "a merge in merging", merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
-		{name: "a lingering tree's merge", linger: true, merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			tc.merging(rig)
-			if tc.linger {
-				until := rig.now.Add(time.Hour)
-				issue := rig.issue(waitRoot)
-				issue.LingerUntil = &until
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(t.Context(), tx, issue) })
-			}
-			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
-			rig.withdrew(waitRoot, withdrawn)
-			rig.mergeRoot()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
+	rig.withdrew(waitRoot, withdrawn)
+	rig.mergeRoot()
 
-			stored := rig.stored(waitRoot)
-			if len(stored.Withdrawn) != 1 || stored.Withdrawn[0].ID != withdrawn.ID || stored.Withdrawn[0].Reason != withdrawn.Reason {
-				t.Fatalf("the stored wait's withdrawals after the merge = %+v, want defect %d with its reason: no version has said it yet",
-					stored.Withdrawn, withdrawn.ID)
-			}
-			document, err := record.CloseWaitDocument(rig.issue(waitRoot))
-			if err != nil {
-				t.Fatalf("render close-wait.md: %v", err)
-			}
-			if !strings.Contains(document, withdrawn.Reason) || !strings.Contains(document, withdrawn.Text) {
-				t.Fatalf("close-wait.md = %q, want it to name the withdrawn defect %d and its reason", document, withdrawn.ID)
-			}
-		})
+	stored := rig.stored(waitRoot)
+	if len(stored.Withdrawn) != 1 || stored.Withdrawn[0].ID != withdrawn.ID || stored.Withdrawn[0].Reason != withdrawn.Reason {
+		t.Fatalf("the stored wait's withdrawals after the merge = %+v, want defect %d with its reason: no version has said it yet",
+			stored.Withdrawn, withdrawn.ID)
+	}
+	document, err := record.CloseWaitDocument(rig.issue(waitRoot))
+	if err != nil {
+		t.Fatalf("render close-wait.md: %v", err)
+	}
+	if !strings.Contains(document, withdrawn.Reason) || !strings.Contains(document, withdrawn.Text) {
+		t.Fatalf("close-wait.md = %q, want it to name the withdrawn defect %d and its reason", document, withdrawn.ID)
 	}
 }
 
@@ -526,14 +509,14 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues
-// beneath it (record.OpenBeneath, which reads this tree's members) never count it, and only the
-// open children do. Its record is read from the store whatever tree holds it, so a rule that drops
+// A Dispatch child that the daemon's copy of the chain does not link under the merged issue is no
+// issue beneath it (record.OpenBeneath, which reads the copy's chain), so only the open children
+// count it. Its record is read from the store wherever the chain places it, so a rule that drops
 // every child the record holds in the workflow dropped this one too, and neither term counted it:
 // the root closed while Dispatch held its child open and at work. Once that child has merged and
 // stands in verifying it holds the close no longer: the parent waits for its work to land, and its
-// checks belong to its own tree and root (D10, the lead's ruling on the second read). The control
-// is the same child done, which holds nothing.
+// checks are its own (D10, the lead's ruling on the second read). The control is the same child
+// done, which holds nothing.
 func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	const own = "LEGION-301"
@@ -542,9 +525,9 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 		stands       phase.Phase
 		holds        bool
 	}{
-		{name: "its own tree at work", status: "in_progress", stands: phase.Implementing, holds: true},
-		{name: "its own tree merged, waiting for its checks", status: "testing", stands: phase.Verifying},
-		{name: "control: its own tree done", status: "done", stands: phase.Done},
+		{name: "unlinked child at work", status: "in_progress", stands: phase.Implementing, holds: true},
+		{name: "unlinked child merged, waiting for its checks", status: "testing", stands: phase.Verifying},
+		{name: "control: unlinked child done", status: "done", stands: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -566,7 +549,7 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 				return err
 			})
 			if !slices.Equal(view.wait.OpenChildren, []string{own}) || len(view.wait.Beneath) != 0 {
-				t.Fatalf("closeWait's open children = %v and issues beneath = %+v, want %s among the open children alone: it is no member of the root's tree",
+				t.Fatalf("closeWait's open children = %v and issues beneath = %+v, want %s among the open children alone: the chain links it under no issue",
 					view.wait.OpenChildren, view.wait.Beneath, own)
 			}
 		})
@@ -674,28 +657,6 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 	})
 }
 
-// A member of a lingering tree whose merge stood it in verifying closes on its checks there: the
-// close writes the member's done directly, as the lingering branch does, with child-closed to the
-// architect above it.
-func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 0 {
-		t.Fatalf("child-closed notices at the merge = %+v, want none: the member waits", got)
-	}
-	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-	closedOnChecks(t, rig, waitChild)
-	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 1 {
-		t.Fatalf("child-closed notices at the close = %+v, want one", got)
-	}
-}
-
 // A child whose production check closed recorded while it stood in verifying has its pod suspended
 // once at its close on its checks: the check's close closed the tester's claim and deleted nothing
 // of the pod, and the close queues the one IssueSuspend. Where its project runs no production
@@ -745,7 +706,6 @@ func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	rig := newWaitRig(t, "")
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, rig.pool, waitRoot)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot,
 		Base: "main", HeadSHA: headOne, MergeSHA: waitRootMerge, Failing: []string{}})
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")

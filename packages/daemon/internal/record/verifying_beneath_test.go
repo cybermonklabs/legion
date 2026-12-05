@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The rules beneath a merged issue (D10): a child's next change under an accepted ancestor is not
@@ -41,14 +40,16 @@ func TestAChildsNextChangeUnderAnAcceptedParentIsNotHeld(t *testing.T) {
 				beneath.Merge = Merge{Number: 70, Head: "head-70", SHA: "merge-70", Base: "main", Repo: "acme/widgets"}
 			}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, chainIssue(root, root, "", phase.Implementing, "in_progress")))
-				must(t, records.PutIssue(ctx, tx, chainIssue(merging, root, root, phase.Merging, "retro")))
-				must(t, records.PutIssue(ctx, tx, beneath))
+				for _, issue := range []Issue{
+					chainIssue(root, root, "", phase.Implementing, "in_progress"),
+					chainIssue(merging, root, root, phase.Merging, "retro"),
+					beneath,
+				} {
+					must(t, records.PutIssue(ctx, tx, issue))
+					putCopy(t, ctx, tx, issue)
+				}
 				approved := 1
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-				if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
-					t.Fatalf("open the tree of %s: %v", root, err)
-				}
 			})
 
 			inTx(t, st, func(tx pgx.Tx) {
@@ -111,14 +112,15 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 			if tc.beneath {
 				want = []string{child}
 			}
-			if got := OpenBeneath(above, members); !slices.Equal(got, want) {
+			chains := chainsOf(members, copyOf(members...))
+			if got := OpenBeneath(chains, parent); !slices.Equal(got, want) {
 				t.Errorf("OpenBeneath = %v, want %v: the parent's close waits for a child in verifying", got, want)
 			}
 			work := []string{}
 			if tc.works {
 				work = []string{child}
 			}
-			if got := WorkBeneath(above, members); !slices.Equal(got, work) {
+			if got := WorkBeneath(chains, parent); !slices.Equal(got, work) {
 				t.Errorf("WorkBeneath = %v, want %v: the sign-off does not wait for a child in verifying", got, work)
 			}
 		})
@@ -157,7 +159,7 @@ func TestARetroHeldParentDoesNotWaitOnAChildInVerifying(t *testing.T) {
 			if !slices.Equal(heldParents, []string{parent}) {
 				t.Fatalf("the parents held before their retro = %v, want %s: the fixture is no such parent", heldParents, parent)
 			}
-			holds := retroHoldsOf(&passChain{issues: issues}, heldParents, nil, nil)[parent]
+			holds := retroHoldsOf(chainsOf(issues, copyOf(issues...)), heldParents, nil, nil)[parent]
 			want := []string{}
 			if tc.holds {
 				want = []string{child}
