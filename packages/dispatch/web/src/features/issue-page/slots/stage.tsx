@@ -18,7 +18,13 @@ import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { focusAsOpening, focusIsLoose, TAB_STOP_ROW, takesOpeningFocus } from "../tree-focus";
+import {
+  focusAsOpening,
+  focusIsLoose,
+  STAGE_VIEW_ATTRIBUTE,
+  TAB_STOP_ROW,
+  takesOpeningFocus,
+} from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -367,16 +373,17 @@ function useOpensAtTop(opens: boolean): void {
 
 /**
  * What the stage draws a slot in, the outline or a view: a box that adds none
- * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
- * failed read's line drawn in it that leaves the page with the focus in it says so
- * (`FailedLineLeaves`). Where it leaves after the reader's own Retry - their press of its Retry
- * stands while the read it asked again is out (`pressed`) - the focus goes to the next failed
- * read's Retry, to the tree's tab-stop row, or to the tree itself, in that order, without
- * scrolling (decisions 207 and 214); if something else took the focus in the render the line left
- * in, it stays there. Where it leaves with no such press standing - a read the page asked again on
- * its own, as an event's refresh or the window's focus does, answers - the reader did not cause
- * it: the focus stays on the page's body, where the browser put it, and nothing scrolls (decision
- * 645).
+ * (`display: contents`), a place to look for the slot's tree, which draws its own measure. It
+ * carries the stage's mark (`STAGE_VIEW_ATTRIBUTE`), by which a press of a view control finds the
+ * focus in the view it leaves (`IssuePresets.tsx`'s `leaveTheView`). A failed read's line drawn
+ * in it that leaves the page with the focus in it says so (`FailedLineLeaves`). Where it leaves
+ * after the reader's own Retry - their press of its Retry stands while the read it asked again is
+ * out (`pressed`) - the focus goes to the next failed read's Retry, to the tree's tab-stop row, or
+ * to the tree itself, in that order, without scrolling (decisions 207 and 214); if something else
+ * took the focus in the render the line left in, it stays there. Where it leaves with no such
+ * press standing - a read the page asked again on its own, as an event's refresh or the window's
+ * focus does, answers - the reader did not cause it: the focus stays on the page's body, where the
+ * browser put it, and nothing scrolls (decision 645).
  */
 function StageBox({
   box: given,
@@ -460,7 +467,7 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box}>
+      <div className="contents" ref={box} {...{ [STAGE_VIEW_ATTRIBUTE]: "" }}>
         {children}
       </div>
     </FailedLineLeaves.Provider>

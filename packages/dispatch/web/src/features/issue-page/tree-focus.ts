@@ -12,6 +12,11 @@ import { abortOnReaderAct } from "./reader-acts";
 /** The row of a slot's tree that holds its one tab stop (the WAI-ARIA tree pattern). */
 export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
+/** The mark of the box the stage draws its view in, the outline or a view in its place
+ *  (`slots/stage.tsx`'s `StageBox`): what stands in it now goes as a press of a view control
+ *  draws another view (`IssuePresets.tsx`'s `leaveTheView`). */
+export const STAGE_VIEW_ATTRIBUTE = "data-stage-view";
+
 /** The outline's row whose key is `rowKey` (`tree-keys.ts`'s `rowKeyOf`), as a selector. */
 export function rowSelectorOf(rowKey: string): string {
   return `[data-node-row][data-row-key="${CSS.escape(rowKey)}"]`;

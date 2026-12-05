@@ -45,6 +45,7 @@ import {
 } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
+import { STAGE_VIEW_ATTRIBUTE } from "./tree-focus";
 import { type FilterState, filterStateOf, type ViewFilter } from "./view-row-tools";
 
 /** What the view row's Filter control is drawn from (`FilterControl`), where the view draws
@@ -212,6 +213,8 @@ export function IssuePresets({
     // Part N's words (its R4) go with the reader, as `?q=`, to the control they press: the view
     // pressed draws with the words, and the box keeps them.
     const to = preset === active && preset !== "conversation" ? "conversation" : preset;
+    // The view the stage draws now goes, so the focus leaves it first (`leaveTheView`).
+    leaveTheView(to);
     navigate(`${presetPath(issueKey, to)}${wordsQuery(filter ?? "")}`);
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
@@ -410,7 +413,8 @@ export function IssuePresets({
                 // A press leaves the focus where it is. Focus taken on mousedown leaves the
                 // outline, which closes the body its row had open: on an address that names a
                 // node (`#b-`) the page grows shorter under the pointer, the press ends on
-                // something else, and the view does not change.
+                // something else, and the view does not change. Its click then takes the focus
+                // off the view it leaves (`press`, `leaveTheView`).
                 onMouseDown={(event) => event.preventDefault()}
                 ref={(node) => {
                   toggles.current[preset] = node;
@@ -883,6 +887,31 @@ function step(key: string, at: number, count: number): number | undefined {
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   return undefined;
+}
+
+/**
+ * Takes the focus off the view the stage draws now (`STAGE_VIEW_ATTRIBUTE`), onto the page's body,
+ * as a press of a view control is about to draw `to` in its place. A press by the pointer leaves
+ * the focus where it was (`keepFocusOnPress`), often on a row of that view, and React's commit
+ * would then take a focused element out: Chromium brings style and layout up to date inside that
+ * removal, which at 1440 px laid the Decisions view out at the column's new width just before it
+ * went, 22.5 ms against 3.8 ms on `main` (the architect's ruling,
+ * dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). The focus ends where the
+ * removal left it, on the body, and the new view's opening focus takes it from there
+ * (`slots/stage.tsx`'s `ViewStage`).
+ *
+ * A focus anywhere else stays where it is: on the control itself, which a key pressed, in the
+ * menu, the header, the pane or the composer. So does one in the outline where `to` is
+ * Conversation, which keeps the outline the stage draws (the body's own mark, `data-issue-body`):
+ * at another of the issue's addresses, or at a view's address naming a node beside it.
+ */
+function leaveTheView(to: Preset): void {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement)) return;
+  const view = focused.closest(`[${STAGE_VIEW_ATTRIBUTE}]`);
+  if (view === null) return;
+  if (to === "conversation" && view.querySelector("[data-issue-body]") !== null) return;
+  focused.blur();
 }
 
 /** The count a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, once

@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -13,6 +13,7 @@ import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import type { Filter, PresetSignal } from "./presets";
+import { STAGE_VIEW_ATTRIBUTE } from "./tree-focus";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -235,6 +236,183 @@ test("a press on the one control leaves the focus where it is, then opens its me
     expect(document.activeElement, "the menu opened with the focus off the view that is on").toBe(
       menuItem("spec")
     );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+/** The stage the page draws its view in, by its mark (`STAGE_VIEW_ATTRIBUTE`), holding one row:
+ *  the outline's, a row in the body's own mark (`data-issue-body`), at each address of
+ *  `outlineAt`, and a view's at every other. Each view is drawn anew for its address, as the
+ *  stage draws each, so the commit that draws another address takes its row out; the outline
+ *  stays drawn from one address of `outlineAt` to another. */
+function StandInStage({ outlineAt }: { outlineAt: readonly string[] }): ReactNode {
+  const { pathname } = useLocation();
+  const outline = outlineAt.includes(pathname);
+  return (
+    <div
+      className="contents"
+      key={outline ? "outline" : pathname}
+      {...{ [STAGE_VIEW_ATTRIBUTE]: "" }}
+    >
+      {outline ? (
+        <div data-issue-body="">
+          <button type="button">a row of the outline</button>
+        </div>
+      ) : (
+        <button type="button">a row of the view</button>
+      )}
+    </div>
+  );
+}
+
+/** Where the focus stood as the row moved to each address: read as that address is first
+ *  rendered, before the commit that draws it takes out what the stage drew. */
+function FocusAsAddressDraws({ seen }: { seen: Map<string, Element | null> }): ReactNode {
+  const { pathname } = useLocation();
+  if (!seen.has(pathname)) seen.set(pathname, document.activeElement);
+  return null;
+}
+
+/** The row at `address` with `active` on, between the page's header and its Contents pane, each
+ *  with a control of its own, and over the stage (`StandInStage`). */
+function drawPage(
+  address: string,
+  active: Preset,
+  outlineAt: readonly string[],
+  seen: Map<string, Element | null>
+): RenderResult {
+  return render(
+    <MemoryRouter initialEntries={[address]}>
+      <header>
+        <button type="button">Approve</button>
+      </header>
+      <IssuePresets active={active} issueKey="CORE-1" signals={SIGNALS} />
+      <aside>
+        <button type="button">an entry of Contents</button>
+      </aside>
+      <StandInStage outlineAt={outlineAt} />
+      <FocusAsAddressDraws seen={seen} />
+      <Address />
+    </MemoryRouter>
+  );
+}
+
+/** Presses `control` by the pointer, and fails where its mousedown moved the focus off `held`
+ *  (decision 93). */
+async function pointerPress(user: UserEvent, control: HTMLElement, held: Element): Promise<void> {
+  await user.pointer({ keys: "[MouseLeft>]", target: control });
+  expect(document.activeElement, "the press's mousedown moved the focus").toBe(held);
+  await user.pointer({ keys: "[/MouseLeft]", target: control });
+}
+
+// A press of a view control by the pointer leaves the focus where it is (decision 93), so where
+// it stands on a row of what the stage draws, the commit that draws the view pressed took a
+// focused element out, and Chromium brought style and layout up to date inside that removal
+// (dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). Its click takes the focus
+// off that row, onto the page's body, before it moves to the view's address: from a view to
+// another, and from the outline to a view, which the stage draws in the outline's place.
+test.each([
+  { active: "decisions", outlineAt: [], pressed: "threads", row: "a row of the view" },
+  {
+    active: "conversation",
+    outlineAt: [presetPath("CORE-1", "conversation")],
+    pressed: "spec",
+    row: "a row of the outline",
+  },
+] as const)(
+  "a pointer press of $pressed from $active takes the focus off $row, onto the page's body, before it moves to that view's address",
+  async ({ active, outlineAt, pressed, row }) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const seen = new Map<string, Element | null>();
+    const view = drawPage(presetPath("CORE-1", active), active, outlineAt, seen);
+    try {
+      const held = screen.getByRole("button", { name: row });
+      held.focus();
+      await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES[pressed] }), held);
+      const to = presetPath("CORE-1", pressed);
+      expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
+      expect(seen.get(to), "the focus was off the page's body as the press moved").toBe(
+        document.body
+      );
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
+
+// A press made from the keyboard on the view control itself, Enter or Space, keeps the focus on
+// that control: no row of the view the press leaves holds it.
+test.each([
+  ["Enter", "{Enter}"],
+  ["Space", " "],
+])("a press of a view control by %s keeps the focus on the control", async (_key, key) => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const seen = new Map<string, Element | null>();
+  const view = drawPage(presetPath("CORE-1", "decisions"), "decisions", [], seen);
+  try {
+    const threads = screen.getByRole("button", { name: PRESET_NAMES.threads });
+    act(() => threads.focus());
+    await user.keyboard(key);
+    const to = presetPath("CORE-1", "threads");
+    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
+    expect(seen.get(to), "the focus was off the control as the press moved").toBe(threads);
+    expect(document.activeElement).toBe(threads);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// A press of a view control by the pointer leaves a focus outside the view it leaves where it is:
+// in the page's header, and in the Contents pane.
+test.each([
+  ["the header", "Approve"],
+  ["the Contents pane", "an entry of Contents"],
+])(
+  "a pointer press of a view control with the focus in %s leaves it there",
+  async (_where, name) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const seen = new Map<string, Element | null>();
+    const view = drawPage(presetPath("CORE-1", "decisions"), "decisions", [], seen);
+    try {
+      const held = screen.getByRole("button", { name });
+      held.focus();
+      await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES.threads }), held);
+      const to = presetPath("CORE-1", "threads");
+      expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
+      expect(seen.get(to), "the focus left its place as the press moved").toBe(held);
+      expect(document.activeElement).toBe(held);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
+
+// A press that goes to Conversation where the stage draws the outline keeps that outline, so it
+// takes no row out and leaves the focus on the outline's row: the view that is on pressed at its
+// address naming a node beside it, which the stage draws the outline for.
+test("a pointer press that keeps the outline the stage draws leaves the focus on the outline's row", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const seen = new Map<string, Element | null>();
+  const spec = presetPath("CORE-1", "spec");
+  const conversation = presetPath("CORE-1", "conversation");
+  const view = drawPage(`${spec}#b-r1`, "spec", [spec, conversation], seen);
+  try {
+    const row = screen.getByRole("button", { name: "a row of the outline" });
+    row.focus();
+    await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES.spec }), row);
+    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(conversation);
+    expect(seen.get(conversation), "the focus left the outline's row as the press moved").toBe(row);
+    expect(document.activeElement).toBe(row);
   } finally {
     view.unmount();
     restoreMatchMedia();
