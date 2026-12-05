@@ -239,6 +239,7 @@ export function MentionField({
   );
   const listboxId = useId();
   const descriptionId = useId();
+  const listTabHelpId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
     caret,
@@ -386,7 +387,11 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={[descriptionId, ...(describedBy ?? [])].join(" ")}
+          aria-describedby={[
+            ...(description === undefined ? [] : [descriptionId]),
+            listTabHelpId,
+            ...(describedBy ?? []),
+          ].join(" ")}
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -463,8 +468,13 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
-      <p className="sr-only" id={descriptionId}>
-        {description} {LIST_TAB_HELP}
+      {description === undefined ? null : (
+        <p className="sr-only" id={descriptionId}>
+          {description}
+        </p>
+      )}
+      <p className="sr-only" id={listTabHelpId}>
+        {LIST_TAB_HELP}
       </p>
       <ListTabHelp />
     </>
