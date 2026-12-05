@@ -9,7 +9,8 @@
 #
 # Who runs it, and what it takes:
 #
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
+#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-artifact.sh \
+#     [--id <artifact-id> [--producer <job name>]] <out-dir> <artifact-name>
 #
 # <out-dir> is the directory the artifact's files are unzipped into, which the step after it
 # places where the job reads them. It must be absent or empty, so that no file another attempt
@@ -20,6 +21,16 @@
 # calls the workflow. Each caller reads its own artifact, even when several callers share a run.
 # The name goes into the artifact list's query and into a file name, so only a name of ASCII
 # letters, digits, `_` and `-` that does not start with `-` is read.
+# With --id, the read takes the artifact of that id and that name, and no other. A re-run uploads
+# the artifact again under the same name, and a later upload can hold a lower id than an earlier
+# one: in run 45306887784, the dispatch-browser-pr-binaries made at 02:14:39Z is id 14882677836,
+# below id 14883160012, made at 02:03:33Z. So a leg that reads the build its wait step selected
+# (.github/scripts/wait-in-place.sh) names that build's id. Without --id, the read takes the
+# artifact actions/download-artifact takes under the name: the one with the highest id (below).
+# <job name> is the job that uploads the artifact, as the run's jobs list names it, such as
+# `${{ inputs.job }} / binaries`, and the refusals name it. An empty --id stands for a producer the
+# run skipped: the leg has no build to test, and the read fails, naming that job, before any
+# request. An --id that is not a whole number above 0 is refused before any request.
 # GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
 # argument: an argument is on the process's command line, which every process of the runner can
 # read in /proc, so the token reaches curl through a header file this script writes with mode
@@ -52,7 +63,8 @@
 # three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
 # them at a stand-in server's scale; the workflow sets none of them.
 #
-# Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
+# Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh
+#   [--id <artifact-id> [--producer <job name>]] <out-dir> <artifact-name>
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
 # attempt that did not complete" of the shard and alone jobs, at the step "Download the
 # dashboard again, after a first attempt that did not complete" of each job that serves the
@@ -61,10 +73,24 @@
 # (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
+given=$#
+by_id=false
+wanted=""
+producer=""
+if [ "${1-}" = --id ] && [ "$#" -ge 2 ]; then
+  by_id=true
+  wanted=$2
+  shift 2
+  if [ "${1-}" = --producer ] && [ "$#" -ge 2 ]; then
+    producer=$2
+    shift 2
+  fi
+fi
 if [ "$#" -ne 2 ]; then
   echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
-    "artifact's exact name, and was given $# argument(s):" \
-    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>"
+    "artifact's exact name, and was given $given argument(s):" \
+    ".github/scripts/dispatch-browser-fetch-artifact.sh [--id <artifact-id> [--producer <job name>]]" \
+    "<out-dir> <artifact-name>"
   exit 1
 fi
 out=$1
@@ -74,6 +100,17 @@ name=$2
 if ! (LC_ALL=C && [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]); then
   echo "::error::dispatch-browser-fetch-artifact.sh reads an artifact whose name is ASCII letters," \
     "digits, '_' and '-' and does not start with '-', and was given $(printf '%q' "$name")"
+  exit 1
+fi
+if [ "$by_id" = true ] && [ -z "$wanted" ]; then
+  echo "::error::no artifact id for $name: its producer${producer:+ $producer} was skipped, so this leg has" \
+    "no build to test"
+  exit 1
+fi
+# An id as GitHub writes it: a whole number above 0, with no leading 0, compared as that text.
+if [ "$by_id" = true ] && ! (LC_ALL=C && [[ $wanted =~ ^[1-9][0-9]*$ ]]); then
+  echo "::error::dispatch-browser-fetch-artifact.sh takes as --id an artifact's id, a whole number" \
+    "above 0 with no leading 0, and was given $(printf '%q' "$wanted")"
   exit 1
 fi
 api=${GITHUB_API_URL:?GITHUB_API_URL must name the REST API}
@@ -115,6 +152,32 @@ curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors 
   "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
   "$work/artifacts.json" > "$work/artifact.json"
+# With --id, the artifact of that id under that name, and never the highest id in its place. Each
+# page of the list is read, since the id can be on any; an id the run does not hold under the name
+# is refused, naming the ids it does hold there.
+if [ "$by_id" = true ]; then
+  total=$(jq '.total_count // 0' "$work/artifacts.json")
+  pages=$(((total + 99) / 100))
+  lists=("$work/artifacts.json")
+  for page in $(seq 2 "$pages"); do
+    curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+      -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+      -o "$work/artifacts-$page.json" \
+      "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100&page=$page"
+    lists+=("$work/artifacts-$page.json")
+  done
+  jq -s '{artifacts: map(.artifacts[])}' "${lists[@]}" > "$work/listed.json"
+  jq --arg name "$name" --arg id "$wanted" \
+    'first(.artifacts[] | select(.name == $name and (.id | tostring) == $id)) // empty' \
+    "$work/listed.json" > "$work/artifact.json"
+  if [ ! -s "$work/artifact.json" ]; then
+    ids=$(jq -r --arg name "$name" '[.artifacts[] | select(.name == $name) | .id | tostring] | join(", ")' \
+      "$work/listed.json")
+    echo "::error::run $run holds no artifact named $name with id $wanted${producer:+ (producer $producer)}," \
+      "so nothing is read; the ids it holds under that name: ${ids:-none}"
+    exit 1
+  fi
+fi
 if [ ! -s "$work/artifact.json" ]; then
   echo "::error::run $run holds no artifact named $name, so there is nothing to read again"
   exit 1
@@ -122,20 +185,25 @@ fi
 held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
 id=$(jq -r '.id' "$work/artifact.json")
 if [ "$(jq -r '.expired' "$work/artifact.json")" != false ]; then
-  echo "::error::the newest artifact named $name in run $run, id $id, has expired, so there is" \
-    "nothing to read again"
+  echo "::error::the artifact named $name in run $run, id $id, has expired, so there is nothing" \
+    "to read"
   exit 1
 fi
 url=$(jq -r '.archive_download_url' "$work/artifact.json")
 size=$(jq -r '.size_in_bytes' "$work/artifact.json")
 digest=$(jq -r '.digest // ""' "$work/artifact.json")
 if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
-  echo "::error::the newest artifact named $name in run $run, id $id, carries no sha256 digest," \
+  echo "::error::the artifact named $name in run $run, id $id, carries no sha256 digest," \
     "so nothing could show that the bytes read are the bytes uploaded; it is not read"
   exit 1
 fi
-echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
-  "digest $digest"
+if [ "$by_id" = true ]; then
+  echo "artifact $name, id $id, created_at $(jq -r '.created_at' "$work/artifact.json"): $size bytes," \
+    "digest $digest"
+else
+  echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
+    "digest $digest"
+fi
 
 zip="$work/$name.zip"
 done=false
