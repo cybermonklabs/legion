@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The implementer, tester and reviewer prompts tell each role to write its own lines of the pull
+  request body once, at its handoff, and not after each push or result. A result stays in Dispatch
+  until then. The body's `Checks` line names `dispatch results --issue <KEY>` and the head, in
+  place of a line per check, and no role copies a line that `dispatch result` prints. The tester
+  writes that line at its handoff, with the head it tested. Thread replies still go out at once,
+  and only the body's `Threads` list waits for the handoff. A production check's task tells the
+  checking role to write the body's `Checks` line once, when it reports a pass or a fail.
+time: 2026-12-05T22:42:32Z
+custom:
+  Issue: INFRA-7988
