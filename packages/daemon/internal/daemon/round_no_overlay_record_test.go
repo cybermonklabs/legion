@@ -81,6 +81,7 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 
 	api := newIssueSandboxAPI()
 	url := api.serve(t)
+	stopController := api.runSuspensionOnly(t)
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	name := sandbox.SandboxName(token)
 	prompt := filepath.Join(t.TempDir(), "role.md")
@@ -106,6 +107,7 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 		t.Fatalf("the launch that builds the pod = %v, want it to set the Sandbox Running and wait out a pod the stand-in never made", err)
 	}
 	stopBuild()
+	stopController()
 	if mode := api.mode(name); mode != "Suspended" {
 		t.Fatalf("the Sandbox %s after the failed launch is %s, want it Suspended with the template that launch wrote", name, mode)
 	}

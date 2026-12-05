@@ -30,6 +30,8 @@ type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   /** The subject this surface is drawn for now (`KeyedWriteOptions.drawnFor`). */
   readonly drawnFor?: string;
+  /** Surfaces sharing a store can only handle each other's presses when their scopes agree. */
+  readonly scope?: string;
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
   /** What the write does once it lands, in the reader's words (`KeyedWriteOptions.made`). */
@@ -139,7 +141,7 @@ export type PressSurface = RefObject<OutstandingAnswerWriteOptions<unknown, AskP
 export type OutstandingAnswerShown = Omit<
   OutstandingAnswerWrite<AskPress>,
   "mutate" | "reset" | "retry" | keyof SubjectWrites
->;
+> & { readonly scope: string | undefined };
 
 /** Every write of one kind the reader makes from a card in one Inbox - its answers, its declines,
  *  its questions back or its replies (`useOutstandingAnswerWrites`). */
@@ -180,8 +182,8 @@ export interface OutstandingAnswerWrites {
  *
  * A press is written, and its landing or refusal handled, with the options of a surface
  * (`PressSurface`): the surface that made or last retried it, while that surface is drawn for
- * its ask; else a surface drawn for its ask where one is (`draw`), so that card's state follows
- * the write; else the surface that made or last retried it, as it last drew, whose callbacks
+ * its ask; else a surface of the same scope drawn for its ask (`draw`), so that card's state
+ * follows the write; else the surface that made or last retried it, as it last drew, whose callbacks
  * then change only what outlives it - a draft, a read.
  *
  * A landed press stays only while a surface is drawn for its ask, which reads its landing
@@ -195,15 +197,18 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   const [drawn] = useState(() => new Map<string, Set<PressSurface>>());
   const surfaceOf = (press: AskPress): OutstandingAnswerWriteOptions<unknown, AskPress> => {
     const maker = made.get(press);
-    const shown = drawn.get(press.ask.id);
-    const surface =
-      maker !== undefined && shown?.has(maker) === true
-        ? maker
-        : (shown?.values().next().value ?? maker);
-    if (surface === undefined) {
+    if (maker === undefined) {
       throw new Error("An ask write was pressed with no surface to write it");
     }
-    return surface.current;
+    const options = maker.current;
+    const shown = drawn.get(press.ask.id);
+    if (shown?.has(maker)) return options;
+    if (shown !== undefined) {
+      for (const surface of shown) {
+        if (surface.current.scope === options.scope) return surface.current;
+      }
+    }
+    return options;
   };
   const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
     drawn.has(askId)
@@ -239,6 +244,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
             failure instanceof SendStoppedError && entry !== undefined
               ? made.get(entry.press)?.current.request(entry.press).method
               : undefined,
+          scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,
         };
@@ -255,7 +261,12 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       },
       retry: (askId: string, surface: PressSurface) => {
         const entry = writes.newest.get(askId);
-        if (entry?.state === "failed") made.set(entry.press, surface);
+        if (
+          entry?.state === "failed" &&
+          made.get(entry.press)?.current.scope === surface.current.scope
+        ) {
+          made.set(entry.press, surface);
+        }
         writes.retry(askId);
       },
     }),
@@ -324,9 +335,8 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
   askId: string,
   options: OutstandingAnswerWriteOptions<TData, TVariables>
 ): OutstandingAnswerWrite<TVariables> | undefined {
-  // The Inbox's writes hold the presses of every surface of this kind, each made of that
-  // surface's own variables, so a press of this surface's is handed back as its own type, and
-  // this surface's options are handed over without it.
+  // Every surface reads the ask's write state. Only a surface of the press's own scope
+  // reads its variables, which have that scope's type.
   const erased = options as unknown as OutstandingAnswerWriteOptions<unknown, AskPress>;
   const surface = useRef(erased);
   useLayoutEffect(() => {
@@ -346,14 +356,14 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
     inbox?.pressedBy(askId, surface) ?? false
   );
   if (inbox === undefined) return undefined;
-  const shown = inbox.of(askId);
+  const { scope, variables, ...shown } = inbox.of(askId);
   return {
     ...shown,
     ...subject,
     mutate: (variables) => inbox.press(variables, surface),
     reset: () => inbox.forget(askId),
     retry: () => inbox.retry(askId, surface),
-    variables: shown.variables as TVariables | undefined,
+    variables: scope === options.scope ? (variables as TVariables | undefined) : undefined,
   };
 }
 

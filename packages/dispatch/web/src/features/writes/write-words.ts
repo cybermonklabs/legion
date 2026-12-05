@@ -44,6 +44,16 @@ export const UNKEYED_RETRY_NOTE =
  *  may have been made. */
 export const UNKEYED_CHANGE_WORDS = { made: "made", what: "this change" } as const;
 
+/** What a stop of an agent's turn from the live view that ended without Dispatch's verdict is
+ *  called and may have been (`notConfirmedText`), and what pressing Stop again does: it sends a
+ *  new stop under a key of its own, which is harmless, since a second stop of the turn has
+ *  nothing more to do (`stoppedWriteNote`'s `anew`). */
+export const STOPPED_TURN_STOP_WORDS = {
+  anew: "Pressing Stop again sends a new stop.",
+  made: "made",
+  what: "the stop of this turn",
+} as const;
+
 /** What a write does once it lands, in the reader's words, where its spec names no word of its own
  *  (`WriteSpec.made`): the word every write said before writes named their own, so an entry an
  *  older release kept, which names none, is read back as this one (`WriteStorage.load`). */
@@ -118,6 +128,25 @@ export function notSentRowText(label: string): string {
 
 /** What a message's send says once it is past `SEND_DEADLINE_MS` (`stillSendingText`). */
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
+
+/** What Inbox Compose says of an earlier send at its editor's address that Dispatch has not
+ *  confirmed (`sameAddressSendNote`), around that send's text: first that Dispatch has not
+ *  confirmed it (`lead`); then what sending the same text again does - it goes under the send's
+ *  own key while Dispatch keeps it (`underKey`), and is a new message once Dispatch has forgotten
+ *  the key (`expired`) - that a first send that landed makes two (`twice`), and where the send is
+ *  found once the dialog closes without Discard (`recovery`): a direct message's session, or
+ *  Pending changes. */
+export const SAME_ADDRESS_SEND_WORDS = {
+  expired: `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new message.`,
+  lead: "Dispatch has not confirmed this earlier send:",
+  recovery: {
+    before: "If you close this dialog without discarding, find this send in ",
+    elsewhere: "Pending changes",
+    session: "the recipient's session",
+  },
+  twice: "If the first message arrived, the same text can be delivered twice.",
+  underKey: `Send this exact text here within ${KEY_HOURS} hours of the first attempt to reuse the original key. After that, sending it again makes a new message.`,
+} as const;
 
 /** Why Stop trying takes no press once pressed: what a screen reader reads beside it, and its
  *  title where the surface raises tooltips. */

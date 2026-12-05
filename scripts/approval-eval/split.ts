@@ -48,7 +48,6 @@ Options:
 
 Exit status: 0 when the split was written, 2 when it could not run.`;
 
-/** How many of the cases the control lets through and the rule does not are named. */
 const LET_THROUGH_SHOWN = 5;
 
 interface Flags {
@@ -60,15 +59,12 @@ interface Flags {
   seed: number | undefined;
 }
 
-/** How `evidenceFor` is told where the cut is, and whether the dating rule is in force. */
 export interface EvidenceOptions {
-  /** The cut, as an ISO 8601 time or a `Date`. A case answered at or after it is never evidence. */
   cut: string | Date;
   /** False drops the time test: the negative control, which lets later decisions through. */
   datingRule?: boolean;
 }
 
-/** The two sides of the cut, as the lists of case ids written to `--out`. */
 interface Split {
   before: CaseRow[];
   after: CaseRow[];
@@ -169,7 +165,6 @@ function readFlags(argv: readonly string[]): Flags {
   };
 }
 
-/** The case the evidence counts are shown for: the one named, or one of the training side. */
 function caseToShow(corpus: Corpus, split: Split, flags: Flags): CaseRow {
   if (flags.caseId !== undefined) {
     const row = corpus.byCaseId.get(flags.caseId);
@@ -239,7 +234,6 @@ async function split(flags: Flags): Promise<number> {
   return 0;
 }
 
-/** The command: the flags, the split, and the exit status it takes. */
 export async function main(argv: readonly string[]): Promise<number> {
   let flags: Flags;
   try {

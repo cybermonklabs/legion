@@ -253,14 +253,14 @@ export function ApprovalRequestReview({
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
+    scope: "request-approval",
     subject: (press) => approvalSubject(press.ask.id),
     onError: (error, press) => {
       if (isSpecFormRefusal(error)) {
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        // The Inbox read holds the request at its new revision and versions, and each document
-        // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
+        // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
         invalidateRequestDocuments(queryClient, press.ask.approval);
       }
     },
@@ -288,6 +288,8 @@ export function ApprovalRequestReview({
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
   });
+  // A refusal of a press of another scope (an answer card's, `scope`) carries no variables here,
+  // so it is not this column's own.
   const ownRefusal =
     approve.error !== null &&
     approve.variables?.ask.id === ask.id &&

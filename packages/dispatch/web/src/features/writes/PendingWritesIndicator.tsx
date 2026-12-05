@@ -245,9 +245,10 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still going up, `Uploading… N%`, which is never "still trying" until an attempt of it has
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
- * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. The line of a write Dispatch refused, or that failed
- * otherwise, is an `alert`. The line of one that ended without Dispatch's verdict
+ * Dispatch refuses its body the same way every time. A conflict's line, and the line of a write
+ * whose composer did not survive a reload, draw the reader's own text the write carried as
+ * written, to copy, beside Discard (`writeDraft`). The line of a write Dispatch refused, or that
+ * failed otherwise, is an `alert`. The line of one that ended without Dispatch's verdict
  * (`SendStoppedError`: stopped, interrupted, or its key spent) is none: the stop is the reader's
  * own act, and the surface drawn for that write, which shows it too and acts on the same write,
  * says so in the one alert (`useKeyedWrite`). A refusal a surface claims stays with that surface
@@ -294,7 +295,7 @@ export function PendingWritesIndicator(): ReactNode {
           {named.map((row) => {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const draft = conflict === undefined ? undefined : writeDraft(row);
+            const draft = writeDraft(row);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"

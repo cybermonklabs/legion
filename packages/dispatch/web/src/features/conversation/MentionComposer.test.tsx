@@ -10,7 +10,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { createRef, type ReactNode, useState } from "react";
+import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -152,6 +152,7 @@ interface ComposerOptions {
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
+  heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
   /** The send's name, under which the composer keeps a draft for the address it was written at
@@ -159,7 +160,7 @@ interface ComposerOptions {
   mutationKey?: MutationKey;
   onCancelReply?: () => void;
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
-  onSent?: () => void;
+  onSent?: ComponentProps<typeof MentionComposer>["onSent"];
   /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
@@ -202,6 +203,7 @@ function renderComposer(options: ComposerOptions = {}) {
         box={props.box ?? boxFor(props)}
         closed={props.closed}
         edit={props.edit}
+        heldSend={props.heldSend}
         kind={props.kind}
         seedMentions={props.seedMentions}
         mutationKey={props.mutationKey}
@@ -1433,7 +1435,8 @@ test("a direct-session reply inherits its thread delivery", async () => {
           delivery: "btw",
           in_reply_to: "message-9",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -2680,7 +2683,8 @@ for (const capabilities of [["aside"], ["aside", "btw"]]) {
         expect(createAgentMessage).toHaveBeenCalledWith(
           "B",
           { body: "Ship it.", delivery: "aside" },
-          keyedAttempt
+          keyedAttempt,
+          undefined
         )
       );
     } finally {
@@ -3081,7 +3085,8 @@ test("the owner's own untouched mention leaves with the channel that seeded it",
       expect(createAgentMessage).toHaveBeenCalledWith(
         "A",
         { body: "hello", delivery: "steer" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -3840,7 +3845,8 @@ test("a send to one session carries a key", async () => {
     expect(createAgentMessage).toHaveBeenCalledWith(
       "A",
       { body: "Status please", delivery: "steer" },
-      expect.objectContaining({ key: expect.stringMatching(SEND_KEY) })
+      expect.objectContaining({ key: expect.stringMatching(SEND_KEY) }),
+      undefined
     );
 
     await waitFor(() => expect(field.value).toBe(""));
@@ -5180,5 +5186,44 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+// A held Send (`heldSend`, the Inbox's compose dialog) is aria-disabled while its send is out,
+// so the focus Enter put on it stays there, and nothing is disabled under it. A refusal gives
+// Send back at once, pressable, with its error shown and the draft kept, and the focus is still
+// on Send.
+test("a held Send comes back enabled with its error", async () => {
+  const refused = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ heldSend: true });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("keep me");
+    const send = screen.getByRole("button", { name: "Send" });
+    act(() => {
+      send.focus();
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send.getAttribute("aria-disabled")).toBe("true"));
+    expect(send).toHaveFocus();
+    expect(send.hasAttribute("disabled")).toBe(false);
+    expect(composerHeld()).toBe(true);
+    expect(field.readOnly).toBe(true);
+
+    refused.reject(commentRefused);
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    await waitFor(() => expect(send.getAttribute("aria-disabled")).toBeNull());
+    expect(send).toHaveFocus();
+    expect(send.textContent).toBe("Send");
+    expect(field.value).toBe("keep me");
+    expect(field.readOnly).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
   }
 });
