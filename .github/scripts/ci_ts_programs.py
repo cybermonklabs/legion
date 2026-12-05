@@ -58,6 +58,8 @@ PROGRAMS = [
     ("conflicts_script", "scripts/conflicts", at("conflicts-script", "Typecheck the conflict measurement script")),
     ("tooling_checks", "scripts/dispatch",
      at("tooling-checks", "Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)", "test")),
+    ("tooling_checks", "scripts/semantic-line-breaks.tsconfig.json",
+     at("tooling-checks", "Typecheck the semantic line-break scripts (bunx tsc --noEmit -p scripts/semantic-line-breaks.tsconfig.json)", "test")),
     ("tooling_checks", "scripts/github-apps",
      at("tooling-checks", "Typecheck the GitHub App registration script (bunx tsc --noEmit -p scripts/github-apps)", "test")),
     ("tooling_checks", "scripts/sessions",
