@@ -1,0 +1,1258 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "report_ci_approved.qnt",
+    "status": "violation",
+    "description": "Created by Quint on Mon Nov 30 2026 19:35:46 GMT+0000 (Coordinated Universal Time)",
+    "timestamp": 1796067346435
+  },
+  "vars": ["report_ci_approved::wf::state", "report_ci_approved::wf::viol"],
+  "states": [
+    {
+      "#meta": { "index": 0 },
+      "report_ci_approved::wf::state": {
+        "announce": { "#set": [] },
+        "base": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "ci": { "#map": [[{ "#bigint": "0" }, "none"]] },
+        "closed": false,
+        "defects": { "#bigint": "0" },
+        "early": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "fix": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "from": { "#set": [] },
+                "gotRep": false,
+                "pushed": false,
+                "st": "none"
+              }
+            ]
+          ]
+        },
+        "fixedAt": { "#set": [] },
+        "head": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "info": {
+          "addBranch": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "added": { "#set": [] },
+          "assignedOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "1" }],
+              [{ "#bigint": "1" }, { "#bigint": "2" }]
+            ]
+          },
+          "attestedBy": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesters": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesting": { "#set": [{ "#bigint": "0" }] },
+          "bounds": {
+            "ciFails": { "#bigint": "0" },
+            "ciTasks": { "#set": [] },
+            "cleanups": { "#bigint": "0" },
+            "defects": { "#bigint": "0" },
+            "k": { "#bigint": "1" },
+            "mergeRefusals": { "#bigint": "0" },
+            "stops": { "#bigint": "0" },
+            "versions": { "#bigint": "0" }
+          },
+          "defaultShape": { "#set": [] },
+          "downstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "drop": "",
+          "firstImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "freshAgent": { "#bigint": "3" },
+          "groupAt": {
+            "#map": [
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "-1" }] }, { "#set": [] }],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "0" }] },
+                { "#set": [{ "#bigint": "0" }] }
+              ],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+                { "#set": [{ "#bigint": "1" }] }
+              ],
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "2" }] }, { "#set": [] }]
+            ]
+          },
+          "implOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "1" }] }]]
+          },
+          "implTasks": { "#set": [{ "#bigint": "0" }] },
+          "initial": { "#set": [{ "#bigint": "0" }] },
+          "lastImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "mergesBy": { "#set": [{ "#bigint": "0" }] },
+          "name": "stale",
+          "needs": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "ngroups": { "#map": [[{ "#bigint": "0" }, { "#bigint": "2" }]] },
+          "parent": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+          "parts": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "posOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "1" }]
+            ]
+          },
+          "positionsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "reduce": false,
+          "roleOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "tag": "Test", "value": { "#tup": [] } }],
+              [{ "#bigint": "1" }, { "tag": "Impl", "value": { "#tup": [] } }]
+            ]
+          },
+          "steps": { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+          "stepsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "sub": { "#set": [] },
+          "subtree": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "targetsOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }],
+              [{ "#bigint": "1" }, { "#set": [] }]
+            ]
+          },
+          "taskOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "tasks": { "#set": [{ "#bigint": "0" }] },
+          "text": "approved",
+          "tracked": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "twins": { "#set": [] },
+          "upstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] }
+        },
+        "joinedReturn": false,
+        "left": {
+          "ciFails": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+          "cleanups": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "defects": { "#bigint": "0" },
+          "mergeRefusals": {
+            "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]]
+          },
+          "stops": { "#bigint": "0" },
+          "versions": { "#bigint": "0" }
+        },
+        "mainSet": { "#set": [] },
+        "measured": [
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "2" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" }
+        ],
+        "merges": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "nextChanged": false,
+        "nfail": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        },
+        "notices": { "#set": [] },
+        "offers": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "passes": { "#set": [] },
+        "paused": { "#set": [] },
+        "phase": {
+          "#map": [[{ "#bigint": "0" }, { "tag": "Wait", "value": { "#tup": [] } }]]
+        },
+        "pos": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+        "present": { "#set": [{ "#bigint": "0" }] },
+        "probe": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "probeBack": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "base": { "#set": [] },
+                "phase": { "tag": "Wait", "value": { "#tup": [] } },
+                "pos": { "#bigint": "-1" },
+                "readOnly": { "#set": [] }
+              }
+            ]
+          ]
+        },
+        "rep": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ],
+            [
+              { "#bigint": "1" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ]
+          ]
+        },
+        "repairing": { "#set": [] },
+        "restarted": { "#set": [] },
+        "retros": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "sent": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "sst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "tag": "Idle", "value": { "#tup": [] } }],
+            [{ "#bigint": "1" }, { "tag": "Idle", "value": { "#tup": [] } }]
+          ]
+        },
+        "startHead": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "subst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "-1" }],
+            [{ "#bigint": "1" }, { "#bigint": "-1" }]
+          ]
+        },
+        "toTell": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "tookHead": false,
+        "waitOn": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "writes": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        }
+      },
+      "report_ci_approved::wf::viol": { "#set": [] }
+    },
+    {
+      "#meta": { "index": 1 },
+      "report_ci_approved::wf::state": {
+        "announce": { "#set": [] },
+        "base": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "ci": { "#map": [[{ "#bigint": "0" }, "none"]] },
+        "closed": false,
+        "defects": { "#bigint": "0" },
+        "early": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "fix": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "from": { "#set": [] },
+                "gotRep": false,
+                "pushed": false,
+                "st": "none"
+              }
+            ]
+          ]
+        },
+        "fixedAt": { "#set": [] },
+        "head": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "info": {
+          "addBranch": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "added": { "#set": [] },
+          "assignedOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "1" }],
+              [{ "#bigint": "1" }, { "#bigint": "2" }]
+            ]
+          },
+          "attestedBy": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesters": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesting": { "#set": [{ "#bigint": "0" }] },
+          "bounds": {
+            "ciFails": { "#bigint": "0" },
+            "ciTasks": { "#set": [] },
+            "cleanups": { "#bigint": "0" },
+            "defects": { "#bigint": "0" },
+            "k": { "#bigint": "1" },
+            "mergeRefusals": { "#bigint": "0" },
+            "stops": { "#bigint": "0" },
+            "versions": { "#bigint": "0" }
+          },
+          "defaultShape": { "#set": [] },
+          "downstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "drop": "",
+          "firstImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "freshAgent": { "#bigint": "3" },
+          "groupAt": {
+            "#map": [
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "-1" }] }, { "#set": [] }],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "0" }] },
+                { "#set": [{ "#bigint": "0" }] }
+              ],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+                { "#set": [{ "#bigint": "1" }] }
+              ],
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "2" }] }, { "#set": [] }]
+            ]
+          },
+          "implOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "1" }] }]]
+          },
+          "implTasks": { "#set": [{ "#bigint": "0" }] },
+          "initial": { "#set": [{ "#bigint": "0" }] },
+          "lastImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "mergesBy": { "#set": [{ "#bigint": "0" }] },
+          "name": "stale",
+          "needs": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "ngroups": { "#map": [[{ "#bigint": "0" }, { "#bigint": "2" }]] },
+          "parent": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+          "parts": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "posOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "1" }]
+            ]
+          },
+          "positionsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "reduce": false,
+          "roleOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "tag": "Test", "value": { "#tup": [] } }],
+              [{ "#bigint": "1" }, { "tag": "Impl", "value": { "#tup": [] } }]
+            ]
+          },
+          "steps": { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+          "stepsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "sub": { "#set": [] },
+          "subtree": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "targetsOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }],
+              [{ "#bigint": "1" }, { "#set": [] }]
+            ]
+          },
+          "taskOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "tasks": { "#set": [{ "#bigint": "0" }] },
+          "text": "approved",
+          "tracked": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "twins": { "#set": [] },
+          "upstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] }
+        },
+        "joinedReturn": false,
+        "left": {
+          "ciFails": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+          "cleanups": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "defects": { "#bigint": "0" },
+          "mergeRefusals": {
+            "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]]
+          },
+          "stops": { "#bigint": "0" },
+          "versions": { "#bigint": "0" }
+        },
+        "mainSet": { "#set": [] },
+        "measured": [
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "2" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "21" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" }
+        ],
+        "merges": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "nextChanged": false,
+        "nfail": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        },
+        "notices": { "#set": [] },
+        "offers": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "passes": { "#set": [] },
+        "paused": { "#set": [] },
+        "phase": {
+          "#map": [[{ "#bigint": "0" }, { "tag": "Run", "value": { "#tup": [] } }]]
+        },
+        "pos": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "present": { "#set": [{ "#bigint": "0" }] },
+        "probe": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "probeBack": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "base": { "#set": [] },
+                "phase": { "tag": "Wait", "value": { "#tup": [] } },
+                "pos": { "#bigint": "-1" },
+                "readOnly": { "#set": [] }
+              }
+            ]
+          ]
+        },
+        "rep": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ],
+            [
+              { "#bigint": "1" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ]
+          ]
+        },
+        "repairing": { "#set": [] },
+        "restarted": { "#set": [] },
+        "retros": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "sent": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "sst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "tag": "Ready", "value": { "#tup": [] } }],
+            [{ "#bigint": "1" }, { "tag": "Idle", "value": { "#tup": [] } }]
+          ]
+        },
+        "startHead": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "subst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "-1" }],
+            [{ "#bigint": "1" }, { "#bigint": "-1" }]
+          ]
+        },
+        "toTell": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "tookHead": false,
+        "waitOn": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "writes": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        }
+      },
+      "report_ci_approved::wf::viol": { "#set": [] }
+    },
+    {
+      "#meta": { "index": 2 },
+      "report_ci_approved::wf::state": {
+        "announce": { "#set": [] },
+        "base": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "ci": { "#map": [[{ "#bigint": "0" }, "none"]] },
+        "closed": false,
+        "defects": { "#bigint": "0" },
+        "early": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "fix": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "from": { "#set": [] },
+                "gotRep": false,
+                "pushed": false,
+                "st": "none"
+              }
+            ]
+          ]
+        },
+        "fixedAt": { "#set": [] },
+        "head": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "info": {
+          "addBranch": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "added": { "#set": [] },
+          "assignedOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "1" }],
+              [{ "#bigint": "1" }, { "#bigint": "2" }]
+            ]
+          },
+          "attestedBy": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesters": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesting": { "#set": [{ "#bigint": "0" }] },
+          "bounds": {
+            "ciFails": { "#bigint": "0" },
+            "ciTasks": { "#set": [] },
+            "cleanups": { "#bigint": "0" },
+            "defects": { "#bigint": "0" },
+            "k": { "#bigint": "1" },
+            "mergeRefusals": { "#bigint": "0" },
+            "stops": { "#bigint": "0" },
+            "versions": { "#bigint": "0" }
+          },
+          "defaultShape": { "#set": [] },
+          "downstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "drop": "",
+          "firstImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "freshAgent": { "#bigint": "3" },
+          "groupAt": {
+            "#map": [
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "-1" }] }, { "#set": [] }],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "0" }] },
+                { "#set": [{ "#bigint": "0" }] }
+              ],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+                { "#set": [{ "#bigint": "1" }] }
+              ],
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "2" }] }, { "#set": [] }]
+            ]
+          },
+          "implOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "1" }] }]]
+          },
+          "implTasks": { "#set": [{ "#bigint": "0" }] },
+          "initial": { "#set": [{ "#bigint": "0" }] },
+          "lastImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "mergesBy": { "#set": [{ "#bigint": "0" }] },
+          "name": "stale",
+          "needs": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "ngroups": { "#map": [[{ "#bigint": "0" }, { "#bigint": "2" }]] },
+          "parent": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+          "parts": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "posOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "1" }]
+            ]
+          },
+          "positionsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "reduce": false,
+          "roleOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "tag": "Test", "value": { "#tup": [] } }],
+              [{ "#bigint": "1" }, { "tag": "Impl", "value": { "#tup": [] } }]
+            ]
+          },
+          "steps": { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+          "stepsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "sub": { "#set": [] },
+          "subtree": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "targetsOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }],
+              [{ "#bigint": "1" }, { "#set": [] }]
+            ]
+          },
+          "taskOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "tasks": { "#set": [{ "#bigint": "0" }] },
+          "text": "approved",
+          "tracked": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "twins": { "#set": [] },
+          "upstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] }
+        },
+        "joinedReturn": false,
+        "left": {
+          "ciFails": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+          "cleanups": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "defects": { "#bigint": "0" },
+          "mergeRefusals": {
+            "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]]
+          },
+          "stops": { "#bigint": "0" },
+          "versions": { "#bigint": "0" }
+        },
+        "mainSet": { "#set": [] },
+        "measured": [
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "2" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "20" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" }
+        ],
+        "merges": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "nextChanged": false,
+        "nfail": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        },
+        "notices": { "#set": [] },
+        "offers": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "passes": { "#set": [] },
+        "paused": { "#set": [] },
+        "phase": {
+          "#map": [[{ "#bigint": "0" }, { "tag": "Run", "value": { "#tup": [] } }]]
+        },
+        "pos": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "present": { "#set": [{ "#bigint": "0" }] },
+        "probe": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "probeBack": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "base": { "#set": [] },
+                "phase": { "tag": "Wait", "value": { "#tup": [] } },
+                "pos": { "#bigint": "-1" },
+                "readOnly": { "#set": [] }
+              }
+            ]
+          ]
+        },
+        "rep": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ],
+            [
+              { "#bigint": "1" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ]
+          ]
+        },
+        "repairing": { "#set": [] },
+        "restarted": { "#set": [] },
+        "retros": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "sent": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "sst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "tag": "Active", "value": { "#tup": [] } }],
+            [{ "#bigint": "1" }, { "tag": "Idle", "value": { "#tup": [] } }]
+          ]
+        },
+        "startHead": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "subst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "-1" }],
+            [{ "#bigint": "1" }, { "#bigint": "-1" }]
+          ]
+        },
+        "toTell": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "tookHead": false,
+        "waitOn": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "writes": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        }
+      },
+      "report_ci_approved::wf::viol": { "#set": [] }
+    },
+    {
+      "#meta": { "index": 3 },
+      "report_ci_approved::wf::state": {
+        "announce": { "#set": [] },
+        "base": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "ci": { "#map": [[{ "#bigint": "0" }, "none"]] },
+        "closed": false,
+        "defects": { "#bigint": "0" },
+        "early": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "fix": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "from": { "#set": [] },
+                "gotRep": false,
+                "pushed": false,
+                "st": "none"
+              }
+            ]
+          ]
+        },
+        "fixedAt": { "#set": [] },
+        "head": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "info": {
+          "addBranch": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "added": { "#set": [] },
+          "assignedOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "1" }],
+              [{ "#bigint": "1" }, { "#bigint": "2" }]
+            ]
+          },
+          "attestedBy": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesters": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesting": { "#set": [{ "#bigint": "0" }] },
+          "bounds": {
+            "ciFails": { "#bigint": "0" },
+            "ciTasks": { "#set": [] },
+            "cleanups": { "#bigint": "0" },
+            "defects": { "#bigint": "0" },
+            "k": { "#bigint": "1" },
+            "mergeRefusals": { "#bigint": "0" },
+            "stops": { "#bigint": "0" },
+            "versions": { "#bigint": "0" }
+          },
+          "defaultShape": { "#set": [] },
+          "downstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "drop": "",
+          "firstImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "freshAgent": { "#bigint": "3" },
+          "groupAt": {
+            "#map": [
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "-1" }] }, { "#set": [] }],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "0" }] },
+                { "#set": [{ "#bigint": "0" }] }
+              ],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+                { "#set": [{ "#bigint": "1" }] }
+              ],
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "2" }] }, { "#set": [] }]
+            ]
+          },
+          "implOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "1" }] }]]
+          },
+          "implTasks": { "#set": [{ "#bigint": "0" }] },
+          "initial": { "#set": [{ "#bigint": "0" }] },
+          "lastImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "mergesBy": { "#set": [{ "#bigint": "0" }] },
+          "name": "stale",
+          "needs": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "ngroups": { "#map": [[{ "#bigint": "0" }, { "#bigint": "2" }]] },
+          "parent": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+          "parts": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "posOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "1" }]
+            ]
+          },
+          "positionsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "reduce": false,
+          "roleOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "tag": "Test", "value": { "#tup": [] } }],
+              [{ "#bigint": "1" }, { "tag": "Impl", "value": { "#tup": [] } }]
+            ]
+          },
+          "steps": { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+          "stepsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "sub": { "#set": [] },
+          "subtree": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "targetsOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }],
+              [{ "#bigint": "1" }, { "#set": [] }]
+            ]
+          },
+          "taskOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "tasks": { "#set": [{ "#bigint": "0" }] },
+          "text": "approved",
+          "tracked": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "twins": { "#set": [] },
+          "upstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] }
+        },
+        "joinedReturn": false,
+        "left": {
+          "ciFails": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+          "cleanups": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "defects": { "#bigint": "0" },
+          "mergeRefusals": {
+            "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]]
+          },
+          "stops": { "#bigint": "0" },
+          "versions": { "#bigint": "0" }
+        },
+        "mainSet": { "#set": [] },
+        "measured": [
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "3" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "19" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" }
+        ],
+        "merges": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "nextChanged": false,
+        "nfail": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "1" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        },
+        "notices": { "#set": [] },
+        "offers": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "passes": { "#set": [] },
+        "paused": { "#set": [] },
+        "phase": {
+          "#map": [[{ "#bigint": "0" }, { "tag": "Run", "value": { "#tup": [] } }]]
+        },
+        "pos": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "present": { "#set": [{ "#bigint": "0" }] },
+        "probe": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "probeBack": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "base": { "#set": [] },
+                "phase": { "tag": "Wait", "value": { "#tup": [] } },
+                "pos": { "#bigint": "-1" },
+                "readOnly": { "#set": [] }
+              }
+            ]
+          ]
+        },
+        "rep": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "failed": { "#set": [{ "#bigint": "0" }] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ],
+            [
+              { "#bigint": "1" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ]
+          ]
+        },
+        "repairing": { "#set": [] },
+        "restarted": { "#set": [] },
+        "retros": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "sent": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "sst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "tag": "Reported", "value": { "#tup": [] } }],
+            [{ "#bigint": "1" }, { "tag": "Idle", "value": { "#tup": [] } }]
+          ]
+        },
+        "startHead": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "subst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "-1" }],
+            [{ "#bigint": "1" }, { "#bigint": "-1" }]
+          ]
+        },
+        "toTell": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "tookHead": false,
+        "waitOn": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "writes": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        }
+      },
+      "report_ci_approved::wf::viol": { "#set": [] }
+    },
+    {
+      "#meta": { "index": 4 },
+      "report_ci_approved::wf::state": {
+        "announce": { "#set": [{ "#bigint": "0" }] },
+        "base": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "ci": { "#map": [[{ "#bigint": "0" }, "none"]] },
+        "closed": false,
+        "defects": { "#bigint": "0" },
+        "early": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "fix": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "from": { "#set": [] },
+                "gotRep": false,
+                "pushed": false,
+                "st": "none"
+              }
+            ]
+          ]
+        },
+        "fixedAt": { "#set": [] },
+        "head": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "info": {
+          "addBranch": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "added": { "#set": [] },
+          "assignedOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "1" }],
+              [{ "#bigint": "1" }, { "#bigint": "2" }]
+            ]
+          },
+          "attestedBy": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesters": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "attesting": { "#set": [{ "#bigint": "0" }] },
+          "bounds": {
+            "ciFails": { "#bigint": "0" },
+            "ciTasks": { "#set": [] },
+            "cleanups": { "#bigint": "0" },
+            "defects": { "#bigint": "0" },
+            "k": { "#bigint": "1" },
+            "mergeRefusals": { "#bigint": "0" },
+            "stops": { "#bigint": "0" },
+            "versions": { "#bigint": "0" }
+          },
+          "defaultShape": { "#set": [] },
+          "downstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "drop": "",
+          "firstImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "freshAgent": { "#bigint": "3" },
+          "groupAt": {
+            "#map": [
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "-1" }] }, { "#set": [] }],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "0" }] },
+                { "#set": [{ "#bigint": "0" }] }
+              ],
+              [
+                { "#tup": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+                { "#set": [{ "#bigint": "1" }] }
+              ],
+              [{ "#tup": [{ "#bigint": "0" }, { "#bigint": "2" }] }, { "#set": [] }]
+            ]
+          },
+          "implOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "1" }] }]]
+          },
+          "implTasks": { "#set": [{ "#bigint": "0" }] },
+          "initial": { "#set": [{ "#bigint": "0" }] },
+          "lastImpl": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+          "mergesBy": { "#set": [{ "#bigint": "0" }] },
+          "name": "stale",
+          "needs": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "ngroups": { "#map": [[{ "#bigint": "0" }, { "#bigint": "2" }]] },
+          "parent": { "#map": [[{ "#bigint": "0" }, { "#bigint": "-1" }]] },
+          "parts": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "posOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "1" }]
+            ]
+          },
+          "positionsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "reduce": false,
+          "roleOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "tag": "Test", "value": { "#tup": [] } }],
+              [{ "#bigint": "1" }, { "tag": "Impl", "value": { "#tup": [] } }]
+            ]
+          },
+          "steps": { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] },
+          "stepsOf": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }, { "#bigint": "1" }] }]]
+          },
+          "sub": { "#set": [] },
+          "subtree": {
+            "#map": [[{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }]]
+          },
+          "targetsOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#set": [{ "#bigint": "0" }] }],
+              [{ "#bigint": "1" }, { "#set": [] }]
+            ]
+          },
+          "taskOf": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "tasks": { "#set": [{ "#bigint": "0" }] },
+          "text": "approved",
+          "tracked": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+          "twins": { "#set": [] },
+          "upstream": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] }
+        },
+        "joinedReturn": false,
+        "left": {
+          "ciFails": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+          "cleanups": {
+            "#map": [
+              [{ "#bigint": "0" }, { "#bigint": "0" }],
+              [{ "#bigint": "1" }, { "#bigint": "0" }]
+            ]
+          },
+          "defects": { "#bigint": "0" },
+          "mergeRefusals": {
+            "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]]
+          },
+          "stops": { "#bigint": "0" },
+          "versions": { "#bigint": "0" }
+        },
+        "mainSet": { "#set": [] },
+        "measured": [
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "0" },
+          { "#bigint": "36" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "5" },
+          { "#bigint": "0" },
+          { "#bigint": "1" },
+          { "#bigint": "0" },
+          { "#bigint": "1" }
+        ],
+        "merges": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "nextChanged": false,
+        "nfail": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "1" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        },
+        "notices": { "#set": [] },
+        "offers": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "passes": { "#set": [] },
+        "paused": { "#set": [] },
+        "phase": {
+          "#map": [[{ "#bigint": "0" }, { "tag": "Run", "value": { "#tup": [] } }]]
+        },
+        "pos": { "#map": [[{ "#bigint": "0" }, { "#bigint": "1" }]] },
+        "present": { "#set": [{ "#bigint": "0" }] },
+        "probe": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "probeBack": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "base": { "#set": [] },
+                "phase": { "tag": "Wait", "value": { "#tup": [] } },
+                "pos": { "#bigint": "-1" },
+                "readOnly": { "#set": [] }
+              }
+            ]
+          ]
+        },
+        "rep": {
+          "#map": [
+            [
+              { "#bigint": "0" },
+              {
+                "failed": { "#set": [{ "#bigint": "0" }] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ],
+            [
+              { "#bigint": "1" },
+              {
+                "failed": { "#set": [] },
+                "ok": false,
+                "rd": { "#set": [] },
+                "ret": { "#bigint": "-1" },
+                "toFix": false
+              }
+            ]
+          ]
+        },
+        "repairing": { "#set": [{ "#bigint": "0" }] },
+        "restarted": { "#set": [] },
+        "retros": { "#map": [[{ "#bigint": "0" }, { "#bigint": "0" }]] },
+        "sent": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "sst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "tag": "Reported", "value": { "#tup": [] } }],
+            [{ "#bigint": "1" }, { "tag": "Ready", "value": { "#tup": [] } }]
+          ]
+        },
+        "startHead": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "subst": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "-1" }],
+            [{ "#bigint": "1" }, { "#bigint": "-1" }]
+          ]
+        },
+        "toTell": {
+          "#map": [[{ "#bigint": "0" }, { "head": { "#set": [] }, "known": false }]]
+        },
+        "tookHead": false,
+        "waitOn": { "#map": [[{ "#bigint": "0" }, { "#set": [] }]] },
+        "writes": {
+          "#map": [
+            [{ "#bigint": "0" }, { "#bigint": "0" }],
+            [{ "#bigint": "1" }, { "#bigint": "0" }]
+          ]
+        }
+      },
+      "report_ci_approved::wf::viol": { "#set": ["onlyAllowedStarts"] }
+    }
+  ]
+}

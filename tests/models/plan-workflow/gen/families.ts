@@ -1,0 +1,3094 @@
+/**
+ * Bounded families of plans for the plan-workflow Quint model (dispatch://INFRA-6542/spec#b-r-properties,
+ * #b-r-coverage).
+ *
+ *   bun tests/models/plan-workflow/gen/families.ts count <family> [flags...]
+ *     prints the count of plans in the family and in the full bound it lies in.
+ *   bun tests/models/plan-workflow/gen/families.ts write <family> [flags...] [--out <dir>]
+ *     writes plans/<family>.qnt (module `plans_<family>`, `pure val PLANS: List[Plan]`), refusing
+ *     any family whose count exceeds 2,000 plans.
+ *   bun tests/models/plan-workflow/gen/families.ts shards <family> <count> <shard> [--out <dir>]
+ *     writes shard <shard> of <count> of a named family into shards/: the plans i of the family
+ *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main modules
+ *     approved_<shard>.qnt and variant2_<shard>.qnt, which check them under one text each as the
+ *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
+ *     run's runner writes the shard it checks at run time: no shard is committed (README.md,
+ *     "Files").
+ *
+ * Named families: ci_small, ci_struct, ci_sample, ci_shape_1232, ci_shape_1232_sample, sim12.
+ * Flags after a family's name override its spec. Flags with no family name before them change the
+ * spec of ci_small without canonicalisation, and `write` names that family `custom`. `shards` takes
+ * no flag but `--out`.
+ */
+import { join } from "node:path";
+import {
+  type Plan,
+  type Role,
+  renderPlanValue,
+  type Shape,
+  type StepDef,
+  shape,
+  sharedKeys,
+  type TaskDef,
+  targets,
+  withAddedParts,
+  writeFiles,
+} from "./plans";
+
+export const PLANS_DIR = join(import.meta.dir, "..", "plans");
+
+/** Where `shards` writes a shard: the sibling of PLANS_DIR, which `.gitignore` keeps out of git. */
+export const SHARDS_DIR = join(import.meta.dir, "..", "shards");
+
+export const MAX_WRITE_PLANS = 2_000;
+
+type GroupsMode = "any" | "tr";
+type NeedsMode = "any" | "dag";
+type MergesMode = "any" | "none";
+type KeysMode = "partitions" | "fresh" | "patterns";
+type AttestsMode = "any" | "needs";
+
+export interface FamilySpec {
+  tasks: number;
+  steps: number;
+  subowners: number;
+  levels: number;
+  roles: string;
+  groups: GroupsMode;
+  needs: NeedsMode;
+  merges: MergesMode;
+  keys: KeysMode;
+  attests: AttestsMode;
+  canonical: boolean;
+  shape?: Shape;
+  sample?: number;
+  seed?: number;
+}
+
+/** The seed of a sampled family that names none. */
+const DEFAULT_SEED = 6542;
+
+/**
+ * Every canonical plan of INFRA-1232 normal's shape (3,0,1,5,0,1,2) with groups that a test or
+ * review step opens, DAGs, key patterns and attests=needs.
+ */
+const CI_SHAPE_1232: FamilySpec = {
+  tasks: 3,
+  steps: 5,
+  subowners: 0,
+  levels: 1,
+  roles: "ITRO",
+  groups: "tr",
+  needs: "dag",
+  merges: "any",
+  keys: "patterns",
+  attests: "needs",
+  canonical: true,
+  shape: {
+    tasks: 3,
+    parts: 0,
+    depth: 1,
+    steps: 5,
+    sharedKeys: 0,
+    separateMerges: 1,
+    longestChain: 2,
+  },
+};
+
+export const FAMILIES: Record<string, FamilySpec> = {
+  /** The first model's bound: flat, and every graph, group, merge, key partition and attests. */
+  ci_small: {
+    tasks: 2,
+    steps: 3,
+    subowners: 0,
+    levels: 1,
+    roles: "ITRO",
+    groups: "any",
+    needs: "any",
+    merges: "any",
+    keys: "partitions",
+    attests: "any",
+    canonical: true,
+  },
+  /** The CI bound with groups that a test or review step opens, DAGs, key patterns and attests=needs. */
+  ci_struct: {
+    tasks: 3,
+    steps: 5,
+    subowners: 1,
+    levels: 1,
+    roles: "ITRO",
+    groups: "tr",
+    needs: "dag",
+    merges: "any",
+    keys: "patterns",
+    attests: "needs",
+    canonical: true,
+  },
+  /** A uniform sample of 300 labelled plans of the full CI bound, canonicalised. */
+  ci_sample: {
+    tasks: 3,
+    steps: 5,
+    subowners: 1,
+    levels: 1,
+    roles: "ITRO",
+    groups: "any",
+    needs: "any",
+    merges: "any",
+    keys: "partitions",
+    attests: "any",
+    canonical: true,
+    sample: 300,
+    seed: DEFAULT_SEED,
+  },
+  ci_shape_1232: CI_SHAPE_1232,
+  /** A uniform sample of 40 labelled plans of ci_shape_1232, canonicalised. */
+  ci_shape_1232_sample: { ...CI_SHAPE_1232, sample: 40, seed: DEFAULT_SEED },
+  /**
+   * The simulator's depth: a sample of 20 plans of 12 step tasks and 24 steps, plus sub-owners, in
+   * up to three levels.
+   */
+  sim12: {
+    tasks: 12,
+    steps: 24,
+    subowners: 6,
+    levels: 3,
+    roles: "ITRO",
+    groups: "tr",
+    needs: "dag",
+    merges: "any",
+    keys: "patterns",
+    attests: "needs",
+    canonical: true,
+    sample: 20,
+    seed: DEFAULT_SEED,
+  },
+};
+
+function parseRoleChar(ch: string): Role {
+  if (ch === "I") return "Impl";
+  if (ch === "T") return "Test";
+  if (ch === "R") return "Review";
+  if (ch === "O" || ch === "A") return "Other";
+  throw new Error(`unknown role character "${ch}" (expected I, T, R, O, or A)`);
+}
+
+function roleLabel(role: Role): string {
+  if (role === "Impl") return "implementer";
+  if (role === "Test") return "tester";
+  if (role === "Review") return "reviewer";
+  return "other";
+}
+
+function parseAlphabet(roles: string): Role[] {
+  const seen = new Set<string>();
+  const out: Role[] = [];
+  for (const ch of roles) {
+    if (seen.has(ch)) throw new Error(`duplicate role character "${ch}" in --roles ${roles}`);
+    seen.add(ch);
+    out.push(parseRoleChar(ch));
+  }
+  if (out.length === 0) throw new Error("--roles cannot be empty");
+  return out;
+}
+
+function parseShape(text: string): Shape {
+  const parts = text.split(",").map((s) => Number(s.trim()));
+  if (parts.length !== 7 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new Error(`--shape must be 7 non-negative integers T,P,D,S,K,G,C; got "${text}"`);
+  }
+  const [tasks, p, depth, steps, sharedKeys, separateMerges, longestChain] = parts;
+  return { tasks, parts: p, depth, steps, sharedKeys, separateMerges, longestChain };
+}
+
+function formatShape(s: Shape): string {
+  return `${s.tasks},${s.parts},${s.depth},${s.steps},${s.sharedKeys},${s.separateMerges},${s.longestChain}`;
+}
+
+export function shapeEquals(a: Shape, b: Shape): boolean {
+  return (
+    a.tasks === b.tasks &&
+    a.parts === b.parts &&
+    a.depth === b.depth &&
+    a.steps === b.steps &&
+    a.sharedKeys === b.sharedKeys &&
+    a.separateMerges === b.separateMerges &&
+    a.longestChain === b.longestChain
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Seeded PRNG (splitmix64) for deterministic uniform sampling
+// ---------------------------------------------------------------------------
+
+const MASK64 = (1n << 64n) - 1n;
+
+class SplitMix64 {
+  private state: bigint;
+
+  constructor(seed: number | bigint) {
+    this.state = BigInt(seed) & MASK64;
+  }
+
+  nextU64(): bigint {
+    this.state = (this.state + 0x9e3779b97f4a7c15n) & MASK64;
+    let z = this.state;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK64;
+    return (z ^ (z >> 31n)) & MASK64;
+  }
+
+  /** Uniform integer in [0, bound) without modulo bias. */
+  nextBigInt(bound: bigint): bigint {
+    if (bound <= 0n) throw new Error(`bound must be positive, got ${bound}`);
+    if (bound === 1n) return 0n;
+    const bits = bound.toString(2).length;
+    const words = Math.ceil(bits / 64);
+    const totalBits = BigInt(words * 64);
+    const range = 1n << totalBits;
+    const limit = range - (range % bound);
+    while (true) {
+      let x = 0n;
+      for (let i = 0; i < words; i++) {
+        x = (x << 64n) | this.nextU64();
+      }
+      if (x < limit) return x % bound;
+    }
+  }
+
+  nextInt(bound: number): number {
+    return Number(this.nextBigInt(BigInt(bound)));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Combinatorics: Bell numbers, Stirling numbers of the second kind, partitions
+// ---------------------------------------------------------------------------
+
+const bellCache: bigint[] = [1n];
+const stirlingCache: Map<string, bigint> = new Map();
+
+function bell(n: number): bigint {
+  while (bellCache.length <= n) {
+    const k = bellCache.length - 1;
+    // Bell(k + 1) is the sum of the Stirling numbers S(k + 1, j) over j.
+    let s = 0n;
+    for (let j = 0; j <= k + 1; j++) s += stirling2(k + 1, j);
+    bellCache.push(s);
+  }
+  return bellCache[n];
+}
+
+function stirling2(n: number, k: number): bigint {
+  if (n === 0 && k === 0) return 1n;
+  if (n === 0 || k === 0 || k > n) return 0n;
+  if (k === 1 || k === n) return 1n;
+  const key = `${n},${k}`;
+  const hit = stirlingCache.get(key);
+  if (hit !== undefined) return hit;
+  const val = BigInt(k) * stirling2(n - 1, k) + stirling2(n - 1, k - 1);
+  stirlingCache.set(key, val);
+  return val;
+}
+
+const rgsSuffixCache = new Map<string, bigint>();
+
+/**
+ * The number of ways to end a restricted growth string (RGS) with `rem` more values when the
+ * largest value so far is `maxUsed`: an RGS of `m` values (`rgs[0] = 0`, and each `rgs[i]` at most
+ * one more than the largest before it) is one set partition of `m` elements, `Bell(m)` in all,
+ * and `unrankPartition` ranks them by these counts.
+ */
+function countRgsSuffix(rem: number, maxUsed: number): bigint {
+  if (rem === 0) return 1n;
+  const key = `${rem},${maxUsed}`;
+  const hit = rgsSuffixCache.get(key);
+  if (hit !== undefined) return hit;
+  // Choice of next value: 0..maxUsed (maxUsed + 1 choices keeping maxUsed) or maxUsed + 1 (1 choice)
+  const val =
+    BigInt(maxUsed + 1) * countRgsSuffix(rem - 1, maxUsed) + countRgsSuffix(rem - 1, maxUsed + 1);
+  rgsSuffixCache.set(key, val);
+  return val;
+}
+
+function unrankPartition(m: number, idx: bigint): number[] {
+  if (m === 0) return [];
+  const rgs: number[] = [0];
+  let maxUsed = 0;
+  let r = idx;
+  for (let i = 1; i < m; i++) {
+    const rem = m - 1 - i;
+    const sameCount = countRgsSuffix(rem, maxUsed);
+    const totalSame = BigInt(maxUsed + 1) * sameCount;
+    if (r < totalSame) {
+      const choice = Number(r / sameCount);
+      rgs.push(choice);
+      r = r % sameCount;
+    } else {
+      r -= totalSame;
+      maxUsed += 1;
+      rgs.push(maxUsed);
+    }
+  }
+  return rgs;
+}
+
+function allPartitions(m: number): number[][] {
+  if (m === 0) return [[]];
+  const out: number[][] = [];
+  const cur: number[] = [0];
+  function rec(i: number, maxUsed: number) {
+    if (i === m) {
+      out.push([...cur]);
+      return;
+    }
+    for (let v = 0; v <= maxUsed + 1; v++) {
+      cur.push(v);
+      rec(i + 1, Math.max(maxUsed, v));
+      cur.pop();
+    }
+  }
+  rec(1, 0);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Compositions, trees of sub-owners, needs graphs, groups, roles, key patterns
+// ---------------------------------------------------------------------------
+
+/** All compositions of `m` into `n` positive parts (n >= 1, m >= n). */
+function compositions(m: number, n: number): number[][] {
+  const out: number[][] = [];
+  const cur: number[] = [];
+  function rec(rem: number, left: number) {
+    if (left === 1) {
+      out.push([...cur, rem]);
+      return;
+    }
+    for (let x = 1; x <= rem - left + 1; x++) {
+      cur.push(x);
+      rec(rem - x, left - 1);
+      cur.pop();
+    }
+  }
+  rec(m, n);
+  return out;
+}
+
+/**
+ * A labelled task tree with `p` sub-owner tasks at indices `0..p-1` and `n` step tasks at indices
+ * `p..p+n-1`. Each sub-owner has `sub: true`, no steps, `subAgent = 1..p`, and holds at least one
+ * child (so every leaf sub-owner holds at least one step task). At `p = 0`, indices `0..n-1` are
+ * flat top-level tasks. Under task renaming, sub-owners map only to sub-owners and step tasks only
+ * to step tasks, so the symmetry group acting on this labelled space is `S_p x S_n`.
+ */
+interface TreeShape {
+  /** parent[t] for each task t (-1 for top-level). */
+  parent: number[];
+  /** Sibling groups: list of task index arrays, one for top-level (-1) and one for each sub-owner 0..p-1. */
+  siblingGroups: number[][];
+}
+
+function buildTreeShape(numSubs: number, parent: number[]): TreeShape {
+  const groupsMap = new Map<number, number[]>();
+  groupsMap.set(-1, []);
+  for (let s = 0; s < numSubs; s++) groupsMap.set(s, []);
+  for (let t = 0; t < parent.length; t++) {
+    const arr = groupsMap.get(parent[t]);
+    if (arr === undefined) throw new Error(`invalid parent ${parent[t]} for task ${t}`);
+    arr.push(t);
+  }
+  const siblingGroups: number[][] = [];
+  const top = groupsMap.get(-1) ?? [];
+  if (top.length > 0) siblingGroups.push(top);
+  for (let s = 0; s < numSubs; s++) {
+    siblingGroups.push(groupsMap.get(s) ?? []);
+  }
+  return { parent, siblingGroups };
+}
+
+/**
+ * Enumerate all valid parent arrays for `numSubs` sub-owners (indices 0..numSubs-1) and
+ * `numStepTasks` step tasks (indices numSubs..numSubs+numStepTasks-1) with sub-owner nesting
+ * depth <= `maxLevels`.
+ *
+ * Rules:
+ * - Every sub-owner `s` has depth in `1..maxLevels` (top-level sub-owner has depth 1,
+ *   a sub-owner whose parent is a top-level sub-owner has depth 2, etc.).
+ * - Every sub-owner's parent is `-1` or an earlier sub-owner `< s` (to avoid sub-owner cycles
+ *   and fix topological order of sub-owners).
+ * - Every sub-owner holds at least one child (either a step task or a child sub-owner; and
+ *   inductively every leaf sub-owner holds at least one step task).
+ * - For `maxLevels === 1`: every sub-owner has `parent = -1`, and every step task has
+ *   `parent in {-1, 0, ..., numSubs - 1}`, such that every sub-owner has >= 1 step task.
+ */
+function enumerateTrees(numSubs: number, numStepTasks: number, maxLevels: number): TreeShape[] {
+  if (numSubs === 0) {
+    return [buildTreeShape(0, new Array(numStepTasks).fill(-1))];
+  }
+  if (numStepTasks === 0) return [];
+  const out: TreeShape[] = [];
+  const subParent = new Array<number>(numSubs).fill(-1);
+  const subDepth = new Array<number>(numSubs).fill(1);
+
+  function assignSubParents(s: number) {
+    if (s === numSubs) {
+      const stepParent = new Array<number>(numStepTasks).fill(-1);
+      const hasChild = new Array<boolean>(numSubs).fill(false);
+      for (let i = 0; i < numSubs; i++) {
+        if (subParent[i] !== -1) hasChild[subParent[i]] = true;
+      }
+      // Count how many sub-owners still need at least one step task
+      let missing = 0;
+      for (let i = 0; i < numSubs; i++) if (!hasChild[i]) missing++;
+      if (missing > numStepTasks) return;
+
+      const childCount = new Array<number>(numSubs).fill(0);
+      for (let i = 0; i < numSubs; i++) if (subParent[i] !== -1) childCount[subParent[i]]++;
+
+      function assignSteps(k: number, remMissing: number) {
+        if (k === numStepTasks) {
+          if (remMissing === 0) {
+            out.push(buildTreeShape(numSubs, [...subParent, ...stepParent]));
+          }
+          return;
+        }
+        const remSteps = numStepTasks - k;
+        if (remMissing > remSteps) return;
+        // Try parent = -1 (only if remMissing < remSteps)
+        if (remMissing < remSteps) {
+          stepParent[k] = -1;
+          assignSteps(k + 1, remMissing);
+        }
+        for (let p = 0; p < numSubs; p++) {
+          const wasEmpty = childCount[p] === 0;
+          if (!wasEmpty && remMissing === remSteps) continue;
+          stepParent[k] = p;
+          childCount[p]++;
+          assignSteps(k + 1, remMissing - (wasEmpty ? 1 : 0));
+          childCount[p]--;
+        }
+      }
+      assignSteps(0, missing);
+      return;
+    }
+    // s can have parent = -1 (depth 1) or any j < s with subDepth[j] < maxLevels
+    subParent[s] = -1;
+    subDepth[s] = 1;
+    assignSubParents(s + 1);
+    if (maxLevels > 1) {
+      for (let j = 0; j < s; j++) {
+        if (subDepth[j] < maxLevels) {
+          subParent[s] = j;
+          subDepth[s] = subDepth[j] + 1;
+          assignSubParents(s + 1);
+        }
+      }
+    }
+  }
+
+  assignSubParents(0);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Needs graphs on a sibling group of size k
+// ---------------------------------------------------------------------------
+
+const dagCache = new Map<string, number[]>();
+
+function isDag(k: number, mask: number): boolean {
+  // Kahn's algorithm
+  const indeg = new Array<number>(k).fill(0);
+  for (let i = 0; i < k; i++) {
+    for (let j = 0; j < k; j++) {
+      if ((mask >> (i * k + j)) & 1) {
+        if (i === j) return false;
+        indeg[i]++; // edge j -> i (i needs j, so j must come before i)
+      }
+    }
+  }
+  const queue: number[] = [];
+  for (let i = 0; i < k; i++) if (indeg[i] === 0) queue.push(i);
+  let visited = 0;
+  while (visited < queue.length) {
+    const u = queue[visited++];
+    for (let v = 0; v < k; v++) {
+      if ((mask >> (v * k + u)) & 1) {
+        indeg[v]--;
+        if (indeg[v] === 0) queue.push(v);
+      }
+    }
+  }
+  return visited === k;
+}
+
+/**
+ * Returns adjacency bitmask representation of all directed graphs (or DAGs) on k vertices.
+ * Bit `i * k + j` is 1 iff vertex `i` needs vertex `j`.
+ */
+function enumerateGraphs(k: number, mode: NeedsMode): number[] {
+  if (k * k > 30) {
+    throw new Error(
+      `the needs of ${k} tasks under one parent take ${k * k} bits, more than the 30 of a needs mask: at most 5 tasks under one parent`
+    );
+  }
+  const key = `${k},${mode}`;
+  const hit = dagCache.get(key);
+  if (hit !== undefined) return hit;
+  const total = 1 << (k * k);
+  const out: number[] = [];
+  for (let mask = 0; mask < total; mask++) {
+    if (mode === "any" || isDag(k, mask)) out.push(mask);
+  }
+  dagCache.set(key, out);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Roles & joined groups for a single step task of length `len`
+// ---------------------------------------------------------------------------
+
+interface RoleSeqInfo {
+  roles: Role[];
+  hasImpl: boolean;
+  hasAttest: boolean;
+  /** Bitmasks of joins: bit i (0 <= i < len-1) = 1 iff step i+1 joins step i. */
+  groupMasks: number[];
+}
+
+/**
+ * Allowed join bitmasks for a sequence of roles.
+ * - `any`: every bit i in 0..len-2 may be 0 or 1.
+ * - `tr`: a join group of size >= 2 must start with Test or Review, and every following
+ *   step in that joined group must be Test, Review, or Other.
+ *   Equivalently: bit i (joining step i+1 to step i's group) can be 1 iff:
+ *   - step i+1 is in {Test, Review, Other}, AND
+ *   - the start of step i's group is in {Test, Review}.
+ */
+export function allowedGroupMasks(roles: Role[], mode: GroupsMode): number[] {
+  const len = roles.length;
+  if (len <= 1) return [0];
+  if (mode === "any") {
+    const n = 1 << (len - 1);
+    const out: number[] = [];
+    for (let m = 0; m < n; m++) out.push(m);
+    return out;
+  }
+  const isTR = (r: Role) => r === "Test" || r === "Review";
+  const isTRO = (r: Role) => r === "Test" || r === "Review" || r === "Other";
+  const out: number[] = [];
+  function rec(i: number, mask: number, groupStart: Role) {
+    if (i === len) {
+      out.push(mask);
+      return;
+    }
+    // Option 0: start new group at step i
+    rec(i + 1, mask, roles[i]);
+    // Option 1: join step i to current group (only if groupStart is T/R and roles[i] is T/R/O)
+    if (isTR(groupStart) && isTRO(roles[i])) {
+      rec(i + 1, mask | (1 << (i - 1)), groupStart);
+    }
+  }
+  rec(1, 0, roles[0]);
+  return out;
+}
+
+function groupMaskToPos(len: number, mask: number): number[] {
+  const pos: number[] = [0];
+  for (let i = 1; i < len; i++) {
+    pos.push(((mask >> (i - 1)) & 1) === 1 ? pos[i - 1] : pos[i - 1] + 1);
+  }
+  return pos;
+}
+
+function enumerateRoleSeqs(len: number, alphabet: Role[], groupsMode: GroupsMode): RoleSeqInfo[] {
+  const out: RoleSeqInfo[] = [];
+  const cur: Role[] = [];
+  function rec(i: number) {
+    if (i === len) {
+      const roles = [...cur];
+      const hasImpl = roles.includes("Impl");
+      const hasAttest = roles.includes("Test") || roles.includes("Review");
+      const groupMasks = allowedGroupMasks(roles, groupsMode);
+      out.push({ roles, hasImpl, hasAttest, groupMasks });
+      return;
+    }
+    for (const r of alphabet) {
+      cur.push(r);
+      rec(i + 1);
+      cur.pop();
+    }
+  }
+  rec(0);
+  return out;
+}
+
+/**
+ * Count (roleSeq, groupMask) pairs for a single task of length `len`, split into:
+ * - `other`: tasks that are NOT attest-only (either have Impl, or have neither Test nor Review)
+ * - `attOnly`: tasks with NO Impl and at least one Test or Review
+ */
+function countTaskRoleGroupPairs(
+  len: number,
+  alphabet: Role[],
+  groupsMode: GroupsMode
+): { other: bigint; attOnly: bigint } {
+  if (groupsMode === "any") {
+    const groups = 1n << BigInt(len - 1);
+    const A = BigInt(alphabet.length);
+    const hasI = alphabet.includes("Impl") ? 1 : 0;
+    const hasT = alphabet.includes("Test") ? 1 : 0;
+    const hasR = alphabet.includes("Review") ? 1 : 0;
+    const allr = A ** BigInt(len);
+    const noI = BigInt(alphabet.length - hasI) ** BigInt(len);
+    const noITR = BigInt(alphabet.length - hasI - hasT - hasR) ** BigInt(len);
+    const attOnly = (noI - noITR) * groups;
+    return { other: (allr - (noI - noITR)) * groups, attOnly };
+  }
+  // For `tr`, use DP over step index tracking:
+  // (groupStartIsTR: 0|1, hasImpl: 0|1, hasAttest: 0|1)
+  const nI = BigInt(alphabet.filter((r) => r === "Impl").length);
+  const nTR = BigInt(alphabet.filter((r) => r === "Test" || r === "Review").length);
+  const nO = BigInt(alphabet.filter((r) => r === "Other").length);
+  // State index: (gTR << 2) | (hasI << 1) | hasA
+  let dp = new Array<bigint>(8).fill(0n);
+  // First step (starts a new group)
+  dp[(0 << 2) | (1 << 1) | 0] += nI;
+  dp[(1 << 2) | (0 << 1) | 1] += nTR;
+  dp[(0 << 2) | (0 << 1) | 0] += nO;
+  for (let step = 1; step < len; step++) {
+    const next = new Array<bigint>(8).fill(0n);
+    for (let st = 0; st < 8; st++) {
+      const c = dp[st];
+      if (c === 0n) continue;
+      const gTR = (st >> 2) & 1;
+      const hasI = (st >> 1) & 1;
+      const hasA = st & 1;
+      // Start new group with I, T/R, or O
+      next[(0 << 2) | (1 << 1) | hasA] += c * nI;
+      next[(1 << 2) | (hasI << 1) | 1] += c * nTR;
+      next[(0 << 2) | (hasI << 1) | hasA] += c * nO;
+      // Join current group (allowed only when gTR === 1, with T/R or O; keeps gTR = 1)
+      if (gTR === 1) {
+        next[(1 << 2) | (hasI << 1) | 1] += c * nTR;
+        next[(1 << 2) | (hasI << 1) | hasA] += c * nO;
+      }
+    }
+    dp = next;
+  }
+  let other = 0n;
+  let attOnly = 0n;
+  for (let st = 0; st < 8; st++) {
+    const hasI = (st >> 1) & 1;
+    const hasA = st & 1;
+    if (hasI === 0 && hasA === 1) attOnly += dp[st];
+    else other += dp[st];
+  }
+  return { other, attOnly };
+}
+
+/** `enumerateRoleSeqs` for each task length 1..spec.steps, by length. */
+function roleSeqsByLength(spec: FamilySpec): Map<number, RoleSeqInfo[]> {
+  const alphabet = parseAlphabet(spec.roles);
+  const seqs = new Map<number, RoleSeqInfo[]>();
+  for (let l = 1; l <= spec.steps; l++) seqs.set(l, enumerateRoleSeqs(l, alphabet, spec.groups));
+  return seqs;
+}
+
+/** `countTaskRoleGroupPairs` for each task length 1..spec.steps, by length. */
+function roleGroupPairsByLength(spec: FamilySpec): Map<number, { other: bigint; attOnly: bigint }> {
+  const alphabet = parseAlphabet(spec.roles);
+  const pairs = new Map<number, { other: bigint; attOnly: bigint }>();
+  for (let l = 1; l <= spec.steps; l++) {
+    pairs.set(l, countTaskRoleGroupPairs(l, alphabet, spec.groups));
+  }
+  return pairs;
+}
+
+// ---------------------------------------------------------------------------
+// Agent key assignment (partitions | fresh | patterns)
+// ---------------------------------------------------------------------------
+
+/** The agent of a step keyed `owner`: the issue owner 0 at the top, else its parent's sub-owner. */
+function stepOwnerAgent(tasks: TaskDef[], taskIdx: number): number {
+  const parent = tasks[taskIdx].parent;
+  return parent === -1 ? 0 : tasks[parent].subAgent;
+}
+
+function freshAgents(m: number, firstFree: number): number[] {
+  const out = new Array<number>(m);
+  for (let i = 0; i < m; i++) out[i] = firstFree + i;
+  return out;
+}
+
+function assignPairShared(m: number, a: number, b: number, firstFree: number): number[] {
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const out = new Array<number>(m);
+  let next = firstFree;
+  for (let i = 0; i < m; i++) {
+    if (i === hi) out[i] = out[lo];
+    else out[i] = next++;
+  }
+  return out;
+}
+
+function assignOwner(m: number, stepIdx: number, ownerAgent: number, firstFree: number): number[] {
+  const out = new Array<number>(m);
+  let next = firstFree;
+  for (let i = 0; i < m; i++) {
+    if (i === stepIdx) out[i] = ownerAgent;
+    else out[i] = next++;
+  }
+  return out;
+}
+
+export function patternAssignments(
+  tasks: TaskDef[],
+  steps: StepDef[],
+  numSubs: number
+): number[][] {
+  const m = steps.length;
+  const firstFree = numSubs + 1;
+  const seen = new Set<string>();
+  const out: number[][] = [];
+  const add = (agents: number[]) => {
+    const key = agents.join(",");
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(agents);
+    }
+  };
+
+  // 1. All fresh
+  add(freshAgents(m, firstFree));
+
+  // 2a. An Impl key shared by two Impl steps of two tasks
+  for (let i = 0; i < m; i++) {
+    if (steps[i].role !== "Impl") continue;
+    for (let j = i + 1; j < m; j++) {
+      if (steps[j].role === "Impl" && steps[j].task !== steps[i].task) {
+        add(assignPairShared(m, i, j, firstFree));
+      }
+    }
+  }
+
+  // 2b. An attesting step keyed to an Impl step of a task it attests
+  for (let i = 0; i < m; i++) {
+    const s = steps[i];
+    if (s.role !== "Test" && s.role !== "Review") continue;
+    const targs = targets({ tasks, steps }, s);
+    if (targs.length === 0) continue;
+    const targSet = new Set(targs);
+    for (let j = 0; j < m; j++) {
+      if (steps[j].role === "Impl" && targSet.has(steps[j].task)) {
+        add(assignPairShared(m, i, j, firstFree));
+      }
+    }
+  }
+
+  // 2c. A Review key shared by two Review steps of two tasks
+  for (let i = 0; i < m; i++) {
+    if (steps[i].role !== "Review") continue;
+    for (let j = i + 1; j < m; j++) {
+      if (steps[j].role === "Review" && steps[j].task !== steps[i].task) {
+        add(assignPairShared(m, i, j, firstFree));
+      }
+    }
+  }
+
+  // 2d. An Other step keyed `owner`
+  for (let i = 0; i < m; i++) {
+    if (steps[i].role === "Other") {
+      add(assignOwner(m, i, stepOwnerAgent(tasks, steps[i].task), firstFree));
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Compute the set of agent-key assignments for a base plan (tasks & steps with roles, needs,
+ * attests, parent, sub, subAgent already fixed, before added parts).
+ *
+ * Agent numbering matches `gen/plans.ts`:
+ * - 0 is the issue owner (top-level `owner`)
+ * - 1..numSubs are the sub-owners (`subAgent = 1..numSubs` in task order)
+ * - fresh / shared non-owner keys take numbers starting from `numSubs + 1` in step order.
+ *
+ * For `fresh`: 1 assignment, every step gets `numSubs + 1 + s`.
+ * For `partitions`: Bell(m) assignments, one per set partition of the `m` steps; block `b` gets
+ *   agent `numSubs + 1 + b`.
+ * For `patterns` (`patternAssignments`):
+ *   1. All fresh.
+ *   2. Plus each plan obtained by ONE of these:
+ *      (a) An Impl key shared by two Impl steps of two distinct tasks (the two steps share one
+ *          agent, all other steps fresh).
+ *      (b) An attesting step (Test or Review) keyed to an Impl step of a task it attests
+ *          (by `targets`, which for an implTask is itself and for an attest-only task is its
+ *          attests/needs that hold work).
+ *      (c) A Review key shared by two Review steps of two distinct tasks.
+ *      (d) An Other step keyed `owner` (0 if its task's parent is -1, else parent's subAgent).
+ */
+function keyAssignments(
+  tasks: TaskDef[],
+  steps: StepDef[],
+  numSubs: number,
+  mode: KeysMode
+): number[][] {
+  const m = steps.length;
+  const firstFree = numSubs + 1;
+  if (mode === "fresh") return [freshAgents(m, firstFree)];
+  if (mode === "partitions") {
+    return allPartitions(m).map((rgs) => rgs.map((b) => firstFree + b));
+  }
+  return patternAssignments(tasks, steps, numSubs);
+}
+
+// ---------------------------------------------------------------------------
+// Building a Plan value and canonicalising under task renaming
+// ---------------------------------------------------------------------------
+
+/** Build a complete Plan (including R24 added parts) from base tasks and steps. */
+export function finalizePlan(name: string, tasks: TaskDef[], steps: StepDef[]): Plan {
+  const copiedTasks: TaskDef[] = tasks.map((d, idx) => ({
+    id: d.id || `t${idx}`,
+    parent: d.parent,
+    sub: d.sub,
+    subAgent: d.subAgent,
+    needs: [...d.needs].sort((a, b) => a - b),
+    merges: d.merges,
+    attests: [...d.attests].sort((a, b) => a - b),
+    hasAttests: d.hasAttests,
+    added: d.added,
+  }));
+  const copiedSteps: StepDef[] = steps.map((s) => ({
+    task: s.task,
+    role: s.role,
+    agent: s.agent,
+    pos: s.pos,
+    label: s.label || roleLabel(s.role),
+  }));
+  return withAddedParts({ name, tasks: copiedTasks, steps: copiedSteps, addedFor: [] });
+}
+
+function emptyPlan(name = "p0"): Plan {
+  return { name, tasks: [], steps: [], addedFor: [] };
+}
+
+/** The shape of the plan with no task, which every family holds unless its `shape` excludes it. */
+const EMPTY_SHAPE = shape(emptyPlan());
+
+/**
+ * Strip R24 added parts so canonicalisation operates on the base plan (and re-applies added parts
+ * deterministically afterwards).
+ */
+function basePart(p: Plan): { tasks: TaskDef[]; steps: StepDef[] } {
+  const keepIdx: number[] = [];
+  const oldToNew = new Map<number, number>();
+  for (let i = 0; i < p.tasks.length; i++) {
+    if (!p.tasks[i].added) {
+      oldToNew.set(i, keepIdx.length);
+      keepIdx.push(i);
+    }
+  }
+  const tasks: TaskDef[] = keepIdx.map((old) => {
+    const d = p.tasks[old];
+    return {
+      id: d.id,
+      parent: d.parent === -1 ? -1 : (oldToNew.get(d.parent) ?? -1),
+      sub: d.sub,
+      subAgent: d.subAgent,
+      needs: d.needs.flatMap((j) => {
+        const mapped = oldToNew.get(j);
+        return mapped === undefined ? [] : [mapped];
+      }),
+      merges: d.merges,
+      attests: d.attests.flatMap((j) => {
+        const mapped = oldToNew.get(j);
+        return mapped === undefined ? [] : [mapped];
+      }),
+      hasAttests: d.hasAttests,
+      added: false,
+    };
+  });
+  const steps: StepDef[] = p.steps.flatMap((s) => {
+    const task = oldToNew.get(s.task);
+    return task === undefined
+      ? []
+      : [{ task, role: s.role, agent: s.agent, pos: s.pos, label: s.label }];
+  });
+  return { tasks, steps };
+}
+
+const ROLE_CODE: Record<Role, number> = { Impl: 0, Test: 1, Review: 2, Other: 3 };
+
+/**
+ * Permute the base tasks of a plan by `perm` (where `newIdx = perm[oldIdx]`),
+ * re-order steps in task order (preserving within-task step order), and normalise
+ * sub-owner agents (`1..numSubs` in new task order) and step agents (keeping owner 0
+ * and sub-owner agents mapped to their new sub-owner numbers, and non-owner agents
+ * numbered `numSubs+1, ...` in first-appearance order).
+ */
+export function permuteBasePlan(
+  tasks: TaskDef[],
+  steps: StepDef[],
+  perm: number[]
+): { tasks: TaskDef[]; steps: StepDef[]; key: string } {
+  const n = tasks.length;
+  const inv = new Array<number>(n);
+  for (let old = 0; old < n; old++) inv[perm[old]] = old;
+
+  // Map old sub-owner agent id -> new sub-owner agent id
+  const oldSubAgentToNew = new Map<number, number>();
+  let nextSub = 1;
+  const newTasks: TaskDef[] = new Array(n);
+  for (let nw = 0; nw < n; nw++) {
+    const old = inv[nw];
+    const d = tasks[old];
+    const newSubAgent = d.sub ? nextSub++ : -1;
+    if (d.sub) oldSubAgentToNew.set(d.subAgent, newSubAgent);
+    newTasks[nw] = {
+      id: `t${nw}`,
+      parent: d.parent === -1 ? -1 : perm[d.parent],
+      sub: d.sub,
+      subAgent: newSubAgent,
+      needs: d.needs.map((j) => perm[j]).sort((a, b) => a - b),
+      merges: d.merges,
+      attests: d.attests.map((j) => perm[j]).sort((a, b) => a - b),
+      hasAttests: d.hasAttests,
+      added: false,
+    };
+  }
+
+  // Group steps by old task index (preserving order within each task)
+  const stepsByOldTask: StepDef[][] = Array.from({ length: n }, () => []);
+  for (const s of steps) stepsByOldTask[s.task].push(s);
+
+  // Owner 0 stays, a sub-owner's agent becomes its new number, and every other agent takes the
+  // next number at its first step in the new order.
+  const nonOwnerMap = new Map<number, number>();
+  let nextAgent = nextSub;
+  const agentOf = (old: number): number => {
+    if (old === 0) return 0;
+    const subMapped = oldSubAgentToNew.get(old);
+    if (subMapped !== undefined) return subMapped;
+    const hit = nonOwnerMap.get(old);
+    if (hit !== undefined) return hit;
+    nonOwnerMap.set(old, nextAgent);
+    return nextAgent++;
+  };
+  const newSteps: StepDef[] = [];
+  for (let nw = 0; nw < n; nw++) {
+    for (const s of stepsByOldTask[inv[nw]]) {
+      newSteps.push({
+        task: nw,
+        role: s.role,
+        agent: agentOf(s.agent),
+        pos: s.pos,
+        label: s.label || roleLabel(s.role),
+      });
+    }
+  }
+
+  // The renamed plan as one string, which `canonicalise` compares with `<`.
+  const encTask = newTasks
+    .map(
+      (d) =>
+        `${d.parent + 1},${d.sub ? 1 : 0},${d.merges ? 1 : 0},${d.hasAttests ? 1 : 0},` +
+        `[${d.needs.join(".")}],[${d.attests.join(".")}]`
+    )
+    .join(";");
+  const encStep = newSteps
+    .map((s) => `${s.task},${ROLE_CODE[s.role]},${s.pos},${s.agent}`)
+    .join(";");
+  const key = `${n}|${encTask}|${encStep}`;
+  return { tasks: newTasks, steps: newSteps, key };
+}
+
+/**
+ * The least renaming of the base tasks of a plan (`basePart`) by the key of `permuteBasePlan`: the
+ * renamed tasks and steps, and their key. For up to seven tasks it tries every permutation, with no
+ * pruning, so every renaming of a plan gets one key. Above seven (sim12), it refines the tasks by
+ * Weisfeiler-Leman colours and tries every permutation that keeps each colour's tasks together in
+ * colour order; above 720 such permutations it keeps the refined order, which is not guaranteed
+ * canonical: two renamings of one plan may then get two keys.
+ */
+function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: string } {
+  const { tasks, steps } = basePart(p);
+  const n = tasks.length;
+  if (n === 0) return { tasks, steps, key: "0||" };
+
+  if (n <= 7) {
+    const perms = allPermutations(n);
+    let best = permuteBasePlan(tasks, steps, perms[0]);
+    for (let i = 1; i < perms.length; i++) {
+      const res = permuteBasePlan(tasks, steps, perms[i]);
+      if (res.key < best.key) best = res;
+    }
+    return best;
+  }
+
+  // Group steps per task to compute permutation-invariant task signatures
+  const stepsByTask: StepDef[][] = Array.from({ length: n }, () => []);
+  for (const s of steps) stepsByTask[s.task].push(s);
+
+  const depthOf = (t: number): number => {
+    let d = 0;
+    let cur = tasks[t].parent;
+    const seen = new Set<number>([t]);
+    while (cur !== -1 && !seen.has(cur)) {
+      seen.add(cur);
+      d++;
+      cur = tasks[cur].parent;
+    }
+    return d;
+  };
+
+  // Weisfeiler-Leman colour refinement for n > 7 (sim12)
+  const indeg = new Array<number>(n).fill(0);
+  const childCount = new Array<number>(n).fill(0);
+  for (let t = 0; t < n; t++) {
+    for (const j of tasks[t].needs) indeg[j]++;
+    if (tasks[t].parent !== -1) childCount[tasks[t].parent]++;
+  }
+  let color = tasks.map((d, t) => {
+    const seq = stepsByTask[t].map((s) => `${ROLE_CODE[s.role]}:${s.pos}`).join(",");
+    return `${depthOf(t)}|${d.sub ? 1 : 0}|${d.merges ? 1 : 0}|${d.hasAttests ? 1 : 0}|${d.needs.length}|${d.attests.length}|${indeg[t]}|${childCount[t]}|${seq}`;
+  });
+  for (let round = 0; round < n; round++) {
+    const next = tasks.map((d, t) => {
+      const pCol = d.parent === -1 ? "-" : color[d.parent];
+      const nCols = d.needs
+        .map((j) => color[j])
+        .sort()
+        .join(",");
+      const aCols = d.attests
+        .map((j) => color[j])
+        .sort()
+        .join(",");
+      return `${color[t]}|P(${pCol})|N(${nCols})|A(${aCols})`;
+    });
+    const uniq = [...new Set(next)].sort();
+    const rank = new Map(uniq.map((v, idx) => [v, String(idx)]));
+    const nextRank = next.map((v) => rank.get(v) ?? "");
+    if (nextRank.every((v, idx) => v === color[idx])) break;
+    color = nextRank;
+  }
+  // Order tasks by refined colour; permute within small tie groups if total permutations <= 720
+  const groups = new Map<string, number[]>();
+  for (let t = 0; t < n; t++) {
+    const g = groups.get(color[t]) ?? [];
+    g.push(t);
+    groups.set(color[t], g);
+  }
+  const sortedKeys = [...groups.keys()].sort((a, b) => Number(a) - Number(b));
+  const buckets = sortedKeys.map((k) => groups.get(k) ?? []);
+  let totalPerms = 1;
+  for (const b of buckets) {
+    for (let k = 2; k <= b.length; k++) {
+      totalPerms *= k;
+      if (totalPerms > 720) break;
+    }
+  }
+  if (totalPerms <= 720) {
+    let bestKey: string | undefined;
+    let bestTasks: TaskDef[] = tasks;
+    let bestSteps: StepDef[] = steps;
+    const order: number[] = [];
+    const recBucket = (bIdx: number) => {
+      if (bIdx === buckets.length) {
+        const perm = new Array<number>(n);
+        for (let pos = 0; pos < n; pos++) perm[order[pos]] = pos;
+        const res = permuteBasePlan(tasks, steps, perm);
+        if (bestKey === undefined || res.key < bestKey) {
+          bestKey = res.key;
+          bestTasks = res.tasks;
+          bestSteps = res.steps;
+        }
+        return;
+      }
+      const b = buckets[bIdx];
+      const used = new Array<boolean>(b.length).fill(false);
+      const recElem = (k: number) => {
+        if (k === b.length) {
+          recBucket(bIdx + 1);
+          return;
+        }
+        for (let i = 0; i < b.length; i++) {
+          if (used[i]) continue;
+          used[i] = true;
+          order.push(b[i]);
+          recElem(k + 1);
+          order.pop();
+          used[i] = false;
+        }
+      };
+      recElem(0);
+    };
+    recBucket(0);
+    return { tasks: bestTasks, steps: bestSteps, key: bestKey ?? "" };
+  }
+  // Fallback for large symmetry buckets: use refined order directly
+  const order = buckets.flat();
+  const perm = new Array<number>(n);
+  for (let pos = 0; pos < n; pos++) perm[order[pos]] = pos;
+  return permuteBasePlan(tasks, steps, perm);
+}
+
+/** A plan canonicalised under renaming of tasks (`canonicalBase`), with its added parts, and its key. */
+export function canonicalise(p: Plan): { plan: Plan; key: string } {
+  const c = canonicalBase(p);
+  return { plan: finalizePlan(p.name, c.tasks, c.steps), key: c.key };
+}
+
+// ---------------------------------------------------------------------------
+// Arithmetic counter for labelled plans (no enumeration for large bounds)
+// ---------------------------------------------------------------------------
+
+/**
+ * Full-bound spec corresponding to a given family spec (same tasks, steps, subowners, levels,
+ * roles, but relaxing groups=any, needs=any, merges=any, keys=partitions, attests=any, no shape,
+ * no canonical, no sample).
+ */
+export function fullBoundSpec(spec: FamilySpec): FamilySpec {
+  return {
+    tasks: spec.tasks,
+    steps: spec.steps,
+    subowners: spec.subowners,
+    levels: spec.levels,
+    roles: spec.roles,
+    groups: "any",
+    needs: "any",
+    merges: "any",
+    keys: "partitions",
+    attests: "any",
+    canonical: false,
+  };
+}
+
+/**
+ * Count labelled plans of a spec arithmetically (works for any groups/needs/merges/attests and
+ * keys in {partitions, fresh}, and without shape/canonical/sample).
+ *
+ * The count:
+ * - Empty plan (+1)
+ * - For each `numSubs` in 0..P, `n` step tasks in 1..N, `m` total steps in n..M:
+ *   - For each valid tree (parent assignment of `numSubs` sub-owners and `n` step tasks, depth <= levels):
+ *     - For each composition `lens` of `m` into `n` positive parts:
+ *       - For each sibling group, sum over allowed needs graphs:
+ *         - `merges`: if mergesMode == "any", `2^used` (where `used` = vertices in this sibling group
+ *           that are needed by at least one sibling in this group); else 1.
+ *         - For each step task `t` in the sibling group:
+ *           - `(other, attOnly)` pairs of `(roles, groups)` for length `lens[t]`.
+ *           - If `attestsMode == "any"`: factor is `other + attOnly * 2^outdeg(t)`.
+ *           - If `attestsMode == "needs"`: factor is `other + attOnly`.
+ *       - Multiply across sibling groups, and multiply by `Bell(m)` if `keys == "partitions"`, or `1` if `fresh`.
+ */
+export function countLabelledExact(spec: FamilySpec): bigint {
+  if (spec.shape !== undefined || spec.canonical || spec.keys === "patterns") {
+    throw new Error(
+      "countLabelledExact does not handle shape, canonical, or keys=patterns directly"
+    );
+  }
+  const rgCache = roleGroupPairsByLength(spec);
+
+  let total = 1n; // empty plan
+
+  for (let p = 0; p <= spec.subowners; p++) {
+    for (let n = 1; n <= spec.tasks; n++) {
+      const trees = enumerateTrees(p, n, spec.levels);
+      if (trees.length === 0) continue;
+
+      for (let m = n; m <= spec.steps; m++) {
+        const keyFactor = spec.keys === "partitions" ? bell(m) : 1n;
+        const comps = compositions(m, n);
+
+        for (const tree of trees) {
+          // Pre-enumerate allowed graphs for each sibling group of this tree
+          const sibGraphs = tree.siblingGroups.map((g) => enumerateGraphs(g.length, spec.needs));
+
+          for (const lens of comps) {
+            // lens[i] is the step count of step task (p + i)
+            let treeProd = 1n;
+            for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
+              const sibs = tree.siblingGroups[gIdx];
+              const k = sibs.length;
+              const graphs = sibGraphs[gIdx];
+              let gsum = 0n;
+              for (const mask of graphs) {
+                let used = 0;
+                if (spec.merges === "any") {
+                  for (let j = 0; j < k; j++) {
+                    let isUsed = false;
+                    for (let i = 0; i < k; i++) {
+                      if ((mask >> (i * k + j)) & 1) {
+                        isUsed = true;
+                        break;
+                      }
+                    }
+                    if (isUsed) used++;
+                  }
+                }
+                const mergesFactor = 1n << BigInt(used);
+                let prod = 1n;
+                for (let i = 0; i < k; i++) {
+                  const taskId = sibs[i];
+                  if (taskId < p) {
+                    // Sub-owner task: no steps, no roles, no attests choice
+                    continue;
+                  }
+                  const len = lens[taskId - p];
+                  const { other, attOnly } = rgCache.get(len) ?? { other: 0n, attOnly: 0n };
+                  if (spec.attests === "any") {
+                    let outdeg = 0;
+                    for (let j = 0; j < k; j++) {
+                      if ((mask >> (i * k + j)) & 1) outdeg++;
+                    }
+                    prod *= other + attOnly * (1n << BigInt(outdeg));
+                  } else {
+                    prod *= other + attOnly;
+                  }
+                }
+                gsum += prod * mergesFactor;
+              }
+              treeProd *= gsum;
+              if (treeProd === 0n) break;
+            }
+            total += treeProd * keyFactor;
+          }
+        }
+      }
+    }
+  }
+
+  return total;
+}
+
+/**
+ * The labelled plans of the full bound that a spec lies in (`fullBoundSpec`), where the arithmetic
+ * counter counts them in reach: up to 4 tasks, 2 sub-owners and one level; else undefined.
+ */
+function fullBoundCount(spec: FamilySpec): bigint | undefined {
+  return spec.tasks <= 4 && spec.subowners <= 2 && spec.levels <= 1
+    ? countLabelledExact(fullBoundSpec(spec))
+    : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Exact arithmetic / Burnside counter (labelled and canonical, with optional shape)
+// ---------------------------------------------------------------------------
+
+/** Every permutation of 0..k-1, by Heap's algorithm, starting with the identity. */
+export function allPermutations(k: number): number[][] {
+  if (k === 0) return [[]];
+  const out: number[][] = [];
+  const a = Array.from({ length: k }, (_, i) => i);
+  const c = new Array<number>(k).fill(0);
+  out.push([...a]);
+  let i = 0;
+  while (i < k) {
+    if (c[i] < i) {
+      const s = i % 2 === 0 ? 0 : c[i];
+      const tmp = a[s];
+      a[s] = a[i];
+      a[i] = tmp;
+      out.push([...a]);
+      c[i]++;
+      i = 0;
+    } else {
+      c[i] = 0;
+      i++;
+    }
+  }
+  return out;
+}
+
+function cyclesOf(perm: number[], elements: number[]): number[][] {
+  const inSet = new Set(elements);
+  const seen = new Set<number>();
+  const cycles: number[][] = [];
+  for (const start of elements) {
+    if (seen.has(start)) continue;
+    const cyc: number[] = [];
+    let cur = start;
+    while (!seen.has(cur) && inSet.has(cur)) {
+      seen.add(cur);
+      cyc.push(cur);
+      cur = perm[cur];
+    }
+    cycles.push(cyc);
+  }
+  return cycles;
+}
+
+function permPower(perm: number[], exp: number): number[] {
+  const n = perm.length;
+  let cur = Array.from({ length: n }, (_, i) => i);
+  for (let e = 0; e < exp; e++) {
+    cur = cur.map((x) => perm[x]);
+  }
+  return cur;
+}
+
+function countFixedPartitions(
+  m: number,
+  stepPerm: number[],
+  stepTask: number[],
+  wantShared?: number
+): bigint {
+  const parts = allPartitions(m);
+  let count = 0n;
+  const blockMap = new Int32Array(m);
+  const usedTarget = new Uint8Array(m);
+  const blockTaskMask = new Int32Array(m);
+  for (const rgs of parts) {
+    blockMap.fill(-1);
+    usedTarget.fill(0);
+    let ok = true;
+    for (let s = 0; s < m; s++) {
+      const b = rgs[s];
+      const target = rgs[stepPerm[s]];
+      const prev = blockMap[b];
+      if (prev === -1) {
+        if (usedTarget[target]) {
+          ok = false;
+          break;
+        }
+        blockMap[b] = target;
+        usedTarget[target] = 1;
+      } else if (prev !== target) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    if (wantShared !== undefined) {
+      blockTaskMask.fill(0);
+      let maxB = 0;
+      for (let s = 0; s < m; s++) {
+        const b = rgs[s];
+        if (b > maxB) maxB = b;
+        blockTaskMask[b] |= 1 << stepTask[s];
+      }
+      let shared = 0;
+      for (let b = 0; b <= maxB; b++) {
+        const mask = blockTaskMask[b];
+        if ((mask & (mask - 1)) !== 0) shared++;
+      }
+      if (shared !== wantShared) continue;
+    }
+    count++;
+  }
+  return count;
+}
+
+/**
+ * Exact counter using Burnside's lemma over task renamings `S_p x S_n`.
+ * Handles both labelled (`canonical: false`) and canonical (`canonical: true`) families,
+ * with or without `--shape`, and all options (`groups`, `needs`, `merges`, `keys`, `attests`).
+ */
+export function countByBurnside(spec: FamilySpec): {
+  canonicalCount: bigint;
+  labelledCount: bigint;
+} {
+  if (spec.levels > 1 && spec.subowners > 1 && spec.canonical) {
+    throw new Error("countByBurnside requires levels<=1 or subowners<=1 when canonical");
+  }
+  const rgCache = roleGroupPairsByLength(spec);
+  const roleSeqCache =
+    spec.keys === "patterns" ? roleSeqsByLength(spec) : new Map<number, RoleSeqInfo[]>();
+  const wantShape = spec.shape;
+  const wantShared = wantShape?.sharedKeys;
+
+  const emptyMatches = wantShape === undefined || shapeEquals(EMPTY_SHAPE, wantShape);
+  let labelledTotal = emptyMatches ? 1n : 0n;
+  let canonicalTotal = emptyMatches ? 1n : 0n;
+
+  for (let p = 0; p <= spec.subowners; p++) {
+    const subPerms = spec.canonical ? allPermutations(p) : [Array.from({ length: p }, (_, i) => i)];
+    for (let n = 1; n <= spec.tasks; n++) {
+      if (wantShape !== undefined && p + n !== wantShape.tasks) continue;
+      const trees = enumerateTrees(p, n, spec.levels).filter((tree) => {
+        if (wantShape === undefined) return true;
+        const parts = tree.parent.filter((par) => par !== -1).length;
+        return parts === wantShape.parts && treeDepth(tree) === wantShape.depth;
+      });
+      if (trees.length === 0) continue;
+
+      const stepPerms = spec.canonical
+        ? allPermutations(n)
+        : [Array.from({ length: n }, (_, i) => i)];
+      const perms: number[][] = [];
+      for (const sp of subPerms) {
+        for (const tp of stepPerms) {
+          perms.push([...sp, ...tp.map((x) => p + x)]);
+        }
+      }
+      const groupSize = BigInt(perms.length);
+
+      const minM = wantShape !== undefined ? wantShape.steps : n;
+      const maxM = wantShape !== undefined ? wantShape.steps : spec.steps;
+      if (minM < n || maxM > spec.steps || minM > maxM) continue;
+
+      for (let m = minM; m <= maxM; m++) {
+        const allComps = compositions(m, n);
+        let fixSum = 0n;
+        let idCount = 0n;
+
+        for (let permIdx = 0; permIdx < perms.length; permIdx++) {
+          const perm = perms[permIdx];
+          const isIdentity = permIdx === 0;
+          const stepElems = Array.from({ length: n }, (_, i) => p + i);
+          const stepCycles = cyclesOf(perm, stepElems);
+          const cycleLenOfTask = new Int32Array(p + n).fill(0);
+          for (const cyc of stepCycles) for (const t of cyc) cycleLenOfTask[t] = cyc.length;
+
+          // Compositions fixed by perm (constant on each step cycle)
+          const fixedComps = allComps.filter((lens) => {
+            for (const cyc of stepCycles) {
+              const l0 = lens[cyc[0] - p];
+              for (let k = 1; k < cyc.length; k++) {
+                if (lens[cyc[k] - p] !== l0) return false;
+              }
+            }
+            return true;
+          });
+          if (fixedComps.length === 0) continue;
+
+          // Precompute fixedKeyCount per fixed composition when keys is partitions or fresh
+          const compKeyCounts: bigint[] = fixedComps.map((lens) => {
+            if (spec.keys === "fresh") {
+              return wantShared === undefined || wantShared === 0 ? 1n : 0n;
+            }
+            if (spec.keys === "patterns") return 1n; // computed per role sequence
+            const offsets = new Array<number>(n);
+            let off = 0;
+            for (let i = 0; i < n; i++) {
+              offsets[i] = off;
+              off += lens[i];
+            }
+            const stepPerm = new Array<number>(m);
+            const stepTask = new Array<number>(m);
+            for (let i = 0; i < n; i++) {
+              const targetI = perm[p + i] - p;
+              for (let r = 0; r < lens[i]; r++) {
+                const s = offsets[i] + r;
+                stepTask[s] = p + i;
+                stepPerm[s] = offsets[targetI] + r;
+              }
+            }
+            return countFixedPartitions(m, stepPerm, stepTask, wantShared);
+          });
+
+          // Trees fixed by perm
+          const fixedTrees = trees.filter((tree) => {
+            for (let t = 0; t < p + n; t++) {
+              const pt = tree.parent[t];
+              const mappedPt = pt === -1 ? -1 : perm[pt];
+              if (tree.parent[perm[t]] !== mappedPt) return false;
+            }
+            return true;
+          });
+
+          let permTotal = 0n;
+          for (const tree of fixedTrees) {
+            // Enumerate fixed needs graphs per sibling group (when perm maps each sibling group to itself)
+            const sibGraphs: number[][] = [];
+            let allGroupsSelfMapped = true;
+            for (const sibs of tree.siblingGroups) {
+              const posInSib = new Map<number, number>();
+              for (let idx = 0; idx < sibs.length; idx++) posInSib.set(sibs[idx], idx);
+              const localPerm: number[] = [];
+              for (const t of sibs) {
+                const mapped = posInSib.get(perm[t]);
+                if (mapped === undefined) {
+                  allGroupsSelfMapped = false;
+                  break;
+                }
+                localPerm.push(mapped);
+              }
+              if (!allGroupsSelfMapped) break;
+              const k = sibs.length;
+              const allG = enumerateGraphs(k, spec.needs);
+              const fixedG = isIdentity
+                ? allG
+                : allG.filter((mask) => {
+                    for (let i = 0; i < k; i++) {
+                      for (let j = 0; j < k; j++) {
+                        const a = (mask >> (i * k + j)) & 1;
+                        const b = (mask >> (localPerm[i] * k + localPerm[j])) & 1;
+                        if (a !== b) return false;
+                      }
+                    }
+                    return true;
+                  });
+              sibGraphs.push(fixedG);
+            }
+
+            let graphTuples: number[][];
+            if (allGroupsSelfMapped) {
+              graphTuples = product(sibGraphs);
+            } else {
+              // General fallback when perm swaps sibling groups (p >= 2)
+              graphTuples = product(
+                tree.siblingGroups.map((g) => enumerateGraphs(g.length, spec.needs))
+              ).filter((gTuple) => {
+                const adj: boolean[][] = Array.from({ length: p + n }, () =>
+                  new Array<boolean>(p + n).fill(false)
+                );
+                for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
+                  const sibs = tree.siblingGroups[gIdx];
+                  const k = sibs.length;
+                  const mask = gTuple[gIdx];
+                  for (let i = 0; i < k; i++) {
+                    for (let j = 0; j < k; j++) {
+                      if ((mask >> (i * k + j)) & 1) adj[sibs[i]][sibs[j]] = true;
+                    }
+                  }
+                }
+                for (let u = 0; u < p + n; u++) {
+                  for (let v = 0; v < p + n; v++) {
+                    if (adj[u][v] !== adj[perm[u]][perm[v]]) return false;
+                  }
+                }
+                return true;
+              });
+            }
+
+            for (const gTuple of graphTuples) {
+              if (
+                wantShape !== undefined &&
+                longestChainOfMasks(tree, gTuple) !== wantShape.longestChain
+              ) {
+                continue;
+              }
+
+              const { needsByTask, needed, usedTasks } = graphNeeds(tree, gTuple);
+              const topMerges = implicitTopMerges(tree, needed);
+
+              // Count fixed merge subsets
+              let mergesFactor = 0n;
+              if (spec.merges === "none") {
+                mergesFactor =
+                  wantShape === undefined || topMerges === wantShape.separateMerges ? 1n : 0n;
+              } else {
+                const usedCycles = cyclesOf(perm, usedTasks);
+                if (wantShape === undefined) {
+                  mergesFactor = 1n << BigInt(usedCycles.length);
+                } else {
+                  const target = wantShape.separateMerges - topMerges;
+                  if (target >= 0) {
+                    const limit = 1 << usedCycles.length;
+                    let cnt = 0n;
+                    for (let mm = 0; mm < limit; mm++) {
+                      let sum = 0;
+                      for (let b = 0; b < usedCycles.length; b++) {
+                        if ((mm >> b) & 1) sum += usedCycles[b].length;
+                      }
+                      if (sum === target) cnt++;
+                    }
+                    mergesFactor = cnt;
+                  }
+                }
+              }
+              if (mergesFactor === 0n) continue;
+
+              // Attests orbits for each step-task cycle representative u = C[0] under perm^|C|
+              const attOrbitCount = stepCycles.map((cyc) => {
+                const u = cyc[0];
+                const pPow = permPower(perm, cyc.length);
+                return cyclesOf(pPow, needsByTask[u]).length;
+              });
+
+              for (let cIdx = 0; cIdx < fixedComps.length; cIdx++) {
+                const lens = fixedComps[cIdx];
+                const keyCount = compKeyCounts[cIdx];
+                if (keyCount === 0n) continue;
+
+                if (spec.keys !== "patterns") {
+                  let prod = 1n;
+                  for (let q = 0; q < stepCycles.length; q++) {
+                    const lq = lens[stepCycles[q][0] - p];
+                    const { other, attOnly } = rgCache.get(lq) ?? { other: 0n, attOnly: 0n };
+                    if (spec.attests === "any") {
+                      prod *= other + attOnly * (1n << BigInt(attOrbitCount[q]));
+                    } else {
+                      prod *= other + attOnly;
+                    }
+                  }
+                  permTotal += prod * mergesFactor * keyCount;
+                } else {
+                  // Keys === "patterns": recurse over one RoleSeqInfo per step-task cycle
+                  const cycSeqLists = stepCycles.map(
+                    (cyc) => roleSeqCache.get(lens[cyc[0] - p]) ?? []
+                  );
+                  const chosenByCyc: RoleSeqInfo[] = new Array(stepCycles.length);
+                  const allowShared0 = wantShared === undefined || wantShared === 0;
+                  const allowShared1 = wantShared === undefined || wantShared === 1;
+
+                  const recCyc = (q: number, groupProd: bigint) => {
+                    if (q === stepCycles.length) {
+                      let fixedImplSingle = 0; // sum of tI over length-1 cycles seen so far
+                      let fixedRevSingle = 0;
+                      let implPairs = 0;
+                      let revPairs = 0;
+                      let otherCount = 0;
+                      let selfAttImpl = 0;
+                      const implCountOfTask = new Int32Array(p + n);
+                      const attCountOfTask = new Int32Array(p + n);
+
+                      for (let idx = 0; idx < stepCycles.length; idx++) {
+                        const cyc = stepCycles[idx];
+                        const seq = chosenByCyc[idx];
+                        let tI = 0;
+                        let tR = 0;
+                        let tA = 0;
+                        let tO = 0;
+                        for (const r of seq.roles) {
+                          if (r === "Impl") tI++;
+                          else if (r === "Review") {
+                            tR++;
+                            tA++;
+                          } else if (r === "Test") tA++;
+                          else tO++;
+                        }
+                        for (const t of cyc) {
+                          implCountOfTask[t] = tI;
+                          attCountOfTask[t] = tA;
+                        }
+                        if (cyc.length === 1) {
+                          implPairs += fixedImplSingle * tI;
+                          revPairs += fixedRevSingle * tR;
+                          fixedImplSingle += tI;
+                          fixedRevSingle += tR;
+                          otherCount += tO;
+                          if (tI > 0) selfAttImpl += tA * tI;
+                        } else if (cyc.length === 2) {
+                          // Swapping the 2 tasks fixes a pair of same-position Impl or Review steps
+                          implPairs += tI;
+                          revPairs += tR;
+                        }
+                      }
+
+                      let basePatterns = 0;
+                      if (allowShared0) basePatterns += 1 + otherCount + selfAttImpl;
+                      if (allowShared1) basePatterns += implPairs + revPairs;
+
+                      // Attests combinations across all attOnly cycles + cross-task 2b patterns
+                      let attChoicesProd = 1n;
+                      const uInfo: { choices: bigint; sumCross: bigint }[] = [];
+                      for (let idx = 0; idx < stepCycles.length; idx++) {
+                        const seq = chosenByCyc[idx];
+                        if (seq.hasImpl || !seq.hasAttest) continue;
+                        const cyc = stepCycles[idx];
+                        const orbits = attOrbitCount[idx];
+                        const choices = spec.attests === "needs" ? 1n : 1n << BigInt(orbits);
+                        attChoicesProd *= choices;
+
+                        if (allowShared1 && cyc.length === 1) {
+                          const u = cyc[0];
+                          // Only targets j that are ALSO fixed points (length-1 cycles) can be fixed by perm
+                          let fixedImplInNeeds = 0;
+                          for (const j of needsByTask[u]) {
+                            if (cycleLenOfTask[j] === 1) fixedImplInNeeds += implCountOfTask[j];
+                          }
+                          if (fixedImplInNeeds > 0) {
+                            const crossAll = BigInt(attCountOfTask[u] * fixedImplInNeeds);
+                            // When attests === "any", each fixed-point j is its own singleton orbit,
+                            // so it appears in exactly half of the 2^orbits subsets!
+                            const sumCross =
+                              spec.attests === "needs"
+                                ? crossAll
+                                : crossAll * (1n << BigInt(orbits - 1));
+                            uInfo.push({ choices, sumCross });
+                          }
+                        }
+                      }
+
+                      let crossSumNum = 0n;
+                      for (const info of uInfo) {
+                        crossSumNum += (attChoicesProd / info.choices) * info.sumCross;
+                      }
+                      const totalPatterns = attChoicesProd * BigInt(basePatterns) + crossSumNum;
+                      if (totalPatterns > 0n) {
+                        permTotal += totalPatterns * groupProd * mergesFactor;
+                      }
+                      return;
+                    }
+                    for (const seq of cycSeqLists[q]) {
+                      chosenByCyc[q] = seq;
+                      recCyc(q + 1, groupProd * BigInt(seq.groupMasks.length));
+                    }
+                  };
+                  recCyc(0, 1n);
+                }
+              }
+            }
+          }
+
+          if (isIdentity) idCount = permTotal;
+          fixSum += permTotal;
+        }
+
+        labelledTotal += idCount;
+        if (spec.canonical) {
+          if (fixSum % groupSize !== 0n) {
+            throw new Error(
+              `internal Burnside error: fixSum ${fixSum} not divisible by ${groupSize} at p=${p},n=${n},m=${m}`
+            );
+          }
+          canonicalTotal += fixSum / groupSize;
+        } else {
+          canonicalTotal += idCount;
+        }
+      }
+    }
+  }
+
+  return { canonicalCount: canonicalTotal, labelledCount: labelledTotal };
+}
+
+// ---------------------------------------------------------------------------
+// Shape-aware fast filter helpers (pre-filter before expanding groups/keys)
+// ---------------------------------------------------------------------------
+
+/**
+ * Longest chain of needs (among same-parent tasks) for a tree and its sibling-group graph masks.
+ */
+function longestChainOfMasks(tree: TreeShape, graphTuple: number[]): number {
+  let best = 0;
+  for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
+    const k = tree.siblingGroups[gIdx].length;
+    const mask = graphTuple[gIdx];
+    // With a cycle, the longest path that visits no task twice, as plans.ts `shape` counts it.
+    if (!isDag(k, mask)) {
+      const walk = (u: number, visited: number, len: number): number => {
+        let m = len;
+        for (let v = 0; v < k; v++) {
+          if ((mask >> (u * k + v)) & 1 && !((visited >> v) & 1)) {
+            const sub = walk(v, visited | (1 << v), len + 1);
+            if (sub > m) m = sub;
+          }
+        }
+        return m;
+      };
+      for (let u = 0; u < k; u++) {
+        best = Math.max(best, walk(u, 1 << u, 1));
+      }
+    } else {
+      const dp = new Array<number>(k).fill(0);
+      const len = (u: number): number => {
+        if (dp[u] > 0) return dp[u];
+        let m = 0;
+        for (let v = 0; v < k; v++) {
+          if ((mask >> (u * k + v)) & 1) m = Math.max(m, len(v));
+        }
+        dp[u] = 1 + m;
+        return dp[u];
+      };
+      for (let u = 0; u < k; u++) best = Math.max(best, len(u));
+    }
+  }
+  return best;
+}
+
+function treeDepth(tree: TreeShape): number {
+  let maxD = 0;
+  for (let t = 0; t < tree.parent.length; t++) {
+    let d = 1;
+    let cur = tree.parent[t];
+    while (cur !== -1) {
+      d++;
+      cur = tree.parent[cur];
+    }
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
+// ---------------------------------------------------------------------------
+// Sibling-group graphs and the tasks of a family's plan
+// ---------------------------------------------------------------------------
+
+/** Every tuple of one element of each list, in the order of nested loops, the first list outermost. */
+function product(lists: number[][]): number[][] {
+  let tuples: number[][] = [[]];
+  for (const list of lists) {
+    const next: number[][] = [];
+    for (const tuple of tuples) for (const x of list) next.push([...tuple, x]);
+    tuples = next;
+  }
+  return tuples;
+}
+
+/**
+ * The needs of a tree's tasks under one needs mask for each sibling group (`enumerateGraphs`): the
+ * needs of each task in task order, the tasks that a sibling needs, and those in task order.
+ */
+function graphNeeds(
+  tree: TreeShape,
+  gTuple: number[]
+): { needsByTask: number[][]; needed: Set<number>; usedTasks: number[] } {
+  const needsByTask: number[][] = Array.from({ length: tree.parent.length }, () => []);
+  const needed = new Set<number>();
+  for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
+    const sibs = tree.siblingGroups[gIdx];
+    const k = sibs.length;
+    const mask = gTuple[gIdx];
+    for (let i = 0; i < k; i++) {
+      for (let j = 0; j < k; j++) {
+        if ((mask >> (i * k + j)) & 1) {
+          needsByTask[sibs[i]].push(sibs[j]);
+          needed.add(sibs[j]);
+        }
+      }
+    }
+  }
+  return { needsByTask, needed, usedTasks: [...needed].sort((a, b) => a - b) };
+}
+
+/** The top-level tasks that no task needs: each merges by itself, whatever its `merges`. */
+function implicitTopMerges(tree: TreeShape, needed: Set<number>): number {
+  let count = 0;
+  for (let t = 0; t < tree.parent.length; t++) {
+    if (tree.parent[t] === -1 && !needed.has(t)) count++;
+  }
+  return count;
+}
+
+/**
+ * The merge masks of a family over `usedTasks` (bit b: `usedTasks[b]` merges by itself): every mask
+ * under merges=any, only 0 under merges=none, and with a `shape`, only those that give its count of
+ * separate merges.
+ */
+function validMergeMasks(
+  spec: FamilySpec,
+  tree: TreeShape,
+  needed: Set<number>,
+  usedTasks: number[]
+): number[] {
+  const topMerges = implicitTopMerges(tree, needed);
+  const limit = spec.merges === "any" ? 1 << usedTasks.length : 1;
+  const masks: number[] = [];
+  for (let mm = 0; mm < limit; mm++) {
+    if (spec.shape !== undefined) {
+      let bits = 0;
+      for (let b = 0; b < usedTasks.length; b++) if ((mm >> b) & 1) bits++;
+      if (bits + topMerges !== spec.shape.separateMerges) continue;
+    }
+    masks.push(mm);
+  }
+  return masks;
+}
+
+/**
+ * The tasks of a family's plan, with no attests: the sub-owners `s0..s<p-1>` (agents 1..p), then
+ * the step tasks `t0, t1, ...`, with the parents of `tree`, the needs of `needsByTask` and the
+ * merges of `merges`.
+ */
+function familyTasks(
+  p: number,
+  tree: TreeShape,
+  needsByTask: number[][],
+  merges = new Set<number>()
+): TaskDef[] {
+  return Array.from({ length: tree.parent.length }, (_, t) => ({
+    id: t < p ? `s${t}` : `t${t - p}`,
+    parent: tree.parent[t],
+    sub: t < p,
+    subAgent: t < p ? t + 1 : -1,
+    needs: needsByTask[t],
+    merges: merges.has(t),
+    attests: [],
+    hasAttests: false,
+    added: false,
+  }));
+}
+
+/**
+ * Sets the attests of a task to `sub`, a subset of its needs. All of its needs is written as no
+ * `attests` attribute, so each of the 2^|needs| subsets gives one task.
+ */
+function setAttests(d: TaskDef, sub: number[]): void {
+  const isAll = sub.length === d.needs.length;
+  d.attests = isAll ? [] : sub;
+  d.hasAttests = !isAll;
+}
+
+/**
+ * `familyTasks` with no merges and, under attests=any, the attests of each attest-only step task
+ * `p + attOnlyIdx[k]` that `attMasks[k]` picks from its needs (bit b: its b-th need).
+ */
+function templateTasks(
+  spec: FamilySpec,
+  p: number,
+  tree: TreeShape,
+  needsByTask: number[][],
+  attOnlyIdx: number[],
+  attMasks: number[]
+): TaskDef[] {
+  const tasks = familyTasks(p, tree, needsByTask);
+  if (spec.attests === "any") {
+    attOnlyIdx.forEach((i, k) => {
+      const d = tasks[p + i];
+      setAttests(
+        d,
+        d.needs.filter((_, b) => (attMasks[k] >> b) & 1)
+      );
+    });
+  }
+  return tasks;
+}
+
+// ---------------------------------------------------------------------------
+// Full enumerator (with optional shape filter and canonicalisation)
+// ---------------------------------------------------------------------------
+
+/**
+ * Enumerate every plan matching `spec` (with optional `shape` filter and `canonical` dedup).
+ * Uses structural pre-filtering on `shape` (tasks, parts, depth, steps, longestChain,
+ * separateMerges, sharedKeys) so shape-constrained families enumerate quickly without
+ * materialising plans that cannot match.
+ */
+export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans: Plan[] } {
+  const roleSeqCache = roleSeqsByLength(spec);
+
+  const seenCanonical = new Set<string>();
+  const keyedPlans: { key: string; plan: Plan }[] = [];
+  let labelledCount = 0n;
+
+  const emitPlan = (p: Plan) => {
+    if (spec.shape !== undefined && !shapeEquals(shape(p), spec.shape)) return;
+    labelledCount++;
+    if (spec.canonical) {
+      const c = canonicalBase(p);
+      if (!seenCanonical.has(c.key)) {
+        seenCanonical.add(c.key);
+        keyedPlans.push({ key: c.key, plan: finalizePlan(p.name, c.tasks, c.steps) });
+      }
+    } else {
+      const b = basePart(p);
+      const idPerm = Array.from({ length: b.tasks.length }, (_, i) => i);
+      const key = permuteBasePlan(b.tasks, b.steps, idPerm).key;
+      keyedPlans.push({ key, plan: p });
+    }
+  };
+
+  if (spec.shape === undefined || shapeEquals(EMPTY_SHAPE, spec.shape)) emitPlan(emptyPlan("p0"));
+
+  for (let p = 0; p <= spec.subowners; p++) {
+    for (let n = 1; n <= spec.tasks; n++) {
+      // Shape filter: total tasks = p + n
+      if (spec.shape !== undefined && p + n !== spec.shape.tasks) continue;
+      const trees = enumerateTrees(p, n, spec.levels);
+      if (trees.length === 0) continue;
+
+      const minM = spec.shape !== undefined ? spec.shape.steps : n;
+      const maxM = spec.shape !== undefined ? spec.shape.steps : spec.steps;
+      if (minM < n || maxM > spec.steps || minM > maxM) continue;
+
+      for (const tree of trees) {
+        if (spec.shape !== undefined) {
+          const parts = tree.parent.filter((par) => par !== -1).length;
+          if (parts !== spec.shape.parts) continue;
+          if (treeDepth(tree) !== spec.shape.depth) continue;
+        }
+
+        const sibGraphs = tree.siblingGroups.map((g) => enumerateGraphs(g.length, spec.needs));
+        for (const gTuple of product(sibGraphs)) {
+          if (
+            spec.shape !== undefined &&
+            longestChainOfMasks(tree, gTuple) !== spec.shape.longestChain
+          ) {
+            continue;
+          }
+
+          const { needsByTask, needed, usedTasks } = graphNeeds(tree, gTuple);
+          const mergeMasks = validMergeMasks(spec, tree, needed, usedTasks);
+          if (mergeMasks.length === 0) continue;
+
+          for (let m = minM; m <= maxM; m++) {
+            const comps = compositions(m, n);
+            for (const lens of comps) {
+              const seqLists = lens.map((l) => roleSeqCache.get(l) ?? []);
+              const chosenSeqs: RoleSeqInfo[] = new Array(n);
+
+              const recRoles = (tIdx: number) => {
+                if (tIdx === n) {
+                  // Enumerate attests choices for attOnly step tasks
+                  const attOnlyIdx: number[] = [];
+                  for (let i = 0; i < n; i++) {
+                    if (!chosenSeqs[i].hasImpl && chosenSeqs[i].hasAttest) attOnlyIdx.push(i);
+                  }
+                  const attMasks = new Array<number>(attOnlyIdx.length).fill(0);
+
+                  const recAttests = (aPos: number) => {
+                    if (aPos === attOnlyIdx.length) {
+                      // Every group mask of each step task, then every key assignment and merge mask
+                      const chosenGroups = new Array<number>(n).fill(0);
+                      const recGroups = (gPos: number) => {
+                        if (gPos === n) {
+                          // Build steps template (agents filled per key assignment)
+                          const baseSteps: StepDef[] = [];
+                          for (let i = 0; i < n; i++) {
+                            const seq = chosenSeqs[i];
+                            const positions = groupMaskToPos(seq.roles.length, chosenGroups[i]);
+                            for (let s = 0; s < seq.roles.length; s++) {
+                              baseSteps.push({
+                                task: p + i,
+                                role: seq.roles[s],
+                                agent: p + 1 + baseSteps.length,
+                                pos: positions[s],
+                                label: roleLabel(seq.roles[s]),
+                              });
+                            }
+                          }
+                          const tasks = templateTasks(
+                            spec,
+                            p,
+                            tree,
+                            needsByTask,
+                            attOnlyIdx,
+                            attMasks
+                          );
+                          for (const agents of keyAssignments(tasks, baseSteps, p, spec.keys)) {
+                            if (
+                              spec.shape !== undefined &&
+                              sharedKeys(baseSteps, agents) !== spec.shape.sharedKeys
+                            ) {
+                              continue;
+                            }
+
+                            const stepsWithAgents = baseSteps.map((s, idx) => ({
+                              ...s,
+                              agent: agents[idx],
+                            }));
+
+                            for (const mm of mergeMasks) {
+                              const mergeSet = new Set<number>();
+                              for (let b = 0; b < usedTasks.length; b++) {
+                                if ((mm >> b) & 1) mergeSet.add(usedTasks[b]);
+                              }
+                              const tasksWithMerges = tasks.map((d, t) => ({
+                                ...d,
+                                merges: mergeSet.has(t),
+                              }));
+                              const plan = finalizePlan("p", tasksWithMerges, stepsWithAgents);
+                              emitPlan(plan);
+                            }
+                          }
+                          return;
+                        }
+                        for (const gm of chosenSeqs[gPos].groupMasks) {
+                          chosenGroups[gPos] = gm;
+                          recGroups(gPos + 1);
+                        }
+                      };
+                      recGroups(0);
+                      return;
+                    }
+                    const taskId = p + attOnlyIdx[aPos];
+                    const choices = spec.attests === "needs" ? 1 : 1 << needsByTask[taskId].length;
+                    for (let mask = 0; mask < choices; mask++) {
+                      attMasks[aPos] = mask;
+                      recAttests(aPos + 1);
+                    }
+                  };
+                  recAttests(0);
+                  return;
+                }
+                for (const seq of seqLists[tIdx]) {
+                  chosenSeqs[tIdx] = seq;
+                  recRoles(tIdx + 1);
+                }
+              };
+              recRoles(0);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Assign deterministic names in final order
+  keyedPlans.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return {
+    labelledCount,
+    plans: keyedPlans.map((entry, idx) => ({ ...entry.plan, name: `p${idx}` })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Uniform sampling from the labelled family
+// ---------------------------------------------------------------------------
+
+/** Draws the attests of an attest-only task: each of its needs, in order, with probability 1/2. */
+function drawAttests(d: TaskDef, rng: SplitMix64): void {
+  setAttests(
+    d,
+    d.needs.filter(() => rng.nextInt(2) === 1)
+  );
+}
+
+/** The plan of a family's tasks and steps, with the agents of its steps drawn by its keys. */
+function withDrawnAgents(
+  spec: FamilySpec,
+  p: number,
+  tasks: TaskDef[],
+  steps: StepDef[],
+  rng: SplitMix64
+): Plan {
+  const m = steps.length;
+  const firstFree = p + 1;
+  let agents: number[];
+  if (spec.keys === "partitions") {
+    const rgs = unrankPartition(m, rng.nextBigInt(bell(m)));
+    agents = rgs.map((b) => firstFree + b);
+  } else if (spec.keys === "fresh") {
+    agents = freshAgents(m, firstFree);
+  } else {
+    const pats = patternAssignments(tasks, steps, p);
+    agents = pats[rng.nextInt(pats.length)];
+  }
+  return finalizePlan(
+    "p",
+    tasks,
+    steps.map((s, idx) => ({ ...s, agent: agents[idx] }))
+  );
+}
+
+/** Shuffles `xs` in place (Fisher-Yates, from the last element down) and returns it. */
+function shuffle<T>(xs: T[], rng: SplitMix64): T[] {
+  for (let i = xs.length - 1; i > 0; i--) {
+    const j = rng.nextInt(i + 1);
+    const tmp = xs[i];
+    xs[i] = xs[j];
+    xs[j] = tmp;
+  }
+  return xs;
+}
+
+/** One tree, composition and needs graph of the exact sampler, with its labelled plans' count. */
+interface SampleBucket {
+  weight: bigint;
+  p: number;
+  n: number;
+  tree: TreeShape;
+  lens: number[];
+  gTuple: number[];
+  usedTasks: number[];
+}
+
+interface ExactSampleTable {
+  total: bigint;
+  buckets: SampleBucket[];
+  /** `roleSeqsByLength` of the spec, for each draw. */
+  roleSeqs: Map<number, RoleSeqInfo[]>;
+}
+
+/**
+ * Exact uniform random sampler for small/medium bounds (e.g. ci_sample: tasks<=3, steps<=5, subowners<=1).
+ * Precomputes exact bucket weights (tree, composition, sibling-group graphs) using BigInt,
+ * draws each plan uniformly from the exact labelled space, then canonicalises and deduplicates.
+ */
+function buildExactSampleTable(spec: FamilySpec): ExactSampleTable {
+  const rgCache = roleGroupPairsByLength(spec);
+
+  const buckets: SampleBucket[] = [];
+  let total = 1n; // empty plan (index 0)
+
+  for (let p = 0; p <= spec.subowners; p++) {
+    for (let n = 1; n <= spec.tasks; n++) {
+      const trees = enumerateTrees(p, n, spec.levels);
+      if (trees.length === 0) continue;
+      for (let m = n; m <= spec.steps; m++) {
+        const keyFactor = spec.keys === "partitions" ? bell(m) : 1n;
+        const comps = compositions(m, n);
+        for (const tree of trees) {
+          const sibGraphs = tree.siblingGroups.map((g) => enumerateGraphs(g.length, spec.needs));
+          for (const gTuple of product(sibGraphs)) {
+            const { needsByTask, usedTasks } = graphNeeds(tree, gTuple);
+            const mergesFactor = spec.merges === "any" ? 1n << BigInt(usedTasks.length) : 1n;
+
+            for (const lens of comps) {
+              let taskProd = 1n;
+              for (let i = 0; i < n; i++) {
+                const { other, attOnly } = rgCache.get(lens[i]) ?? { other: 0n, attOnly: 0n };
+                if (spec.attests === "any") {
+                  taskProd *= other + attOnly * (1n << BigInt(needsByTask[p + i].length));
+                } else {
+                  taskProd *= other + attOnly;
+                }
+              }
+              const weight = taskProd * mergesFactor * keyFactor;
+              if (weight > 0n) {
+                buckets.push({ weight, p, n, tree, lens, gTuple, usedTasks });
+                total += weight;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return { total, buckets, roleSeqs: roleSeqsByLength(spec) };
+}
+
+function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: SplitMix64): Plan {
+  let pick = rng.nextBigInt(table.total);
+  if (pick === 0n) return emptyPlan("p");
+  pick -= 1n;
+
+  // A linear scan of the buckets for the one that holds the pick
+  let bucket = table.buckets[0];
+  for (const b of table.buckets) {
+    if (pick < b.weight) {
+      bucket = b;
+      break;
+    }
+    pick -= b.weight;
+  }
+
+  const { p, n, tree, lens, gTuple, usedTasks } = bucket;
+  const { needsByTask } = graphNeeds(tree, gTuple);
+
+  // Uniformly sample merge bits
+  const mergeSet = new Set<number>();
+  if (spec.merges === "any") {
+    for (const u of usedTasks) {
+      if (rng.nextInt(2) === 1) mergeSet.add(u);
+    }
+  }
+
+  // Uniformly sample (roleSeq, groupMask, attests) for each step task
+  const tasks = familyTasks(p, tree, needsByTask, mergeSet);
+  const steps: StepDef[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const taskId = p + i;
+    const seqs = table.roleSeqs.get(lens[i]) ?? [];
+    const outdeg = needsByTask[taskId].length;
+    const weights = seqs.map((seq) => {
+      const attFactor =
+        spec.attests === "any" && !seq.hasImpl && seq.hasAttest ? 1n << BigInt(outdeg) : 1n;
+      return BigInt(seq.groupMasks.length) * attFactor;
+    });
+    const sumW = weights.reduce((a, b) => a + b, 0n);
+    let r = rng.nextBigInt(sumW);
+    let chosen = seqs[0];
+    for (let idx = 0; idx < seqs.length; idx++) {
+      if (r < weights[idx]) {
+        chosen = seqs[idx];
+        break;
+      }
+      r -= weights[idx];
+    }
+    const gm = chosen.groupMasks[rng.nextInt(chosen.groupMasks.length)];
+    const positions = groupMaskToPos(chosen.roles.length, gm);
+    for (let s = 0; s < chosen.roles.length; s++) {
+      steps.push({
+        task: taskId,
+        role: chosen.roles[s],
+        agent: p + 1 + steps.length,
+        pos: positions[s],
+        label: roleLabel(chosen.roles[s]),
+      });
+    }
+    if (spec.attests === "any" && !chosen.hasImpl && chosen.hasAttest) {
+      drawAttests(tasks[taskId], rng);
+    }
+  }
+
+  return withDrawnAgents(spec, p, tasks, steps, rng);
+}
+
+/**
+ * Structured random sampler for large bounds such as `sim12` (12 step tasks and 24 steps, plus
+ * sub-owners, in up to three levels), where enumerating all trees and sibling graphs is intractable.
+ *
+ * Guarantees every drawn plan lies inside the bound AND exercises the full depth (for `sim12`,
+ * draws 3-level sub-owner hierarchies, DAGs, tr-groups, merges, and key patterns).
+ */
+function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
+  const alphabet = parseAlphabet(spec.roles);
+  const n = spec.tasks;
+  const m = spec.steps;
+  const maxLevels = spec.levels;
+
+  // Build a valid sub-owner hierarchy of depth up to maxLevels (reaching maxLevels when subowners >= maxLevels)
+  const minSubs = Math.min(spec.subowners, maxLevels);
+  const p = spec.subowners === 0 ? 0 : minSubs + rng.nextInt(spec.subowners - minSubs + 1);
+
+  const subParent = new Array<number>(p).fill(-1);
+  const subDepth = new Array<number>(p).fill(1);
+  if (p > 0) {
+    // Ensure a chain of length `min(p, maxLevels)` so 3 levels of parts actually occur in sim12
+    const chainLen = Math.min(p, maxLevels);
+    for (let s = 1; s < chainLen; s++) {
+      subParent[s] = s - 1;
+      subDepth[s] = s + 1;
+    }
+    for (let s = chainLen; s < p; s++) {
+      const candidates = [-1];
+      for (let j = 0; j < s; j++) {
+        if (subDepth[j] < maxLevels) candidates.push(j);
+      }
+      const par = candidates[rng.nextInt(candidates.length)];
+      subParent[s] = par;
+      subDepth[s] = par === -1 ? 1 : subDepth[par] + 1;
+    }
+  }
+
+  // Assign each of the `n` step tasks to a parent in {-1, 0..p-1}, guaranteeing every leaf sub-owner
+  // gets at least one step task (and every sub-owner gets at least one child).
+  const stepParent = new Array<number>(n).fill(-1);
+  const hasChild = new Array<boolean>(p).fill(false);
+  for (let s = 0; s < p; s++) if (subParent[s] !== -1) hasChild[subParent[s]] = true;
+  const needStep: number[] = [];
+  for (let s = 0; s < p; s++) if (!hasChild[s]) needStep.push(s);
+
+  // Shuffle step task indices to assign required leaf sub-owner children first
+  const stepOrder = shuffle(
+    Array.from({ length: n }, (_, i) => i),
+    rng
+  );
+  for (let i = 0; i < needStep.length && i < n; i++) {
+    stepParent[stepOrder[i]] = needStep[i];
+  }
+  for (let i = needStep.length; i < n; i++) {
+    const choice = rng.nextInt(p + 1) - 1; // -1..p-1
+    stepParent[stepOrder[i]] = choice;
+  }
+
+  const tree = buildTreeShape(p, [...subParent, ...stepParent]);
+
+  // Random composition of `m` steps into `n` step tasks (each >= 1, sum = m)
+  const lens = new Array<number>(n).fill(1);
+  let extra = m - n;
+  while (extra > 0) {
+    lens[rng.nextInt(n)]++;
+    extra--;
+  }
+
+  // Random needs DAG (or directed graph) within each sibling group
+  const needsByTask: number[][] = Array.from({ length: p + n }, () => []);
+  const neededSet = new Set<number>();
+  for (const sibs of tree.siblingGroups) {
+    const k = sibs.length;
+    if (spec.needs === "dag") {
+      // Pick a random topological order of sibs; edge only from later -> earlier
+      const topo = shuffle([...sibs], rng);
+      // Each edge with probability 1 / max(2, min(4, k)): one in two for two tasks, one in four
+      // from four tasks up
+      const denom = Math.max(2, Math.min(4, k));
+      for (let i = 1; i < k; i++) {
+        for (let j = 0; j < i; j++) {
+          if (rng.nextInt(denom) === 0) {
+            needsByTask[topo[i]].push(topo[j]);
+            neededSet.add(topo[j]);
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < k; i++) {
+        for (let j = 0; j < k; j++) {
+          if (rng.nextInt(3) === 0) {
+            needsByTask[sibs[i]].push(sibs[j]);
+            neededSet.add(sibs[j]);
+          }
+        }
+      }
+    }
+  }
+
+  const mergeSet = new Set<number>();
+  if (spec.merges === "any") {
+    for (const u of neededSet) {
+      if (rng.nextInt(2) === 1) mergeSet.add(u);
+    }
+  }
+
+  for (const needs of needsByTask) needs.sort((a, b) => a - b);
+  const tasks = familyTasks(p, tree, needsByTask, mergeSet);
+
+  const steps: StepDef[] = [];
+  for (let i = 0; i < n; i++) {
+    const taskId = p + i;
+    const len = lens[i];
+    const roles: Role[] = [];
+    for (let s = 0; s < len; s++) roles.push(alphabet[rng.nextInt(alphabet.length)]);
+    const masks = allowedGroupMasks(roles, spec.groups);
+    const gm = masks[rng.nextInt(masks.length)];
+    const positions = groupMaskToPos(len, gm);
+    for (let s = 0; s < len; s++) {
+      steps.push({
+        task: taskId,
+        role: roles[s],
+        agent: p + 1 + steps.length,
+        pos: positions[s],
+        label: roleLabel(roles[s]),
+      });
+    }
+    const hasImpl = roles.includes("Impl");
+    const hasAttest = roles.includes("Test") || roles.includes("Review");
+    if (spec.attests === "any" && !hasImpl && hasAttest) drawAttests(tasks[taskId], rng);
+  }
+
+  return withDrawnAgents(spec, p, tasks, steps, rng);
+}
+
+interface ShapeBucket {
+  prefixEnd: bigint;
+  p: number;
+  usedTasks: number[];
+  validMergeMasks: number[];
+  templateTasks: TaskDef[];
+  chosenSeqs: RoleSeqInfo[];
+  validKeys: number[][];
+}
+
+function buildShapeSampleTable(spec: FamilySpec): { total: bigint; buckets: ShapeBucket[] } {
+  const roleSeqCache = roleSeqsByLength(spec);
+  const wantShape = spec.shape;
+  const buckets: ShapeBucket[] = [];
+  let total = 0n;
+
+  const emptyMatches = wantShape === undefined || shapeEquals(EMPTY_SHAPE, wantShape);
+  if (emptyMatches) {
+    total += 1n;
+    buckets.push({
+      prefixEnd: total,
+      p: 0,
+      usedTasks: [],
+      validMergeMasks: [0],
+      templateTasks: [],
+      chosenSeqs: [],
+      validKeys: [[]],
+    });
+  }
+
+  for (let p = 0; p <= spec.subowners; p++) {
+    for (let n = 1; n <= spec.tasks; n++) {
+      if (wantShape !== undefined && p + n !== wantShape.tasks) continue;
+      const trees = enumerateTrees(p, n, spec.levels).filter((tree) => {
+        if (wantShape === undefined) return true;
+        const parts = tree.parent.filter((par) => par !== -1).length;
+        return parts === wantShape.parts && treeDepth(tree) === wantShape.depth;
+      });
+      if (trees.length === 0) continue;
+
+      const minM = wantShape !== undefined ? wantShape.steps : n;
+      const maxM = wantShape !== undefined ? wantShape.steps : spec.steps;
+      if (minM < n || maxM > spec.steps || minM > maxM) continue;
+
+      for (const tree of trees) {
+        const sibGraphs = tree.siblingGroups.map((g) => enumerateGraphs(g.length, spec.needs));
+        for (const gTuple of product(sibGraphs)) {
+          if (
+            wantShape !== undefined &&
+            longestChainOfMasks(tree, gTuple) !== wantShape.longestChain
+          ) {
+            continue;
+          }
+          const { needsByTask, needed, usedTasks } = graphNeeds(tree, gTuple);
+          const mergeMasks = validMergeMasks(spec, tree, needed, usedTasks);
+          if (mergeMasks.length === 0) continue;
+
+          for (let m = minM; m <= maxM; m++) {
+            for (const lens of compositions(m, n)) {
+              const seqLists = lens.map((l) => roleSeqCache.get(l) ?? []);
+              const chosenSeqs: RoleSeqInfo[] = new Array(n);
+
+              const recRoles = (tIdx: number, groupProd: bigint) => {
+                if (tIdx === n) {
+                  const attOnlyIdx: number[] = [];
+                  for (let i = 0; i < n; i++) {
+                    if (!chosenSeqs[i].hasImpl && chosenSeqs[i].hasAttest) attOnlyIdx.push(i);
+                  }
+                  const attMasks = new Array<number>(attOnlyIdx.length).fill(0);
+                  const baseSteps: StepDef[] = [];
+                  for (let i = 0; i < n; i++) {
+                    for (const role of chosenSeqs[i].roles) {
+                      baseSteps.push({
+                        task: p + i,
+                        role,
+                        agent: p + 1 + baseSteps.length,
+                        pos: 0,
+                        label: roleLabel(role),
+                      });
+                    }
+                  }
+
+                  const recAttests = (aPos: number) => {
+                    if (aPos === attOnlyIdx.length) {
+                      const tasks = templateTasks(spec, p, tree, needsByTask, attOnlyIdx, attMasks);
+                      const allKeys = keyAssignments(tasks, baseSteps, p, spec.keys);
+                      const validKeys =
+                        wantShape === undefined
+                          ? allKeys
+                          : allKeys.filter(
+                              (agents) => sharedKeys(baseSteps, agents) === wantShape.sharedKeys
+                            );
+                      if (validKeys.length === 0) return;
+
+                      const weight =
+                        BigInt(mergeMasks.length) * groupProd * BigInt(validKeys.length);
+                      total += weight;
+                      buckets.push({
+                        prefixEnd: total,
+                        p,
+                        usedTasks,
+                        validMergeMasks: mergeMasks,
+                        templateTasks: tasks,
+                        chosenSeqs: [...chosenSeqs],
+                        validKeys,
+                      });
+                      return;
+                    }
+                    const taskId = p + attOnlyIdx[aPos];
+                    const choices = spec.attests === "needs" ? 1 : 1 << needsByTask[taskId].length;
+                    for (let mask = 0; mask < choices; mask++) {
+                      attMasks[aPos] = mask;
+                      recAttests(aPos + 1);
+                    }
+                  };
+                  recAttests(0);
+                  return;
+                }
+                for (const seq of seqLists[tIdx]) {
+                  chosenSeqs[tIdx] = seq;
+                  recRoles(tIdx + 1, groupProd * BigInt(seq.groupMasks.length));
+                }
+              };
+              recRoles(0, 1n);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { total, buckets };
+}
+
+function sampleFromShapeTable(
+  table: { total: bigint; buckets: ShapeBucket[] },
+  rng: SplitMix64
+): Plan {
+  if (table.total === 0n) throw new Error("cannot sample from an empty family");
+  const pick = rng.nextBigInt(table.total);
+  // Binary search first bucket with prefixEnd > pick
+  let lo = 0;
+  let hi = table.buckets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (table.buckets[mid].prefixEnd > pick) hi = mid;
+    else lo = mid + 1;
+  }
+  const b = table.buckets[lo];
+  if (b.templateTasks.length === 0) return emptyPlan("p");
+
+  const mm = b.validMergeMasks[rng.nextInt(b.validMergeMasks.length)];
+  const mergeSet = new Set<number>();
+  for (let bit = 0; bit < b.usedTasks.length; bit++) {
+    if ((mm >> bit) & 1) mergeSet.add(b.usedTasks[bit]);
+  }
+  const tasks = b.templateTasks.map((d, t) => ({ ...d, merges: mergeSet.has(t) }));
+  const agents = b.validKeys[rng.nextInt(b.validKeys.length)];
+  const steps: StepDef[] = [];
+  for (let i = 0; i < b.chosenSeqs.length; i++) {
+    const seq = b.chosenSeqs[i];
+    const gm = seq.groupMasks[rng.nextInt(seq.groupMasks.length)];
+    const positions = groupMaskToPos(seq.roles.length, gm);
+    for (let s = 0; s < seq.roles.length; s++) {
+      steps.push({
+        task: b.p + i,
+        role: seq.roles[s],
+        agent: agents[steps.length],
+        pos: positions[s],
+        label: roleLabel(seq.roles[s]),
+      });
+    }
+  }
+  return finalizePlan("p", tasks, steps);
+}
+
+export function samplePlans(spec: FamilySpec): Plan[] {
+  if (spec.sample === undefined) throw new Error("samplePlans requires --sample K");
+  const k = spec.sample;
+  const seed = spec.seed ?? DEFAULT_SEED;
+  const rng = new SplitMix64(seed);
+
+  const useShapeTable =
+    spec.shape !== undefined ||
+    (spec.keys === "patterns" && spec.tasks <= 3 && spec.subowners <= 1 && spec.levels <= 1);
+  const useExact =
+    !useShapeTable &&
+    spec.tasks <= 4 &&
+    spec.subowners <= 2 &&
+    spec.levels <= 2 &&
+    spec.keys !== "patterns";
+
+  const shapeTable = useShapeTable ? buildShapeSampleTable(spec) : undefined;
+  const exactTable = useExact ? buildExactSampleTable(spec) : undefined;
+
+  const seen = new Set<string>();
+  const plans: Plan[] = [];
+  for (let i = 0; i < k; i++) {
+    const drawn =
+      shapeTable !== undefined
+        ? sampleFromShapeTable(shapeTable, rng)
+        : exactTable !== undefined
+          ? sampleFromExactTable(spec, exactTable, rng)
+          : sampleLargePlan(spec, rng);
+    if (spec.shape !== undefined && !shapeEquals(shape(drawn), spec.shape)) continue;
+    if (spec.canonical) {
+      const c = canonicalBase(drawn);
+      if (!seen.has(c.key)) {
+        seen.add(c.key);
+        plans.push(finalizePlan(drawn.name, c.tasks, c.steps));
+      }
+    } else {
+      plans.push(drawn);
+    }
+  }
+  return plans.map((p, idx) => ({ ...p, name: `p${idx}` }));
+}
+
+// ---------------------------------------------------------------------------
+// High-level count & generate API
+// ---------------------------------------------------------------------------
+
+function describeSpec(spec: FamilySpec): string {
+  const parts = [
+    `tasks<=${spec.tasks}`,
+    `steps<=${spec.steps}`,
+    `subowners<=${spec.subowners}`,
+    ...(spec.levels > 1 ? [`levels<=${spec.levels}`] : []),
+    `roles=${spec.roles}`,
+    `groups=${spec.groups}`,
+    `needs=${spec.needs}`,
+    `merges=${spec.merges}`,
+    `keys=${spec.keys}`,
+    `attests=${spec.attests}`,
+  ];
+  if (spec.shape !== undefined) parts.push(`shape=${formatShape(spec.shape)}`);
+  if (spec.sample !== undefined) {
+    parts.push(`sample=${spec.sample} seed=${spec.seed ?? DEFAULT_SEED}`);
+  }
+  if (spec.canonical) parts.push("canonical");
+  return parts.join(", ");
+}
+
+/**
+ * Count a family: a sampled family by drawing its sample, whose plans it returns too; a family of
+ * labelled plans with no shape and no key patterns by `countLabelledExact`; every other family by
+ * `countByBurnside`, which counts by Burnside's lemma, without enumerating the plans.
+ */
+export function countFamily(spec: FamilySpec): {
+  familyCount: bigint;
+  labelledCount?: bigint;
+  plans?: Plan[];
+} {
+  if (spec.sample !== undefined) {
+    const plans = samplePlans(spec);
+    return { familyCount: BigInt(plans.length), plans };
+  }
+  if (!spec.canonical && spec.shape === undefined && spec.keys !== "patterns") {
+    const c = countLabelledExact(spec);
+    return { familyCount: c, labelledCount: c };
+  }
+  const { canonicalCount, labelledCount } = countByBurnside(spec);
+  return { familyCount: canonicalCount, labelledCount };
+}
+
+// ---------------------------------------------------------------------------
+// Quint module writer (reusing renderPlanValue from gen/plans.ts)
+// ---------------------------------------------------------------------------
+
+/** A shard's place in its family: shard `shard` of `count`, of the family's `familyCount` plans. */
+interface ShardPlace {
+  shard: number;
+  count: number;
+  familyCount: number;
+}
+
+/** The module of a shard's plans, whose name is unique to the family and to the shard. */
+function shardModuleName(familyName: string, { shard, count }: ShardPlace): string {
+  return `plans_${familyName}_shard${count}_${shard}`;
+}
+
+function renderFamilyModule(
+  familyName: string,
+  command: string,
+  spec: FamilySpec,
+  plans: Plan[],
+  fullBoundCount?: bigint,
+  shard?: ShardPlace
+): string {
+  const lines = [
+    "// Generated by tests/models/plan-workflow/gen/families.ts; do not edit.",
+    `// Command: ${command}`,
+    `// Family: ${familyName} (${describeSpec(spec)})`,
+    ...(shard === undefined
+      ? []
+      : [
+          `// Shard: ${shard.shard} of ${shard.count}: the plans i of the family's ${shard.familyCount.toLocaleString("en-US")} with i mod ${shard.count} = ${shard.shard}, in order, each under its name in the family`,
+        ]),
+    `// Count: ${plans.length.toLocaleString("en-US")} plans${
+      fullBoundCount !== undefined
+        ? ` (full bound: ${fullBoundCount.toLocaleString("en-US")} labelled plans)`
+        : ""
+    }`,
+    `module ${shard === undefined ? `plans_${familyName}` : shardModuleName(familyName, shard)} {`,
+    `  import plan_form.* from "../plan_form"`,
+    "",
+  ];
+  for (let i = 0; i < plans.length; i++) {
+    lines.push(`  pure val p${i}: Plan = ${renderPlanValue(plans[i])}`);
+  }
+  lines.push("");
+  if (plans.length === 0) {
+    lines.push("  pure val PLANS: List[Plan] = []");
+  } else {
+    lines.push("  pure val PLANS: List[Plan] = [");
+    const rowSize = 16;
+    for (let i = 0; i < plans.length; i += rowSize) {
+      const slice = [];
+      for (let j = i; j < Math.min(i + rowSize, plans.length); j++) slice.push(`p${j}`);
+      const comma = i + rowSize < plans.length ? "," : "";
+      lines.push(`    ${slice.join(", ")}${comma}`);
+    }
+    lines.push("  ]");
+  }
+  lines.push("}");
+  lines.push("");
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Shards of a family, which the deeper run's runner writes at run time
+// ---------------------------------------------------------------------------
+
+/** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
+const SHARD_TEXTS = ["approved", "variant2"];
+
+/**
+ * The properties that a shard's main module declares, each by its name: the non-temporal `hold`
+ * properties of the manifest's entry plan-workflow (tests/models/manifest.json), which the deeper
+ * run's runner passes to TLC after it checks that the module declares each one. The generator runs
+ * in a tree that holds no manifest, so the list is here; `families.test.ts` checks it against the
+ * manifest.
+ */
+export const SHARD_HOLDS = [
+  "attestedDone",
+  "noOwnPass",
+  "oneStepPerAgent",
+  "startOrder",
+  "mergeOrder",
+  "doneStays",
+  "noLostWork",
+  "oneFixPerHead",
+  "fixAlone",
+  "closeOnlyWhenDone",
+  "restartable",
+  "completionOnFixtures",
+  "onlyAllowedStartsOnFixtures",
+  "oneRetroPerMergeOnFixtures",
+  "attestedMergeOnFixtures",
+  "measureDecreases",
+];
+
+/** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
+export function shardPlans(plans: Plan[], count: number, shard: number): Plan[] {
+  return plans.filter((_, i) => i % count === shard);
+}
+
+/**
+ * The main module `<text>_<shard>` of a shard, named as its file so that Quint's default `--main`
+ * is right: `workflow` on the shard's plans under one text, bound as the deeper run checks a plan
+ * family, with `init`, `step` and each property of SHARD_HOLDS by its own name.
+ */
+function renderShardMain(
+  familyName: string,
+  command: string,
+  place: ShardPlace,
+  text: string
+): string {
+  const { shard, count } = place;
+  return [
+    "// Generated by tests/models/plan-workflow/gen/families.ts; do not edit.",
+    `// Command: ${command}`,
+    `// Shard: ${shard} of ${count} of the family ${familyName} (plans_${shard}.qnt), under the text "${text}".`,
+    "// The main module of one TLC run of the deeper run: each plan of the shard with one failed report",
+    "// for each step and no other act of the environment or the owner, under the deeper run's reduction",
+    '// (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), for the `hold` properties of the',
+    "// manifest alone (WITNESS_FLAGS false). The deeper run's runner writes it at run time, by the",
+    "// command above: it is not committed (tests/models/plan-workflow/.gitignore).",
+    `module ${text}_${shard} {`,
+    '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
+    `  import ${shardModuleName(familyName, place)} as shard from "./plans_${shard}"`,
+    `  import workflow(PLANS = shard::PLANS, TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",`,
+    "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
+    '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"',
+    "",
+    "  action init = wf::init",
+    "  action step = wf::step",
+    "",
+    "  // Each `hold` property of the manifest, by its name: the runner names the ones it checks (`--invariants`).",
+    ...SHARD_HOLDS.map((name) => `  val ${name} = wf::${name}`),
+    "}",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The files of shard `shard` of `count` of a family whose plans, in order, are `familyPlans`: the
+ * shard's plans in `plans_<shard>.qnt` and, for each text of SHARD_TEXTS, the main module
+ * `<text>_<shard>.qnt`, which imports them.
+ */
+export function renderShard(
+  familyName: string,
+  spec: FamilySpec,
+  count: number,
+  shard: number,
+  familyPlans: Plan[],
+  command: string
+): Map<string, string> {
+  const place = { shard, count, familyCount: familyPlans.length };
+  const plans = shardPlans(familyPlans, count, shard);
+  const files = new Map([
+    [
+      `plans_${shard}.qnt`,
+      renderFamilyModule(familyName, command, spec, plans, fullBoundCount(spec), place),
+    ],
+  ]);
+  for (const text of SHARD_TEXTS) {
+    files.set(`${text}_${shard}.qnt`, renderShardMain(familyName, command, place, text));
+  }
+  return files;
+}
+
+/**
+ * Writes shard `shard` of `count` of a family into `outDir` (`renderShard`). It refuses a shard of
+ * more than MAX_WRITE_PLANS plans by the family's count, before it enumerates the family, once.
+ */
+export async function writeShard(
+  familyName: string,
+  spec: FamilySpec,
+  count: number,
+  shard: number,
+  outDir: string,
+  command: string
+): Promise<{ paths: string[]; plans: number }> {
+  const res = countFamily(spec);
+  const k = BigInt(shard);
+  const size = k < res.familyCount ? (res.familyCount - 1n - k) / BigInt(count) + 1n : 0n;
+  if (size > BigInt(MAX_WRITE_PLANS)) {
+    throw new Error(
+      `refusing to write shard ${shard} of ${count} of ${familyName}: ${size.toLocaleString("en-US")} plans exceeds limit of ${MAX_WRITE_PLANS.toLocaleString("en-US")}`
+    );
+  }
+  const familyPlans = res.plans ?? enumeratePlans(spec).plans;
+  const files = await writeFiles(
+    outDir,
+    renderShard(familyName, spec, count, shard, familyPlans, command)
+  );
+  return { paths: files.map((f) => join(outDir, f)), plans: Number(size) };
+}
+
+// ---------------------------------------------------------------------------
+// CLI flag parsing and subcommands
+// ---------------------------------------------------------------------------
+
+/** The spec of the named family `name`, refusing a name that names none. */
+function namedFamily(name: string): FamilySpec {
+  const named = FAMILIES[name];
+  if (named === undefined) {
+    throw new Error(`unknown family "${name}" (known: ${Object.keys(FAMILIES).join(", ")})`);
+  }
+  return { ...named };
+}
+
+/** A command line of `families.ts`: the command, the family and its spec, and where it writes. */
+type ParsedArgs =
+  | { command: "count" | "write"; familyName: string; spec: FamilySpec; outDir: string }
+  | {
+      command: "shards";
+      familyName: string;
+      spec: FamilySpec;
+      count: number;
+      shard: number;
+      outDir: string;
+    };
+
+/**
+ * The arguments of `shards <family> <count> <shard> [--out <dir>]`. It refuses an unknown family, a
+ * count of shards that is not an integer of at least 1, and a shard that is not an integer in
+ * 0..count-1.
+ */
+function parseShardArgs(args: string[]): ParsedArgs {
+  const [familyName, countArg, shardArg, ...flags] = args;
+  if (shardArg === undefined) {
+    throw new Error("usage: families.ts shards <family> <count> <shard> [--out <dir>]");
+  }
+  const spec = namedFamily(familyName);
+  const count = Number(countArg);
+  if (!/^\d+$/.test(countArg) || count < 1) {
+    throw new Error(`the count of shards must be an integer of at least 1, got "${countArg}"`);
+  }
+  const shard = Number(shardArg);
+  if (!/^\d+$/.test(shardArg) || shard >= count) {
+    throw new Error(`the shard must be an integer in 0..${count - 1}, got "${shardArg}"`);
+  }
+  let outDir = SHARDS_DIR;
+  for (let i = 0; i < flags.length; i++) {
+    if (flags[i] !== "--out") throw new Error(`unknown option "${flags[i]}"`);
+    if (i + 1 >= flags.length) throw new Error("missing value for --out");
+    outDir = flags[++i];
+  }
+  return { command: "shards", familyName, spec, count, shard, outDir };
+}
+
+export function parseArgs(args: string[]): ParsedArgs {
+  const [command, first, ...rest] = args;
+  if (command === "shards") return parseShardArgs(args.slice(1));
+  if (command !== "count" && command !== "write") {
+    throw new Error(
+      "usage: families.ts count|write <family> [options...] | shards <family> <count> <shard> [--out <dir>]"
+    );
+  }
+  let familyName: string;
+  let spec: FamilySpec;
+  let flagArgs: string[];
+  if (first !== undefined && !first.startsWith("--")) {
+    familyName = first;
+    spec = namedFamily(first);
+    flagArgs = rest;
+  } else {
+    familyName = "custom";
+    spec = { ...FAMILIES.ci_small, canonical: false };
+    flagArgs = first === undefined ? [] : [first, ...rest];
+  }
+
+  let outDir = PLANS_DIR;
+  for (let i = 0; i < flagArgs.length; i++) {
+    const flag = flagArgs[i];
+    const nextVal = () => {
+      if (i + 1 >= flagArgs.length) throw new Error(`missing value for ${flag}`);
+      return flagArgs[++i];
+    };
+    if (flag === "--tasks") spec.tasks = Number(nextVal());
+    else if (flag === "--steps") spec.steps = Number(nextVal());
+    else if (flag === "--subowners") spec.subowners = Number(nextVal());
+    else if (flag === "--levels") spec.levels = Number(nextVal());
+    else if (flag === "--roles") spec.roles = nextVal();
+    else if (flag === "--groups") {
+      const v = nextVal();
+      if (v !== "any" && v !== "tr") throw new Error(`--groups must be any|tr, got "${v}"`);
+      spec.groups = v;
+    } else if (flag === "--needs") {
+      const v = nextVal();
+      if (v !== "any" && v !== "dag") throw new Error(`--needs must be any|dag, got "${v}"`);
+      spec.needs = v;
+    } else if (flag === "--merges") {
+      const v = nextVal();
+      if (v !== "any" && v !== "none") throw new Error(`--merges must be any|none, got "${v}"`);
+      spec.merges = v;
+    } else if (flag === "--keys") {
+      const v = nextVal();
+      if (v !== "partitions" && v !== "fresh" && v !== "patterns") {
+        throw new Error(`--keys must be partitions|fresh|patterns, got "${v}"`);
+      }
+      spec.keys = v;
+    } else if (flag === "--attests") {
+      const v = nextVal();
+      if (v !== "any" && v !== "needs") throw new Error(`--attests must be any|needs, got "${v}"`);
+      spec.attests = v;
+    } else if (flag === "--canonical") spec.canonical = true;
+    else if (flag === "--no-canonical") spec.canonical = false;
+    else if (flag === "--shape") spec.shape = parseShape(nextVal());
+    else if (flag === "--no-shape") spec.shape = undefined;
+    else if (flag === "--sample") spec.sample = Number(nextVal());
+    else if (flag === "--seed") spec.seed = Number(nextVal());
+    else if (flag === "--out") outDir = nextVal();
+    else throw new Error(`unknown option "${flag}"`);
+  }
+
+  return { command, familyName, spec, outDir };
+}
+
+/** The `// Command:` line of a family written by `families.ts <args>`: every argument as given. */
+export function writeCommand(args: string[]): string {
+  return ["bun tests/models/plan-workflow/gen/families.ts", ...args].join(" ");
+}
+
+export async function writeFamily(
+  familyName: string,
+  spec: FamilySpec,
+  outDir: string,
+  command: string
+): Promise<{ path: string; count: number; fullBoundCount?: bigint }> {
+  const res = countFamily(spec);
+  if (res.familyCount > BigInt(MAX_WRITE_PLANS)) {
+    throw new Error(
+      `refusing to write ${familyName}: ${res.familyCount.toLocaleString("en-US")} plans exceeds limit of ${MAX_WRITE_PLANS.toLocaleString("en-US")}`
+    );
+  }
+  const plans = res.plans ?? enumeratePlans(spec).plans;
+  const fullCount = fullBoundCount(spec);
+  const file = `${familyName}.qnt`;
+  await writeFiles(
+    outDir,
+    new Map([[file, renderFamilyModule(familyName, command, spec, plans, fullCount)]])
+  );
+  return { path: join(outDir, file), count: plans.length, fullBoundCount: fullCount };
+}
+
+async function main(args: string[]) {
+  const parsed = parseArgs(args);
+  if (parsed.command === "shards") {
+    const { familyName, spec, count, shard, outDir } = parsed;
+    const written = await writeShard(familyName, spec, count, shard, outDir, writeCommand(args));
+    console.log(
+      `wrote shard ${shard} of ${count} of ${familyName}, ${written.plans.toLocaleString("en-US")} plans, to ${written.paths.join(", ")}`
+    );
+    return;
+  }
+  const { command, familyName, spec, outDir } = parsed;
+
+  if (command === "count") {
+    const res = countFamily(spec);
+    console.log(`family ${familyName}: ${describeSpec(spec)}`);
+    if (res.labelledCount !== undefined && res.labelledCount !== res.familyCount) {
+      console.log(
+        `  count: ${res.familyCount.toLocaleString("en-US")} plans (${res.labelledCount.toLocaleString("en-US")} labelled)`
+      );
+    } else {
+      console.log(`  count: ${res.familyCount.toLocaleString("en-US")} plans`);
+    }
+    const fullSpec = fullBoundSpec(spec);
+    const fullCount = fullBoundCount(spec);
+    if (fullCount !== undefined) {
+      console.log(
+        `  full bound (${describeSpec(fullSpec)}): ${fullCount.toLocaleString("en-US")} labelled plans`
+      );
+    } else {
+      console.log(
+        `  full bound (${describeSpec(fullSpec)}): (beyond arithmetic enumeration of trees/graphs)`
+      );
+    }
+    return;
+  }
+
+  const written = await writeFamily(familyName, spec, outDir, writeCommand(args));
+  console.log(
+    `wrote ${written.count.toLocaleString("en-US")} plans to ${written.path}` +
+      (written.fullBoundCount !== undefined
+        ? ` (full bound: ${written.fullBoundCount.toLocaleString("en-US")} labelled plans)`
+        : "")
+  );
+}
+
+if (import.meta.main) await main(process.argv.slice(2));

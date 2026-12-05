@@ -1,0 +1,43 @@
+// One dropped predicate, unchanged smoke bounds: the instance that each fault test of
+// faults_test.qnt runs. Tests select plans explicitly. REDUCED binds workflow.qnt's REDUCE, with
+// every move of Legion in its scope (`all`: REDUCE_ALL); faults_test.qnt runs each fault both ways.
+module fault_basis {
+  const POLICY: str
+  const FAULT: str
+  const REDUCED: bool
+  const CI_FAILURES: int
+  import plan_form.REDUCE_ALL from "./plan_form"
+  import examples.examplePlans from "./examples"
+  import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
+    REDUCE = REDUCED, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1,
+    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
+  invariant completion = wf::completion
+
+  // Forward the instantiated definitions: re-exports can resolve the unbound module.
+  val viol = wf::viol
+  val didSubReport = wf::didSubReport
+  action initPlan(p) = wf::initPlan(p)
+  action startTask(t) = wf::startTask(t)
+  action acquire(s) = wf::acquire(s)
+  action pass(s, b) = wf::pass(s, b)
+  action reportFailure(s, ts, g) = wf::reportFailure(s, ts, g)
+  action settle(t) = wf::settle(t)
+  action rejoin(t) = wf::rejoin(t)
+  action confirm(t, g) = wf::confirm(t, g)
+  action stop(t) = wf::stop(t)
+  action restart(t) = wf::restart(t)
+  action ciReport(t, res) = wf::ciReport(t, res)
+  action ciNotice(t) = wf::ciNotice(t)
+  action startFix(t) = wf::startFix(t)
+  action runFix(t) = wf::runFix(t)
+  action endFix(t, pushes) = wf::endFix(t, pushes)
+  action afterFix(t) = wf::afterFix(t)
+  action lastDone(t) = wf::lastDone(t)
+  action merge(t) = wf::merge(t)
+  action subReport(t) = wf::subReport(t)
+  action reportDefect(t) = wf::reportDefect(t)
+  action tellAttested(t) = wf::tellAttested(t)
+  action takeHead(t) = wf::takeHead(t)
+  action nextChange = wf::nextChange
+  action close = wf::close
+}
