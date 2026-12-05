@@ -20,8 +20,7 @@ import (
 // other issues and trees, each issue's record equals its entry in the whole state the same source
 // answers (source.State), its slot state and stall arms included; each statement of claims the
 // record sends is a line of the inventory, none reads every claim of the project or a page of
-// them, and none names an issue of the history (R1 of dispatch://INFRA-7786, cd-callers and
-// cd-daemon: the record route's production reader).
+// them, and none names an issue of the history.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

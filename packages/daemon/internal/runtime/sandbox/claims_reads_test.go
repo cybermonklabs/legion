@@ -18,7 +18,7 @@ import (
 )
 
 // retiredElsewhere is 10,000 retired claims of other issues and trees of the rig's project: "the
-// fixture" a read of the runtime's must not walk (R1 of dispatch://INFRA-7786).
+// fixture" a read of the runtime's must not walk.
 func retiredElsewhere() []supervise.Claim {
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	claims := make([]supervise.Claim, 0, 10000)
@@ -98,8 +98,8 @@ var longIssue = "LEGION-" + strings.Repeat("7", 70)
 // The pod a caller runs in answers its issue by the key its workspace-init container names, the
 // key its claims record, for a key longer than 63 characters too, whose issue label is not the key;
 // the controller's pod answers the controller and no issue, and a pod of neither kind, a
-// repository cache's, answers neither (R1 of dispatch://INFRA-7786, cd-callers: the placement of a
-// caller by its pod reads that issue's claims).
+// repository cache's, answers neither: the placement of a caller by its pod reads that issue's
+// claims.
 func TestPodAtAnswersThePodsIssue(t *testing.T) {
 	t.Parallel()
 	running := func(ip string) corev1.PodStatus { return corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip} }
@@ -136,8 +136,7 @@ func TestPodAtAnswersThePodsIssue(t *testing.T) {
 // controller's claim by its token (ReadClaim). Among 10,000 retired claims of other issues and
 // trees, a retired claim with a file session still refuses its volume's reap, the long key's
 // claim refuses its own where main, reading by the label, let it go, and a Sandbox whose issue has
-// no claim is let go though a claim of another issue records a session (R1 of
-// dispatch://INFRA-7786, cd-callers).
+// no claim is let go though a claim of another issue records a session.
 func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

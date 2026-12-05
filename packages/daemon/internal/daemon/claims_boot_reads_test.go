@@ -69,8 +69,7 @@ func countReads(reads []claimsRead, key string) int {
 // project (store.EveryClaimOfProjectTx, the inventory's project kind, through claims_project), over
 // the claims TestABootNamesTheClaimsNothingWillWake records beside the project's history of 10,000
 // retired claims of other issues and trees; no other statement of the report reads every claim of
-// the project or a page of them, and each is a line of the inventory (R1 of dispatch://INFRA-7786,
-// cd-daemon).
+// the project or a page of them, and each is a line of the inventory.
 func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -147,8 +146,7 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 // suspended and a failed claim and drops a retired one's, as TestRunKnowsEverySuspendedClaimToTheOrphanSweep
 // holds, so no read of the sweep returned a poisoned row; and a live claim with a recorded locator,
 // written straight to the store with no machine in the supervisor (the window Create leaves
-// between its store write and supervisor.add), reaches ReconcileOrphans with that locator (R1 of
-// dispatch://INFRA-7786, cd-daemon).
+// between its store write and supervisor.add), reaches ReconcileOrphans with that locator.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -236,8 +234,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 // each was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
 // restore's read only (store.ReadOnly). The report runs beside the API, so the trace is read once
 // it has finished, not once /healthz answers. The operator's retry of the retired claim answers
-// 200 and resumes the session the claim recorded, not a fresh one (R1 of dispatch://INFRA-7786,
-// cd-daemon).
+// 200 and resumes the session the claim recorded, not a fresh one.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -302,7 +299,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 // (launchedController, store.ReadClaim): over the project's history of 10,000 retired claims of
 // other issues and trees, poisoned, and the controller's claim stored suspended with no process,
 // it answers that claim with no error, through one claims read of the inventory's token kind
-// whose argument is the controller's token (R1 of dispatch://INFRA-7786, cd-daemon).
+// whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

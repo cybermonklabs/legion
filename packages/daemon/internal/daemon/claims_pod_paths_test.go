@@ -71,8 +71,7 @@ func requireOneIssueReads(t *testing.T, path, target string, reads []claimsRead,
 // project's live claims (store.LiveClaims) and refuses under pod_update_max_open_rounds as
 // TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits holds; on the fixture's history,
 // poisoned, and with a pause hold of another issue's pod, its read of the pause holds names the
-// requested issue alone (store.PausePodHoldsSince), and no read names the other issue (R1 of
-// dispatch://INFRA-7786, cd-daemon).
+// requested issue alone (store.PausePodHoldsSince), and no read names the other issue.
 func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 	t.Parallel()
 	drifted, asked := "LEGION-501", "LEGION-502"
@@ -126,8 +125,7 @@ func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 // (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce). On the fixture's history, poisoned, beside
 // another issue's live claim whose locator scanClaim refuses and a pause hold of that issue's pod,
 // over a store that traces each statement, every claims read names the path's issue and none the
-// other issue; the sweep's own pass alone reads the holds of every issue (R1 of
-// dispatch://INFRA-7786, cd-daemon).
+// other issue; the sweep's own pass alone reads the holds of every issue.
 func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep's replacement", func(t *testing.T) {

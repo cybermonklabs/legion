@@ -100,8 +100,8 @@ const (
 // claims-statements.txt) reads it through its kind's index, with an equality on the index's key in
 // each scan, no sequential scan of claims but RecentClaimIssues' one statement over the table once
 // a boot, and no more rows of claims than its keys hold, in its generic and its custom plan, on the
-// fixture of 10,000 retired claims of other issues and trees (R1 of dispatch://INFRA-7786,
-// cd-record). The rows' lines equal the inventory's.
+// fixture of 10,000 retired claims of other issues and trees. The rows' lines equal the
+// inventory's.
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	st := recordFixture(t)
 	s := NewStore()

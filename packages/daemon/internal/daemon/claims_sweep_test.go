@@ -21,7 +21,7 @@ import (
 // judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
 // on a stale contract, and posts its StalePlugin. A refresh handed the live claims alone posts
 // nothing for it. The list's read is one read of the project's live claims, which returns no row
-// of the fixture's retired history, poisoned (R1 of dispatch://INFRA-7786, cd-daemon).
+// of the fixture's retired history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -97,7 +97,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 // not a fresh admission: over the fixture's history of 10,000 retired claims of other issues and
 // trees, the store the restart reads with traces each statement, and from the end of the restore
 // to the retry no statement reads every claim of the project and every statement of claims is a
-// line of the inventory (R1 of dispatch://INFRA-7786, cd-daemon).
+// line of the inventory.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

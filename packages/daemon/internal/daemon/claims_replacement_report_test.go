@@ -19,8 +19,7 @@ import (
 // in the replacement's report under waitingOnThePodNotWaitedFor, as main's read of every claim
 // named it. The round's replacement landed its suspension and failed its call, so its record
 // stands across a restart, beside the fixture's history, poisoned; the restarted daemon's list
-// holds the reviewer's entry, and the recovery's line names it (R1 of dispatch://INFRA-7786,
-// cd-daemon).
+// holds the reviewer's entry, and the recovery's line names it.
 func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	t.Parallel()
 	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateRetired, session: true, contract: api.DaemonAPIVersion()}

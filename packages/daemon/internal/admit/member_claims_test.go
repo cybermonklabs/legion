@@ -15,12 +15,12 @@ import (
 )
 
 // Admission reads the claims of the member issues of the trees it measures and no other
-// (record.Store.ProjectClaims over record.TreeMember, R1 of dispatch://INFRA-7786): over a tree
-// with a child the workflow runs and a done child holding retired claims, the claims its own read
-// returns are the root's and the running child's, none of the done child's, and the quiet measure
-// it gives from them equals the measure from every claim of the project, as main read them. The
-// measure drops a non-member's claims (record.QuietTrees), so it cannot tell what was read: the
-// tokens do. A read that passed the done child's key would return its claims, its measure the same.
+// (record.Store.ProjectClaims over record.TreeMember): over a tree with a child the workflow runs
+// and a done child holding retired claims, the claims its own read returns are the root's and the
+// running child's, none of the done child's, and the quiet measure it gives from them equals the
+// measure from every claim of the project, as main read them. The measure drops a non-member's
+// claims (record.QuietTrees), so it cannot tell what was read: the tokens do. A read that passed
+// the done child's key would return its claims, its measure the same.
 func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)

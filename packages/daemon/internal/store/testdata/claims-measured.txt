@@ -1,11 +1,12 @@
-# The pairs of statements cd-measured measures on ten times production's claims (R3 of
-# dispatch://INFRA-7786), one a line, tab-separated: the kind of the pair; the statement now, by its
+# The pairs of statements TestClaimsStatementsAtTenTimesProduction measures on ten times
+# production's claims, one a line, tab-separated: the kind of the pair; the statement now, by its
 # line of claims-statements.txt; main's statement that answers the same, by its line of
 # claims-statements-at-main.txt (main's read of every claim, Store.Claims, for a read this change
-# made of what main read whole); and, for a statement of the spec's Problem table, the identifiers
-# the spec gives it, each labelled with its source. A problem line is a row of the Problem table,
-# by the current code's read of the same answer where main no longer holds the text; a changed line
-# is a statement whose text this change wrote (claims-statements.txt marks it changed).
+# made of what main read whole); and, for a problem statement, one of the reads of claims that
+# took the most statement time in production, its identifiers there, each labelled with its
+# source. A problem line is such a statement, by the current code's read of the same answer where
+# main no longer holds the text; a changed line is a statement whose text this change wrote
+# (claims-statements.txt marks it changed).
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
 problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403

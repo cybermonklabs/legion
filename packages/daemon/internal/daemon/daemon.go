@@ -4619,13 +4619,13 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 }
 
 // Record is the state one issue's record route answers (api.StateSource), built through tx as
-// State builds the whole state, from only the claims key's entry needs (dispatch://INFRA-7786
-// R1): the project's live claims, and every claim of key and, where its tree is live, of each
-// member of its tree (record.TreeMember), in one statement (store.RecordClaimsTx), read once the
-// admission judgement has named the live trees (projection.Inputs.ClaimsOf). The live claims are
-// what the entry's slot and line come from; the members' claims are what its tree's quiet
-// measure counts, by each member's record, so a child carried into the tree keeps the claims of
-// the tree it left in the count. Its slot state reads key's own holder claims
+// State builds the whole state, from only the claims key's entry needs: the project's live claims,
+// and every claim of key and, where its tree is live, of each member of its tree
+// (record.TreeMember), in one statement (store.RecordClaimsTx), read once the admission judgement
+// has named the live trees (projection.Inputs.ClaimsOf). The live claims are what the entry's slot
+// and line come from; the members' claims are what its tree's quiet measure counts, by each
+// member's record, so a child carried into the tree keeps the claims of the tree it left in the
+// count. Its slot state reads key's own holder claims
 // (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
 // tree's root, its architect stall arms key's own architect
 // (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.

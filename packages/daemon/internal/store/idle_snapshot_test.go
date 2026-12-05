@@ -76,7 +76,7 @@ func releaseWrites(t *testing.T, st *Store) (rows, marks int) {
 
 // A release whose decision writes no rows reads its view and ends while another transaction holds
 // the fact lock: it never waits for treelifecycle.Serialize, decide runs once, and nothing is
-// written (R2 of dispatch://INFRA-7786).
+// written.
 func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	t.Parallel()
 	st := idleReleaseStore(t)
@@ -133,7 +133,7 @@ func (b *begins) take() []string {
 // Where the decision writes no rows, the release sends one read-only, repeatable-read begin and no
 // other: for each shape the tick's rules hand it with no rows to write — a release that keeps the
 // pod, a left pod's close that keeps it, and rows a pause or a release already marked holds back —
-// it opens no write transaction (R2).
+// it opens no write transaction.
 func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -177,7 +177,7 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 }
 
 // A release asked for inside an open transaction is refused before it reads anything: it opens its
-// own transactions, so a tick that wrapped it in a write transaction fails at once (R2).
+// own transactions, so a tick that wrapped it in a write transaction fails at once.
 func TestAReleaseRefusesACallerThatHoldsATransaction(t *testing.T) {
 	t.Parallel()
 	st := idleReleaseStore(t)
@@ -238,7 +238,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 
 // Where the first decision writes rows, the release takes the fact lock, reads the view again under
 // it and writes what the second decision answers: each change committed while it waits for the lock
-// decides the rows, and none are written where the second decision writes none (R2).
+// decides the rows, and none are written where the second decision writes none.
 func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -639,7 +639,7 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // relaunch holds its machine for as long as the runtime waits out its pods, and with many claims
 // one is nearly always relaunching.
 //
-// A request names what it asks for, and the route reads only that (dispatch://INFRA-7786 R1):
+// A request names what it asks for, and the route reads only that:
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
 // in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) claims whose token sorts
 // after `after` in byte order, whose answer names in `next` the token to ask after for the next

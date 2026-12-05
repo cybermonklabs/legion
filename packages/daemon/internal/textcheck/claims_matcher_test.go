@@ -14,7 +14,7 @@ import (
 // The matcher a traced test holds the daemon's claims reads with (internal/daemon's
 // claimsInventory) names each statement of the walk in the form a store sends it: over several
 // lines, with a comment, and with each part the walk could not read filled in; and it names no
-// statement for a statement of another table (R1 of dispatch://INFRA-7786).
+// statement for a statement of another table.
 func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	t.Parallel()
 	result, err := claimsWalk()

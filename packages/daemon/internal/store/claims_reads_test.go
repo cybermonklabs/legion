@@ -19,7 +19,7 @@ import (
 )
 
 // claimsReadsVersion is the version of 20261205105245_claims_reads.up.sql, the migration that adds
-// claims.retired and the indexes of the daemon's reads of claims (dispatch://INFRA-7786).
+// claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
 
 // beforeClaimsReads is a database migrated up to the migration before claims_reads, and a store on
@@ -302,7 +302,7 @@ func retiredDisagreements(t *testing.T, st *Store) int {
 }
 
 // claims.retired is state = 'retired' on every row: after the migration's backfill of a populated
-// table, after a retirement and after a retry (rule 4 of the data rules in the spec's Design).
+// table, after a retirement and after a retry.
 func TestRetiredIsTheStateRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,10 +1,8 @@
--- 20261205105245_claims_reads.up.sql — the indexes the daemon's reads of claims use (dispatch://INFRA-7786).
+-- 20261205105245_claims_reads.up.sql — the indexes the daemon's reads of claims use.
 --
 -- claims keeps one row for each agent of each issue and never deletes one, so most of its rows are
 -- retired, while the daemon's reads ask for one claim, one issue's claims, one session's claims,
--- one tree's live claims or the project's live claims. Until this migration the table had an
--- index on token (claims_pkey), on boot_token_hash and on tree (claims_tree) only, so each other
--- read scanned the whole table or every claim of a tree. This migration adds:
+-- one tree's live claims or the project's live claims. This migration adds:
 --
 -- retired, a stored generated column that says state = 'retired'. Postgres computes it on each
 -- write, so no writer can make the two disagree. It must say `stored`: on PostgreSQL 18 a
@@ -40,7 +38,7 @@
 -- create index blocks the claim writes while it builds. Both run in this migration's transaction
 -- under the daemon's migration lock (store.Store.Migrate), as claims_tree's index did: create
 -- index concurrently cannot run in a transaction. At 14,052 rows this takes seconds, inside the
--- boot's 30 s budget; the pull request of INFRA-7786 times it on a seed of 141,000 claims.
+-- boot's 30 s budget.
 --
 -- It carries no way back: claimSelect and upsertClaim name their columns, and no production code
 -- inserts into claims another way, so a release before this one reads and writes claims the same

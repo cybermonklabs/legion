@@ -279,11 +279,11 @@ func storeInventory(t *testing.T) []string {
 // claims-statements.txt) reads it through its kind's index, with an equality on the index's key in
 // each scan's condition, no sequential scan of claims and no lossy bitmap, and reads no more rows
 // of claims than the keys it names hold, in its generic and its custom plan, on the fixture of
-// 10,000 retired claims of other issues and trees (R1 of dispatch://INFRA-7786, cd-plan). The rows
-// of kind project and project-page run on the project fixture, and the writes of claims on copies
-// of a roomy template; the rows' lines equal the inventory's. A Tx read that a standalone read runs
-// in a read-only transaction of its own (LiveClaims and LiveClaimsTx, for one) has a row of each
-// call, both under the Tx's line, since both send its statement.
+// 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
+// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
+// equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
+// own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
+// since both send its statement.
 func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string

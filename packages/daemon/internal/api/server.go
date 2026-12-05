@@ -964,8 +964,7 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // fields from the tree's draw. None of the six is a fact of the issue's own row. Building the
 // answer through the projection the whole-project body is built through makes that equality hold
 // by construction, and a test holds a later change to it. What it reads of the claims is only
-// what that entry needs (dispatch://INFRA-7786 R1): the project's live claims, the issue's own and
-// its live tree's members'.
+// what that entry needs: the project's live claims, the issue's own and its live tree's members'.
 //
 // A caller that states no contract is placed by its pod, from the claims that can name the pod
 // (placingClaims), read in the record's own snapshot; one that states its contract is placed by

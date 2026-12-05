@@ -23,7 +23,7 @@ import (
 // claim; a wrong tree, issue, session or secret is refused as on main, 403 INVALID_SESSION_SECRET;
 // each request makes exactly one GrantClaim read, naming its own issue, tree and session, and no
 // read of every claim of the project; a body whose tree holds a NUL is refused by its decoder,
-// 400 (R1 of dispatch://INFRA-7786, cd-callers).
+// 400.
 func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
 	h := newCredentialHarness(t, &tokenSource{})
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -88,8 +88,7 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 // (Supervisor.ReadClaim by its token); and in a repository cache's pod, no claim, so it is served
 // the daemon's own body. Over the fixture's 10,000 retired claims of other issues and trees, each
 // case makes the one read it names, and its pod's lowest and highest contracts are its own
-// claims', not those of another issue's claim recorded in the same pod (R1 of
-// dispatch://INFRA-7786, cd-callers).
+// claims', not those of another issue's claim recorded in the same pod.
 func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	h := newHarness(t)
 	seedClaims(t, h, pgplan.ClaimsFixture)
@@ -163,7 +162,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 // naming that pod is retired, keeps its locator and records a contract below this daemon's, asks
 // for the record of an issue it does not belong to: the answer is shaped to that contract and is
 // that issue's entry in the whole state answered to the same caller, and is the entry a caller
-// stating that contract is served (R1 of dispatch://INFRA-7786, cd-callers).
+// stating that contract is served.
 func TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState(t *testing.T) {
 	const other = "LEGION-210"
 	retired := claimInPod("legion-legion-legion-208-implementer", statePodUID, ServingFloor)

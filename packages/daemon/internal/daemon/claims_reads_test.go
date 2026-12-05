@@ -37,8 +37,7 @@ analyze`
 // scan of claims_project whose condition names the project, reading no claim of another project,
 // in each plan form; no statement either sends reads the whole table, and each answers every claim
 // of the project in token order, over 2,500 claims of the project, retired claims of closed trees
-// among them, beside 30,000 claims of 30 other projects (R1 of dispatch://INFRA-7786, cd-callers'
-// production reader of the whole state).
+// among them, beside 30,000 claims of 30 other projects.
 func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

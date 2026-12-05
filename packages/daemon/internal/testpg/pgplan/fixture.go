@@ -1,7 +1,7 @@
 package pgplan
 
-// The fixtures of the plan rows of dispatch://INFRA-7786 ("The test rows" of its plan), each one
-// statement over a database the daemon's migrations built, followed by `analyze claims`.
+// The fixtures of the plan rows, each one statement over a database the daemon's migrations built,
+// followed by `analyze claims`.
 
 // historyClaims are the claims of a long-running deployment's finished work: 10,000 retired claims
 // of project legion on 2,000 issues (LEGION-1000 to LEGION-2999, five roles each) under 500 trees
@@ -24,7 +24,7 @@ from generate_series(1, 1000) as n;
 
 // HistoryFixture writes historyClaims alone: the fixture's retired claims of other issues and
 // trees and its claims of project other, for a test that seeds the live claims and the issues of
-// its own beside them, on keys below LEGION-1000 (internal/daemon's rows of dispatch://INFRA-7786).
+// its own beside them, on keys below LEGION-1000 (internal/daemon's claims-read tests).
 // A test key whose tokens sort after LEGION-1099's keeps its retired claims out of PoisonClaims'
 // 500 (LEGION-208, not LEGION-1 or LEGION-101).
 const HistoryFixture = historyClaims + `analyze claims`

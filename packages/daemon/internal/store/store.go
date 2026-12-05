@@ -107,8 +107,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 }
 
 // OpenTraced is Open with tracer on every connection of the store's pool (pgx's
-// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send
-// (dispatch://INFRA-7786's claims reads), and the daemon's own store, which opens with none.
+// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
+// and the daemon's own store, which opens with none.
 func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
 	config, err := PoolConfig(dsn)
 	if err != nil {

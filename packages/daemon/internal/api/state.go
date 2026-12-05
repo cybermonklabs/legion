@@ -2475,11 +2475,10 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // State, so the view is cut to the caller's contract from the claims of the snapshot it serves.
 //
 // Record answers, through the same kind of transaction, the state one issue's record route serves
-// key's entry out of (issueRecordRoute), built from only the claims that entry needs
-// (dispatch://INFRA-7786 R1), so the entry equals key's entry in State. The claims it answers
-// beside it are the ones that place caller, the pod of a caller that states no contract (its pod's
-// issue's claims, or the controller's claim), read in the same transaction; caller nil answers
-// none.
+// key's entry out of (issueRecordRoute), built from only the claims that entry needs, so the entry
+// equals key's entry in State. The claims it answers beside it are the ones that place caller, the
+// pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
+// read in the same transaction; caller nil answers none.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)

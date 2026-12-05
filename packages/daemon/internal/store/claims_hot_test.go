@@ -40,10 +40,9 @@ func requireHOT(t *testing.T, ctx context.Context, tx pgx.Tx, what string, hot b
 }
 
 // A turn's, a step's and a suspension's write of a claim, and the registration of the session it
-// already records, change no column an index of claims reads (R4 of dispatch://INFRA-7786), so
-// each stays a HOT update on a page with room: n_tup_hot_upd grows by one at each. An index whose
-// predicate reads state, added in the same transaction, makes the state write lose HOT, so the
-// test can fail.
+// already records, change no column an index of claims reads, so each stays a HOT update on a page
+// with room: n_tup_hot_upd grows by one at each. An index whose predicate reads state, added in
+// the same transaction, makes the state write lose HOT, so the test can fail.
 func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -186,7 +185,7 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 	from pg_index i where i.indrelid = 'claims'::regclass order by 1`
 
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
-// suspension's write changes (R4).
+// suspension's write changes.
 var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "retired"}
 
 // plannedClaimIndexes are the four indexes the migration adds, by name and definition.
@@ -237,10 +236,10 @@ func indexFailures(t *testing.T, ctx context.Context, q interface {
 	return failures
 }
 
-// Every index of claims reads only columns a turn's, a step's or a suspension's write leaves
-// alone (R4), and the four indexes the migration adds stand, each as it was written. An index
-// whose key, INCLUDE column or predicate reads such a column, planted in a transaction that rolls
-// back, fails it.
+// Every index of claims reads only columns a turn's, a step's or a suspension's write leaves alone,
+// and the four indexes the migration adds stand, each as it was written. An index whose key,
+// INCLUDE column or predicate reads such a column, planted in a transaction that rolls back, fails
+// it.
 func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -164,7 +164,7 @@ func paramAt(fn *ast.FuncDecl, i int) string {
 // live claims and an entry for each machine the read does not hold), at every depth: the sweep's
 // loop and each function it hands the list to hand it on as it was given, and none takes a list
 // of its own from a read of claims. The consumers found, with their depths, are the list this test
-// names, so a new consumer is a decision written here (R1 of dispatch://INFRA-7786).
+// names, so a new consumer is a decision written here.
 func TestEverySweepConsumerTakesTheSweepsList(t *testing.T) {
 	walk := walkSweep(t, "../daemon", "reconcileOrphans")
 	for _, anew := range walk.anew {

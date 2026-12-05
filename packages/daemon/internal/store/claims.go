@@ -792,11 +792,11 @@ const ClaimsPageLimit = 1000
 // its own. A stored locator that does not validate refuses the whole read, naming the claim: a
 // daemon that loaded it would believe in a process it has no way to act on.
 //
-// Only the three answers that hold every claim the daemon records may call it (spec R1 of
-// dispatch://INFRA-7786): the boot (the supervisor's machines and the stranded report), the
-// operator's list asked with no parameter, and the whole state and its view observed
-// (EveryClaimOfProjectTx). Every other caller reads the claims its answer names: one claim, one
-// issue's or a set of issues' claims, one tree's live claims or the project's live claims.
+// Only the three answers that hold every claim the daemon records may call it: the boot (the
+// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
+// the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
+// claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
+// claims or the project's live claims.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.EveryClaimOfProjectTx(ctx, tx, project)
@@ -923,11 +923,10 @@ func firstClaim(claims []supervise.Claim, err error) (supervise.Claim, bool, err
 // GrantClaim is the first claim, in token order, of issue in project that stands in tree and holds
 // session, and false with no error where none does: the claim a grant's session proves itself
 // against (internal/api's claimForGrant). It reads the whole row, so a refused locator on the
-// claim it matches still fails the read, as the read of every claim did. session is compared as
-// the store keeps it (supervise.Claim.HoldsSession), which the store's codec gives it; a tree or an
-// issue the store's text rule would change (a NUL, or bytes UTF-8 cannot read) is no key a stored
-// claim can hold, and answers no claim with no statement sent, since the codec would send it as
-// another key.
+// claim it matches still fails the read. session is compared as the store keeps it
+// (supervise.Claim.HoldsSession), which the store's codec gives it; a tree or an issue the store's
+// text rule would change (a NUL, or bytes UTF-8 cannot read) is no key a stored claim can hold,
+// and answers no claim with no statement sent, since the codec would send it as another key.
 func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session string) (supervise.Claim, bool, error) {
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
@@ -974,10 +973,9 @@ func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ..
 // spread over every page of the table. With this value the read of the live claims and their
 // deliveries is an index scan of claims_live merged with one scan of pending_task_deliveries:
 // 3,272 blocks a call on that seed, and 17,781 on a seed of the same counts whose live claims lie
-// on every page of the table, where the plan PostgreSQL makes alone reads 18,032
-// (dispatch://INFRA-7786). liveRead takes it with set local in a savepoint of the read's
-// transaction, claims_live_read, which it rolls back to once the rows are read and then releases,
-// so no other statement plans with it.
+// on every page of the table, where the plan PostgreSQL makes alone reads 18,032. liveRead takes
+// it with set local in a savepoint of the read's transaction, claims_live_read, which it rolls
+// back to once the rows are read and then releases, so no other statement plans with it.
 const liveReadPageCost = "1.1"
 
 // liveRead answers read on tx with random_page_cost at liveReadPageCost inside claims_live_read.

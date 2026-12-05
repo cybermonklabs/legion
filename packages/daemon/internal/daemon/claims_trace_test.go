@@ -1,6 +1,6 @@
 package daemon
 
-//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests of dispatch://INFRA-7786 use, walks every non-test .go file under packages/daemon (../..)
+//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks every non-test .go file under packages/daemon (../..)
 //ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind through ../store/testdata
 
 import (
@@ -23,7 +23,7 @@ import (
 
 // claimsTrace is a pgx tracer that keeps each statement a pool sends, with its arguments, so a test
 // can hold what the daemon reads of claims to the inventory of those reads
-// (store/testdata/claims-statements.txt, R1 of dispatch://INFRA-7786).
+// (store/testdata/claims-statements.txt).
 type claimsTrace struct {
 	mu   sync.Mutex
 	sent []tracedStatement

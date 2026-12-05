@@ -270,12 +270,12 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // or a tree root whose tree takes the wake of a retro's finding.
 //
 // Those three conditions are what the filter is for, since the claim states alone would answer
-// every issue of the deployment whose roles ever stopped. Every candidate costs one transaction
-// of ReleaseIdleIssue, which opens by taking the daemon's global fact serializer
-// (treelifecycle.Serialize, pg_advisory_xact_lock(hashtext('legion.apply_fact'))) — the same
-// lock the intake takes for every fact, so a tick of candidates is a tick of facts not applied.
-// The reading behind that: on the INFRA deployment at 2026-11-10 19:39Z, 1,136 issues held
-// claims while 5 stood in the workflow under a live tree.
+// every issue of the deployment whose roles ever stopped. Every candidate costs one read-only
+// snapshot of ReleaseIdleIssue, and a candidate whose decision writes rows also one transaction
+// under the daemon's global fact serializer (treelifecycle.Serialize,
+// pg_advisory_xact_lock(hashtext('legion.apply_fact'))) — the same lock the intake takes for
+// every fact. The reading behind the filter: on one deployment at 2026-11-10 19:39Z, 1,136 issues
+// held claims while 5 stood in the workflow under a live tree.
 //
 // It adds no index of its own, and the answer is read once a minute. The statement is the union
 // of two parts, so that each keeps the index that serves it. The partial index issues_live
@@ -367,19 +367,17 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 
 // errReleaseInOpenTransaction refuses an idle release asked for inside an open transaction: the
 // release opens its own read-only snapshot and, only where its decision writes rows, its own write
-// transaction, so a caller that wrapped it would hold a write transaction for every candidate
-// (dispatch://INFRA-7786 R2). The workspace check, which takes the lock itself, calls
-// ReleaseIdleIssueTx instead.
+// transaction, so a caller that wrapped it would hold a write transaction for every candidate. The
+// workspace check, which takes the lock itself, calls ReleaseIdleIssueTx instead.
 var errReleaseInOpenTransaction = errors.New("an idle release opens its own transactions, and is refused inside an open one")
 
 // ReleaseIdleIssue is the release of an idle pod, the idle tick's one entry for the idle release,
 // the unowned release and the left-pod close: it reads issue's idle view in one read-only,
 // repeatable-read snapshot that takes no advisory lock, and hands it to decide. Where that
-// decision writes no rows by the rules below, it answers false and opens no write transaction:
-// nearly every tick finds a pod that is working, or one whose idle period has not passed, and
-// before dispatch://INFRA-7786 each of those candidates took the global fact lock
-// (treelifecycle.Serialize) for nothing. A snapshot that says "keep" is not read again: a change
-// after it is acted on at the next tick.
+// decision writes no rows by the rules below, it answers false and takes neither a write
+// transaction nor the global fact lock (treelifecycle.Serialize): nearly every tick finds a pod
+// that is working, or one whose idle period has not passed, and such a candidate writes nothing.
+// A snapshot that says "keep" is not read again: a change after it is acted on at the next tick.
 //
 // Where the first decision writes rows, it opens one write transaction, takes
 // treelifecycle.Serialize, reads the view again, so it sees each commit before the lock (a pause
@@ -1173,9 +1171,6 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// (pausePodRolesNeeded). project_pauses and the pod holds carry the pause's Dispatch key,
 	// which project, the token (claim.ProjectToken), lowercases for every key project_pauses
 	// admits.
-	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
-	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
-	// decision 12 of dispatch://INFRA-3759).
 	var pauseRolesOnly []string
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),

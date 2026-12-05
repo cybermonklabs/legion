@@ -68,7 +68,7 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 
 // The operator's list answers a keyset page of at most limit claims in Go's byte order, with next
 // until the last page, read with one ClaimsPage and no read of every claim; the pages put end to
-// end are the answer a request with no parameter gets, in its order (R1 of dispatch://INFRA-7786).
+// end are the answer a request with no parameter gets, in its order.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	h := newHarness(t)
 	seedClaims(t, h, pagedListSeed)
@@ -204,7 +204,7 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersEveryClaim(t *testing.T) {
 }
 
 // The operator's close of a tree reads that tree's live claims twice, once before the root's close
-// and once after the cleanup is reserved, and no claim of the project beside them (R1), over the
+// and once after the cleanup is reserved, and no claim of the project beside them, over the
 // fixture, poisoned: the close of LEGION-208 stops its live claims and none of another tree's.
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	h := newHarness(t)

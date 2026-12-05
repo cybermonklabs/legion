@@ -34,8 +34,8 @@ var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
 	return claimwalk.Walk(*claimsRoot, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
 })
 
-// claimsInventory is the inventory of the statements in packages/daemon that read claims
-// (dispatch://INFRA-7786, R1), relative to the root.
+// claimsInventory is the inventory of the statements in packages/daemon that read claims, relative
+// to the root.
 const claimsInventory = "internal/store/testdata/claims-statements.txt"
 
 // inventoryLine is one line of claims-statements.txt: a statement by package, function and order,
@@ -81,12 +81,12 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 	return lines
 }
 
-// claimKinds are the reads of the spec's Design table, each with its index and bound in the plan
-// rows of internal/store and internal/record.
+// claimKinds are the kinds of read a line of the inventory names, each with its index and bound in
+// the plan rows of internal/store and internal/record.
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
 	"tree-live", "live", "project", "project-page", "boot-database"}
 
-// everyClaimReaders are the functions R1 lets read every claim of the project
+// everyClaimReaders are the functions that may read every claim of the project
 // (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines and its stranded
 // report, the whole state and its view observed, the operator's list with no parameter, and the
 // supervisor's one forwarder for that list.
@@ -105,12 +105,12 @@ var everyClaimReaders = []string{
 const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClaimOfProjectTx"
 
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
-// a statement the walk finds (R1 of dispatch://INFRA-7786): a statement added with no line, or a
-// line whose statement is gone, fails here, naming it. A statement with no where on claims fails
-// whatever its line says, as readClaims(ctx, tx, "") did (store.Claims), but an upsert, whose
-// arbiter is the token's index; a page with no token range or no limit fails. Neither Store.Claims,
-// Store.ClaimsTx nor supervisor.Claims is declared, and only the paths R1 names read every claim
-// of the project.
+// a statement the walk finds: a statement added with no line, or a line whose statement is gone,
+// fails here, naming it. A statement with no where on claims fails whatever its line says, as
+// readClaims(ctx, tx, "") did (store.Claims), but an upsert, whose arbiter is the token's index; a
+// page with no token range or no limit fails. Neither Store.Claims, Store.ClaimsTx nor
+// supervisor.Claims is declared, and only the paths everyClaimReaders names read every claim of
+// the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
 	if err != nil {
@@ -132,7 +132,7 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// inventoryFailures is each way result breaks inventory and R1's rules of the walk.
+// inventoryFailures is each way result breaks inventory and the rules of the walk.
 func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[string]inventoryLine) []string {
 	t.Helper()
 	var failures []string
@@ -177,9 +177,9 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 }
 
 // The walk finds each form a statement that reads claims takes, and the rules fail a planted
-// statement with no where and a planted caller of EveryClaimOfProject outside R1's paths; they
-// pass the store's EveryClaimOfProject that calls EveryClaimOfProjectTx, and fail that call made
-// by another method of the store.
+// statement with no where and a planted caller of EveryClaimOfProject outside the paths
+// everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
+// EveryClaimOfProjectTx, and fail that call made by another method of the store.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "internal", "store")
