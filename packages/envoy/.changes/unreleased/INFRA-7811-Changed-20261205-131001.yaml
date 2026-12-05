@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The line `dispatch: live socket closed: its page's build is retired` now names `web_build`, the
-  build the page's upgrade named (clipped to 256 bytes as the request line clips it), beside
+  build the page's upgrade named (cut as the request line cuts it), beside
   `live_entry`. A reading of retirements reads each closed socket's own build from its retirement
   line, instead of joining the line by time to the socket's request line. Which sockets are
   retired, and how they close, does not change.

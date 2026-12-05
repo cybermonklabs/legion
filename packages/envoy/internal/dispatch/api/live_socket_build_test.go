@@ -88,8 +88,8 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 // The line a socket closed as retired writes says which page was closed: web_build, the build the
 // page named on its upgrade, cut as the request's own line cuts it (accesslog.Clip), beside
 // live_entry, the entry chunk of the build the fleet serves. A socket that is served writes no
-// such line: the live build's own, one naming an entry chunk longer than 256 bytes, and one
-// naming no build.
+// such line: the live build's own, one naming no build, and one naming an entry chunk longer than
+// 256 bytes, which retiredBuild never retires, so no retired page's build is long enough to cut.
 func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const retiredLine = "dispatch: live socket closed: its page's build is retired"

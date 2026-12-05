@@ -455,7 +455,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	if retired {
-		// web_build, the build the page named, is clipped as the request's own line clips it.
+		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
+		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
 		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
