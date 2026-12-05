@@ -4808,16 +4808,36 @@ and any other answer a failure after that one request, with no retry, no redirec
 GitHub does not count a 304 answer to a conditional request against the primary rate limit
 (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate).
 
-With the queue's 5 groups building at once, each verdict sends at most 4 poll requests and 5 jobs pages a minute:
-2,700 requests an hour for the 5, before GitHub's 304 answers, which cost nothing.
-The installation's core limit is 15,000 requests an hour, as the description of .github/actions/install-omp/action.yml records it (`github rate limit: 0/15000 (core)`).
-No loop of calls of the replacement script, or of full reads, runs without a sleep, so a replacement run that never shows keeps one verdict within that figure.
+No loop of calls of the replacement script, or of full reads, runs without a sleep.
 On one full read the wait calls the script once more, with no sleep, when its own read of the group's replacement runs shows a run dispatched with no run id completed
 and the script's line still says `replacing pending`;
 after that one call such a work waits for the next 30-second read, which starts a full read at once while nothing else is unfinished.
 For a replacement whose run the script names, which the wait's own reads show completed with every job of its work ended,
 the script's `replacing` is a stale read of GitHub, and the wait calls the script again on the same full read, at most twice beyond the first call;
 past that, the work waits for the next 30-second read too.
+
+The wait's own requests, counted from its code, for P jobs pages a full read
+(a run lists about 83 to 122 jobs, so 3 to 5 pages of 30):
+
+- While a judged job is unfinished and the script answers `replacing` for none, one full read a minute and one poll of 2 requests,
+  and a second full read in that minute where the poll counts no judged job unfinished and so starts one:
+  at most 2 + 2 × P requests a minute, 12 at five pages.
+
+- While a work waits for a replacement dispatched with no run id and no other judged job is unfinished,
+  every poll starts a full read: two full reads a minute and the poll's 2 requests,
+  each full read with up to two calls of the replacement script and a read of the group's run list after each call:
+  2 + 2 × (P + 2) requests a minute, 16 at five pages.
+
+- While the script still answers `replacing` for a run the wait's own reads show completed, and no other judged job is unfinished,
+  the same, with up to three calls a full read: 2 + 2 × (P + 3) requests a minute, 18 at five pages.
+
+The reads of each replacement run not yet seen completed, made at each call, and the reads made once,
+of the run and of `changes`' outputs, come on top.
+With the queue's 5 groups building at once, the three figures are 3,600, 4,800 and 5,400 requests an hour,
+before GitHub's 304 answers, which cost nothing.
+The installation's core limit is 15,000 requests an hour, as the description of .github/actions/install-omp/action.yml records it (`github rate limit: 0/15000 (core)`).
+Row R35m of .github/scripts/ci-ok-merge-group.test.sh checks the cadence of the second case on a listing of one jobs page,
+where a minute holds 8 requests.
 
 The replacement script asks, at most once in a group, for one upload of `merge-group-work`, a directory it names.
 The wait step then writes `upload_dir` to its outputs and ends with no `needs`,

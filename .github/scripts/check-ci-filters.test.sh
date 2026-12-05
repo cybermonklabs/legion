@@ -22,12 +22,14 @@
 # repository's own ci.yaml runs on one job alone carries ci-ok (ci-ok-merge-group on a merge group,
 # ci-ok on any other run, none on a dispatch not read as one of main), each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
-# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
+# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one but
+# ci-ok-merge-group, which may carry ci-ok, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
 # the shell's case-sensitive `=`, and a PUSH_WORKFLOWS workflow's
 # on.push.paths must equal its filter, no if: condition of ci.yaml may test for a push event or compare
-# github.ref with a branch ref, every job's if: but those two jobs' must hold the term that skips
-# it on a re-run attempt of a merge-group run and theirs must not, a fill workflow's
+# github.ref with a branch ref, every job's if: but those of the jobs that can carry a required
+# check's name (ci-ok, pr-title and ci-ok-merge-group) must hold the term that skips it on a re-run
+# attempt of a merge-group run and theirs must not, a fill workflow's
 # (ci-caches.yaml's or ci-caches-changes.yaml's) save of a cache family must carry
 # the key and the paths every restore of that family names, ci.yaml's and any other workflow's,
 # or that key followed by the commit, its own restores being lookups but those of a family it
@@ -3192,10 +3194,11 @@ check "saying ci-ok runs on no merge group" \
 # I3, over the repository's own ci.yaml and large-pr-lanes.yaml rather than this file's fixture:
 # the one job that carries ci-ok on each event check_ci_ok reads. ci_filter_coverage.py's
 # ci_ok_carriers(documents) takes the documents check_ci_ok takes, each workflow file loaded by its
-# repository-relative path, .github/workflows/ci.yaml and .github/workflows/large-pr-lanes.yaml
-# among them, and returns, for each event by its label, the sorted names of the jobs that can carry
-# ci-ok there: a job of ci.yaml by its id, and under the call of ci.yaml that large-pr-lanes.yaml
-# makes, the caller's id, a slash and the job's id (`<caller> / <job id>`). The labels, exactly:
+# repository-relative path, ci.yaml's and every workflow that calls ci.yaml, as check() builds them
+# (.github/workflows/large-pr-lanes.yaml among them), and returns, for each event by its label, the
+# sorted names of the jobs that can carry ci-ok there: a job of ci.yaml by its id, and under the
+# call of ci.yaml that large-pr-lanes.yaml makes, the caller's id, a slash and the job's id
+# (`<caller> / <job id>`). The labels, exactly:
 # pull_request, pull_request (draft), merge_group
 # (attempt 1), merge_group (attempt 2), workflow_dispatch (main), workflow_dispatch (other ref),
 # workflow_dispatch (changes failed), schedule and pull_request_review (large-pr-lanes.yaml). A
@@ -3209,10 +3212,11 @@ carriers=$(cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.githu
 import json
 
 import ci_filter_coverage as engine
+import ci_workflow_rules as rules
 
 documents = engine.workflow_documents([])
-lanes = ".github/workflows/large-pr-lanes.yaml"
-documents[lanes] = engine.load_repository_yaml(engine.REPO / lanes)
+documents |= {path: doc for path, doc in rules.directory_workflows().items()
+              if isinstance(doc, dict) and engine.WORKFLOW in engine.workflow_callers(doc)}
 print(json.dumps(engine.ci_ok_carriers(documents)))
 PY
 )

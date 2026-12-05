@@ -48,12 +48,12 @@ the files a case writes to <state dir>, read at each request:
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
                follows, before any refusal, with the text of redirect-body as its body.
-  etag         a version (`v1`, say): a route answered from `body` carries the ETag
-               `"<version>@<path>[?<query>]"`, its own for each route and each version, and a
+  etag         a version (`v1`, say): a route answered from `body` carries the quoted SHA-256 of
+               `<version>@<path>[?<query>]`, its own for each route and each version, and a
                request whose If-None-Match is that ETag is answered 304 Not Modified, with no body,
                carrying that ETag, or the text of etag-on-304 while that file is present (an ETag
                that changed while the answer did not). A case changes the version and the body
-               together, as GitHub's answer changes.
+               together, as GitHub's answer changes. No request-target bytes become header bytes.
   close        present: every route but rate_limit is answered by nothing, after route-delay: the
                stand-in closes the connection with no status line and no header, as a connection
                dropped in flight ends.
@@ -75,6 +75,7 @@ secondary-done, refused-calls) run under one lock, and so does the read of spent
 is made from. The two hold knobs make the interleavings that lock rules out certain, so a case can
 show each part of it is needed.
 """
+import hashlib
 import http.server
 import json
 import os
@@ -293,7 +294,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
         elif read("etag"):
-            tag = f'"{read("etag")}@{path}{"?" + target.query if target.query else ""}"'
+            target_key = path + ("?" + target.query if target.query else "")
+            digest = hashlib.sha256(f'{read("etag")}@{target_key}'.encode()).hexdigest()
+            tag = f'"{digest}"'
             if if_none_match == tag:
                 self.send_response(304)
                 self.send_header("ETag", read("etag-on-304", tag))

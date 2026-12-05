@@ -136,29 +136,28 @@
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
 #
-# gh_read_conditional [--max-time <seconds>] <state dir> <route>: one GET of the REST route (as gh
-# api names it: repos/<owner>/<repo>/..., its query included), for a poll that must send no more
-# requests than it is given. It is one curl request, `curl -sS --max-redirs 0 [--max-time
-# <seconds>] -D <headers> -H @<auth file> [-H "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`,
-# never gh api, which follows a redirect with a second request. <state dir> keeps the last 200
-# answer of each route in one file named by the route's sha256, its ETag on the first line and its
-# body after it, so polling two routes keeps two; the request carries If-None-Match where the
-# route's ETag is kept. A 200 replaces the route's file and prints its body; a 304 prints the kept
-# body, after keeping the ETag the 304 carried, if any; both return 0. GitHub spends no rate-limit
-# budget on a 304 (REST API, "Best practices for using the REST API", "Use conditional requests if
-# appropriate"). Any other answer (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and
-# a request that got no answer (a refused or dropped connection, or one --max-time ended) leave the
-# kept file as it was, write one line naming it to stderr and return non-zero: curl's own status
-# where curl got no answer, 1 otherwise, and 2 where no request was made (other arguments, or no
-# GH_TOKEN). It reads no rate_limit route, waits for no rate limit and sleeps nothing, so polling
-# two routes sends two requests a poll, refusals included. The token, GH_TOKEN, reaches curl
-# through a header file written with mode 0600, as dispatch-browser-fetch-artifact.sh passes it,
-# never on the command line, which every process of the runner can read in /proc; GITHUB_API_URL,
-# which the runner sets for every step, is the API's base (https://api.github.com where it is not
-# set). --max-time bounds the request, in seconds, a fraction allowed; a caller can instead run it
-# under `timeout`, as ci-ok-merge-group.sh's poll does with the time left to its next full read or
-# to the run's deadline. A route's file is replaced with one rename, so a call a signal ends never
-# leaves an ETag beside another answer's body.
+# gh_read_conditional <state dir> <route>: one GET of the REST route (as gh api names it:
+# repos/<owner>/<repo>/..., its query included), for a poll that must send no more requests than
+# it is given. It is one curl request, `curl -sS --max-redirs 0 -D <headers> -H @<auth file> [-H
+# "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`, never gh api, which follows a redirect with a
+# second request. <state dir> keeps the last 200 answer of each route in one file named by the
+# route's sha256, its ETag on the first line and its body after it, so polling two routes keeps
+# two; the request carries If-None-Match where the route's ETag is kept. A 200 replaces the
+# route's file and prints its body; a 304 prints the kept body, after keeping the ETag the 304
+# carried, if any; both return 0. GitHub spends no rate-limit budget on a 304 (REST API, "Best
+# practices for using the REST API", "Use conditional requests if appropriate"). Any other answer
+# (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and a request that got no answer
+# (a refused or dropped connection) leave the kept file as it was, write one line naming it to
+# stderr and return non-zero: curl's own status where curl got no answer, 1 otherwise, and 2
+# where no request was made (other arguments, or no GH_TOKEN). It reads no rate_limit route,
+# waits for no rate limit and sleeps nothing, so polling two routes sends two requests a poll,
+# refusals included. The token, GH_TOKEN, reaches curl through a header file written with mode
+# 0600, as dispatch-browser-fetch-artifact.sh passes it, never on the command line, which every
+# process of the runner can read in /proc; GITHUB_API_URL, which the runner sets for every step,
+# is the API's base (https://api.github.com where it is not set). A caller bounds the request by
+# running it under `timeout`, as ci-ok-merge-group.sh's poll does with the time left to its next
+# full read or to the run's deadline. A route's file is replaced with one rename, so a call a
+# signal ends never leaves an ETag beside another answer's body.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -285,13 +284,8 @@ gh_read() {
 }
 
 gh_read_conditional() {
-  local -a bound=()
-  if [ "${1:-}" = --max-time ] && [ "$#" -ge 2 ]; then
-    bound=(--max-time "$2")
-    shift 2
-  fi
   if [ "$#" -ne 2 ]; then
-    echo "gh-read.sh: gh_read_conditional takes [--max-time <seconds>] <state dir> <route>, and was given $# argument(s) after its option" >&2
+    echo "gh-read.sh: gh_read_conditional takes <state dir> <route>, and was given $# argument(s)" >&2
     return 2
   fi
   if [ -z "${GH_TOKEN:-}" ]; then
@@ -315,7 +309,7 @@ gh_read_conditional() {
     [ -z "$etag" ] || if_none_match=(-H "If-None-Match: $etag")
     # curl writes no file for an answer with no body (a 304).
     : > "$work/body"
-    code=$(curl -sS --max-redirs 0 "${bound[@]}" -D "$work/headers" -o "$work/body" -w '%{http_code}' \
+    code=$(curl -sS --max-redirs 0 -D "$work/headers" -o "$work/body" -w '%{http_code}' \
       -H @"$work/auth" -H 'Accept: application/vnd.github+json' "${if_none_match[@]}" \
       "${api%/}/$route" 2> "$work/curl") || status=$?
     if [ "$status" -ne 0 ]; then

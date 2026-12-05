@@ -49,7 +49,7 @@ Before each push, a grep over this directory with the pattern of rule 6 of `.git
 
 ## The runs and their heads
 
-Each jobs listing is paired with the workflow files of its run's own head, never with today's checkout.
+Each jobs listing is paired with the workflow files of its run's own head, never with this checkout's.
 The head is the `head_sha` of the run's own object, `run-<run>.json`.
 
 | Run | Event | Head | Listings |
@@ -71,7 +71,7 @@ The poll pages of runs 47351551676 and 47351560625, the run lists and the event 
 
 Every job of merge-group run 47066326538, which passed: 83 job objects, each whole, steps included.
 `browser-image` is listed once, `skipped`, and no job of its called file is listed.
-Job 144126998760 is today's `ci-ok`, whose log gives `needs-47066326538.json`.
+Job 144126998760 is the run's `ci-ok`, the existing verdict job, whose log gives `needs-47066326538.json`.
 Captured at 2026-12-05T03:58:35Z:
 
 ```sh
@@ -353,7 +353,7 @@ Merge-group run 47351560625 has head 29e7d6fb7b509fc2a441f8d99cca60cb925b9554 an
 The planner's file names were, in table order, `commit-queued-<sha>.txt`, `commit-in_progress-<sha>.txt`, `commit-in_progress-<sha>-b.txt`, `commit-queued-<sha>-e.txt` and `commit-in_progress-b3724b0ebf35be38631373857bff1ea9fc98024d.txt`.
 
 Hand edit of `-queued-1.json`: it also holds the run's own `ci-ok` check run, which the poll must leave out.
-The captured run had no such check run in its first minute, since today's `ci-ok` needs every judged job, while the new verdict needs none and is created with `changes`.
+The captured run had no such check run in its first minute, since the `ci-ok` job needs every judged job, while the new verdict needs none and is created with `changes`.
 So the `ci-ok` check run of the planner's capture at 2026-12-04T13:32:38Z (`suite-queued.txt`, a page of the check suite route of suite 128009544831: check run 145081084208 of run 47336409136, `queued`) is taken into the page, with only what makes it this run's own changed: `head_sha` 29e7d6fb7b509fc2a441f8d99cca60cb925b9554, `check_suite.id` 128050852885, the run id in `html_url` and `details_url` 47351560625, and `started_at` 2026-12-04T14:12:58Z, the time the page's other check runs were created.
 Its `id`, `node_id`, `external_id`, `url`, `status`, `output`, `app` and `pull_requests` are as captured, `total_count` becomes 5, and the page's headers, its `Etag` among them, are as captured:
 
@@ -418,7 +418,7 @@ At 2026-12-05T04:10:20Z, `ci.yaml` and `dispatch-browser.yaml` of each of those 
 
 ## What the rows of a replacement build
 
-No replacement run exists until the replacement script of the merge-group replacement work lands on `main`, so the rows of a replacement in `ci-ok-merge-group.test.sh` build what they serve from the captures here, with the edits below, each in the test file beside its row.
+No captured run holds a replacement run, which the replacement script of the work that runs a cancelled job again dispatches, so the rows of a replacement in `ci-ok-merge-group.test.sh` build what they serve from the captures here, with the edits below, each in the test file beside its row.
 Nothing below is a file here.
 
 - The run before is run 47251097814 through `jobs-47251097814-recovery.json`, with the row's edits of its times: `upto(s)` brings every time after T0 + s (T0 is 02:55:57Z) to T0 + s, so the jobs a row does not watch end by then and the row stays short; `cancel(name; s)` cancels a job from outside at T0 + s; `test_ok` ends `test / test` with `success`, for a row whose cancelled work is another one; and `bare_shard(s)` lists `dispatch-browser / shard` once, cancelled, in place of its six legs, as GitHub lists a matrix job cancelled before its legs were made, from run 47376410725's `dispatch-browser-pr / shard` (job 145204519983), the same job of the same file under the other caller.
@@ -442,3 +442,21 @@ Nothing below is a file here.
 - Where a row's time depends on GitHub answering two readers differently, as its answers can trail one another, a rule of the stand-in GitHub gives one route the answer it would have given a number of seconds before (its `lag`): the stand-in script's read of the run list or of a replacement's attempt 1 (rows R35e, R35i, R35k, R35l and R35m), or both readers' (row R35j (b), whose replacement completes at second 1 and is answered running until second 90).
 - Row R35m cuts `ci.yaml` to `changes`, `test`, `daemon-go` and the verdict, so this run's listing is one page of 11 jobs, and counts the wait's own requests over ten fake minutes against one verdict's figure of the cadence.
 - In row R35j this run's `dispatch-browser / merge` runs from -15 to the second the row gives, so a job of the work in this run is still running when its replacement has completed.
+
+## The harness's clock and request log
+
+The harness serves these shapes through the real gh and curl on one simulated timeline.
+Its existing clock file is read by `date`; one clock in the stand-in GitHub handles every request latency and shell delay.
+The shell stand-ins reach that clock from bash itself, over the stand-in GitHub's clock channel: a loopback TCP socket it binds to a port the kernel gives it and holds until it exits.
+Reaching it starts no process, so a shell delay, a deadline or a drain costs one connection.
+The generated `timeout`, and the bound of each step, run their command as a process group of its own, whose shell registers the group and its deadline, and has that acknowledged, before it execs the command.
+A latency or delay that would cross the earliest deadline kills that command and its nested subprocess groups there, before they can finish their work.
+Real time only guards a broken harness, whose expiry fails the part by name instead of supplying the simulated status 124.
+A part or a run stopped before its end prints its last case, and each command and request still in flight, before it removes its scratch.
+
+Each accepted request is registered before its server thread starts.
+A command's end is acknowledged only once those threads have finished their responses and closed their sockets, and a new case drains them before replacing its state.
+The clock regression cuts an inner 30-second request at its outer step's 5-second bound, before an answer due at 8, then proves the next case reads its own answer at zero.
+
+The request-log helpers pass their route regular expressions to awk through the environment, not `-v`.
+That preserves the literal `\?` which separates a route from its query: gawk decodes a `-v` string before compiling the expression and otherwise drops that backslash.

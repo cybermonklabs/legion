@@ -12,14 +12,14 @@
 #   file keeps it; and neither verdict job, ci-ok or ci-ok-merge-group.
 # - I2, over GitHub's own listings of past runs (testdata/ci-ok-merge-group, whose README.md gives
 #   each file's capture command), each read with the workflow files of its run's own head, never
-#   with today's: every job a listing holds, but the exempt ones and the verdict, is exactly one
-#   entry of the declared set, by the name of a leg or a name of the whole job; and in a listing of
-#   a run that listed every job its head declares, each job of ci.yaml the set holds, and every
-#   entry under a caller that ran (one the run does not list under its own name as skipped), is
-#   listed, a matrix job with each of its legs or once as a whole, a job listed as skipped, such as
-#   one a failed need skipped, as much as any other. The raw listing of run 47251097814, whose
-#   group the queue removed before its jobs ended, lacks exactly one job its head declares,
-#   dispatch-browser / merge.
+#   with this checkout's: every job a listing holds, but the exempt ones and the verdict, is exactly
+#   one entry of the declared set, by the name of a leg or a name of the whole job; and in a
+#   listing of a run that listed every job its head declares, each job of ci.yaml the set holds,
+#   and every entry under a caller that ran (one the run does not list under its own name as
+#   skipped), is listed, a matrix job with each of its legs or once as a whole, a job listed as
+#   skipped, such as one a failed need skipped, as much as any other. The raw listing of run
+#   47251097814, whose group the queue removed before its jobs ended, lacks exactly one job its
+#   head declares, dispatch-browser / merge.
 #
 # The declared set is what `ci-ok-merge-group.sh judged <workflows dir>` prints. It reads
 # <dir>/ci.yaml and each file a job of it calls (`uses: ./.github/workflows/<f>`, read as
@@ -57,11 +57,14 @@
 # the files a row writes and what each makes it answer), reached as gh-read.test.sh reaches its
 # own: GH_HOST=github.localhost through HTTP_PROXY, and GITHUB_API_URL=http://api.github.localhost
 # through http_proxy, so the poll's curl reaches it too, and its logs count every request. Time is
-# a fake clock, one file the stand-in GitHub and three stand-ins first on the wait's PATH read and
-# move: `date` answers it; `sleep` moves it and records each call with its fake start and end; and
-# `timeout` runs its command under the real timeout for 1/15 of the duration it is given, and when
-# that cuts the command sets the clock to its own entry time plus the whole duration and exits 124,
-# so a request the stand-in holds open is cut on the fake clock where the wait's bound says. A
+# a fake clock, one file the stand-in GitHub and three stand-ins first on the wait's PATH read:
+# `date` answers it; `sleep` moves it and records each call with its fake start and end; and
+# `timeout` runs its command as a process group of its own, whose shell registers the command's
+# simulated deadline with the stand-in GitHub, and has that acknowledged, before it execs the
+# command. Each request latency and shell delay moves that same clock only as far as the earliest
+# deadline, which kills the command and its descendants, and the timeout returns 124. Each step
+# runs under its bound the same way. The stand-ins reach that clock from bash itself (/dev/tcp),
+# over the stand-in GitHub's clock channel, so reaching it starts no process of its own. A
 # stand-in ci-ok-replace.sh, the replacement script's agreed form, writes a class line a job on
 # stderr, moves the clock by the seconds a row gives it, and logs each call with its environment,
 # its lines, the reads it made and the jobs file it was given; it prints no stdout line in the rows
@@ -97,10 +100,13 @@
 # runs the step of main-bypass-check.yaml that reads a merge group's ci-ok on a push to main, its
 # run: text as the workflow holds it, with the real gh against the same stand-in GitHub.
 #
-# The file runs under an outer real limit, so a request nothing cuts fails the file rather than
-# hanging the job, and each run of a step under a real limit of its own; the outer limit expiring
-# is always a failure of the harness. It is 20 minutes, and 40 for the file in series (the parts'
-# paragraph below), which takes about twice the real time of 2 parts.
+# The file runs under an outer real guard, so a request nothing cuts fails the file rather than
+# hanging the job. Each command also has a 600-second real harness guard, whose expiry fails the
+# part by name, never as a simulated status 124. The outer guard is 20 minutes, and 40 for the file
+# in series (the parts' paragraph below), which takes about twice the real time of 2 parts. A
+# process stopped before its end, by a guard or a harness failure, prints what it holds before it
+# removes its scratch: a part its last case and its stand-in GitHub's log, which names each command
+# and request still in flight; the first process each part's log and the lines of its last case.
 #
 # Its cases run in parts beside each other, one a process with its own stand-in GitHub, fake clock,
 # scratch and state, as many as nproc says from 2 to 4 (the parts' paragraph below): each case is
@@ -108,7 +114,7 @@
 # rule rows, which read the declared sets I2 writes, are one unit together. A case leaves nothing
 # another case reads, and the definitions and setups the cases share stand outside every case.
 #
-# It needs jq, mikefarah's yq v4, the real gh (not a wrapper), curl, unzip, flock and python3.
+# It needs jq, mikefarah's yq v4, the real gh (not a wrapper), curl, unzip and python3.
 #
 # Run from anywhere: .github/scripts/ci-ok-merge-group.test.sh
 set -euo pipefail
@@ -125,8 +131,33 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$script_dir/../.." && pwd)
 work=$(mktemp -d)
 servers=()
-# `|| true`: a stand-in already gone makes kill fail, and the trap would stop there.
-trap '[ ${#servers[@]} -eq 0 ] || kill "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
+reported=''
+# cleanup: stops what this process started (the parts, or a part's stand-in GitHub, whose SIGTERM
+# kills every command group it still holds and logs each command and request still in flight) and
+# waits for it. Where this process did not reach its end, it then prints what those left before it
+# removes its scratch: a part its last case and its stand-in GitHub's log, the first process each
+# part's log and the lines of each part's last case.
+cleanup() {
+  local status=$? pid k last
+  [ ${#servers[@]} -eq 0 ] || kill "${servers[@]}" 2> /dev/null || true
+  for pid in "${servers[@]}"; do wait "$pid" 2> /dev/null || true; done
+  if [ "$status" != 0 ] && [ -n "${CI_OK_MERGE_GROUP_TEST_PART:-}" ]; then
+    last=$(cat "$CI_OK_MERGE_GROUP_TEST_CASES/part-$CI_OK_MERGE_GROUP_TEST_PART.last" 2> /dev/null || echo none)
+    echo "this part exited $status in case $last; its stand-in GitHub's log:" >&2
+    sed 's/^/  /' "$work/server.err" >&2 || true
+  elif [ "$status" != 0 ] && [ -z "$reported" ] && [ -d "$work/cases" ]; then
+    echo "ci-ok-merge-group.test.sh exited $status before every part had ended; what each part left:"
+    for ((k = 0; k < parts; k++)); do
+      last=$(cat "$work/cases/part-$k.last" 2> /dev/null || echo none)
+      echo "part $((k + 1)) of $parts, outside its cases:"
+      sed 's/^/  /' "$work/part-$k.log" || true
+      echo "part $((k + 1)) of $parts, its last case, $last:"
+      [ ! -f "$work/cases/$last" ] || sed 's/^/  /' "$work/cases/$last" || true
+    done
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 trap 'exit 143' TERM
 
 # shellcheck source=.github/scripts/test-lib.sh
@@ -160,6 +191,7 @@ if [ -z "${CI_OK_MERGE_GROUP_TEST_PART:-}" ]; then
     wait "${servers[part]}" || statuses[part]=$?
   done
   servers=()
+  reported=yes
   for case_file in "$work/cases/"[0-9]*; do
     [ ! -f "$case_file" ] || cat "$case_file"
   done
@@ -484,9 +516,9 @@ as_of() {
   python3 "$script_dir/ci-ok-merge-group-stand-in.py" as-of "$1" "$2" > "$3"
 }
 
-# Stub gh used ONLY when running real ci-ok.sh on a synthetic failure case (N2), where
-# runner-shutdown.sh queries commits/<sha>/check-runs; returns empty so failures stay failures and
-# no network request is made.
+# A stub gh, first on PATH in every run_ci_ok: where ci-ok.sh judges a failed job (N2),
+# runner-shutdown.sh queries commits/<sha>/check-runs; the stub answers with nothing, so failures
+# stay failures and no network request is made.
 mkdir -p "$work/stub-gh"
 cat > "$work/stub-gh/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -521,7 +553,7 @@ run_ci_ok() {
   return "$rc"
 }
 
-# Unzip changes-outputs.json from the fixture archive once for N1, N2 and R10.
+# Unzip changes-outputs.json from the fixture archive once, for every case that reads it.
 mkdir -p "$work/changes-outputs"
 python3 -m zipfile -e "$data/changes-outputs.zip" "$work/changes-outputs"
 changes_outputs_47066=$work/changes-outputs/changes-outputs.json
@@ -833,25 +865,43 @@ group_end
 
 # --- The wait, on a fake clock against the stand-in GitHub (the header's second part) ---
 
-if ! gh --version > /dev/null 2>&1 || ! command -v curl unzip flock > /dev/null; then
-  echo "ci-ok-merge-group.test.sh needs the real gh, curl, unzip and flock on PATH for the rows of the wait" >&2
+if ! gh --version > /dev/null 2>&1 || ! command -v curl > /dev/null || ! command -v unzip > /dev/null; then
+  echo "ci-ok-merge-group.test.sh needs the real gh, curl and unzip on PATH for the rows of the wait" >&2
   exit 1
 fi
-real_timeout=$(command -v timeout)
 real_date=$(command -v date)
 real_sleep=$(type -P sleep)
 real_git=$(type -P git || true)
 srv=$work/github
 fake=$work/fakebin
+clock_error=$work/clock.error
 mkdir -p "$srv" "$fake" "$work/gh-config" "$work/runs" "$work/bin"
 # The stand-in runner process of rows that set the job's and the step's limits: bash under the name
 # GitHub's runner starts each job as (gh-read.sh's header, "Where the limit comes from").
 ln -s "$(command -v bash)" "$work/bin/Runner.Worker"
 
+# The stand-in GitHub, which holds the fake clock and its clock channel (its header). It writes its
+# two ports, each of a loopback socket it holds from bind to exit, as one line into a FIFO this
+# process holds open both ways, so neither the server's open nor this read waits on the other; the
+# read is bounded by the real harness guard.
+mkfifo "$work/ready"
+exec {ready_fd}<> "$work/ready"
+python3 "$script_dir/ci-ok-merge-group-stand-in.py" serve "$srv" "$work/ready" 2> "$work/server.err" &
+servers+=("$!")
+if ! read -r -t 600 port clock_port <&"$ready_fd"; then
+  echo "the stand-in GitHub wrote no ports in 600 real seconds; its stderr:" >&2
+  cat "$work/server.err" >&2
+  exit 1
+fi
+exec {ready_fd}<&-
+
 # The fake clock's helpers, which the stand-ins below source: a time is epoch nanoseconds, and the
-# clock file holds epoch seconds with nine decimals.
+# clock file holds epoch seconds with nine decimals. Every move, deadline and drain goes over the
+# stand-in GitHub's clock channel from bash itself, which cuts registered commands at simulated
+# deadlines before advancing past one.
 {
-  printf 'clock=%q\nlogs=%q\nreal_date=%q\n' "$srv/clock" "$srv" "$real_date"
+  printf 'clock=%q\nlogs=%q\nreal_date=%q\nreal_sleep=%q\nclock_port=%q\nclock_error=%q\nharness_guard=600\n' \
+    "$srv/clock" "$srv" "$real_date" "$real_sleep" "$clock_port" "$clock_error"
   cat <<'SH'
 clock_ns() { local now; read -r now < "$clock"; echo $((10#${now%.*} * 1000000000 + 10#${now#*.})); }
 ns_text() { printf '%d.%09d' $(($1 / 1000000000)) $(($1 % 1000000000)); }
@@ -861,19 +911,78 @@ secs_ns() {
   fraction=${fraction}000000000
   echo $((10#${whole:-0} * 1000000000 + 10#${fraction:0:9}))
 }
-# clock_move <ns|+ns>: sets the clock to <ns>, never back, or moves it on by <ns>, under the lock
-# every writer of the clock takes, the stand-in GitHub's among them.
-clock_move() {
-  local fd now to
-  exec {fd}>> "$clock.lock"
-  flock "$fd"
-  now=$(clock_ns)
-  case $1 in +*) to=$((now + ${1#+})) ;; *) to=$1 ;; esac
-  if [ "$to" -gt "$now" ]; then
-    ns_text "$to" > "$clock.$$"
-    mv "$clock.$$" "$clock"
+# harness_failure <why>: a broken harness, never a simulated outcome. Logs <why> on stderr and in
+# the error file run_step reads after each step, which then ends the part; returns 125.
+harness_failure() {
+  local line="harness failure, not a simulated timeout: $1"
+  printf '%s\n' "$line" >> "$clock_error"
+  printf '%s\n' "$line" >&2
+  return 125
+}
+# clock_call <op> [<arg>...]: one operation of the clock channel, over a connection of its own: the
+# line out and the answer back. Prints the answer's result, if it has one. An error, or a channel
+# that refuses the connection or closes it unanswered, is a harness failure.
+clock_call() {
+  local fd reply
+  if ! { exec {fd}<> "/dev/tcp/127.0.0.1/$clock_port"; } 2> /dev/null; then
+    harness_failure "the clock channel refused the connection for $1"
+    return
   fi
+  printf '%s\n' "$*" >&"$fd"
+  IFS= read -r reply <&"$fd" 2> /dev/null || reply="error the clock channel closed unanswered for $1"
   exec {fd}>&-
+  case $reply in
+    ok) ;;
+    "ok "*) printf '%s\n' "${reply#ok }" ;;
+    *) harness_failure "${reply#error }" ;;
+  esac
+}
+# clock_move <ns|+ns>: an acknowledged move of the shared timeline, never backwards.
+clock_move() { clock_call move "$1"; }
+# supervise <seconds|-> <yes|no> <command>...: runs the command as a process group of its own (bash
+# sets the job's group in itself and in the job before either goes on), under a simulated deadline
+# <seconds> after it starts (none for -), and returns its status, or 124 where a move reached that
+# deadline and the stand-in GitHub killed the group and every nested one there. The job's own shell
+# registers the group, the deadline and the command it runs under (CI_OK_FAKE_SCOPE), and has that
+# acknowledged, before it execs the command; with yes the stand-in logs the command in timeouts. A
+# real watchdog of harness_guard seconds only guards a broken harness: its expiry names the command
+# and what is in flight as a harness failure, never a 124. Every end reaps the job and the
+# watchdog, a TERM's or an INT's too, which also gives the command up on the clock.
+supervise() {
+  local seconds=$1 record=$2 token=$BASHPID.$SRANDOM text pid guard ended status cut facts gone
+  shift 2
+  printf -v text '%q ' "$@"
+  set -m
+  (
+    clock_call register "$token" "${CI_OK_FAKE_SCOPE:--}" "$BASHPID" "$seconds" "$record" "$text" || exit 125
+    export CI_OK_FAKE_SCOPE=$token
+    exec "$@"
+  ) &
+  pid=$!
+  set +m
+  "$real_sleep" "$harness_guard" &
+  guard=$!
+  gone='kill -KILL -- "-$pid" "$guard" 2> /dev/null; wait 2> /dev/null; clock_call cancel "$token"'
+  trap "$gone; exit 143" TERM
+  trap "$gone; exit 130" INT
+  # Its stderr is bash's notice of a job a signal ended, which a real timeout never prints.
+  wait -n -p ended "$pid" "$guard" 2> /dev/null
+  status=$?
+  if [ "$ended" = "$guard" ]; then
+    facts=$(clock_call facts)
+    kill -KILL -- "-$pid" 2> /dev/null
+    wait "$pid" 2> /dev/null
+    trap - TERM INT
+    clock_call cancel "$token"
+    harness_failure "${text% } reached neither its end nor a simulated deadline in $harness_guard real seconds; $facts"
+    return
+  fi
+  kill "$guard" 2> /dev/null
+  wait "$guard" 2> /dev/null
+  trap - TERM INT
+  cut=$(clock_call finish "$token") || return
+  [ "$cut" = no ] || return 124
+  return "$status"
 }
 SH
 } > "$fake/clock.sh"
@@ -906,30 +1015,17 @@ printf '%s\t%s\n' "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" >> "$logs/sle
 SH
 } > "$fake/sleep"
 {
-  printf '#!/usr/bin/env bash\nsource %q\nreal_timeout=%q\n' "$fake/clock.sh" "$real_timeout"
+  printf '#!/usr/bin/env bash\nsource %q\n' "$fake/clock.sh"
   cat <<'SH'
 if ! [[ $# -ge 2 && $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "the fake clock's timeout takes a number of seconds and a command, not '$*'" >&2
   exit 125
 fi
-duration=$1
-shift
-entry=$(clock_ns)
-real=$(($(secs_ns "$duration") / 15))
-[ "$real" -ge 1000000 ] || real=1000000
-began=$("$real_date" +%s%N)
-"$real_timeout" -k 2 "$(ns_text "$real")" "$@"
-status=$?
-cut=no
-if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ $(($("$real_date" +%s%N) - began)) -ge "$real" ]; then
-  cut=yes
-  status=124
-  clock_move $((entry + $(secs_ns "$duration")))
-fi
-printf '%s\t%s\t%s\t%s\n' "$(ns_text "$entry")" "$duration" "$cut" "$(ns_text "$(clock_ns)")" >> "$logs/timeouts"
-exit "$status"
+supervise "$1" yes "${@:2}"
 SH
 } > "$fake/timeout"
+# The runner's own bound of a step, which run_step runs each step under (- for none), unlogged.
+printf '#!/usr/bin/env bash\nsource %q\nsupervise "$1" no "${@:2}"\n' "$fake/clock.sh" > "$work/step"
 {
   printf '#!/usr/bin/env bash\nsource %q\nstand_in=%q\n' "$fake/clock.sh" "$script_dir/ci-ok-merge-group-stand-in.py"
   cat <<'SH'
@@ -950,7 +1046,10 @@ seconds=$(sed -n "${n}p" "$logs/replace-seconds" 2> /dev/null)
 code=0
 if [ -f "$logs/replace-plan.json" ]; then
   [ ! -s "$logs/replace-stand-in" ] || stand_in=$(<"$logs/replace-stand-in")
-  python3 "$stand_in" replace "$logs" "$n" "$jobs" > "$logs/replace-out-$n" || code=$?
+  err=$(python3 "$stand_in" replace "$logs" "$n" "$jobs" 2>&1 > "$logs/replace-out-$n") || code=$?
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  # 125 is the stand-in's own harness failure (its header), never a status of the script.
+  [ "$code" != 125 ] || { harness_failure "$err"; exit 125; }
 else
   jq -r '.[] | select(.status == "completed") | "ci-ok-replace: \(.name): \(.conclusion)"' "$jobs" >&2
   cat "$logs/replace-stdout" > "$logs/replace-out-$n" 2> /dev/null || : > "$logs/replace-out-$n"
@@ -994,7 +1093,7 @@ fi
 [ "$group" = - ] || printf '%s\t%s\n' "$group" "$4"
 SH
 } > "$fake/git"
-chmod +x "$fake/date" "$fake/sleep" "$fake/timeout" "$fake/ci-ok-replace.sh" "$fake/git"
+chmod +x "$fake/date" "$fake/sleep" "$fake/timeout" "$fake/ci-ok-replace.sh" "$fake/git" "$work/step"
 
 # chain_copy [<file> <old_line> <new_line>]: mutant_copy's copy of the scripts (with that one
 # mutation, where one is given), in which ci-ok.sh, ci-ok-hold.sh and ci-ok-reconcile.sh, the
@@ -1002,16 +1101,15 @@ chmod +x "$fake/date" "$fake/sleep" "$fake/timeout" "$fake/ci-ok-replace.sh" "$f
 # runs the real one, renamed <name>.real.sh, in its place. Each spy logs its call in <name>-calls,
 # one JSON line with the fake clock and the env the step gave it; the spy of ci-ok.sh then spends
 # the row's ci-ok-seconds (0 where it names none) on the fake clock, the time the verdict's own
-# judging takes, held first for 1/15 of it in real time, the scale of the stand-in timeout, so a
-# timeout around ci-ok.sh shorter than that cuts it; and logs that time in steps. Prints the copy's
-# directory.
+# judging takes. A timeout around ci-ok.sh shorter than that kills the spy at its simulated bound,
+# before it can judge; a completed delay is logged in steps. Prints the copy's directory.
 chain_copy() {
   local dir name
   dir=$(mutant_copy "${1:-}" "${2:-}" "${3:-}")
   for name in ci-ok ci-ok-hold ci-ok-reconcile; do
     mv "$dir/$name.sh" "$dir/$name.real.sh"
     {
-      printf '#!/usr/bin/env bash\nsource %q\nreal_sleep=%q\nname=%q\n' "$fake/clock.sh" "$real_sleep" "$name"
+      printf '#!/usr/bin/env bash\nsource %q\nname=%q\n' "$fake/clock.sh" "$name"
       cat <<'SH'
 jq -n -c --arg at "$(ns_text "$(clock_ns)")" '{at: ($at | tonumber), env: ($ENV | {NEEDS, EVENT, HEAD_SHA,
   SELECTED_BY, PULL_REQUEST_ONLY, ALWAYS_RUN, GH_READ_DEADLINE, GH_READ_NO_BUDGET_WAIT, BASE_SHA, BASE_REF,
@@ -1019,7 +1117,6 @@ jq -n -c --arg at "$(ns_text "$(clock_ns)")" '{at: ($at | tonumber), env: ($ENV 
   >> "$logs/$name-calls"
 if [ "$name" = ci-ok ] && [ -s "$logs/ci-ok-seconds" ]; then
   seconds=$(<"$logs/ci-ok-seconds")
-  "$real_sleep" "$(awk -v s="$seconds" 'BEGIN { printf "%.3f", s / 15 }')"
   start=$(clock_ns)
   clock_move "+$(secs_ns "$seconds")"
   printf '%s\t%s\tci-ok.sh judging\n' "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" >> "$logs/steps"
@@ -1034,18 +1131,6 @@ SH
 # The copy the steps after the wait run from where a row names no mutant.
 chain=$(chain_copy)
 
-python3 "$script_dir/ci-ok-merge-group-stand-in.py" serve "$srv" "$work/port" 2> "$work/server.err" &
-servers+=("$!")
-for _ in $(seq 50); do
-  [ -s "$work/port" ] && break
-  sleep 0.1
-done
-if [ ! -s "$work/port" ]; then
-  echo "the stand-in GitHub wrote no port" >&2
-  exit 1
-fi
-port=$(<"$work/port")
-
 # The run most rows read: merge-group run 47066326538, which passed, its listing whole, with the
 # workflow files of its head. T0 is the second its wait starts in, unless a row says otherwise: there
 # every judged job has ended but `envoy-go / envoy-go`, created 160 s before, which starts at T0+24
@@ -1055,7 +1140,9 @@ head=$(jq -r .head_sha "$data/run-$run_id.json")
 wf=$data/workflows-$head
 created=$(jq -r '.created_at | fromdate' "$data/run-$run_id.json")
 T0=$(date -u -d 2026-12-03T08:49:17Z +%s)
-jq -n --arg head "$head" '{action: "checks_requested", merge_group: {base_sha: "8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e",
+# The base commit of the merge group of the event of run 47066326538, and of run 47251097814's below.
+group_base=8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e
+jq -n --arg head "$head" --arg base "$group_base" '{action: "checks_requested", merge_group: {base_sha: $base,
   base_ref: "refs/heads/main", head_sha: $head,
   head_ref: "refs/heads/gh-readonly-queue/main/pr-6838-ab9c434a19de6d9bbae0a01fe60678d23fe9adab"}}' > "$work/event.json"
 captured_needs=$(jq -c .needs "$data/needs-47066326538.json")
@@ -1066,17 +1153,17 @@ own_check_run=144126998760
 # passes as STEP_TIMEOUT_MINUTES, beside the job's 359.
 declare -A step_minutes=([wait]=170 [verdict]=180 [hold]=175 [reconcile]=10)
 
+# clock_op <op> [<arg>...]: one operation of the clock channel from this shell, as the stand-ins
+# make it (clock_call); a failure is a harness failure.
+clock_op() { bash -c 'source "$0"; clock_call "$@"' "$fake/clock.sh" "$@"; }
+
 # gh_row <name> <clock start>: a fresh state for the stand-in GitHub, a fresh generation of its
-# rules, and its fake clock at <clock start> (epoch seconds, decimals allowed). The stand-in can
-# still be logging the answer of a request the row before cut (its client gone) while the old state
-# is removed, which makes rm find the directory not empty: it tries again, for 10 real seconds.
+# rules, and its fake clock at <clock start> (epoch seconds, decimals allowed). The acknowledged
+# drain waits for accepted requests' threads as well as their clients before replacing the state.
 gh_row() {
-  local whole=${2%%.*} fraction='' try
-  for try in $(seq 100); do
-    rm -rf -- "$srv" 2> /dev/null && break
-    [ "$try" != 100 ] || rm -rf -- "$srv"
-    sleep 0.1
-  done
+  local whole=${2%%.*} fraction=''
+  clock_op drain || exit 1
+  rm -rf -- "$srv"
   mkdir -p "$srv"
   printf '%s.%s%s\n' "$1" "$RANDOM" "$RANDOM" > "$srv/generation"
   [[ $2 != *.* ]] || fraction=${2#*.}
@@ -1134,13 +1221,16 @@ step_gap() {
 # the stand-in GitHub, with the fake clock's stand-ins first on PATH, in the env GitHub's runner
 # gives a step of that job on a merge group's first attempt (the event, its head as GITHUB_SHA),
 # the reconcile step with its own env: of ci-ok's reconcile env, HEAD_SHA (github.sha) and
-# CHECK_RUN_ID, the verdict's own check run (job_after_wait gives it CONCLUSION); under a real limit
-# of <s> seconds (120 by default); with --worker under the stand-in Runner.Worker, with the job's
-# JOB_TIMEOUT_MINUTES and the step's STEP_TIMEOUT_MINUTES; <gap> fake seconds after the step before
-# it (GitHub's own time between two steps, 0 by default), logged in steps. A <VAR=value> of the
-# row's overrides any of these. Sets step_status and step_out (its stdout and stderr).
+# CHECK_RUN_ID, the verdict's own check run (job_after_wait gives it CONCLUSION); --limit gives a
+# simulated step bound, and a separate real guard only fails a broken harness, never as status 124;
+# with --worker under the stand-in Runner.Worker, with the job's JOB_TIMEOUT_MINUTES and the step's
+# STEP_TIMEOUT_MINUTES; <gap> fake seconds after the step before it (GitHub's own time between two
+# steps, 0 by default), logged in steps. A <VAR=value> of the
+# row's overrides any of these. Sets step_status and step_out (its stdout and stderr). A <copy>
+# that holds no ci-ok-merge-group.sh ends the part: an NC row whose mutant_copy found no line to
+# mutate passes an empty <copy>, and must fail rather than pass on a step that never ran.
 run_step() {
-  local dir=$chain worker='' limit=120 gap=0 name sub rt
+  local dir=$chain worker='' limit=- gap=0 name sub rt
   local -a cmd limits=() step_env=()
   while :; do
     case $1 in
@@ -1151,6 +1241,10 @@ run_step() {
       *) break ;;
     esac
   done
+  if [ ! -x "$dir/ci-ok-merge-group.sh" ]; then
+    echo "run_step: no copy of the scripts at '$dir'" >&2
+    exit 1
+  fi
   name=$1 sub=$2
   shift 2
   rt=$work/runs/$name
@@ -1164,7 +1258,7 @@ run_step() {
   fi
   set +e
   env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
-    -u GITHUB_TOKEN -u GH_RETRY_SECONDS -u CI_OK_WAIT_AGE_SECONDS -u CI_OK_HOLD_POLL_SECONDS -u MERGE_GROUP_WORK_UPLOAD \
+    -u GITHUB_TOKEN -u GH_RETRY_SECONDS -u CI_OK_WAIT_AGE_SECONDS -u CI_OK_HOLD_POLL_SECONDS -u MERGE_GROUP_WORK_UPLOAD -u CI_OK_FAKE_SCOPE \
     PATH="$fake:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
@@ -1172,9 +1266,14 @@ run_step() {
     GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=merge_group GITHUB_SHA="$head" GITHUB_SERVER_URL=https://github.com \
     RUNNER_TEMP="$rt" GITHUB_OUTPUT="$rt/github-output" CI_OK_WORKFLOW="$wf/ci.yaml" \
     CI_OK_REPLACE_SCRIPT="$fake/ci-ok-replace.sh" "${limits[@]}" "${step_env[@]}" \
-    "$@" "$real_timeout" -k 5 "$limit" "${cmd[@]}" > "$rt/$sub.out" 2>&1
+    "$@" "$work/step" "$limit" "${cmd[@]}" > "$rt/$sub.out" 2>&1
   step_status=$?
   set -e
+  if [ -s "$clock_error" ]; then
+    cat "$clock_error" >&2
+    exit 1
+  fi
+  clock_op drain || exit 1
   step_out=$(<"$rt/$sub.out")
 }
 
@@ -1274,26 +1373,29 @@ run_job() {
 
 # The readers of a run's logs, each time an offset from T0 in seconds with three decimals.
 # requests <ERE>: the arrival of each request whose `<METHOD> <path>?<query>` matches.
-requests() { awk -F'\t' -v t0="$T0" -v re="$1" '($2 " " $3) ~ re { printf "%.3f\n", $1 - t0 }' "$srv/log" 2> /dev/null || true; }
+# ENVIRON preserves an ERE's backslashes: awk -v decodes them before compiling a dynamic ERE,
+# and gawk turns \? into ?, which stops a query-specific assertion matching its request.
+requests() { ROUTE_RE=$1 awk -F'\t' -v t0="$T0" '($2 " " $3) ~ ENVIRON["ROUTE_RE"] { printf "%.3f\n", $1 - t0 }' "$srv/log" 2> /dev/null || true; }
 # answered <ERE>: `<offset> <status>` of each answer to a request that matches.
-answered() { awk -F'\t' -v t0="$T0" -v re="$1" '($3 " " $4) ~ re { printf "%.3f %s\n", $1 - t0, $2 }' "$srv/answers" 2> /dev/null || true; }
+answered() { ROUTE_RE=$1 awk -F'\t' -v t0="$T0" '($3 " " $4) ~ ENVIRON["ROUTE_RE"] { printf "%.3f %s\n", $1 - t0, $2 }' "$srv/answers" 2> /dev/null || true; }
 # off <epoch>: an epoch as an offset from T0.
 off() { awk -v t="$1" -v t0="$T0" 'BEGIN { printf "%.3f\n", t - t0 }'; }
 # sleeps: `<start> <end>` of each sleep the wait slept.
 sleeps() { awk -F'\t' -v t0="$T0" '{ printf "%.3f %.3f\n", $1 - t0, $2 - t0 }' "$srv/sleeps" 2> /dev/null || true; }
 # lines <text>: <text>'s lines joined by spaces, for one line of a check.
 lines() { tr '\n' ' ' <<<"$1" | sed 's/ $//'; }
-# first_pages: the start of each full read, its first jobs page's first request.
+# first_pages: each request for page 1 of the run's jobs: the start of each full read, and each
+# retry of that page.
 first_pages() { requests '/actions/runs/[0-9]+/jobs\?.*[?&]page=1$'; }
 # polls <status>: the requests of that poll route.
 polls() { requests "check-runs\\?status=$1&"; }
 # one_tail_sleep <job end> [<end>]: R1's one sleep: at most one sleep overlaps the time from the
 # last judged job's end to <end> (by default the wait's end), and its part after the job's end is at
-# most 30 fake seconds.
+# most 30 fake seconds; false where the sleeps log cannot be read.
 one_tail_sleep() {
   awk -v t0="$T0" -v je="$1" -v we="${2:-$(off "$wait_end")}" -F'\t' '
     { s = $1 - t0; e = $2 - t0; if (s < we && e > je) { n++; p = e - (s > je ? s : je) } }
-    END { print (n <= 1 && p <= 30.0005) ? "true" : "false" }' "$srv/sleeps" 2> /dev/null || echo true
+    END { print (n <= 1 && p <= 30.0005) ? "true" : "false" }' "$srv/sleeps" 2> /dev/null || echo false
 }
 # whole_time <start> [<end>]: whether the fake time from <start> to <end> (epochs; by default the
 # wait's end) is the sleeps, the requests' latencies, the calls of the script, the time cuts moved
@@ -1339,6 +1441,25 @@ chain_held() {
 }
 
 if case_; then
+echo "case: the fake clock cuts nested commands before a late HTTP answer and drains before the next case"
+gh_row clock-nested "$T0"
+serve_run 'last(-10; -5)'
+rules '[{route: "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$", latency: 8, answer: "slow"}]'
+run_wait --limit 5 clock-nested
+check "the step's outer 5-second bound kills the inner 30-second request at 5, before its answer at 8" \
+  "$([ "$wait_status" = 124 ] && [ "$(off "$wait_end")" = 5.000 ] \
+    && [ "$(answered '/actions/runs/[0-9]+$')" = "5.000 -" ] && [ ! -s "$srv/replace-calls" ] && echo true || echo false)"
+gh_row clock-after-cut "$T0"
+serve_run 'last(-10; -5)'
+run_wait clock-after-cut
+check "the following case gets its own successful run read at zero, with no late answer or surviving timeout" \
+  "$([ "$wait_status" = 0 ] && [ "$(answered '/actions/runs/[0-9]+$')" = "0.000 200" ] \
+    && [ "$(no_refused)" = true ] && [ "$(off "$wait_end")" = 0.000 ] && echo true || echo false)"
+check "route EREs keep the literal question mark when matching the real jobs request's query" \
+  "$(is "$(requests '/jobs\?filter=latest&per_page=30&page=1$')" 0.000)"
+fi
+
+if case_; then
 echo "case S1, S15, R11: the scheduled full read at 60 is the last, then the verdict and the reconcile step, one sleep in the tail"
 r11_data() {
   gh_row r11 "$T0"
@@ -1351,8 +1472,8 @@ r11_data
 run_wait --dir "$chain" r11
 check "R11: the wait exits 0, writes needs and no refused" "$([ "$wait_status" = 0 ] && [ -s "$mg/needs" ] && no_refused)"
 check "S1: it reads its run first, then every jobs page, four of 30, then calls the script once" \
-  "$(is "$(lines "$(awk -F'\t' '$1 - '"$T0"' < 21 { sub(/\?.*/, "", $3); print $2 " " $3 }' "$srv/log")")" \
-  "GET /repos/cybermonklabs/legion/actions/runs/47066326538 GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs")"
+  "$(is "$(lines "$(awk -F'\t' '$1 - '"$T0"' < 21 { sub(/\?.*/, "", $3); print $2 " " $3 }' "$srv/log")") | calls: $(jq -s --argjson t0 "$T0" '[.[] | select(.entry - $t0 < 60)] | length' "$srv/replace-calls")" \
+  "GET /repos/cybermonklabs/legion/actions/runs/47066326538 GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs GET /repos/cybermonklabs/legion/actions/runs/47066326538/jobs | calls: 1")"
 check "S1: the script's jobs file is one JSON array of the 119 jobs created by then, each object as the stand-in served it" \
   "$(jq -e -n --slurpfile j "$srv/replace-jobs-1.json" --slurpfile all "$srv/jobs-$run_id.json" --argjson t0 "$T0" '
     ($j[0] | type) == "array" and ($j[0] | length) == 119
@@ -1507,7 +1628,7 @@ r12_data() {
     "$data/commit-check-runs-29e7d6fb7b509fc2a441f8d99cca60cb925b9554-queued-1.json" > "$srv/check-runs-extra.json"
 }
 # inm <status>: the If-None-Match of each request of that poll route.
-inm() { awk -F'\t' -v re="check-runs\\\\?status=$1&" '$3 ~ re { print $4 }' "$srv/log"; }
+inm() { ROUTE_RE="check-runs\\?status=$1&" awk -F'\t' '$3 ~ ENVIRON["ROUTE_RE"] { print $4 }' "$srv/log"; }
 # poll_window: the most poll requests any 30-second window holds.
 poll_window() {
   { polls queued; polls in_progress; } | sort -n | awk '{ t[NR] = $1 } END {
@@ -1789,7 +1910,7 @@ job_after_wait --worker r28
 check "R28: the verdict step fails on refused, naming the page and the bound, and never runs ci-ok.sh" \
   "$([ "$verdict_status" = 1 ] && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*jobs page 1 of run 47066326538" <<<"$verdict_out" \
     && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
-check "R28: the hold step runs ci-ok-hold.sh with today's env and no GH_READ_DEADLINE" \
+check "R28: the hold step runs ci-ok-hold.sh with the hold's age and run bounds and no GH_READ_DEADLINE" \
   "$(spied ci-ok-hold "length == 1 and (.[0].at - $T0) == 8700 and .[0].env.CI_OK_HOLD_AGE_SECONDS == \"10200\"
     and .[0].env.CI_OK_HOLD_RUN_SECONDS == \"3330\" and .[0].env.GH_READ_DEADLINE == null and .[0].env.STEP_TIMEOUT_MINUTES == \"175\"")"
 check "R28: ci-ok-hold.sh enters the hold at 165:00 and reads the refs every 30 s until its own age bound ends it at 170:00, not at 165" \
@@ -2070,7 +2191,7 @@ r49_held() {
     and $c[0].env.HEAD_SHA == "79db2b6d3e7d85379d067c633e805f5844d48734"' > /dev/null 2>&1 && echo true || echo false
 }
 # r49_hold_held: the hold step passed ci-ok-hold.sh the event's four fields, as parsed under
-# .merge_group, today's age and run bounds and no GH_READ_DEADLINE, and its git ls-remote read
+# .merge_group, the hold's age and run bounds and no GH_READ_DEADLINE, and its git ls-remote read
 # those two refs.
 r49_hold_held() {
   [ "$hold_status" = 0 ] && [ "$(spied ci-ok-hold "length == 1 and (.[0].env | {BASE_SHA, BASE_REF, HEAD_SHA, HEAD_REF})
@@ -2108,7 +2229,7 @@ echo "case: the refusal step, and the verdict step of a re-run attempt"
 gh_row refuse "$T0"
 rm -rf -- "$work/runs/refuse"
 run_step refuse refuse GITHUB_RUN_ATTEMPT=2
-check "refuse prints today's refusal of ci.yaml's ci-ok job, naming attempt 2, as an ::error::, and exits 1" \
+check "refuse prints the ci-ok job's refusal of a re-run attempt, naming attempt 2, as an ::error::, and exits 1" \
   "$([ "$step_status" = 1 ] && [ "$step_out" = "::error::ci-ok is failure on attempt 2 of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on." ] \
     && echo true || echo false)"
 run_step refuse verdict GITHUB_RUN_ATTEMPT=2
@@ -2213,9 +2334,8 @@ r36b_held() {
 }
 # last_read_at <s>: run 47066326538 at run age 169:00 at T0, every judged job ended (with the
 # listing program given second, if any), and the wait's last read, the download of changes'
-# outputs, answering at T0 + <s>. A read made a second or two before the bound gets that long under
-# the stand-in timeout, 1/15 of it in real time, too short for gh to answer in, so a row whose wait
-# ends just short of the bound spends that time in its last read's answer.
+# outputs, answering at T0 + <s>. This puts a following step a second or two before the run's
+# bound without making the subprocess race a fraction of real time.
 last_read_at() {
   serve_run "last(-10; -5)${2:-}" $((T0 - bound + 60))
   rules "[{route: \"/zip$\", latency: $1}]"
@@ -2405,7 +2525,7 @@ serve_run 'last(-10; -5) | edit("changes"; .conclusion = "failure")'
 run_wait n3-failed
 check "S15c: the wait ends on its first read with no artifact request, none of ci-filters either, and no refused" \
   "$([ "$(requests 'artifacts|ci-filters' | wc -l)" = 0 ] && [ "$(first_pages | wc -l)" = 1 ] && no_refused)"
-check "S15c: NEEDS carries changes' failure and no outputs, which ci-ok.sh fails on as today" \
+check "S15c: NEEDS carries changes' failure and no outputs, which ci-ok.sh fails on, as it does in the ci-ok job" \
   "$(needs_is '.changes == {outputs: {}, result: "failure"}')"
 fi
 
@@ -2630,13 +2750,13 @@ step_context() {
 # The checkout is done; a step whose run: is `.github/scripts/ci-ok-merge-group.sh <subcommand>`
 # runs that subcommand through run_step from $chain, with its env as `starts` evaluated it (but its
 # limit names, which run_step's steps run without, and GH_TOKEN, the stand-in GitHub's), the row's
-# <VAR=value>s, for the wait its --wait-env too, and under a real limit of --limit's seconds where
-# one is given, a step cut there being one the runner killed at its timeout-minutes, a failure; the
+# <VAR=value>s, for the wait its --wait-env too, and under a simulated limit of --limit's seconds
+# where one is given, a step cut there being one the runner killed at its timeout-minutes, a failure; the
 # upload of merge-group-work is made as job_after_wait makes it, <s> fake seconds (8 by default)
 # ending <outcome> (success by default; continue-on-error, so its failure is a success of the job).
 # A step whose conclusion is failure makes the job's status failure for every step after it.
 # --cancel-in names the step during which the run is force-cancelled, as cancel-started-act.sh
-# stops it through /force-cancel: that step runs under a real limit of 3 s and is cancelled, and no
+# stops it through /force-cancel: that step runs under a simulated limit of 3 s and is cancelled, and no
 # step after it starts, whatever its `if:` says. Sets steps_seen, what became of each step (refuse,
 # wait, upload, verdict, hold and reconcile: success, failure, skipped, cancelled or unstarted)
 # and then the job's conclusion, on one line; mg, the state directory; and refuse_out, wait_out,
@@ -2722,9 +2842,10 @@ job_by_ifs() {
   [ -z "$cancelled" ] || conclusion=cancelled
   steps_seen="${seen[refuse]} ${seen[wait]} ${seen[upload]} ${seen[verdict]} ${seen[hold]} ${seen[reconcile]} $conclusion"
 }
-# front_of_queue: the remote the hold's git ls-remote reads holds the group of run 47066326538's
-# event at the front of the queue, so a hold that runs ends at its first read.
-front_of_queue() { printf '%s %s\n' 8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e "$head" > "$srv/remote"; }
+# front_of_queue: the remote the hold's git ls-remote reads holds the group of the event, its base
+# group_base and its head the run's head, at the front of the queue, so a hold that runs ends at
+# its first read.
+front_of_queue() { printf '%s %s\n' "$group_base" "$head" > "$srv/remote"; }
 
 if case_; then
 echo "case R40: a re-run attempt of a merge group: a selective re-run selects no verdict, and attempt 2's steps start as ci.yaml's if:s say"
@@ -2733,10 +2854,10 @@ echo "case R40: a re-run attempt of a merge group: a selective re-run selects no
 # carries its name expression's text and no new ci-ok; ci-ok-merge-group needs no job, so no
 # re-run of another job selects it, and attempt 1's verdict stands. A re-run of every job, of the
 # failed jobs where the verdict failed, or of ci-ok-merge-group itself starts its steps on attempt
-# 2: the refusal fails with today's text, the wait and the upload are skipped (success() is false
-# after it), the verdict step fails at once with no request, the hold is skipped, and the reconcile
-# step runs ci-ok-reconcile.sh with no deadline in the state, CONCLUSION=failure and no timeout
-# around it.
+# 2: the refusal fails with the ci-ok job's refusal text, the wait and the upload are skipped
+# (success() is false after it), the verdict step fails at once with no request, the hold is
+# skipped, and the reconcile step runs ci-ok-reconcile.sh with no deadline in the state,
+# CONCLUSION=failure and no timeout around it.
 jobs_json=$(yq -o=json -I0 '.jobs' "$real_ci")
 selected=$(jq -c '(map_values((.needs // []) | if type == "string" then [.] else . end)) as $needs
   | def closure($s): ([$needs | to_entries[] | select(any(.value[]; . as $n | $s | index($n))) | .key] + $s | unique) as $t
@@ -2753,7 +2874,7 @@ serve_run 'last(-10; -5)'
 job_by_ifs --attempt 2 r40
 check "R40: the refusal fails, the wait and the upload are skipped, the verdict fails, the hold is skipped, the reconcile runs, and the job fails" \
   "$(is "$steps_seen" 'failure skipped skipped failure skipped success failure')"
-check "R40: the refusal prints today's text, naming attempt 2" \
+check "R40: the refusal prints the ci-ok job's refusal text, naming attempt 2" \
   "$(is "$refuse_out" "::error::ci-ok is failure on attempt 2 of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on.")"
 check "R40: the verdict step fails at once, reading nothing and running no ci-ok.sh" \
   "$(grep -q '^::error::this is attempt 2 of this merge-group run, not its first' <<<"$verdict_out" && [ ! -s "$srv/ci-ok-calls" ] \
@@ -2827,9 +2948,10 @@ gh_row qt-force-cancel "$T0"
 serve_run 'last(-10; -5)'
 rules '[{route: "^GET /repos/[^/]+/[^/]+/actions/runs/[0-9]+$", answer: "hold", until: null}]'
 job_by_ifs --cancel-in wait qt-force-cancel
-queue_row "the group removed, the run force-cancelled during the wait: no step after it starts, and cancelled" \
+queue_row "the group removed, the run force-cancelled during the wait: the wait cut there, no step after it starts, and cancelled" \
   'skipped cancelled unstarted unstarted unstarted unstarted cancelled' \
-  "$([ ! -s "$srv/ci-ok-calls" ] && [ ! -s "$srv/ci-ok-hold-calls" ] && [ ! -s "$srv/ci-ok-reconcile-calls" ] && echo true || echo false)"
+  "$([ "$step_status" = 124 ] && [ ! -s "$srv/ci-ok-calls" ] && [ ! -s "$srv/ci-ok-hold-calls" ] && [ ! -s "$srv/ci-ok-reconcile-calls" ] \
+    && echo true || echo false)"
 fi
 
 # R50: main-bypass-check.yaml's step, the reader of a merge group's ci-ok on main's push, read from
@@ -2862,10 +2984,15 @@ r50_run() {
     PATH="$fake:$PATH" GH_HOST=github.localhost GH_TOKEN=t GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 \
     GH_PROMPT_DISABLED=1 HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
     GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REF_NAME=main RUNNER_TEMP="$rt" GITHUB_STEP_SUMMARY="$rt/summary" \
-    HEAD_SHA="$head" HEAD_MESSAGE="Merge pull request 6838 through the queue" BASE_SHA=8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e \
-    "$real_timeout" -k 5 120 bash --noprofile --norc -eo pipefail -c "$2") > "$rt/out" 2>&1
+    HEAD_SHA="$head" HEAD_MESSAGE="Merge pull request 6838 through the queue" BASE_SHA="$group_base" \
+    "$work/step" - bash --noprofile --norc -eo pipefail -c "$2") > "$rt/out" 2>&1
   r50_status=$?
   set -e
+  if [ -s "$clock_error" ]; then
+    cat "$clock_error" >&2
+    exit 1
+  fi
+  clock_op drain || exit 1
   r50_out=$(<"$rt/out")
 }
 # r50_held: the step read the check runs by check_name=ci-ok, found the head the head of one passing
@@ -2886,7 +3013,7 @@ check "R50: gh run list reads ci.yaml's workflow and its merge-group runs at the
     && echo true || echo false)"
 check "R50: CI_OK holds the one passing ci-ok, and the step decides the push needs no run" "$(r50_held)"
 r50_data r50-nc
-r50_run r50-nc "${bypass_text/check_name=ci-ok&/check_name=wrong&}"
+r50_run r50-nc "${bypass_text/check_name=ci-ok&/"check_name=wrong&"}"
 check "R50 NC: the same text with check_name=wrong gets an empty list and does not decide that the push needs no run" \
   "$([ "$(fails_there "$(r50_held)")" = true ] && grep -qF "it carries no ci-ok check run: not tested" <<<"$r50_out" && echo true || echo false)"
 fi
@@ -2906,10 +3033,9 @@ wf=$data/workflows-$head
 created=$(jq -r '.created_at | fromdate' "$data/run-$run_id.json")
 T0=$(date -u -d 2026-12-04T02:55:57Z +%s)
 own_check_run=$(jq -r '.[] | select(.name == "ci-ok") | .id' "$data/jobs-$run_id-recovery.json")
-base47251=8f4a89d1c9fdfa7c62a56953065ba40db51b8a1e
-jq -n --arg head "$head" --arg base "$base47251" '{action: "checks_requested", merge_group: {base_sha: $base,
+jq -n --arg head "$head" --arg base "$group_base" '{action: "checks_requested", merge_group: {base_sha: $base,
   base_ref: "refs/heads/main", head_sha: $head, head_ref: "refs/heads/gh-readonly-queue/main/pr-6921-\($base)"}}' > "$work/event.json"
-group_branch=gh-readonly-queue/main/pr-6921-$base47251
+group_branch=gh-readonly-queue/main/pr-6921-$group_base
 # The run's changes-outputs.json: an output of SELECTED_BY is "true" where every job it selects ran
 # in the recovery listing (none ended skipped), else "false", so a NEEDS of a recovered run passes
 # ci-ok.sh; in a zip, as changes-outputs.zip is built, served as artifact 900011, created at
@@ -2982,8 +3108,6 @@ plan() {
   jq -n --argjson t0 "$T0" --arg shape "$data/wfruns-dispatch-completed.json" --arg artifact "$data/artifacts-47251097814.json" \
     "{run_shape: \$shape, artifact_shape: \$artifact} + ($1)" > "$srv/replace-plan.json"
 }
-# at_front: the remote the hold's git ls-remote reads holds the group at the front of the queue.
-at_front() { printf '%s %s\n' "$base47251" "$head" > "$srv/remote"; }
 # dispatches: `<offset> <work> <attempt> <run id> <id|pending>` of each dispatch the stand-in made.
 dispatches() { awk -F'\t' -v t0="$T0" '{ printf "%.3f %s %s %s %s\n", $1 - t0, $2, $3, $4, $5 }' "$srv/replace-dispatches"; }
 # call_lines <n>: the lines call <n> of the script printed, one a line.
@@ -3037,7 +3161,7 @@ stand_in_copy() {
   printf '%s\n' "$dir/stand-in.py"
 }
 # requests_by <User-Agent ERE> <ERE>: requests() of the requests whose User-Agent matches.
-requests_by() { awk -F'\t' -v t0="$T0" -v ua="$1" -v re="$2" '$5 ~ ua && ($2 " " $3) ~ re { printf "%.3f\n", $1 - t0 }' "$srv/log"; }
+requests_by() { AGENT_RE=$1 ROUTE_RE=$2 awk -F'\t' -v t0="$T0" '$5 ~ ENVIRON["AGENT_RE"] && ($2 " " $3) ~ ENVIRON["ROUTE_RE"] { printf "%.3f\n", $1 - t0 }' "$srv/log"; }
 # The User-Agent of the wait's own requests to GitHub (gh's, never the stand-in script's).
 gh_agent='^GitHub CLI'
 
@@ -3049,12 +3173,12 @@ r6_data() {
   serve_recovery 'upto(20)'
   rep_test rep-test.json 30 "$2"
   plan '{works: {test: [{run: 47500000001, jobs: "rep-test.json"}]}}'
-  at_front
+  front_of_queue
 }
 # r6_held: the cancel was handed to the script by the full read the empty poll at 30 started, which
 # asked for the upload and dispatched nothing; the wait wrote upload_dir and no needs; the upload
-# ran; wait2's first full read, at 38, passed MERGE_GROUP_WORK_UPLOAD=success, and the script
-# dispatched once there; the job concluded success.
+# ran; the resumed wait's first full read, at 38, passed MERGE_GROUP_WORK_UPLOAD=success, and the
+# script dispatched once there; the job concluded success.
 r6_held() {
   [ "$wait_status" = 0 ] && [ "$(call_lines 2 | cut -f2 | sort -u)" = upload ] \
     && [ "$(sed -n 's/^upload_dir=//p' "$mg/../github-output" 2> /dev/null)" = "$mg/merge-group-work" ] \
@@ -3064,7 +3188,7 @@ r6_held() {
 never_calls_script=(ci-ok-merge-group.sh '    timeout "$left" "$replace_script" verdict "$1" > "$2" || status=$?' '    : > "$2" || status=$?')
 lines_ignored=(ci-ok-merge-group.sh '(cmd_ended "$state/declared.json" "$state/jobs.json" "$tmp/lines")' '(cmd_ended "$state/declared.json" "$state/jobs.json")')
 if case_; then
-echo "case S7, S17, S18, R6 (+NC): the group's first cancel from outside: the upload, wait2, one dispatch, and the replacement's result"
+echo "case S7, S17, S18, R6 (+NC): the group's first cancel from outside: the upload, the resumed wait, one dispatch, and the replacement's result"
 r6_data r6 success
 run_wait --dir "$chain" r6
 check "R6: the read at 0 sees test / test running and the script prints nothing; the poll at 30 starts the read that hands it, listed cancelled" \
@@ -3078,7 +3202,7 @@ check "S17, R6: the script prints upload for each job of the work test and dispa
 check "R6: the script's class lines, test / test's among them, reach the log as it printed them" \
   "$(contains "$wait_out" '^ci-ok-replace: test / test: CL7 (outside)$')"
 job_after_wait r6
-check "S18, R6: the upload runs 30 to 38, and wait2's first full read starts at 38 with MERGE_GROUP_WORK_UPLOAD=success, where the script dispatches once" \
+check "S18, R6: the upload runs 30 to 38, and the resumed wait's first full read starts at 38 with MERGE_GROUP_WORK_UPLOAD=success, where the script dispatches once" \
   "$([ "$upload_status" = success ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 38.000 60.000 90.000" ] \
     && [ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = success ] && [ "$(lines "$(dispatches)")" = "38.000 test 1 47500000001 id" ] \
     && echo true || echo false)"
@@ -3118,10 +3242,10 @@ check "R6b: the read at 0 sees test / test running beside the replacement of doc
 fi
 
 if case_; then
-echo "case S19, R24: the upload fails: wait2 gets no-replacement naming it, ends on that read, and the hold runs"
+echo "case S19, R24: the upload fails: the resumed wait gets no-replacement naming it, ends on that read, and the hold runs"
 r6_data r24 success
 run_job --upload 8:failure r24
-check "R24: wait2's first read, at 38, passes MERGE_GROUP_WORK_UPLOAD=failure, gets no-replacement naming the failed upload, and ends there with no dispatch" \
+check "R24: the resumed wait's first read, at 38, passes MERGE_GROUP_WORK_UPLOAD=failure, gets no-replacement naming the failed upload, and ends there with no dispatch" \
   "$([ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = failure ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 38.000" ] \
     && [ ! -s "$srv/replace-dispatches" ] && [ "$(needs_is '.test.result == "failure"')" = true ] && echo true || echo false)"
 check "R24: the verdict fails naming the failed upload, and the hold runs" \
@@ -3138,30 +3262,30 @@ r27_data() {
   rep_work rep-docs.json 47500000012 "docs / " 40
   plan '{works: {test: [{run: 47500000001, jobs: "rep-test.json"}], docs: [{run: 47500000011, jobs: "rep-docs.json"}]}}'
 }
-# r27_held: wait2's first read, at 38, the second the verdict step started in, got the cancel of
-# docs / private-names and dispatched both works there.
+# r27_held: the resumed wait's first read, at 38, the second the verdict step started in, got the
+# cancel of docs / private-names and dispatched both works there.
 r27_held() {
   [ "$(lines "$(dispatches)")" = "38.000 test 1 47500000001 id 38.000 docs 1 47500000011 id" ] && [ "$(call_at 38.000)" = 3 ] \
     && jq -e '.[] | select(.name == "docs / private-names") | .conclusion == "cancelled"' "$srv/replace-jobs-3.json" > /dev/null \
     && echo true || echo false
 }
-wait2_waits_for_grid=(ci-ok-merge-group.sh '  wait_loop "the first after the upload"'
+resume_waits_for_grid=(ci-ok-merge-group.sh '  wait_loop "the first after the upload"'
   '  sleep_until $((t0_ms + full_ms)); wait_loop "the first after the upload"')
 if case_; then
-echo "case S20, R23, R27 (+NC): a second job cancelled from outside during the upload is handed to the script at wait2's first read, at once, with no second upload"
+echo "case S20, R23, R27 (+NC): a second job cancelled from outside during the upload is handed to the script at the resumed wait's first read, at once, with no second upload"
 r27_data r27
 run_job r27
-check "R27, S20: the upload runs 30 to 38, and wait2's first full read starts at 38 and hands the cancel of docs / private-names, made at 33, to the script" \
+check "R27, S20: the upload runs 30 to 38, and the resumed wait's first full read starts at 38 and hands the cancel of docs / private-names, made at 33, to the script" \
   "$(r27_held)"
-check "R23: the first cancel asked for the upload, the second asks for none, both works dispatch inside wait2, and no call after the upload prints upload" \
+check "R23: the first cancel asked for the upload, the second asks for none, both works dispatch inside the resumed wait, and no call after the upload prints upload" \
   "$([ "$(call_lines 2 | cut -f2 | sort -u)" = upload ] \
     && [ "$(jq -s '[.[2:][] | .lines[] | select(split("\t")[1] == "upload")] | length' "$srv/replace-calls")" = 0 ] && echo true || echo false)"
 check "R27: the full reads after it keep t0's grid, at 60 and at 90 the poll starts, and both replacements give the job success" \
   "$([ "$(lines "$(first_pages)")" = "0.000 30.000 38.000 60.000 90.000" ] && [ "$(needs_is '.test.result == "success" and .docs.result == "success"')" = true ] \
     && [ "$job_conclusion" = success ] && echo true || echo false)"
 r27_data r27-nc
-run_job --dir "$(chain_copy "${wait2_waits_for_grid[@]}")" r27-nc
-check "R27 NC: a wait2 that waits for its next t0 + 60k deadline before its first read hands that cancel over late, at 60" \
+run_job --dir "$(chain_copy "${resume_waits_for_grid[@]}")" r27-nc
+check "R27 NC: a resumed wait that waits for its next t0 + 60k deadline before its first read hands that cancel over late, at 60" \
   "$([ "$(fails_there "$(r27_held)")" = true ] && [ "$(dispatches | cut -d' ' -f1 | sort -u)" = 60.000 ] && echo true || echo false)"
 fi
 
@@ -3199,7 +3323,7 @@ echo "case S8, R8: the script answers no-replacement with a cause while other jo
 gh_row r8 $((T0 + 8))
 serve_recovery 'upto(200)'
 plan '{initial: {uploaded: true}, works: {test: [{run: 47500000031, refuse: "422 Unprocessable Entity: Workflow does not have workflow_dispatch trigger"}]}}'
-at_front
+front_of_queue
 run_job r8
 check "R8: the first read, at 8, hands the cancel, GitHub refuses the dispatch, and the script answers no-replacement while other jobs still run" \
   "$([ "$(lines "$(dispatches)")" = "8.000 test 1 47500000031 id" ] && [ "$(lines "$(first_pages)")" = "8.000" ] \
@@ -3211,11 +3335,11 @@ fi
 
 if case_; then
 echo "case: the queue's table, the rows on run 47251097814: a replacement, its upload, no-replacement, and the verdict step killed"
-# As the rows on run 47066326538 above: each runs the job with job_by_ifs. The column wait2 of the
-# table is the first part of the verdict step, which resumes the wait after the upload.
+# As the rows on run 47066326538 above: each runs the job with job_by_ifs. The table's column of
+# the resumed wait is the first part of the verdict step, which resumes the wait after the upload.
 r6_data qt-replaced success
 job_by_ifs qt-replaced
-queue_row "the first replacement, its upload and the replacement pass: wait2 judges it, and success" \
+queue_row "the first replacement, its upload and the replacement pass: the resumed wait judges it, and success" \
   'skipped success success success skipped success success' \
   "$([ "$(<"$work/runs/qt-replaced/github-output")" = "upload_dir=$mg/merge-group-work" ] && [ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = success ] \
     && [ "$(needs_is '.test.result == "success"')" = true ] && echo true || echo false)"
@@ -3226,14 +3350,14 @@ queue_row "the first replacement, its upload passes and the replacement fails: t
   "$([ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = success ] && [ "$(needs_is '.test.result == "failure"')" = true ] && echo true || echo false)"
 r6_data qt-upload-fails success
 job_by_ifs --upload 8:failure qt-upload-fails
-queue_row "the first replacement and its upload fails: wait2 gets no-replacement, the hold, and failure" \
+queue_row "the first replacement and its upload fails: the resumed wait gets no-replacement, the hold, and failure" \
   'skipped success failure failure success skipped failure' \
   "$([ "$(call_env 3 MERGE_GROUP_WORK_UPLOAD)" = failure ] && [ ! -s "$srv/replace-dispatches" ] \
     && grep -q '^::error::test / test is a failure of this group: the upload of merge-group-work failed$' <<<"$verdict_out" && echo true || echo false)"
 gh_row qt-no-replacement $((T0 + 8))
 serve_recovery 'upto(200)'
 plan '{initial: {uploaded: true}, works: {test: [{run: 47500000031, refuse: "422 Unprocessable Entity: Workflow does not have workflow_dispatch trigger"}]}}'
-at_front
+front_of_queue
 job_by_ifs qt-no-replacement
 queue_row "no-replacement while other jobs still run: the hold on that read, and failure" \
   'skipped success skipped failure success skipped failure' \
@@ -3241,7 +3365,7 @@ queue_row "no-replacement while other jobs still run: the hold on that read, and
 r6_data qt-verdict-killed success
 rules '[{route: "/actions/runs/47251097814/jobs\\?", from: ($t0 + 38), answer: "hold", until: null}]'
 job_by_ifs --limit verdict=5 qt-verdict-killed
-queue_row "the runner kills the verdict step, wait2 held past its limit: the hold, and failure" \
+queue_row "the runner kills the verdict step, the resumed wait held past its limit: the hold, and failure" \
   'skipped success success failure success skipped failure' \
   "$([ "$(<"$work/runs/qt-verdict-killed/github-output")" = "upload_dir=$mg/merge-group-work" ] && [ ! -e "$mg/needs" ] \
     && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
@@ -3255,7 +3379,7 @@ r9_data() {
   template rep-test-a2.json "$data/jobs-$run_id-recovery.json" \
     '[job(47500000045; "changes"; 0; 1; 3), (job(47500000046; "test / test"; 3; 4; 10) | ended("cancelled"))]'
   plan '{initial: {uploaded: true}, works: {test: [{run: 47500000041, jobs: "rep-test-a1.json"}, {run: 47500000042, jobs: "rep-test-a2.json"}]}}'
-  at_front
+  front_of_queue
 }
 r9_held() { [ "$(off "$wait_end")" = 68.000 ] && [ ! -e "$mg/refused" ] && [ "$(needs_is '.test.result == "failure"')" = true ] && echo true || echo false; }
 waits_whatever_it_answers=(ci-ok-merge-group.sh '    wait_end_failed' '    :')
@@ -3306,7 +3430,7 @@ r7_data() {
   marked "dispatch-browser / dashboard" '.name | test("^dispatch-browser / (multiprocess|embedder|visual)$")'
   rep_work rep-browser.json 47500000062 "dispatch-browser / " 15
   plan '{initial: {uploaded: true}, classes: {"144787000001": "CL9b"}, works: {"dispatch-browser": [{run: 47500000061, jobs: "rep-browser.json"}]}}'
-  at_front
+  front_of_queue
 }
 r7_held() {
   [ "$(lines "$(dispatches)")" = "8.000 dispatch-browser 1 47500000061 id" ] \
@@ -3350,7 +3474,7 @@ if case_; then
 echo "case R11f (+NC): the last other judged job ends during the upload, and the tail counts from the replaced work's end, its run's completion"
 r11f_upload_data r11f-upload
 run_job r11f-upload
-check "R11f: the upload runs 8 to 16, the other jobs end at 12, wait2 reads in full at once at 16, where the script dispatches, and the poll at 38 finds the replacement's new test / test by name" \
+check "R11f: the upload runs 8 to 16, the other jobs end at 12, the resumed wait reads in full at once at 16, where the script dispatches, and the poll at 38 finds the replacement's new test / test by name" \
   "$([ "$(lines "$(first_pages)")" = "8.000 16.000 38.000 68.000 98.000" ] && [ "$(lines "$(dispatches)")" = "16.000 test 1 47500000071 id" ] \
     && grep -q 'poll: full: test / test, not listed by the last full read' <<<"$wait_out$verdict_out" && echo true || echo false)"
 check "R11f: the read at 68 still gets replacing, its run completing at 70, and the read the poll at 98 starts gets replaced success" \
@@ -3365,15 +3489,15 @@ check "R11f NC: a wait that sleeps to the next 60-second grid time before it rea
 fi
 
 if case_; then
-echo "case S11, R16b (in wait2): the run's bound reached in wait2, inside the verdict step: the verdict fails naming it, with no call of ci-ok.sh, and the hold ends at once"
-gh_row r16b-wait2 $((T0 + 8))
+echo "case S11, R16b (in the resumed wait): the run's bound reached in the resumed wait, inside the verdict step: the verdict fails naming it, with no call of ci-ok.sh, and the hold ends at once"
+gh_row r16b-resumed $((T0 + 8))
 serve_recovery 'upto(12)' $((T0 - bound + 60))
 rep_test rep-test.json 300
 plan '{works: {test: [{run: 47500000081, jobs: "rep-test.json"}]}}'
 behind_front
-run_wait --dir "$chain" r16b-wait2
-job_after_wait r16b-wait2
-check "R16b: wait2, from 16, wakes at 170:00 with the replacement still running, writes needs and refused naming the bound, and the verdict fails on it with zero calls of ci-ok.sh" \
+run_wait --dir "$chain" r16b-resumed
+job_after_wait r16b-resumed
+check "R16b: the resumed wait, from 16, wakes at 170:00 with the replacement still running, writes needs and refused naming the bound, and the verdict fails on it with zero calls of ci-ok.sh" \
   "$([ -s "$mg/needs" ] && grep -q "the run's 170-minute bound.*still unfinished: test" "$mg/refused" && [ "$verdict_status" = 1 ] \
     && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound" <<<"$verdict_out" \
     && [ ! -s "$srv/ci-ok-calls" ] && echo true || echo false)"
@@ -3393,10 +3517,10 @@ r28b_held() {
     && grep -q 'jobs page 1 of run 47251097814' "$mg/refused" && grep -q "the run's 170-minute bound" "$mg/refused" && echo true || echo false
 }
 if case_; then
-echo "case S11, R28b (+NC): in wait2, a spent budget at run age 165 whose reset falls at 180 ends the wait at 165, and the hold holds to 170:00"
+echo "case S11, R28b (+NC): in the resumed wait, a spent budget at run age 165 whose reset falls at 180 ends the wait at 165, and the hold holds to 170:00"
 r28b_data r28b
 run_job --worker r28b
-check "R28b: wait2's first page, asked at 16, is refused at run age 165:00 on the run's bound with no sleep, and the verdict fails naming it" \
+check "R28b: the resumed wait's first page, asked at 16, is refused at run age 165:00 on the run's bound with no sleep, and the verdict fails naming it" \
   "$([ "$(r28b_held)" = true ] && [ "$verdict_status" = 1 ] \
     && grep -q "^::error::this verdict fails without judging the jobs, because the wait did not see this run through: the run's 170-minute bound.*jobs page 1 of run 47251097814" <<<"$verdict_out" \
     && echo true || echo false)"
@@ -3405,23 +3529,23 @@ check "R28b: ci-ok-hold.sh enters the hold at 165:00 and reads the refs every 30
     && [ "$job_conclusion" = failure ] && echo true || echo false)"
 r28b_data r28b-nc
 run_job --worker --dir "$(chain_copy "${no_deadline_export[@]}")" r28b-nc
-check "R28b NC: without GH_READ_DEADLINE wait2 sleeps to run age 180" \
+check "R28b NC: without GH_READ_DEADLINE the resumed wait sleeps to run age 180" \
   "$([ "$(fails_there "$(r28b_held)")" = true ] && sleeps | awk -v t="$(off $((T0 - 1200 + 10800)))" '$2 >= t' | grep -q . && echo true || echo false)"
 fi
 
 if case_; then
-echo "case R49 (the wait2 part): wait2 after the upload passes the event's fields to the script, and its run list asks for the branch's short name"
-gh_row r49-wait2 $((T0 + 8))
+echo "case R49 (the resumed wait's part): the resumed wait after the upload passes the event's fields to the script, and its run list asks for the branch's short name"
+gh_row r49-resumed $((T0 + 8))
 serve_recovery 'upto(12)'
 rep_test rep-test.json 30
 plan '{works: {test: [{run: 47500000101, jobs: "rep-test.json"}]}}'
 jq -r '.merge_group | "\(.base_sha) \(.head_sha)"' "$event47406532943" > "$srv/remote"
-run_job r49-wait2 GITHUB_EVENT_PATH="$event47406532943" GITHUB_SHA=79db2b6d3e7d85379d067c633e805f5844d48734
-check "R49: every call of the script, in wait and in wait2 after the upload, gets the exact BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF of the event" \
+run_job r49-resumed GITHUB_EVENT_PATH="$event47406532943" GITHUB_SHA=79db2b6d3e7d85379d067c633e805f5844d48734
+check "R49: every call of the script, in the wait and in the resumed wait after the upload, gets the exact BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF of the event" \
   "$([ "$(wc -l < "$srv/replace-calls")" -ge 3 ] && [ "$(call_env 2 MERGE_GROUP_WORK_UPLOAD)" = success ] \
     && jq -e -s --slurpfile e "$event47406532943" '($e[0].merge_group | {BASE_SHA: .base_sha, BASE_REF: .base_ref, HEAD_SHA: .head_sha, HEAD_REF: .head_ref}) as $want
       | all(.[]; .env | {BASE_SHA, BASE_REF, HEAD_SHA, HEAD_REF} == $want)' "$srv/replace-calls" > /dev/null && echo true || echo false)"
-check "R49: wait2's run list asks for the branch's short name, never its refs/heads/ form" \
+check "R49: the resumed wait's run list asks for the branch's short name, never its refs/heads/ form" \
   "$([ -n "$(requests_by "$gh_agent" "/actions/workflows/ci.yaml/runs\\?event=workflow_dispatch&branch=gh-readonly-queue/main/pr-6961-8f4a89d1[0-9a-f]+&per_page=100&page=1$")" ] \
     && [ -z "$(requests 'branch=refs/heads/')" ] && echo true || echo false)"
 fi
@@ -3460,7 +3584,7 @@ r17_data() {
     | edit("test / test"; .created_at = at(35) | .started_at = at(36)) | cancel("test / test"; 40)' "${3:-$((T0 - bound + 150))}"
   rep_test rep-test.json 300
   plan "{initial: {uploaded: $2}, works: {test: [{run: 47500000121, jobs: \"rep-test.json\"}]}}"
-  at_front
+  front_of_queue
 }
 r17_held() { [ "$(lines "$(dispatches)")" = "60.000 test 1 47500000121 id" ] && echo true || echo false; }
 full_reads_only_on_change=(ci-ok-merge-group.sh '    sleep_until "$due_full_ms"'
@@ -3715,7 +3839,7 @@ r42b_twice_data() {
   rep_work rep-browser-2.json 47500000232 "dispatch-browser / " 60
   before_plan '{work: "dispatch-browser", attempt: 1, at: ($t0 - 200)}, {work: "dispatch-browser", attempt: 2, at: ($t0 - 100)}' \
     '{"dispatch-browser": [{run: 47500000201, jobs: "rep-browser-1.json"}, {run: 47500000231, jobs: "rep-browser-2.json"}]}'
-  at_front
+  front_of_queue
 }
 r42b_twice_held() { [ "$(lines "$(first_pages) | $(polls queued)")" = "0.000 60.000 | 30.000" ] && echo true || echo false; }
 newest_run_only=(ci-ok-merge-group.sh 'mapfile -t kept < <(jq -r --arg d "$state" '\''.[] | "\($d)/replacement-\(.id).json"'\'' "$state/replacements.json")'
@@ -3760,7 +3884,7 @@ r42b_found_data() {
     | [range(100) as $i | $r | .id = 47500000500 + $i | .actor.login = "monalisa" | .display_title = "CI" | .head_branch = $branch
        | .head_sha = $head | .event = "workflow_dispatch" | .status = "completed" | .conclusion = "success"
        | .created_at = ($t0 + 1 | todate) | .listed_from = ($t0 + 1)]' "$data/wfruns-dispatch-short.json" > "$srv/workflow-runs.json"
-  at_front
+  front_of_queue
 }
 r42b_found_held() {
   grep -q 'keeps replacement run 47500000211 (work dispatch-browser, attempt 1), which no line names' <<<"$wait_out" \
@@ -3795,8 +3919,8 @@ check "R42b NC: a wait that holds the poll on run 2's running shard, counted by 
 # A wait that misses run 2 takes replacement 2's replacing as stale once it completes at 37 and calls
 # the script again on that read, to the bound of the wait's step 3b, and so at the next 30-second
 # read: so in each NC below a call takes 5 fake seconds and the run's bound is at 95, where the wait
-# ends by itself, the requests at 30 the NC reads with more than a real second of the stand-in
-# timeout left.
+# ends by itself. The requests and the calls share that simulated timeline; CI load supplies no
+# part of a request's allotted time.
 r42b_found_data r42b-found-nc2 5 $((T0 - bound + 95))
 run_wait --dir "$(mutant_copy "${list_page1[@]}")" r42b-found-nc2
 check "R42b NC: a wait that reads only page 1 of the list misses run 2" \
@@ -3831,7 +3955,7 @@ r42c_data() {
   rep_work rep-browser.json 47500000252 "dispatch-browser / " 103
   before_plan '{work: "dispatch-browser", attempt: 1, at: ($t0 - 100)}' \
     '{"dispatch-browser": [{run: 47500000251, jobs: "rep-browser.json", complete_after: 105}]}'
-  at_front
+  front_of_queue
 }
 if case_; then
 echo "case R42c (+NC): the replacement completes while a job of the work in this run still runs: the lines stay replacing until that job, and the one it makes, have ended"
@@ -3851,7 +3975,7 @@ check "R35i: the read at 60 sees the replacement completed while this run's merg
   "$([ "$(call_lines "$(call_at 60.000)" | cut -f2- | sort -u)" = "replacing	47500000251" ] && [ "$(calls_in 60 61)" = 1 ] && echo true || echo false)"
 jobs_ended_unchecked=(ci-ok-merge-group.sh '       | select(all($works[]; . as $w | $ended | index([$w]) != null))' '       | .')
 # The first call takes no time and each later one 5 fake seconds; the run's bound is at 95, before
-# merge ends at 100, and the stand-in timeout gives each call to 80 a real second, as above.
+# merge ends at 100. The calls and the bound use the same simulated timeline, as above.
 r42c_data r42c-nc2 40 success $((T0 - bound + 95)) '0 5'
 run_wait --dir "$(mutant_copy "${jobs_ended_unchecked[@]}")" r42c-nc2
 check "R35i NC: a wait that repeats the call whenever the replacement has completed makes a call beyond the first on the read at 60, three calls there, the bound's, then sleeps to the poll at 90, until the run's bound" \
@@ -3900,7 +4024,7 @@ done_data() {
   rep_done rep-test.json 47500000262 "$2"
   before_plan '{work: "test", attempt: 1, at: ($t0 - 100)}' \
     "{test: [{run: 47500000261, jobs: \"rep-test.json\", complete_after: 80$([ -z "$3" ] || echo ", conclusion: \"$3\"")}]}"
-  at_front
+  front_of_queue
 }
 # done_failed <cause>: the first read got no-replacement with that cause, the verdict failed and the
 # hold ran.
@@ -3917,7 +4041,7 @@ check "R42d: the script answers no-replacement, replacement run 47500000261 was 
 done_data r42d-nc 'map(if .name == "ci-ok" then ended("cancelled") else . end)' cancelled
 stand_in_copy "${not_cancelled_read[@]}" > "$srv/replace-stand-in"
 run_job r42d-nc
-check "R42d NC: a stand-in that judges only the owed jobs answers replaced success and the verdict passes" \
+check "R42d NC: a stand-in that ignores the replacement run's own cancelled conclusion answers replaced success and the verdict passes" \
   "$(is "$job_conclusion" success)"
 fi
 if case_; then
@@ -3951,7 +4075,7 @@ r46_data() {
   rep_test rep-test.json 300
   before_plan '{work: "test", attempt: 1, at: ($t0 - 100)}' '{test: [{run: 47500000271, jobs: "rep-test.json"}]}'
   rules '[{route: "/attempts/1/jobs\\?", from: ($t0 + 50), answer: "502"}]'
-  at_front
+  front_of_queue
 }
 r46_held() {
   [ "$(off "$wait_end")" = 60.000 ] && [ ! -e "$mg/refused" ] \
@@ -3978,7 +4102,7 @@ r15b_data() {
   rep_page2 rep-test.json 47500000282 300
   before_plan '{work: "test", attempt: 1, at: ($t0 - 100)}' '{test: [{run: 47500000281, jobs: "rep-test.json"}]}'
   rules '[{route: "/actions/runs/47500000281/attempts/1/jobs\\?.*[?&]page=2$", agent: "^GitHub CLI", answer: "502"}]'
-  at_front
+  front_of_queue
 }
 r15b_held() { [ "$(cat "$mg/refused" 2> /dev/null)" = "the jobs of replacement run 47500000281's attempt 1, page 2" ] && echo true || echo false; }
 IFS= read -r -d '' refused_page_waits <<'SH' || true
@@ -4145,9 +4269,9 @@ check "R35c, S15b: the read at 30 gets changes replaced success <run2>, reads <r
     && [ "$(lines "$(requests_by "$gh_agent" '/actions/runs/47500000421/attempts/1$|/actions/runs/47500000421/artifacts|/actions/artifacts/900421/zip$')")" = "30.000 30.000 30.000" ] \
     && [ "$(sleeps | awk '$1 >= 30' | wc -l)" = 0 ] && grep -q 'were not read ahead: full read 2 read them in 0.000 s' <<<"$wait_out" \
     && echo true || echo false)"
-check "R35c: the log names <run2>'s completion at 1 beside its end for R1, the read at 30, the first whose run list showed it" \
+check "R35c: the log names <run2>'s completion at 1 beside its end for the 30-second bound, the read at 30, the first whose run list showed it" \
   "$(grep -q 'its dispatch returned no run id; completed at 2026-12-04T02:55:58Z (t0+1.000 s); first shown completed by full read 2 (t0+30.000 s);' <<<"$(run_log 47500000421)" \
-    && grep -q 'its end for R1 lies from full read 2 (t0+30.000 s) to full read 2 (t0+30.000 s);' <<<"$(run_log 47500000421)" && echo true || echo false)"
+    && grep -q 'its end for the 30-second bound lies from full read 2 (t0+30.000 s) to full read 2 (t0+30.000 s);' <<<"$(run_log 47500000421)" && echo true || echo false)"
 check "N3b: the verdict judges test selected by <run2>'s outputs, never reading this run's artifact, and passes" \
   "$([ -z "$(requests "/actions/runs/$run_id/artifacts")" ] && [ "$(needs_is '.changes.outputs.test == "true" and .test.result == "success"')" = true ] \
     && [ "$verdict_status" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false)"
@@ -4197,8 +4321,8 @@ run_wait r35c-lag
 check "R35c: the polls at 0 and 60 each start a full read; the list first shows <run2>, completed at 1, at the read at 60, which gets replaced, reads its outputs and ends, no sleep after its start" \
   "$([ "$(r35c_lag_held)" = true ] && [ "$(call_lines "$(call_at 60.000)" | grep '^changes	')" = "changes	replaced	success	47500000431" ] \
     && [ "$(lines "$(requests '/actions/artifacts/900431/zip$')")" = 60.000 ] && echo true || echo false)"
-check "R35c: the log names the run's completion at 1 (t0+31) and its end for R1 at the read at 60 (t0+90)" \
-  "$(grep -q 'completed at 2026-12-04T02:55:58Z (t0+31.000 s);.* its end for R1 lies from full read 4 (t0+90.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000431)" \
+check "R35c: the log names the run's completion at 1 (t0+31) and its end for the 30-second bound at the read at 60 (t0+90)" \
+  "$(grep -q 'completed at 2026-12-04T02:55:58Z (t0+31.000 s);.* its end for the 30-second bound lies from full read 4 (t0+90.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000431)" \
     && echo true || echo false)"
 r35c_lag_data r35c-lag-nc
 run_wait --dir "$(mutant_copy "${pending_waits[@]}")" r35c-lag-nc
@@ -4277,7 +4401,7 @@ r35h_data() {
   echo 1 > "$srv/replace-seconds"
 }
 r35h_held() { [ "$(calls_in 60 62)" = 2 ] && [ "$(off "$wait_end")" = 62.000 ] && [ "$(sleeps | awk '$1 >= 60' | wc -l)" = 0 ] && echo true || echo false; }
-no_more_calls=(ci-ok-merge-group.sh '    more=$(calls_more "$extra")' '    more=stop')
+no_more_calls=(ci-ok-merge-group.sh '    more=$(calls_more "$extra" "$more_calls")' '    more=stop')
 if case_; then
 echo "case R35h (+NC): at the read at 60 the script's list omits the completed replacement and the wait's, after the call, shows it: one call more, on that read"
 r35h_data r35h 'listed_after: 160.5, complete_after: 150'
@@ -4352,8 +4476,8 @@ check "R35i: the read at 60 makes two calls, both pending, and sleeps; the read 
   "$([ "$(calls_in 60 62)" = 2 ] && [ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000" ] \
     && [ "$(call_lines "$(call_at 90.000)" | grep '^changes	')" = "changes	replaced	success	47500000481" ] \
     && [ "$(off "$wait_end")" = 91.000 ] && [ "$(sleeps | awk '$1 >= 90' | wc -l)" = 0 ] && echo true || echo false)"
-check "R35i: the log names the read at 60, whose own list showed <run2> completed, and the read at 90, which decided it and starts its end for R1" \
-  "$(grep -q 'first shown completed by full read 3 (t0+60.000 s);.* became replaced success by run 47500000481 on full read 4 (t0+90.000 s), by the call at t0+90.000 s; its end for R1 lies from full read 4 (t0+90.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000481)" \
+check "R35i: the log names the read at 60, whose own list showed <run2> completed, and the read at 90, which decided it and starts its end for the 30-second bound" \
+  "$(grep -q 'first shown completed by full read 3 (t0+60.000 s);.* became replaced success by run 47500000481 on full read 4 (t0+90.000 s), by the call at t0+90.000 s; its end for the 30-second bound lies from full read 4 (t0+90.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000481)" \
     && echo true || echo false)"
 fi
 
@@ -4398,14 +4522,14 @@ check "R35j (b): replacing <run2> at 30 and 60, replaced at 90, the script's fir
   "$([ "$(lines "$(first_pages)")" = "0.000 30.000 60.000 90.000" ] && [ "$(r35j_line 2)" = "replacing	47500000491" ] && [ "$(r35j_line 3)" = "replacing	47500000491" ] \
     && [ "$(r35j_line 4)" = "replaced	success	47500000491" ] && [ "$(r35j_b_held)" = true ] && echo true || echo false)"
 check "R35j (b): the log bounds the run's end between the reads at 30 and 90, naming its completion at 1 and 90 as the replaced read" \
-  "$(grep -q 'completed at 2026-12-04T02:55:58Z (t0+1.000 s); first shown completed by full read 4 (t0+90.000 s); first named by a line on full read 2 (t0+30.000 s), by the call at t0+30.000 s; its work.s answer became replaced success by run 47500000491 on full read 4 (t0+90.000 s), by the call at t0+90.000 s; its end for R1 lies from full read 2 (t0+30.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000491)" \
+  "$(grep -q 'completed at 2026-12-04T02:55:58Z (t0+1.000 s); first shown completed by full read 4 (t0+90.000 s); first named by a line on full read 2 (t0+30.000 s), by the call at t0+30.000 s; its work.s answer became replaced success by run 47500000491 on full read 4 (t0+90.000 s), by the call at t0+90.000 s; its end for the 30-second bound lies from full read 2 (t0+30.000 s) to full read 4 (t0+90.000 s);' <<<"$(run_log 47500000491)" \
     && echo true || echo false)"
 r35j_data r35j-b-nc -12 'listed_after: 20, complete_after: 101' "$r35j_b_rules"
 run_wait --dir "$(mutant_copy "${pending_waits[@]}")" r35j-b-nc
 check "R35j NC (b): a wait that sleeps to its grid time while the work waits for a run dispatched with no run id sleeps past 90" \
   "$([ "$(fails_there "$(r35j_b_held)")" = true ] && ! first_pages | grep -qx 90.000 && echo true || echo false)"
 fi
-r35j_c_held() { grep -q 'its end for R1 lies from full read 2 (t0+30.000 s) to full read 3 (t0+60.000 s);' <<<"$(run_log 47500000491)" && echo true || echo false; }
+r35j_c_held() { grep -q 'its end for the 30-second bound lies from full read 2 (t0+30.000 s) to full read 3 (t0+60.000 s);' <<<"$(run_log 47500000491)" && echo true || echo false; }
 r35j_c_rules='[{route: "/actions/runs/47251097814/jobs\\?.*[?&]page=1$", from: ($t0 + 30), attempts: [1], latency: 6}]'
 lower_after_start=(ci-ok-merge-group.sh 'else [$rd[] | select(.end > $completed)] as $after' 'else [$rd[] | select(.start > $completed)] as $after')
 if case_; then
@@ -4420,7 +4544,7 @@ check "R35j (c): the log's lower bound is the read that started at 30, in progre
 r35j_data r35j-c-nc 45 'listed_after: 133, complete_after: 132' "$r35j_c_rules"
 run_wait --dir "$(mutant_copy "${lower_after_start[@]}")" r35j-c-nc
 check "R35j NC (c): a lower bound that takes only reads starting after the completion gives the read at 60, later than merge's end" \
-  "$([ "$(fails_there "$(r35j_c_held)")" = true ] && grep -q 'its end for R1 lies from full read 3 (t0+60.000 s)' <<<"$(run_log 47500000491)" && echo true || echo false)"
+  "$([ "$(fails_there "$(r35j_c_held)")" = true ] && grep -q 'its end for the 30-second bound lies from full read 3 (t0+60.000 s)' <<<"$(run_log 47500000491)" && echo true || echo false)"
 fi
 
 # R35k's runs: test's replacement, run 47500000501, dispatched at -100 with no run id, its test / test
@@ -4456,14 +4580,14 @@ r35k_held() {
 }
 # The line of read_calls past the bounds of the header's step 3b, and three waits that call on past
 # them with no sleep: one that makes the further call in a new full read started at once
-# (reads_at_once), one that makes it on the same read (calls_on), and the loop as built at 5d6d99e4
-# (loop_5d6d99e4): a new full read at once once the one call for a work dispatched with no run id
-# was made on the read, else a call on the same read, with no bound.
+# (reads_at_once), one that makes it on the same read (calls_on), and a loop with no sleep and no
+# bound (loop_no_sleep): a new full read at once once the one call for a work dispatched with no
+# run id was made on the read, else a call on the same read.
 past_bound='      bound:*) mg_log "full read $read_n calls ci-ok-replace.sh no more: ${more#*: }"; break ;;'
 reads_at_once=(ci-ok-merge-group.sh "$past_bound"
   '      bound:*) read_done; mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; extra= more_calls=0 ;;')
 calls_on=(ci-ok-merge-group.sh "$past_bound" '      bound:*) more_calls=$((more_calls + 1)); call_again ;;')
-loop_5d6d99e4=(ci-ok-merge-group.sh "$past_bound"
+loop_no_sleep=(ci-ok-merge-group.sh "$past_bound"
   '      bound:*) if [ -n "$extra" ]; then read_done; mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; extra= more_calls=0; else call_again; fi ;;')
 if case_; then
 echo "case R35k (+NC): two works, test's replacement dispatched with no run id and daemon-go's with its run id, both completed at the read at 60 while the script's reads trail"
@@ -4475,12 +4599,12 @@ check "R35k: the calls at 60 and 61 get test pending and daemon-go replacing <ru
     && [ "$(lines "$(call_lines 3 | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2-)")" = "$(lines "$(printf 'replacing\tpending\nreplacing\t47500000511')")" ] \
     && echo true || echo false)"
 check "R35k: the log gives <run3>'s end as its completion at 50 and <run2>'s from the read at 90, which decided it" \
-  "$(grep -q 'its dispatch returned its id;.* its end for R1 is its completion, t0+50.000 s;' <<<"$(run_log 47500000511)" \
-    && grep -q 'its dispatch returned no run id;.* its end for R1 lies from full read 3 (t0+90.000 s) to full read 3 (t0+90.000 s);' <<<"$(run_log 47500000501)" \
+  "$(grep -q 'its dispatch returned its id;.* its end for the 30-second bound is its completion, t0+50.000 s;' <<<"$(run_log 47500000511)" \
+    && grep -q 'its dispatch returned no run id;.* its end for the 30-second bound lies from full read 3 (t0+90.000 s) to full read 3 (t0+90.000 s);' <<<"$(run_log 47500000501)" \
     && echo true || echo false)"
 r35k_data r35k-nc1 ', complete_after: 150'
-run_wait --dir "$(mutant_copy "${loop_5d6d99e4[@]}")" r35k-nc1
-check "R35k NC: the loop as built at 5d6d99e4 makes the third call in a new full read started at once, at 62, with no sleep after 60" \
+run_wait --dir "$(mutant_copy "${loop_no_sleep[@]}")" r35k-nc1
+check "R35k NC: a loop with no sleep makes the third call in a new full read started at once, at 62, with no sleep after 60" \
   "$([ "$(fails_there "$(r35k_held "0.000 60.000 61.000 90.000")")" = true ] && first_pages | grep -qx 62.000 && [ "$(calls_in 62 63)" = 1 ] \
     && [ "$(sleeps | awk '$1 >= 60' | wc -l)" = 0 ] && echo true || echo false)"
 r35k_data r35k-nc3 ', complete_after: 150'
@@ -4552,8 +4676,8 @@ fi
 # is on no run list until 615; daemon-go's, run 47500000541, dispatched at -100 with its run id, ends
 # so too, and the stand-in script's read of its attempt 1 trails by 620 s, so it reads it running
 # until 615. So every call to 615 gets test replacing pending and daemon-go replacing <run3>, which
-# the wait's own reads show stale: the case the loop as built at 5d6d99e4 calls on, with no sleep,
-# until the script decides. Each call of the script takes 5 s. The figure the row holds is the
+# the wait's own reads show stale: the case a loop with no sleep (loop_no_sleep) calls on until
+# the script decides. Each call of the script takes 5 s. The figure the row holds is the
 # Design's for one verdict, 4 polls and 5 pages a minute, 9 requests: the wait's every request
 # counts, each poll and each page, and the run lists, attempt reads and artifact reads too. Each
 # minute here holds the poll's 2 requests and two full reads, R1's, each one jobs page and the run
@@ -4605,8 +4729,8 @@ check "R35m: <run2> is on the run list from 615, and the read the poll at 630 st
     && [ "$(lines "$(first_pages | awk '$1 >= 600')")" = "600.000 630.000" ] && [ "$(off "$wait_end")" = 635.000 ] \
     && [ -s "$mg/needs" ] && [ "$(no_refused)" = true ] && echo true || echo false)"
 r35m_data r35m-nc
-run_wait --dir "$(mutant_copy "${loop_5d6d99e4[@]}")" r35m-nc CI_OK_WORKFLOW="$r35m_wf/ci.yaml"
-check "R35m NC: the loop as built at 5d6d99e4 calls the script on the read at 0, with no sleep, until it decides at 615: more than twice a 30-second read and more than 90 requests of the wait's own to 600" \
+run_wait --dir "$(mutant_copy "${loop_no_sleep[@]}")" r35m-nc CI_OK_WORKFLOW="$r35m_wf/ci.yaml"
+check "R35m NC: a loop with no sleep calls the script on the read at 0, with no sleep, until it decides at 615: more than twice a 30-second read and more than 90 requests of the wait's own to 600" \
   "$([ "$(fails_there "$(r35m_held)")" = true ] && [ "$(r35m_calls)" -gt 2 ] && [ "$(r35m_requests)" -gt 90 ] && [ "$(lines "$(first_pages)")" = 0.000 ] \
     && [ -z "$(sleeps)" ] && echo true || echo false)"
 fi
@@ -4621,12 +4745,12 @@ if case_; then
 echo "case R38 (+NC): R35c's case with <run2>'s changes-outputs download refused at every attempt: the verdict fails naming it before ci-ok.sh runs, and the hold runs"
 r35c_data r38
 rules '[{route: "/actions/artifacts/900421/zip$", answer: "502"}]'
-at_front
+front_of_queue
 run_job r38
 check "R38: refused names <run2>'s artifact, the verdict step fails naming it with no call of ci-ok.sh, and the hold runs" "$(r38_held)"
 r35c_data r38-nc
 rules '[{route: "/actions/artifacts/900421/zip$", answer: "502"}]'
-at_front
+front_of_queue
 run_job --dir "$(chain_copy "${refused_ignored[@]}")" r38-nc
 check "R38 NC: a verdict step that runs ci-ok.sh whatever refused holds calls it" \
   "$([ "$(fails_there "$(r38_held)")" = true ] && [ -s "$srv/ci-ok-calls" ] && echo true || echo false)"

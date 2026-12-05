@@ -928,7 +928,11 @@ probe_bound() { awk '$2 == "gh" && $3 == "api" && $4 == "rate_limit" { print $1 
 queued='repos/o/r/commits/abc/check-runs?status=queued&filter=all&per_page=100'
 running='repos/o/r/commits/abc/check-runs?status=in_progress&filter=all&per_page=100'
 runs=/repos/o/r/commits/abc/check-runs
-tag() { printf '"%s@/%s"' "$1" "$2"; }
+tag() {
+  local digest
+  digest=$(printf '%s@/%s' "$1" "$2" | sha256sum)
+  printf '"%s"' "${digest%% *}"
+}
 # conditional <route>: one gh_read_conditional of the route, its ETags and bodies kept in
 # $work/etags.
 conditional() { drive ROUTE="$1" -- 'gh_read_conditional "$PWD/etags" "$ROUTE"'; }
@@ -941,7 +945,7 @@ conditional "$queued"
 check "G1: the first read exits 0 and prints the body" "$(is "$status|$out|$err" '0|{"title":"t"}|')"
 check "G1: with one request, which carried no If-None-Match" "$(is "$(calls "$runs")|$(inm_of "$runs" 1)" '1|')"
 check "G1: and keeps the route's ETag with its body, in one file" \
-  "$(is "$(find "$work/etags" -type f | wc -l | tr -d ' ')|$(head -n 1 "$work/etags"/*)" "1|$(tag v1 "$queued")")"
+  "$(is "$(find "$work/etags" -type f | wc -l | tr -d ' ')|$(head -n 1 "$work/etags"/*)|$(tail -n +2 "$work/etags"/*)" "1|$(tag v1 "$queued")|{\"title\":\"t\"}")"
 conditional "$queued"
 check "G2: the second read sends the kept ETag as If-None-Match, in one request" \
   "$(is "$(calls "$runs")|$(inm_of "$runs" 2)" "2|$(tag v1 "$queued")")"
@@ -983,7 +987,7 @@ rm "$work/state/etag-on-304"
 conditional "$queued"
 check "and the next read sends the ETag that 304 carried" "$(is "$(inm_of "$runs" 3)" '"renewed"')"
 
-echo "case G5 (NC of G2): the same 304 through gh_read is tried three times and fails"
+echo "case G5: the same 304 through gh_read, not gh_read_conditional, is tried three times and fails"
 # gh api exits 1 on a 304, so gh_read's ladder takes it for a refusal: a poll needs G2's path. The
 # 304 is read as the answer it is (_gh_read_answer), so no rate_limit route is asked about it.
 github never

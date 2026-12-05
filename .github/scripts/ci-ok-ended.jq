@@ -1,11 +1,12 @@
-# The merge-group verdict's one rule deciding whether every judged job of a run has ended.
-# No second reader works out "ended" a different way.
+# The merge-group verdict's one rule deciding whether every judged job of a run has ended: no other
+# part of this verdict works out "ended" a different way (ci-ok-report.sh decides a job's end for
+# its own early post).
 #
 # Inputs (run with `jq -n -f`):
 #   --slurpfile declared <file>  the JSON array `ci-ok-judged.jq` produced for this run's workflows
 #   --slurpfile jobs     <file>  one full read of this run's jobs (JSON array, or `{jobs: [...]}`)
-#   --rawfile   lines    <file>  stdout of the replacement script (`ci-ok-replace.sh`, owned by
-#                                the merge-group replacement work, not yet on main): zero or more
+#   --rawfile   lines    <file>  stdout of the replacement script (`ci-ok-replace.sh`, which
+#                                belongs to the work that runs a cancelled job again): zero or more
 #                                tab-separated lines:
 #                                  <job name>\tupload\t<dir>
 #                                  <job name>\treplacing\t<run id|pending>
@@ -158,22 +159,19 @@ def judge_leaf($prefix; $e; $listed; $overlay):
         end
     end;
 
-def caller_has_child_overlay($e; $overlay):
-  any($e.jobs[]; any(.legs[], .whole[]; . as $n | $overlay | has($n)));
-
-def caller_has_child_listed($e; $listed):
-  any($e.jobs[]; any(.legs[], .whole[]; . as $n | $listed | has($n)));
+def caller_has_child_in($e; $map):
+  any($e.jobs[]; any(.legs[], .whole[]; . as $n | $map | has($n)));
 
 def judge_caller($e; $listed; $overlay):
   ($e.whole[0] + " / ") as $prefix
   | ([$e.whole[] | overlaid(.; $listed; $overlay) | select(. != null)] | first // null) as $w
-  | if caller_is_skipped($w) and (caller_has_child_overlay($e; $overlay) | not) then
+  | if caller_is_skipped($w) and (caller_has_child_in($e; $overlay) | not) then
       {id: $e.id, state: "ended", result: "skipped", live: null, skipped_caller: true,
        run_id: ($w.run_id // null), jobs: []}
-    elif $w != null and $w.state == "failed" and (caller_has_child_overlay($e; $overlay) | not) then
+    elif $w != null and $w.state == "failed" and (caller_has_child_in($e; $overlay) | not) then
       {id: $e.id, state: "failed", result: "failure", live: null, skipped_caller: false,
        cause: $w.cause, causes: [{name: $w.name, cause: $w.cause}], run_id: null, jobs: []}
-    elif $w != null and $w.state == "ended" and (caller_has_child_overlay($e; $overlay) | not) and (caller_has_child_listed($e; $listed) | not) then
+    elif $w != null and $w.state == "ended" and (caller_has_child_in($e; $overlay) | not) and (caller_has_child_in($e; $listed) | not) then
       {id: $e.id, state: "ended", result: $w.result, live: null, skipped_caller: false,
        run_id: ($w.run_id // null), jobs: []}
     else

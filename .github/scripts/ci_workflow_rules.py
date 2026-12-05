@@ -52,6 +52,7 @@ from ci_filter_coverage import (
     CACHE_WORKFLOWS,
     EXPRESSION,
     REPO,
+    UPLOAD_USES,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -1044,7 +1045,6 @@ CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
 CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
 UPLOAD_ACTION = "actions/upload-artifact"
-UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REPORT_ATTEMPT = "${{ github.run_attempt }}"
 REPORT_PATH = "${{ runner.temp }}/spec-report/report.jsonl"
 REPORT_RETENTION = 7

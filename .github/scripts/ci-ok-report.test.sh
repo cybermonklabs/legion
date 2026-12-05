@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Tests for `ci-ok-report.sh`, the `post-check-run.sh` it posts with, and `ci-ok-hold.sh`, which
-# holds the ci-ok job's failing verdict of a group behind the front: the failing ci-ok of a
-# merge-group run goes up from the job whose own result decides it, the moment that job ends,
-# naming that job in the title and every other job at the result the jobs route shows; every
-# other run posts nothing, because ci.yaml's ci-ok job carries the verdict there; a failure only
-# a runner shutdown caused posts nothing either, since the platform killed the job and decided
-# nothing of the group; a group behind the front of the queue, whose base is not the tip of the
-# queue's branch, posts nothing and leaves its failing verdict to the ci-ok job, since the queue
-# cannot take it out before the groups in front of it end; a jobs list GitHub refuses still
-# posts the verdict, where a refused post fails the step; and the ci-ok job's hold lets a failing
-# verdict go up the moment the group is the front and not before, waits through the tips of the
-# groups in front of it, lets it go up once the queue no longer holds the group, never lets a
-# group built on a broken entry conclude while the queue holds it behind the front, and lets the
-# verdict go up at once on every refusal.
+# holds the failing verdict of the ci-ok-merge-group job, the merge group's verdict, of a group
+# behind the front: the failing ci-ok of a merge-group run goes up from the job whose own result
+# decides it, the moment that job ends, naming that job in the title and every other job at the
+# result the jobs route shows; every other run posts nothing, because ci.yaml's ci-ok job carries
+# the verdict there; a failure only a runner shutdown caused posts nothing either, since the
+# platform killed the job and decided nothing of the group; a group behind the front of the queue,
+# whose base is not the tip of the queue's branch, posts nothing and leaves its failing verdict to
+# the ci-ok-merge-group job, since the queue cannot take it out before the groups in front of it
+# end; a jobs list GitHub refuses still posts the verdict, where a refused post fails the step; and
+# that job's hold lets a failing verdict go up the moment the group is the front and not before,
+# waits through the tips of the groups in front of it, lets it go up once the queue no longer holds
+# the group, never lets a group built on a broken entry conclude while the queue holds it behind
+# the front, and lets the verdict go up at once on every refusal.
 #
 # Each case writes the run's jobs as the jobs route lists them and the `changes` and `job.status`
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
@@ -612,9 +612,9 @@ if [ "\$group" != - ]; then printf '%s\t%s\n' "\$group" "\$4"; fi
 GIT
 chmod +x "$work/bin/git"
 
-# run_hold [<age>]: sets out and status to what ci-ok-hold.sh, the ci-ok job's hold step, did
-# for the group whose base is base123 (or base_sha) on the queue's main and whose head is abc123
-# (or head_sha), ending at a group age of <age> seconds (3600 when not given), with `run_s`
+# run_hold [<age>]: sets out and status to what ci-ok-hold.sh, the ci-ok-merge-group job's hold
+# step, did for the group whose base is base123 (or base_sha) on the queue's main and whose head is
+# abc123 (or head_sha), ending at a group age of <age> seconds (3600 when not given), with `run_s`
 # seconds (600 when unset) as the longest run and a pause of `poll` seconds between reads (0 when
 # unset). A hold still running after 60 s is killed and its status is timeout's 124, so a hold
 # that never ends fails the checks of its case rather than hanging the harness.
@@ -799,7 +799,7 @@ echo "case: V4, the real ci.yaml's merge group's verdict holds a failing verdict
 # longer waits on. The reconcile step is skipped in exactly the case the hold runs, so the hold
 # ends the job, whose check run concludes as soon as the hold ends. The step runs
 # `ci-ok-merge-group.sh hold`, which reads the group's base, head and branches from the merge_group
-# event and gives ci-ok-hold.sh today's age and run bounds: here a copy of it runs beside a
+# event and gives ci-ok-hold.sh the hold's age and run bounds: here a copy of it runs beside a
 # ci-ok-hold.sh that prints the env it was given. Its age leaves the last pause, the last read's
 # three attempts and the job's end under the queue's 180-minute check timeout, and fits in the
 # step's own limit. The classes are still ci-ok's to read, in the step before its verdict.
@@ -812,11 +812,11 @@ wait_at=$(id_index wait)
 upload_at=$(id_index upload_work)
 verdict_at=$(step_index 'Judge every job of this run')
 hold_at=$(step_index 'Hold a failing verdict until this group is the front of the queue')
-hold=$(jq --argjson i "${hold_at:-0}" '.steps[$i]' <<<"$mg_job")
+hold=$(jq --argjson i "$hold_at" '.steps[$i]' <<<"$mg_job")
 hold_term="steps.verdict.outcome == 'failure' && github.run_attempt == '1'"
 check "the refusal, the wait and the upload come before the verdict, in that order" \
   "$(is "$(jq -n --argjson r "$refuse_at" --argjson w "$wait_at" --argjson u "$upload_at" --argjson v "$verdict_at" \
-    '$r < $w and $w < $u and $u < $v' 2>/dev/null)" true)"
+    '[$r, $w, $u, $v] | all(type == "number") and $r < $w and $w < $u and $u < $v' 2>/dev/null)" true)"
 check "the verdict step carries the id the hold reads" \
   "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].id' <<<"$mg_job")" verdict)"
 check "is the step right after the verdict" "$(is "$hold_at" "$((verdict_at + 1))")"
@@ -841,7 +841,7 @@ jq -n '{merge_group: {base_sha: "base123", base_ref: "refs/heads/main", head_sha
   head_ref: "refs/heads/gh-readonly-queue/main/pr-1-base123"}, head_sha: "top-level", head_ref: "top-level"}' > "$work/event.json"
 hold_env=$(env -u BASE_SHA -u BASE_REF -u HEAD_SHA -u HEAD_REF GH_READ_DEADLINE=1 GITHUB_EVENT_PATH="$work/event.json" \
   "$work/mg/ci-ok-merge-group.sh" hold 2>&1)
-check "which hands ci-ok-hold.sh the group's base, head and branches, read under the event's merge_group, today's bounds and no deadline" \
+check "which hands ci-ok-hold.sh the group's base, head and branches, read under the event's merge_group, the hold's bounds and no deadline" \
   "$(is "$hold_env" "$(printf '%s\n' BASE_SHA=base123 BASE_REF=refs/heads/main HEAD_SHA=abc123 \
     HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123 CI_OK_HOLD_AGE_SECONDS=10200 CI_OK_HOLD_RUN_SECONDS=3330 \
     GH_READ_DEADLINE=unset)")"

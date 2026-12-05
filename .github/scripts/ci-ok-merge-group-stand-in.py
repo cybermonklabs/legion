@@ -3,7 +3,7 @@
 serves captured job listings through, and the stand-in of the replacement script's `verdict` call.
 
     python3 .github/scripts/ci-ok-merge-group-stand-in.py as-of <jobs json> <iso-or-epoch>
-    python3 .github/scripts/ci-ok-merge-group-stand-in.py serve <state dir> <port file>
+    python3 .github/scripts/ci-ok-merge-group-stand-in.py serve <state dir> <ready file>
     python3 .github/scripts/ci-ok-merge-group-stand-in.py replace <state dir> <call> <jobs file>
 
 The as-of transform shapes a captured listing (a JSON array of job objects, or a jobs-route page
@@ -23,14 +23,38 @@ The as-of transform shapes a captured listing (a JSON array of job objects, or a
 REST API does, for the reads of `.github/scripts/ci-ok-merge-group.sh wait` and of the steps after
 it. gh reaches it as GitHub's local host (GH_HOST=github.localhost, which gh calls over plain http
 at api.github.localhost) through HTTP_PROXY, and curl as GITHUB_API_URL=http://api.github.localhost
-through http_proxy, as gh-read.test.sh reaches gh-read-stand-in.py. It listens on a free local port,
-writes that port to <port file>, and answers every request from the files a case writes to
-<state dir>, read at each request.
+through http_proxy, as gh-read.test.sh reaches gh-read-stand-in.py. It binds that server and the
+clock channel below each to a loopback port the kernel gives it, holds both sockets until it exits,
+writes `<http port> <clock port>`, one line, to <ready file> (the test's FIFO), and answers every
+request from the files a case writes to <state dir>, read at each request.
 
 The fake clock: <state dir>/clock holds one epoch with nine decimals (`1764751757.000000000`), the
-time every request is answered as of. The test's stand-ins for `date`, `sleep` and `timeout` read
-and move the same file; each writer moves it under an flock of <state dir>/clock.lock and replaces
-it with a rename, so a reader never sees half a time and two writers never lose an update.
+time every request is answered as of. `date` reads it; request latencies and the shell stand-ins
+move it through one FakeClock, under clock.lock and with a rename. The shell stand-ins reach that
+FakeClock over the clock channel, outside the per-case state directory: one operation a
+connection, a line `<op> [<arg>...]` in, and `ok`, `ok <result>` or `error <why>` out.
+  register <token> <parent|-> <group> <seconds|-> <yes|no> <command>
+                 sent by a command's own shell, the leader of its process group <group>, before
+                 it execs the command: a deadline <seconds> from now (none for -), the token of the
+                 command it runs under (CI_OK_FAKE_SCOPE, - for none), whether `timeouts` logs it
+  finish <token> the command has ended: kills what is left of its group and every nested group,
+                 waits for their requests, logs it in `timeouts` where registered with yes, and
+                 answers whether a deadline cut it (yes or no)
+  cancel <token> the same for a command the test gave up on, never logged; nothing for a token
+                 no command holds (one its shell never registered, or one an outer cut ended)
+  move <ns|+ns>  once no request is in flight, the clock to <ns> or on by <ns>, never back
+  drain          once no request is in flight, an error where a command is still registered
+  facts          the clock, each registered command and each request in flight, on one line
+A move stops at the earliest active deadline, outermost first on a tie, and kills that command's
+process group and every nested command's group. A wait of the server's is bounded by 600 real
+seconds, whose expiry is an error the channel answers, never a simulated timeout. On SIGTERM it
+logs on stderr each command and request still in flight, and kills every group still registered.
+
+The server registers an accepted request before starting its thread, and counts it finished only
+after that thread has finished its response and closed the socket. A command's finish waits for
+its requests before it answers, and the next case drains the server before replacing its files.
+Client disconnects and cancelled requests therefore cannot write into the next case's clock or
+logs. Real gh and curl still make every REST request.
 
 The data, by run id <id>, artifact id <a> and check-run id <c>:
   run-<id>.json        the run object `actions/runs/<id>` answers (its head_sha and check_suite_id
@@ -62,9 +86,7 @@ The data, by run id <id>, artifact id <a> and check-run id <c>:
                        with GitHub's `Link` header.
   zip-<a>.zip          the bytes `actions/artifacts/<a>/zip` answers (404 where it is absent).
   check-runs-extra.json  a JSON array of check-run objects the commit routes list beside those of
-                       the runs' jobs, each listed while the clock is at or after its `listed_from`
-                       and before its `listed_until` (epochs or ISO times, each optional; both are
-                       taken off the object served).
+                       the runs' jobs.
   annotations-<c>.json the annotations of a check run (an empty array where it is absent).
 `commits/<sha>/check-runs` lists the check run of each job of each run whose head_sha is <sha> (in
 jobs-<id>.json and, for a run with one, jobs-<id>-attempt1.json, each job once), as
@@ -105,11 +127,9 @@ The knobs, read at each request:
                                              <until> (never, where it is null): a request whose
                                              client goes away first is answered nothing;
                              slow            the route's own answer after <latency> fake seconds,
-                                             held first for <latency>/15 real seconds, the scale of
-                                             the test's stand-in timeout, so a timeout shorter
-                                             than the latency cuts it: a request whose client
-                                             goes away first is answered nothing and moves no
-                                             clock;
+                                             cut at an earlier registered subprocess deadline,
+                                             as every request latency is: a cut request answers
+                                             nothing and cannot move the clock past that deadline;
                              redirect        a 301 to <location>.
 A request whose rule names no answer gets the route's own answer after its latency.
 
@@ -122,8 +142,8 @@ The logs:
   patches   `<clock>\t<check run id>\t<body>` for each PATCH.
 
 `replace` is the stand-in of `.github/scripts/ci-ok-replace.sh verdict <jobs file>`, in the form
-the merge-group replacement work agreed for that script (not yet on main), which the test's own
-ci-ok-replace.sh runs where a row writes <state dir>/replace-plan.json. It reads the env of that
+agreed for that script, which belongs to the work that runs a cancelled job again; the test's own
+ci-ok-replace.sh runs it where a row writes <state dir>/replace-plan.json. It reads the env of that
 call (CI_OK_REPLACE_STATE, MERGE_GROUP_WORK_UPLOAD, BASE_SHA, HEAD_SHA, HEAD_REF,
 GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the declared set the wait keeps in
 CI_OK_REPLACE_STATE/declared.json in place of the workflow files the real script reads. It prints
@@ -136,7 +156,8 @@ cancelled job's annotations), so its answers and the wait's can differ as GitHub
 can, writes each read and its status to <state dir>/replace-reads-<call>.json (with the status of
 the run an `attempts/1` read answered, and of each replacement run of this run a page of its run
 list gave), and exits 1 when GitHub refuses one, as the real script does for a read refused at
-every attempt.
+every attempt. A read that 600 real seconds do not answer is the harness's own failure: it exits
+125, which the test's ci-ok-replace.sh reports as one, never as the script's status.
 
 It follows the rules of the replacement work's plan (its rows WK and CL, named below), over the
 classes of a job it reads off the job and its annotations: `success` and `skipped` as listed
@@ -212,12 +233,12 @@ import http.server
 import json
 import os
 import re
+import signal
 import select
 import socket
 import socketserver
 import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -225,6 +246,12 @@ import uuid
 from typing import Any
 
 API = "http://api.github.localhost"
+# Real time only guards a broken harness; it never supplies a simulated timeout's result.
+HARNESS_GUARD = 600
+
+
+class HarnessError(Exception):
+    """The harness could not complete its handshake, rather than a read reaching its deadline."""
 
 
 def iso(epoch: float) -> str:
@@ -322,11 +349,16 @@ def listing_as_of(data: Any, as_of: Any) -> list[dict[str, Any]]:
 
 
 class FakeClock:
-    """The clock file every stand-in of the test reads and moves (the docstring above)."""
+    """One timeline for request latencies, shell delays and nested subprocess deadlines."""
 
     def __init__(self, state: str) -> None:
         self.path = os.path.join(state, "clock")
         self.lock = self.path + ".lock"
+        self.changed = threading.Condition()
+        self.scopes: dict[str, dict[str, Any]] = {}
+        self.requests: dict[int, str] = {}
+        self.request_lines: dict[int, str] = {}
+        self.next_request = 0
 
     def read_ns(self) -> int:
         with open(self.path, encoding="utf-8") as handle:
@@ -336,16 +368,167 @@ class FakeClock:
     def read(self) -> float:
         return self.read_ns() / 1e9
 
-    def advance(self, seconds: float) -> None:
-        if seconds <= 0:
-            return
-        with open(self.lock, "a", encoding="utf-8") as lock:
+    def family(self, token: str) -> set[str]:
+        found = {token}
+        while True:
+            more = {key for key, scope in self.scopes.items() if scope["parent"] in found} - found
+            if not more:
+                return found
+            found |= more
+
+    def kill(self, tokens: set[str]) -> None:
+        for token in reversed(list(self.scopes)):
+            if token in tokens:
+                try:
+                    os.killpg(self.scopes[token]["pid"], signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def move_ns(self, target: int) -> bool:
+        with self.changed, open(self.lock, "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            now = self.read_ns() + round(seconds * 1e9)
+            now = self.read_ns()
+            due = [(scope["deadline"], token) for token, scope in self.scopes.items()
+                   if not scope["cut"] and scope["deadline"] is not None and scope["deadline"] <= target]
+            expired = min(due, key=lambda item: item[0], default=None)
+            end = max(now, expired[0] if expired else target)
             temporary = f"{self.path}.{os.getpid()}.{threading.get_ident()}"
             with open(temporary, "w", encoding="utf-8") as handle:
-                handle.write(f"{now // 1_000_000_000}.{now % 1_000_000_000:09d}\n")
+                handle.write(f"{end // 1_000_000_000}.{end % 1_000_000_000:09d}\n")
             os.replace(temporary, self.path)
+            if expired:
+                # Kill the command before its blocked read or delay can continue. Descendant
+                # timeout commands have process groups of their own and must be killed too.
+                for token in self.family(expired[1]):
+                    self.scopes[token]["cut"] = True
+                self.kill(self.family(expired[1]))
+            self.changed.notify_all()
+            return expired is None
+
+    def advance(self, seconds: float) -> bool:
+        return self.move_ns(self.read_ns() + round(seconds * 1e9))
+
+    def begin_request(self) -> int:
+        with self.changed:
+            self.next_request += 1
+            # The harness runs commands sequentially; the latest registered scope owns the
+            # request. Registration is acknowledged before that scope's command can exec.
+            active = [key for key, scope in self.scopes.items() if not scope["cut"]]
+            self.requests[self.next_request] = active[-1] if active else ""
+            return self.next_request
+
+    def request_turn(self, ticket: int) -> None:
+        with self.changed:
+            if not self.changed.wait_for(lambda: next(iter(self.requests)) == ticket, HARNESS_GUARD):
+                raise HarnessError("an earlier HTTP request never acknowledged its completion")
+
+    def describe(self, ticket: int, request: str) -> None:
+        with self.changed:
+            self.request_lines[ticket] = request
+
+    def end_request(self, ticket: int) -> None:
+        with self.changed:
+            del self.requests[ticket]
+            self.request_lines.pop(ticket, None)
+            self.changed.notify_all()
+
+    def held(self, until: Any, client_gone: Any) -> bool:
+        while not client_gone():
+            with self.changed:
+                targets = [scope["deadline"] for scope in self.scopes.values()
+                           if not scope["cut"] and scope["deadline"] is not None]
+                if until is not None:
+                    targets.append(round(parse_time(until) * 1e9))
+                if targets:
+                    return self.move_ns(min(targets))
+                # No simulated deadline: only cancellation or the harness guard can end the
+                # hang. This real wait watches a fact; it advances no simulated time.
+                self.changed.wait(0.02)
+        return False
+
+    def facts(self) -> str:
+        """The clock, each registered command and each request in flight, on one line: what a
+        harness failure names."""
+        with self.changed:
+            try:
+                now = f"{self.read_ns() / 1e9:.3f}"
+            except (OSError, ValueError):
+                now = "unread"
+            commands = [f"command {token} ({scope['command'].strip()}): group {scope['pid']}, parent "
+                        f"{scope['parent'] or '-'}, from {scope['entry'] / 1e9:.3f}, deadline "
+                        f"{'-' if scope['deadline'] is None else format(scope['deadline'] / 1e9, '.3f')}"
+                        f"{', cut' if scope['cut'] else ''}" for token, scope in self.scopes.items()]
+            requests = [f"request {ticket} ({self.request_lines.get(ticket, 'not yet read')}) of command "
+                        f"{owner or '-'}" for ticket, owner in self.requests.items()]
+            return "; ".join([f"clock {now}", *commands, *requests])
+
+    def control(self, line: str) -> str | None:
+        """One operation of the clock channel (ClockHandler): its result, or None for none."""
+        op, _, rest = line.partition(" ")
+        with self.changed:
+            if op == "register":
+                fields = rest.split(" ", 5)
+                token, parent, pid, seconds, record = fields[:5]
+                parent = "" if parent == "-" else parent
+                if parent and (parent not in self.scopes or self.scopes[parent]["cut"]):
+                    raise HarnessError("a subprocess started after its parent timeout ended")
+                entry = self.read_ns()
+                self.scopes[token] = dict(parent=parent, pid=int(pid), entry=entry, duration=seconds, cut=False,
+                                          record=record == "yes", command=fields[5] if len(fields) > 5 else "",
+                                          deadline=None if seconds == "-" else entry + round(float(seconds) * 1e9))
+                return None
+            if op == "cancel" and rest not in self.scopes:
+                # A command given up on before its shell registered it, or one an outer cut ended.
+                return None
+            if op in ("finish", "cancel"):
+                if rest not in self.scopes:
+                    raise HarnessError(f"no command is registered as {rest}")
+                family = self.family(rest)
+                scope = self.scopes[rest]
+                self.kill(family)
+                if not self.changed.wait_for(lambda: not any(owner in family for owner in self.requests.values()),
+                                             HARNESS_GUARD):
+                    raise HarnessError(f"a subprocess ended but its HTTP request never finished: {self.facts()}")
+                if op == "finish" and scope["record"]:
+                    with open(os.path.join(os.path.dirname(self.path), "timeouts"), "a", encoding="utf-8") as log:
+                        log.write(f'{scope["entry"] / 1e9:.9f}\t{scope["duration"]}\t'
+                                  f'{"yes" if scope["cut"] else "no"}\t{self.read_ns() / 1e9:.9f}\n')
+                for key in family:
+                    self.scopes.pop(key, None)
+                self.changed.notify_all()
+                return ("yes" if scope["cut"] else "no") if op == "finish" else None
+            if op == "facts":
+                return self.facts()
+            if op in ("drain", "move"):
+                if not self.changed.wait_for(lambda: not self.requests, HARNESS_GUARD):
+                    raise HarnessError(f"the HTTP server never drained its requests: {self.facts()}")
+                if op == "move":
+                    self.move_ns(self.read_ns() + int(rest[1:]) if rest.startswith("+") else int(rest))
+                elif self.scopes:
+                    raise HarnessError(f"a timeout scope survived the step that started it: {self.facts()}")
+                return None
+            raise HarnessError(f"unknown clock operation: {op}")
+
+
+class ClockHandler(socketserver.StreamRequestHandler):
+    """The clock channel, one operation a connection: a line `<op> [<arg>...]` in, and `ok` or
+    `ok <result>`, else `error <why>`, out."""
+
+    def handle(self) -> None:
+        try:
+            result = STAND.clock.control(self.rfile.readline().decode().rstrip("\n"))
+            reply = "ok" if result is None else f"ok {result}"
+        except Exception as error:
+            reply = f"error {error}"
+        try:
+            self.wfile.write(" ".join(reply.splitlines()).encode() + b"\n")
+        except ConnectionError:
+            # A move that fired a deadline also killed the client making that move.
+            pass
+
+
+class ClockServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
 
 
 def link_header(path: str, params: dict[str, str], page: int, last: int) -> str:
@@ -436,8 +619,7 @@ class Stand:
     def check_runs(self, sha: str, now: float) -> list[dict[str, Any]]:
         runs = []
         for name in sorted(glob.glob(self.file("run-*.json"))):
-            with open(name, encoding="utf-8") as handle:
-                run = json.load(handle)
+            run = self.json(os.path.basename(name))
             if run.get("head_sha") != sha:
                 continue
             listing = listing_as_of(self.json(f"jobs-{run['id']}.json", []), now)
@@ -459,12 +641,7 @@ class Stand:
                     "app": {"id": 15368, "slug": "github-actions", "name": "GitHub Actions"},
                     "pull_requests": [],
                 })
-        for extra in self.json("check-runs-extra.json", []):
-            if "listed_from" in extra and parse_time(extra["listed_from"]) > now:
-                continue
-            if "listed_until" in extra and parse_time(extra["listed_until"]) <= now:
-                continue
-            runs.append({k: v for k, v in extra.items() if k not in ("listed_from", "listed_until")})
+        runs += self.json("check-runs-extra.json", [])
         return runs
 
 
@@ -502,11 +679,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return True
 
     def handle_any(self) -> None:
+        ticket = self.server.tickets[self.connection]
+        STAND.clock.request_turn(ticket)
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else b""
         target = urllib.parse.urlsplit(self.path)
         path_q = target.path + (f"?{target.query}" if target.query else "")
         request = f"{self.command} {path_q}"
+        STAND.clock.describe(ticket, request)
         if_none_match = self.headers.get("If-None-Match")
         arrival = STAND.clock.read()
         agent = self.headers.get("User-Agent") or "-"
@@ -514,53 +694,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rule = STAND.rule(request, agent, arrival)
         latency = float(rule.get("latency", 0))
         answer = str(rule.get("answer", ""))
-        if answer == "slow":
-            held_until = time.monotonic() + latency / 15
-            while not self.client_gone():
-                if time.monotonic() >= held_until:
-                    break
-            else:
-                STAND.append("answers", f"{STAND.clock.read():.3f}\t-\t{self.command}\t{path_q}\t0")
-                self.close_connection = True
-                return
-            answer = ""
-        STAND.clock.advance(latency)
         status: int | str = "-"
-        if answer == "hold":
-            until = rule.get("until")
-            while not self.client_gone():
-                if until is not None and STAND.clock.read() >= parse_time(until):
-                    break
-            else:
-                STAND.append("answers", f"{STAND.clock.read():.3f}\t-\t{self.command}\t{path_q}\t{latency}")
+        spent = 0.0
+        try:
+            if not STAND.clock.advance(latency):
                 self.close_connection = True
                 return
-            answer = ""
-        now = STAND.clock.read()
-        if answer == "close":
-            self.close_connection = True
-        elif answer == "502":
-            status = self.json_answer(502, {"message": "Server Error"})
-        elif answer in ("spent", "spent-no-reset"):
-            headers = [("x-ratelimit-limit", "15000"), ("x-ratelimit-remaining", "0"),
-                       ("x-ratelimit-used", "15000"), ("x-ratelimit-resource", "core")]
-            if answer == "spent":
-                reset = parse_time(rule["reset"])
-                headers.append(("x-ratelimit-reset", str(int(reset))))
-                generation = STAND.text("generation")
-                with STAND.lock:
-                    STAND.spent_until[generation] = max(STAND.spent_until.get(generation, 0), reset)
-            status = self.json_answer(403, {
-                "message": "API rate limit exceeded for installation ID 1.",
-                "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
-                "status": "403"}, headers)
-        elif answer == "redirect":
-            status = 301
-            self.send(301, b"moved", "text/plain; charset=utf-8", [("Location", rule["location"])])
-        else:
-            status = self.route(target.path, dict(urllib.parse.parse_qsl(target.query)), if_none_match, data,
-                                now - float(rule.get("lag", 0)))
-        STAND.append("answers", f"{STAND.clock.read():.3f}\t{status}\t{self.command}\t{path_q}\t{latency}")
+            spent = latency
+            if answer == "hold" and not STAND.clock.held(rule.get("until"), self.client_gone):
+                self.close_connection = True
+                return
+            now = STAND.clock.read()
+            if answer == "close":
+                self.close_connection = True
+            elif answer == "502":
+                status = self.json_answer(502, {"message": "Server Error"})
+            elif answer in ("spent", "spent-no-reset"):
+                headers = [("x-ratelimit-limit", "15000"), ("x-ratelimit-remaining", "0"),
+                           ("x-ratelimit-used", "15000"), ("x-ratelimit-resource", "core")]
+                if answer == "spent":
+                    reset = parse_time(rule["reset"])
+                    headers.append(("x-ratelimit-reset", str(int(reset))))
+                    generation = STAND.text("generation")
+                    with STAND.lock:
+                        STAND.spent_until[generation] = max(STAND.spent_until.get(generation, 0), reset)
+                status = self.json_answer(403, {
+                    "message": "API rate limit exceeded for installation ID 1.",
+                    "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
+                    "status": "403"}, headers)
+            elif answer == "redirect":
+                status = 301
+                self.send(301, b"moved", "text/plain; charset=utf-8", [("Location", rule["location"])])
+            else:
+                status = self.route(target.path, dict(urllib.parse.parse_qsl(target.query)), if_none_match, data,
+                                    now - float(rule.get("lag", 0)))
+        finally:
+            STAND.append("answers", f"{STAND.clock.read():.3f}\t{status}\t{self.command}\t{path_q}\t{spent}")
 
     def route(self, path: str, params: dict[str, str], if_none_match: str | None, data: bytes, now: float) -> int:
         if path == "/rate_limit":
@@ -579,7 +748,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command != "GET":
             return self.json_answer(404, {"message": "Not Found"})
         if m := re.fullmatch(r"actions/runs/(\d+)(/attempts/1)?", rest):
-            run = STAND.json(f"run-{m.group(1)}.json")
+            run = STAND.json(f"run-{int(m.group(1))}.json")
             if run is None:
                 return self.json_answer(404, {"message": "Not Found"})
             run = run_as_of(run, now)
@@ -587,15 +756,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 run["run_attempt"] = 1
             return self.json_answer(200, run)
         if m := re.fullmatch(r"actions/runs/(\d+)/(attempts/1/)?jobs", rest):
-            listing = STAND.json(f"jobs-{m.group(1)}.json")
+            run_id = int(m.group(1))
+            listing = STAND.json(f"jobs-{run_id}.json")
             if m.group(2):
-                listing = STAND.json(f"jobs-{m.group(1)}-attempt1.json", listing)
+                listing = STAND.json(f"jobs-{run_id}-attempt1.json", listing)
             if listing is None:
                 return self.json_answer(404, {"message": "Not Found"})
             jobs = listing_as_of(listing, now)
             page, number, last = paged(jobs, params, 30, 100)
-            kept = {k: v for k, v in params.items() if k != "page"}
-            link = link_header(path, kept, number, last)
+            link = link_header(path, params, number, last)
             return self.json_answer(200, {"total_count": len(jobs), "jobs": page}, [("Link", link)] if link else [])
         if rest == "actions/workflows/ci.yaml":
             return self.json_answer(200, CI_WORKFLOW)
@@ -607,26 +776,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              and ("head_sha" not in params or r.get("head_sha") == params["head_sha"])),
                             key=lambda r: (parse_time(r["created_at"]), r["id"]), reverse=True)
             page, number, last = paged(listed, params, 30, 100)
-            kept = {k: v for k, v in params.items() if k != "page"}
-            link = link_header(path, kept, number, last)
+            link = link_header(path, params, number, last)
             return self.json_answer(200, {"total_count": len(listed), "workflow_runs": page},
                                     [("Link", link)] if link else [])
         if m := re.fullmatch(r"actions/runs/(\d+)/artifacts", rest):
-            listed = [a for a in STAND.json(f"artifacts-{m.group(1)}.json", [])
+            listed = [a for a in STAND.json(f"artifacts-{int(m.group(1))}.json", [])
                       if ("name" not in params or a.get("name") == params["name"]) and parse_time(a["created_at"]) <= now]
             page, number, last = paged(listed, params, 30, int(STAND.text("artifacts-page-size", "100")))
-            kept = {k: v for k, v in params.items() if k != "page"}
-            link = link_header(path, kept, number, last)
+            link = link_header(path, params, number, last)
             return self.json_answer(200, {"total_count": len(listed), "artifacts": page}, [("Link", link)] if link else [])
         if m := re.fullmatch(r"actions/artifacts/(\d+)/zip", rest):
-            name = STAND.file(f"zip-{m.group(1)}.zip")
+            name = STAND.file(f"zip-{int(m.group(1))}.zip")
             if not os.path.exists(name):
                 return self.json_answer(404, {"message": "Not Found"})
             with open(name, "rb") as handle:
                 self.send(200, handle.read(), "application/zip", [])
             return 200
         if m := re.fullmatch(r"check-runs/(\d+)/annotations", rest):
-            return self.json_answer(200, STAND.json(f"annotations-{m.group(1)}.json", []))
+            return self.json_answer(200, STAND.json(f"annotations-{int(m.group(1))}.json", []))
         if m := re.fullmatch(r"commits/([0-9a-f]+)/check-runs", rest):
             runs = [r for r in STAND.check_runs(m.group(1), now)
                     if ("status" not in params or r["status"] == params["status"])
@@ -639,7 +806,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("ETag", f'"{digest}"')
                 self.end_headers()
                 return 304
-            link = link_header(path, {k: v for k, v in params.items() if k != "page"}, number, last)
+            link = link_header(path, params, number, last)
             self.send(200, body, "application/json; charset=utf-8",
                       [("ETag", f'W/"{digest}"')] + ([("Link", link)] if link else []))
             return 200
@@ -655,6 +822,22 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def __init__(self, *args: Any) -> None:
+        self.tickets: dict[socket.socket, int] = {}
+        super().__init__(*args)
+
+    def process_request(self, request: socket.socket, client_address: Any) -> None:
+        # Register before the thread is scheduled: a child that exits cannot outrun a handler
+        # that has accepted its request but has not started running yet.
+        self.tickets[request] = STAND.clock.begin_request()
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request: socket.socket, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            STAND.clock.end_request(self.tickets.pop(request))
+
     # A client the test's timeout cut goes away mid-answer; the write into its closed socket is no
     # fault. Any other error is the stand-in's own: its traceback goes to stderr, the test's log.
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -662,12 +845,29 @@ class Server(socketserver.ThreadingTCPServer):
             super().handle_error(request, client_address)
 
 
-def serve(state: str, portfile: str) -> int:
+def interrupted(signum: int, frame: Any) -> None:
+    raise SystemExit(128 + signum)
+
+
+def serve(state: str, ready: str) -> int:
     global STAND
     STAND = Stand(state)
-    with Server(("127.0.0.1", 0), Handler) as httpd:
-        with open(portfile, "w", encoding="utf-8") as handle:
-            handle.write(str(httpd.server_address[1]))
+
+    def stop(signum: int, frame: Any) -> None:
+        with STAND.clock.changed:
+            if STAND.clock.scopes or STAND.clock.requests:
+                print(f"stopped by signal {signum} with commands or requests in flight: {STAND.clock.facts()}",
+                      file=sys.stderr)
+            STAND.clock.kill(set(STAND.clock.scopes))
+        interrupted(signum, frame)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    with ClockServer(("127.0.0.1", 0), ClockHandler) as control, Server(("127.0.0.1", 0), Handler) as httpd:
+        threading.Thread(target=control.serve_forever, daemon=True).start()
+        # Each socket stays bound, on the port the kernel gave it, until this process exits.
+        with open(ready, "w", encoding="utf-8") as handle:
+            handle.write(f"{httpd.server_address[1]} {control.server_address[1]}\n")
         httpd.serve_forever()
     return 0
 
@@ -743,12 +943,15 @@ class Replace:
             "User-Agent": "ci-ok-replace-stand-in", "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}"})
         try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
+            with urllib.request.urlopen(request, timeout=HARNESS_GUARD) as answer:
                 status, link, body = answer.status, answer.headers.get("Link") or "", json.load(answer)
         except urllib.error.HTTPError as error:
             self.reads.append({"route": route, "status": error.code})
             raise Refused(f"{route} answered {error.code}") from error
         except (OSError, ValueError) as error:
+            if isinstance(error, TimeoutError) or (isinstance(error, urllib.error.URLError)
+                                                 and isinstance(error.reason, TimeoutError)):
+                raise HarnessError(f"the replacement stand-in's request never completed: {route}") from error
             self.reads.append({"route": route, "status": None})
             raise Refused(f"{route}: {error}") from error
         self.reads.append({"route": route, "status": status})
@@ -772,7 +975,7 @@ class Replace:
 
     def read_run(self, run_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         run, _ = self.get(f"actions/runs/{run_id}/attempts/1")
-        self.reads[-1].update(run_status=run.get("status"), run_conclusion=run.get("conclusion"))
+        self.reads[-1].update(run_status=run.get("status"))
         return run, self.pages(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100", "jobs")
 
     def classify(self, job: dict[str, Any]) -> tuple[str, str, str | None]:
@@ -1064,10 +1267,15 @@ def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "serve":
         return serve(argv[2], argv[3])
     if len(argv) == 5 and argv[1] == "replace":
-        return replace(argv[2], argv[3], argv[4])
+        try:
+            return replace(argv[2], argv[3], argv[4])
+        except HarnessError as error:
+            # 125, the harness's own failure, which the test's stand-in of the script reports as one.
+            print(f"the stand-in of the replacement script could not finish: {error}", file=sys.stderr)
+            return 125
     sys.stderr.write(
         "usage: ci-ok-merge-group-stand-in.py as-of <jobs json> <iso-or-epoch>\n"
-        "       ci-ok-merge-group-stand-in.py serve <state dir> <port file>\n"
+        "       ci-ok-merge-group-stand-in.py serve <state dir> <ready file>\n"
         "       ci-ok-merge-group-stand-in.py replace <state dir> <call> <jobs file>\n"
     )
     return 2

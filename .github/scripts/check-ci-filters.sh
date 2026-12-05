@@ -158,15 +158,15 @@
 #      merge group's verdict — whose `name:` is any but `${{ github.event_name == 'merge_group' &&
 #      'ci-ok' || 'ci-ok (not run)' }}`, whose `if:` is any but `github.event_name ==
 #      'merge_group'`, that needs any job, whose `permissions:` are not exactly `actions: write` and
-#      `checks: write`, that CI_OK_EXEMPT does not name, whose env binds GH_TOKEN to anything but
-#      `${{ github.token }}` or one of whose steps binds it to another value, or whose steps are not
-#      the seven of the merge group's verdict in their order, each under its own `if:` and running
-#      its subcommand of ci-ok-merge-group.sh, its checkout and its reconcile step's env the aliases
-#      of ci-ok's, since it runs on every attempt of a merge group, needs no job so that GitHub
-#      creates it with the run, and reports ci-ok there alone; and an event of the router, or of a
-#      workflow that calls it, on which two jobs or more can carry ci-ok, or a pull request or a
-#      merge group on which none can, since a reader by name takes either of two ci-ok check runs
-#      as the head's, and nothing reports a check that no job carries,
+#      `checks: write`, that CI_OK_EXEMPT does not name, whose env binds no GH_TOKEN or binds it to
+#      anything but `${{ github.token }}`, or one of whose steps binds it to another value, or whose
+#      steps are not the seven of the merge group's verdict in their order, each under its own
+#      `if:` and running its subcommand of ci-ok-merge-group.sh, its checkout and its reconcile
+#      step's env the aliases of ci-ok's, since it runs on every attempt of a merge group, needs no
+#      job so that GitHub creates it with the run, and reports ci-ok there alone; and an event of
+#      the router, or of a workflow that calls it, on which two jobs or more can carry ci-ok, or a
+#      pull request or a merge group on which none can, since a reader by name takes either of two
+#      ci-ok check runs as the head's, and nothing reports a check that no job carries,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
 #      is missing or has no on.push.paths: it runs on main the work the filter's job runs on pull

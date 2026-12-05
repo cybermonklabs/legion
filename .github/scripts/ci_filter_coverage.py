@@ -2749,9 +2749,9 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # (.github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place). It runs
 # on a merge group alone (MERGE_GROUP_VERDICT_IF) and is named ci-ok there; every other run skips
 # it and posts its name expression's text, whose last arm names no check either, so a skipped
-# twin never carries ci-ok. Each step of it runs one subcommand of MERGE_GROUP_SCRIPT, under the
-# `if:` MERGE_GROUP_STEPS holds it to, and ci-ok's `if:` keeps ci-ok off a merge group, so each
-# event has one job that carries ci-ok (ci_ok_carriers).
+# twin never carries ci-ok. Each step of it but the checkout and the upload runs one subcommand of
+# MERGE_GROUP_SCRIPT, each step under the `if:` MERGE_GROUP_STEPS holds it to, and ci-ok's `if:`
+# keeps ci-ok off a merge group, so each event has one job that carries ci-ok (ci_ok_carriers).
 VERDICT_JOB = "ci-ok"
 VERDICT_IF = "${{ always() && github.event_name != 'merge_group' }}"
 REF_OUTPUT = "ref_is_main"
@@ -2783,16 +2783,18 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 # step of it reads (the job's own GITHUB_TOKEN, with which the replacement script dispatches), and
 # its steps in their order, each with the fields held: its checkout and its reconcile step's env are
 # aliases of ci-ok's (MERGE_GROUP_ALIASES), read as the YAML loader resolves them; each other step
-# runs the subcommand of MERGE_GROUP_SCRIPT of its name, under the `if:` the hold and the reconcile
-# key on (MERGE_GROUP_HOLD_TERM), and None is a field the step must not carry. The upload of
-# merge-group-work is the one step that is an action: the replacement script asks for it at most
-# once in a group, and the verdict step's resumed wait reads its outcome.
+# but the upload runs the subcommand of MERGE_GROUP_SCRIPT of its name, under the `if:` written
+# beside it, which for the hold and the reconcile step keys on MERGE_GROUP_HOLD_TERM, and None is a
+# field the step must not carry. The upload of merge-group-work is the one step that is an action,
+# actions/upload-artifact pinned by a full commit SHA (UPLOAD_USES): the replacement script asks
+# for it at most once in a group, and the verdict step's resumed wait reads its outcome.
 MERGE_GROUP_VERDICT = "ci-ok-merge-group"
 MERGE_GROUP_VERDICT_IF = "github.event_name == 'merge_group'"
 MERGE_GROUP_VERDICT_NAME = f"${{{{ {MERGE_GROUP_VERDICT_IF} && '{VERDICT_JOB}' || '{VERDICT_JOB} (not run)' }}}}"
 MERGE_GROUP_PERMISSIONS = {"actions": "write", "checks": "write"}
 MERGE_GROUP_TOKEN = "${{ github.token }}"
 MERGE_GROUP_SCRIPT = ".github/scripts/ci-ok-merge-group.sh"
+UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REFUSE_STEP = "Refuse a re-run attempt of a merge-group run"
 HOLD_STEP = "Hold a failing verdict until this group is the front of the queue"
 MERGE_GROUP_HOLD_TERM = "steps.verdict.outcome == 'failure' && github.run_attempt == '1'"
@@ -2804,7 +2806,7 @@ MERGE_GROUP_STEPS = (
                   ("run",): f"{MERGE_GROUP_SCRIPT} wait"}),
     ("the upload of merge-group-work", {("id",): "upload_work", ("if",): "steps.wait.outputs.upload_dir",
                                         ("continue-on-error",): True,
-                                        ("uses",): re.compile(r"actions/upload-artifact@[0-9a-f]{40}"),
+                                        ("uses",): UPLOAD_USES,
                                         ("with", "name"): "merge-group-work",
                                         ("with", "path"): "${{ steps.wait.outputs.upload_dir }}"}),
     ("the verdict", {("name",): "Judge every job of this run", ("id",): "verdict", ("if",): "${{ !cancelled() }}",
@@ -3031,7 +3033,6 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
                                             f"holds, so it runs on a merge group's first attempt and on a scheduled "
                                             f"run, and nowhere else"))
-    verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
                                         f"requires: it needs every other job, fails when ci-ok.sh's verdict over their results "
@@ -3114,8 +3115,8 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                                 f"whose last step is `uses: {REPORT_ACTION}` with an `if:` that starts with "
                                                 f"`always()`, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
                                                 f"`job-status: {REPORT_STATUS}`, so a merge-group run {job_id}'s own result "
-                                                f"decides gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
-                                                f"other job of the run"))
+                                                f"decides gets no failing ci-ok until the {MERGE_GROUP_VERDICT} job has "
+                                                f"waited for every other job of the run"))
             continue
         steps = job.get("steps") or []
         last = steps[-1] if steps else {}
@@ -3125,7 +3126,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             problems.append(error(WORKFLOW, f"job {job_id}'s last step is not `uses: {REPORT_ACTION}` with "
                                             f"`if: always()`, `changes: {REPORT_CHANGES}` and `job-status: {REPORT_STATUS}`, so a "
                                             f"merge-group run {job_id}'s own result decides gets no failing ci-ok until the "
-                                            f"{VERDICT_JOB} job has waited for every other job of the run"))
+                                            f"{MERGE_GROUP_VERDICT} job has waited for every other job of the run"))
 
 
 # A field a step does not carry, as check_merge_group_verdict reads one.
@@ -3177,7 +3178,7 @@ def check_merge_group_verdict(jobs: dict, exempt: list, verdict_steps: list, pro
     if MERGE_GROUP_VERDICT not in exempt:
         problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {MERGE_GROUP_VERDICT}, which reports no verdict "
                                         f"to itself and needs no job: add it there, after {VERDICT_JOB}"))
-    token = (job.get("env") or {}).get("GH_TOKEN", ABSENT)
+    token = step_field(job, ("env", "GH_TOKEN"))
     if token is ABSENT or str(token).strip() != MERGE_GROUP_TOKEN:
         bound = "binds no GH_TOKEN" if token is ABSENT else f"binds `GH_TOKEN: {squash(str(token))}`"
         problems.append(error(WORKFLOW, f"{where}'s env {bound}: give it `GH_TOKEN: {MERGE_GROUP_TOKEN}`, so that every "

@@ -42,7 +42,11 @@ Each step's number:
 
 - The reconcile step's is 10, as the `ci-ok` job's reconcile step has.
 
-- The checkout, the refusal of a re-run attempt and the upload set none: none of them reaches gh-read.sh.
+- The checkout, the refusal of a re-run attempt and the upload set none.
+  Rule 6 asks for one of a step that has a `timeout-minutes` of its own and reaches gh-read.sh.
+  The checkout and the refusal have no `timeout-minutes` of their own;
+  the refusal reaches gh-read.sh, which ci-ok-merge-group.sh sources, and makes no read.
+  The upload's is 1 minute, and it is an action that reaches no script of .github/scripts.
 
 Its runner is arm64, as the `ci-ok` job's is (.github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64):
 it runs shell scripts and two actions over the image's own gh, curl, jq, yq, unzip, git and coreutils,
@@ -70,3 +74,17 @@ the two verdicts check out the same sparse `.github` cone, and set the head's ci
 `.github/scripts/ci_filter_coverage.py#check_merge_group_verdict` holds each alias equal to what it stands for.
 The token is set once, `GH_TOKEN: ${{ github.token }}` in the job's `env:`,
 so every step reads GitHub, and the replacement script dispatches, with the job's own GITHUB_TOKEN, under the scopes its `permissions:` grants.
+
+## Its requests to GitHub
+
+The design gives about 2,700 requests an hour for the queue's five groups building at once,
+and that holds only when no work waits for a replacement dispatched with no run id.
+While one does, and no other judged job is unfinished, every 30-second read starts a full read:
+two full reads a minute and the poll's 2 requests,
+each full read with up to two calls of the replacement script and a read of the group's run list after each call.
+That is 2 + 2 × (P + 2) requests a minute for P jobs pages, 16 at five pages,
+and 4,800 an hour for five groups at once, before the reads of a replacement run not yet seen completed,
+under the installation's core limit of 15,000.
+The figure is accepted: GitHub answers a dispatch with no run id rarely, since the replacement script asks for the run's details.
+Row R35m of .github/scripts/ci-ok-merge-group.test.sh checks that cadence on a listing of one jobs page.
+.github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place gives the figures of the other states.
