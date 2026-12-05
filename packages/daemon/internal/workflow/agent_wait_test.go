@@ -124,7 +124,7 @@ func assertNothingStarted(t *testing.T, pool *pgxpool.Pool, key, task string, pl
 
 // ownersMoveBack is the owner's move back of task of key to its first step, for reason, as the
 // architect's backward move makes it: on the copy of key read for task, with the architect's
-// phases row and the issue's pull request.
+// phases row and the pull request of that task (Engine.scopePullRequest).
 func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -143,8 +143,9 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 // An agent does one step at a time: tasks x and y each have one step of the implementer keyed
 // k, and z, a reviewer's, needs both. At the first step x and y run, and the one start queued is
 // of x's step for agent k; y's step waits for its agent, with no start counted and no record of
-// it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes: in that
-// transaction y's step starts, for agent k. y's step passes: z starts.
+// it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes, on
+// stepRoot's #42 on the issue's branch, which x took: in that transaction y's step starts, for agent
+// k. y's step passes, on its own pull request: z starts.
 //
 // The fault it catches is one agent on two steps at one time (its control: the key taken off y's
 // step, so the plan gives it an agent of its own, which starts at the first step beside x's, and
@@ -184,6 +185,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "y")
 
+	seedTaskPRs(t, pool, root.Key, "y")
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -200,8 +202,8 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 //
 // The owner's move back of a task to a step of k while k works another task waits the same way:
 // task m runs its step of k, and w, `implementer:k reviewer`, stands at its review; the owner moves
-// w back to its first step, which waits for k with nothing of it started. m passes, and w's step
-// starts for k.
+// w back to its first step, which waits for k with nothing of it started. m passes, on its own
+// pull request, and w's step starts for k.
 //
 // The fault it catches is a rule that only the first start of a task obeys (its control: the wait
 // read only at a task's first start, startReady, so the transition queues a second start of k).
@@ -249,6 +251,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 			keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 			keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "m")
 
 		ownersMoveBack(t, pool, engine, root.Key, "w", "the owner sends the work back")
 
@@ -313,8 +316,8 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 
 // A freed agent takes the step that waited longest for it, not the step a move makes ready in the
 // same act: the steps of tasks p and q wait for k, which does s's step, since t1 and t2, and r,
-// which needs s, has a first step of k. s passes: r is ready and runs in that act, and its step
-// waits for k behind p and q; p's step starts for k; q's and r's wait.
+// which needs s, has a first step of k. s passes, on its own pull request: r is ready and runs in
+// that act, and its step waits for k behind p and q; p's step starts for k; q's and r's wait.
 //
 // The fault it catches is a step that takes an agent ahead of steps that waited for it longer
 // (its control: start's check without the steps that wait, AgentWaiters, so r's step takes k and
@@ -330,6 +333,7 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 		keyedTask{id: "r", steps: []string{"implementer:k"}, needs: []string{"s"}, state: record.TaskWaiting},
 		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q", "r"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "s")
 	t1, t2 := stepClock.Add(-2*time.Hour), stepClock.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "p", record.StepWaitAgent, &t1); err != nil {
@@ -481,10 +485,11 @@ type moveBack struct {
 
 // moveBackStart is the start of w's first step, `implementer:k`, after back moved w there, and the
 // implementer's phases row after that start. Task m, `implementer:k`, holds k at its step where
-// busy, and w's step waits for k until m passes; else m is done and w's step starts at once. z,
-// which needs m and w, is of a role neither runs. w holds the issue's own branch, so stepRoot's
-// pull request #42 there is w's own (record.StoredPlan.TaskOfBranch), which the move names and the
-// start after the wait reads again (standingPart).
+// busy, and w's step waits for k until m passes, on m's own pull request on legion/LEGION-208.m
+// (seedTaskPRs); else m is done and w's step starts at once. z, which needs m and w, is of a role
+// neither runs. w holds the issue's own branch, so stepRoot's pull request #42 there is w's own
+// (record.StoredPlan.TaskOfBranch), which the move names and the start after the wait reads again
+// (standingPart).
 func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.PhaseRow) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -502,6 +507,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "z", steps: []string{last}, needs: []string{"m", "w"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
+	seedTaskPRs(t, pool, root.Key, "m")
 	if back.report != nil {
 		row := *back.report
 		row.Issue, row.Claim = root.Key, agentClaim(t, root.Key, claim.Agent(back.second))
@@ -637,9 +643,11 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // another task's start (handOnAgents, handOn): tasks a, b and c run on LEGION-208, with b's step
 // and c's waiting step on one agent k, and an open Dispatch child holds a's next start so the
 // issue stands in awaiting_children while b works on at its own place (record.StandingOfTask).
-// (1) b's step passes and frees k: c's waiting step starts for k in that transaction.
-// (2) b's next step also uses k (on a merged pull request so the open child holds only a's start):
-// b's step passes, c starts for k, and b waits behind c with nothing of b's next step started.
+// (1) b's step passes, on its own pull request, and frees k: c's waiting step starts for k in that
+// transaction.
+// (2) b's next step also uses k (on b's own pull request, merged, so the open child holds only a's
+// start): b's step passes, c starts for k, and b waits behind c with nothing of b's next step
+// started.
 // (3) While b still holds k and the issue stands in awaiting_children, a settle of the issue leaves
 // c waiting: handOn reads the busy agent from the running steps of the task's copy
 // (record.Store.RunningSteps), not from the stored issue, whose record.RunningOf answers none in
@@ -648,7 +656,8 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // of k (c) holds no start of the wait: when b finishes and frees k, c starts on k and a stays held
 // and waiting.
 // (5) a's held start shares k (reviewer:k, running with step_wait empty and HeldStart set): when b
-// finishes and frees k, c starts on k while a's held step stays held with nothing started.
+// finishes, on its own pull request, and frees k, c starts on k while a's held step stays held with
+// nothing started.
 //
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
@@ -685,6 +694,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
 		}
 
+		seedTaskPRs(t, pool, root.Key, "b")
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -706,10 +716,10 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		firstStep(t, pool, engine, root.Key)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 
-		// Put a merged pull request on LEGION-208's branch so b's move onto its reviewer's step
-		// is not held by the open child (childrenHoldingStart), while a's move still is on its
-		// own unmerged task branch.
-		seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Branch: claim.IssueBranch(root.Key),
+		// Put a merged pull request on b's own branch so b's move onto its reviewer's step is not
+		// held by the open child (childrenHoldingStart), while a's move, on stepRoot's #42 on the
+		// issue's branch, which a took, still is.
+		seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Branch: claim.TaskBranch(root.Key, "b"),
 			Base: root.DefaultBranch, Number: 11, State: record.PullRequestMerged, HeadSHA: "head-b"})
 		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 		onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -845,6 +855,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			t.Fatalf("task a's held start before b finishes = %+v, want reviewing", before["a"].HeldStart)
 		}
 
+		seedTaskPRs(t, pool, root.Key, "b")
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 		tasks := tasksOf(t, pool, engine, root.Key)

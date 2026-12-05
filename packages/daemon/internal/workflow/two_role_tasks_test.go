@@ -196,9 +196,10 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 // Each task starts once the tasks it needs are done, whatever the roles of their steps, in the
 // transaction that does the last of them, and the tasks that need nothing start with the first
 // step: of the plan seedRolesAToE writes, at the first step a's implementer and b's tester start
-// and c, d and e wait. b passes: c's reviewer starts and d waits. a passes: d still waits, for c.
-// c passes: d's tester starts. d passes: e's implementer starts, and the issue stands in
-// implementing. e passes: its retro, since e merges.
+// and c, d and e wait. b passes: c's reviewer starts and d waits. a passes, on stepRoot's #42 on
+// the issue's branch, which a took: d still waits, for c. c passes: d's tester starts. d passes:
+// e's implementer starts, and the issue stands in implementing. e passes, on its own pull request
+// on its own branch: its retro, since e merges.
 //
 // The fault it catches is a task that starts before its needs are done (its control: needsDone
 // answering true for every task, so c starts at the first step beside a and b, and the assertion
@@ -254,6 +255,7 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 		t.Fatalf("%s while e implements stands in %s, want implementing", root.Key, issue.Phase)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "e")
 	taskMoves(t, pool, engine, root.Key, "e", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceRetro})
@@ -605,10 +607,10 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 // that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
 // each of them for its own task (awaitChildren, ReturnFromChildren). Of childrenTasks, b's tester
 // passes, which moves b on to its reviewer's step, whose start the child holds, and then a's
-// implementation moves a on to its own, whose start the child holds too, while LEGION-208 already
-// waits. While the child is open no reviewer is started. Once the child is done, the return starts
-// the reviewer of each task, each once, at reviewing. Neither task holds a start after it, and
-// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
+// implementation, on a's own pull request, moves a on to its own, whose start the child holds too,
+// while LEGION-208 already waits. While the child is open no reviewer is started. Once the child
+// is done, the return starts the reviewer of each task, each once, at reviewing. Neither task holds
+// a start after it, and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
 //
 // The fault it catches is the issue's one wait holding the start of one task (its control:
 // waitsByTask false for every plan, under which a's hold writes its start over b's and the return
@@ -618,6 +620,7 @@ func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := childrenTasks(t, pool)
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -693,12 +696,12 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 }
 
 // Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
-// tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
-// test fails once and a's review requests changes three times. a counts 3 rounds and 3 passes, b 1
-// pass; the owner is told review_round_cap once, in a notice that names task a. With the hook a
-// deployment runs that names none (config.DefaultHooks: implementer, tester and reviewer), a's
-// fifth return prompts the implementer and the reviewer, each prompt naming task a, and no tester:
-// a has no tester step.
+// tasks a, `implementer reviewer`, at its review, with its own pull request, and b, `implementer
+// tester`, at its test, b's test fails once and a's review requests changes three times. a counts
+// 3 rounds and 3 passes, b 1 pass; the owner is told review_round_cap once, in a notice that names
+// task a. With the hook a deployment runs that names none (config.DefaultHooks: implementer,
+// tester and reviewer), a's fifth return prompts the implementer and the reviewer, each prompt
+// naming task a, and no tester: a has no tester step.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read
 // and written for the plan's first task whatever the task, which raises a's passes to 4 with b's
@@ -713,6 +716,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "the widget breaks")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

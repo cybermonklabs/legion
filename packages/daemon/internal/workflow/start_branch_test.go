@@ -155,6 +155,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			})
 			switch kind {
 			case "transition":
+				seedTaskPRs(t, pool, key, "b")
 				taskMoves(t, pool, engine, key, "b", TriggerImplementationReady, "")
 			case "move back":
 				taskMoves(t, pool, engine, key, "b", TriggerReviewRejected, "The review requests changes.")

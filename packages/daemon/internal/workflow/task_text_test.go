@@ -196,8 +196,10 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // The step of a task whose branch is not the issue's own is told the working copy of its own
 // task: the line names the task's branch and the directory the runtime places that branch's
 // working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
-// the retro of the task. A send to a process of another repository writes that line again for the
-// task's working copy on that repository, never the issue's (Engine.WorkingCopyAtSend).
+// the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
+// branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
+// A send to a process of another repository writes that line again for the task's working copy on
+// that repository, never the issue's (Engine.WorkingCopyAtSend).
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -220,6 +222,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	})
 	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
 
+	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
 	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")

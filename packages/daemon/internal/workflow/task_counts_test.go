@@ -103,12 +103,13 @@ func twoTasksAtReview() []planTask {
 }
 
 // The messages a task's counts post on the issue name that task too: of tasks a and b, each
-// `implementer reviewer` with agents of their own, both at their review, b's review requests
-// changes once and a's five times, so a reaches review_round_cap at its third round, and its fifth
-// return fires the hook a deployment runs that names none (config.DefaultHooks). The cap's message
-// and the firing's message keep the fixed start a reader of a fleet greps them out by, and each
-// ends `Task: a.`: a's counts, said as a's and not b's. An issue with no plan rows posts both
-// lines with no task sentence (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
+// `implementer reviewer` with agents of their own, both at their review, a with its own pull
+// request, b's review requests changes once and a's five times, so a reaches review_round_cap at
+// its third round, and its fifth return fires the hook a deployment runs that names none
+// (config.DefaultHooks). The cap's message and the firing's message keep the fixed start a reader
+// of a fleet greps them out by, and each ends `Task: a.`: a's counts, said as a's and not b's. An
+// issue with no plan rows posts both lines with no task sentence
+// (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
 //
 // The fault it catches is a message that tells the count of one task of several as the issue's,
 // so its reader cannot say whose rounds or returns they were (its control: the task's sentence
@@ -119,6 +120,7 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
+	seedTaskPRs(t, pool, root.Key, "a")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

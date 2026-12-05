@@ -390,8 +390,11 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead reads the head of the pull request the reviewer is working on. A reviewer with no
-// delivered task (including a run from before plan rows) reads the merging pull request.
+// reviewHead reads the head of the pull request the reviewer is working on: where the issue's run
+// has plan rows (record.Store.Plan), the row of the task whose step the claim's agent runs as
+// reviewer (record.PullRequest.Task). Every other reviewer reads the issue's merge pull request:
+// one with no delivered task, and the reviewer of a run with no plan rows, whose one step is of the
+// task default (record.RunningOf) while its pull request is of the task "".
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -400,18 +403,24 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token cl
 			if err != nil || held == nil {
 				return err
 			}
-			if step, ok := held.StepOfAgent(agent); ok && step.Task != "" && step.Role == claim.RoleReviewer {
-				pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
+			if step, ok := held.StepOfAgent(agent); ok && step.Role == claim.RoleReviewer {
+				stored, err := w.records.Plan(ctx, tx, issue, held.Generation)
 				if err != nil {
 					return err
 				}
-				for _, pull := range pulls {
-					if pull.Task == step.Task {
-						head = pull.HeadSHA
-						break
+				if stored != nil {
+					pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
+					if err != nil {
+						return err
 					}
+					for _, pull := range pulls {
+						if pull.Task == step.Task {
+							head = pull.HeadSHA
+							break
+						}
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		pr, err := w.records.MergePullRequestRow(ctx, tx, issue)

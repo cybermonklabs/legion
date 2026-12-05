@@ -24,6 +24,7 @@ type taskDirCase struct {
 
 // TestTheTaskDirFixture keeps the plugins' directory derivation tied to the daemon's TaskDir.
 func TestTheTaskDirFixture(t *testing.T) {
+	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"
 	const own = "legion/WIDGETS-42"
 	fixture := struct {
