@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
 
@@ -121,5 +122,74 @@ for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] 
     expect(textareaListKey(event, field)).toBe(false);
     expect(event.defaultPrevented).toBe(false);
     expect(field.value).toBe("- Before\n- Target");
+  });
+}
+
+interface MarkdownNode {
+  readonly type: string;
+  readonly value?: string;
+  readonly children?: readonly MarkdownNode[];
+}
+
+/** How many list items CommonMark puts around the item whose own first line reads `text`, the item
+ *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
+function itemDepth(markdown: string, text: string): number {
+  const own = (item: MarkdownNode) => {
+    const first = item.children?.[0];
+    if (first?.type !== "paragraph") return "";
+    return (first.children ?? []).map((child) => child.value ?? "").join("");
+  };
+  let found = 0;
+  const walk = (node: MarkdownNode, depth: number) => {
+    const inner = node.type === "listItem" ? depth + 1 : depth;
+    if (node.type === "listItem" && found === 0 && own(node) === text) found = inner;
+    for (const child of node.children ?? []) walk(child, inner);
+  };
+  walk(fromMarkdown(markdown), 0);
+  return found;
+}
+
+function applyListKey(text: string, caret: number, outdent: boolean): string | undefined {
+  const edit = listTabEdit(text, caret, outdent);
+  if (edit === undefined) return undefined;
+  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+}
+
+// R2: Tab nests the item one level, in the Markdown CommonMark reads. An ordered list interrupts a
+// paragraph only when it starts at 1, so a numbered item indented under a sibling with no sublist
+// yet must open a list that can, or its line becomes more of the sibling's paragraph and the item
+// is gone. A list in a quote is a list too, and a tab after a marker reaches the next tab stop.
+for (const before of [
+  "1. Before\n2. Target\n3. After",
+  "9. Before\n10. Target\n11. After",
+  "1) Before\n2) Target",
+  "1. Before\n\n   more\n2. Target",
+  "> - Before\n> - Target",
+  "-\tBefore\n-\tTarget",
+]) {
+  test(`Tab nests the item under its previous sibling: ${JSON.stringify(before)}`, () => {
+    expect(itemDepth(before, "Target")).toBe(1);
+    const after = applyListKey(before, before.indexOf("Target") + 3, false);
+    expect(after).toBeDefined();
+    expect(itemDepth(after ?? "", "Target")).toBe(2);
+    expect(itemDepth(after ?? "", "Before")).toBe(1);
+  });
+}
+
+// R2: Tab indents a new empty item, Shift+Tab then outdents it rather than moving the focus, and
+// the text typed next lands in the item at the level the keys left it.
+for (const [parent, marker] of [
+  ["- Parent", "- "],
+  ["1. Parent", "2. "],
+] as const) {
+  test(`a new empty item takes Tab and then Shift+Tab: ${JSON.stringify(marker)}`, () => {
+    const empty = `${parent}\n${marker}`;
+    const indented = applyListKey(empty, empty.length, false);
+    expect(indented).toBeDefined();
+    if (indented === undefined) return;
+    expect(itemDepth(`${indented}Typed`, "Typed")).toBe(2);
+    const outdented = applyListKey(indented, indented.length, true);
+    expect(outdented).toBeDefined();
+    expect(itemDepth(`${outdented ?? ""}Typed`, "Typed")).toBe(1);
   });
 }

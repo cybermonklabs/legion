@@ -323,3 +323,24 @@ for (const box of ["decline note", "reason"] as const) {
     }
   });
 }
+
+// SLOW(>=2s): Arms the keyboard exit in a real comment, then presses another key or leaves the box.
+test("the keyboard exit arms only the next key", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const source = "- Parent\n- Target";
+  const nested = "- Parent\n  - Target";
+  for (const between of ["a key", "leaving the box"] as const) {
+    await field.fill(source);
+    await caret(field, source.length);
+    await field.press("Control+m");
+    if (between === "a key") await field.press("ArrowLeft");
+    else {
+      await field.blur();
+      await caret(field, source.length);
+    }
+    await field.press("Tab");
+    await expect(field, between).toHaveValue(nested);
+    await expect(field, between).toBeFocused();
+  }
+});

@@ -1031,3 +1031,40 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
     });
   }
 }
+
+// SLOW(>=2s): Drives a real document through Ctrl+M, another key, then Tab in a list item.
+test("the keyboard exit arms only the next key in a document", async ({ page }) => {
+  const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
+  await placeCaretIn(editor, "after", "Target");
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ["Parent", null],
+    ["Target", "Parent"],
+  ]);
+  await expect(editor).toBeFocused();
+});
+
+// SLOW(>=2s): Leaves a real priority description by the keyboard exit, then reads its saved Markdown.
+// The new empty item stays an empty item: its saved line is the marker alone, never `<br />`.
+test("the keyboard exit leaves a new empty item's text as it was", async ({ page }) => {
+  const priority = await createPriority({
+    description: "- Before\n- Target\n",
+    owner: "alice",
+    title: "Exit with an empty item",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(editor).toContainText("Target");
+  await placeCaretIn(editor, "after", "Target");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("Shift+Tab");
+  await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
+  const stored = async () =>
+    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
+  await expect.poll(stored).toMatch(/Target\n\S/);
+  expect(await stored()).toMatch(/Target\n[-*+][ \t]*\n?$/);
+  await expect(editor).not.toContainText("<br");
+});
