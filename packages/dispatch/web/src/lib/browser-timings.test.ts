@@ -837,9 +837,15 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
   }
 );
 
-test.each(["left", "right", "background"] as const)(
-  "the %s pane's Send and same-id reply are timed only in their own visible session",
-  async (pane) => {
+test.each([
+  ["left", "shared:reply", "shared:reply"],
+  ["right", "shared:reply", "shared:reply"],
+  ["background", "shared:reply", "shared:reply"],
+  ["right", "dispatch:reply", "stream:dispatch:reply"],
+  ["right", "stream:reply", "stream:stream:reply"],
+] as const)(
+  "the %s pane's Send and %s reply are timed only in their own visible session",
+  async (pane, nativeId, renderedId) => {
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
     const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
     const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -941,7 +947,7 @@ test.each(["left", "right", "background"] as const)(
         kind: "message",
         message: {
           at: 1,
-          id: "shared:reply",
+          id: nativeId,
           parts: [{ text: "Reply", type: "text" }],
           role: "assistant",
           streaming: false,
@@ -952,11 +958,11 @@ test.each(["left", "right", "background"] as const)(
         v: 1,
       };
       // Native message IDs are local to a session. The other visible pane already shows this ID.
-      draw(other, reply.message.id, "assistant");
+      draw(other, renderedId, "assistant");
       tracker.observe(reply, performance.now() - 1, 2);
       await frames();
       expect(mark).not.toHaveBeenCalled();
-      draw(root, reply.message.id, "assistant");
+      draw(root, renderedId, "assistant");
       await frames();
       expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
       if (shown) {

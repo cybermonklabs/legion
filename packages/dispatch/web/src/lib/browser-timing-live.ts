@@ -1,6 +1,7 @@
 import type { AgentStreamFrame } from "@legion/contracts";
 
 import type { BrowserDraws } from "./browser-timing-draws";
+import { streamId } from "./dispatch-turn-id";
 import { rumMark, rumTracking } from "./rum";
 import { displayTiming, isSavedWriteId, type LiveOutput, TIMING_MARK } from "./timing-contract";
 
@@ -116,7 +117,7 @@ export function createLiveTimings(
         if (main === null) return;
         // If someone is reading earlier turns, don't accumulate observers for unseen new output.
         if (liveDraws.size === LIVE_DRAW_LIMIT) liveDraws.values().next().value?.cancel();
-        const selector = `${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"] [data-agent-turn=assistant][data-message-id="${CSS.escape(id)}"] ${LIVE_TURN_CONTENT}`;
+        const selector = `${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"] [data-agent-turn=assistant][data-message-id="${CSS.escape(streamId(id))}"] ${LIVE_TURN_CONTENT}`;
         const output: LiveOutput = {
           publishedAt: frame.publishedAt,
           receivedAt,

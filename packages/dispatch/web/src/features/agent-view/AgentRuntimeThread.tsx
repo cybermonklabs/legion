@@ -8,7 +8,7 @@ import { isShellCommandReport } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
-import { DISPATCH_TURN_PREFIX, dispatchId } from "../../lib/dispatch-turn-id";
+import { dispatchId, streamId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -36,15 +36,6 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
   return isViewer(message.author, viewer)
     ? undefined
     : { actor: message.author, issue: message.issue_key ?? undefined };
-}
-
-const STREAM_ID_PREFIX = "stream:";
-
-/** Escape both prefixes so rendered stream IDs stay distinct from stored IDs and each other. */
-function streamId(rawId: string): string {
-  return rawId.startsWith(DISPATCH_TURN_PREFIX) || rawId.startsWith(STREAM_ID_PREFIX)
-    ? `${STREAM_ID_PREFIX}${rawId}`
-    : rawId;
 }
 
 /**

@@ -2008,9 +2008,9 @@ function InboxBody({
   };
   /** `j` or `k` with Shift carries the range only if the step reaches another row. The step
    *  moves the selection or focus at once, so compare the live row before and after it. */
-  const moveInRange = (delta: 1 | -1) => {
+  const moveInRange = (delta: 1 | -1, event: Event) => {
     const at = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    move(delta);
+    move(delta, event);
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
     if (id !== undefined && id !== at && byId.has(id)) markRange(id, false);
   };
@@ -2421,7 +2421,7 @@ function InboxBody({
       keys: "Shift+J",
       label: "Next row, taking the range to it",
       palette: false,
-      run: () => moveInRange(1),
+      run: (event) => moveInRange(1, event),
       when: () => markableRow() !== undefined,
     },
     {
@@ -2430,7 +2430,7 @@ function InboxBody({
       keys: "Shift+K",
       label: "Previous row, taking the range to it",
       palette: false,
-      run: () => moveInRange(-1),
+      run: (event) => moveInRange(-1, event),
       when: () => markableRow() !== undefined,
     },
     {
