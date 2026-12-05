@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `legion gh` revalidates eligible GitHub REST reads through a private Unix-socket relay and serves the stored answer after a 304. The shared issue-volume cache seals each identity's answers with a token-derived key, limits each complete answer to 8 MiB and the cache to 256 MiB, expires entries after an hour, and removes the least-recently-used entries first.
+    `github_session_rest_budget` sets each agent session's hourly REST allowance, default 1,500 from the measured busiest session-hour. The daemon gives it to every role in both runtimes. Reservations are shared across processes; 304 answers and unanswered requests return their reservation, while GraphQL and GET /rate_limit remain exempt. The same budget covers guard curl reads and direct credential-helper fork reads.
+    Each `legion_gh_calls` line names the session and counts charged, revalidated and refused requests by route, with cache errors separate. A local refusal sends no request to GitHub and names the count and renewal time.
+time: 2026-12-05T04:37:21Z
+custom:
+    Issue: LINUX-2702
