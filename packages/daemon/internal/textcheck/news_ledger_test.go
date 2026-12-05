@@ -24,7 +24,7 @@ var newsLedgerUses = map[string][]string{
 // hold fails the test, so a new one is decided, and named with the test that holds it, rather than
 // reading or crediting another agent's record by chance.
 var newsLedgerReaders = map[readerSite]inventoryReader{
-	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {calls: 1, tests: []string{
+	{file: "internal/admit/merged_new_work.go", fn: "Admission.carryGateTo"}: {calls: 1, tests: []string{
 		"TestAHandedOverChildCarriesItsPhaseGateAndPullRequest"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.designChanges"}: {calls: 2, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
