@@ -677,6 +677,21 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
+	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
+	// the deploy on, and this fills it for the events stored before that in committed batches
+	// (20261204124952's comment). It must finish before any caller of the two statements that read
+	// issue_sessions starts: the Legion facts consumer (legionfacts.Run) and the HTTP listener
+	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
+	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
+	// never reads issue_sessions.
+	if filled, err := database.FillIssueSessions(ctx); err != nil {
+		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled issue_sessions", "rows", filled)
+	}
+
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
 	// this process serves, as document_search is filled above. A reading's check of its ask takes
