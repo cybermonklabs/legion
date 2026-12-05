@@ -1095,9 +1095,11 @@ html:has([data-issue-page])
 }
 
 /* The line above the table and the controls of a header: the reader's selection, and so a copy,
-   takes none of their words. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown)
-:is(.dispatch-table-bar, .dispatch-table-header-controls, .dispatch-table-header-resize) {
+   takes none of their words. End each selector with its class so the browser can index it
+   directly. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-bar,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-resize {
   user-select: none;
   -webkit-user-select: none;
 }
