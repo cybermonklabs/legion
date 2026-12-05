@@ -16,7 +16,7 @@ body: |-
     `<role>-2`: its start runs on the claim of that agent (`record.PlanStep.RunsAsAgent`,
     `record.StepToken`, `claim.AgentToken`) and in a session of its own from the moment its entry is
     raised, and its phases row names that claim from the entry on, so every read of the step's
-    worker reaches it (`record.WorkerClaim`) and a completion from another claim of the role is
+    worker reaches it (`record.StepWorkerAt`) and a completion from another claim of the role is
     refused as the step's worker's (`intake.StepWorkerFence`), where the release before refused the
     version that named it. The step's design news is kept under the name of the claim the step runs
     on (`record.PlaceAgents`, `record.RunningStep.RunsAsAgent`).

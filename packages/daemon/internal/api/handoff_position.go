@@ -28,10 +28,8 @@ import (
 // reads a role's row where the task stands from these (roleRow), and holds the asking claim to
 // stepClaim as the completion route holds a completion to it (workflow's
 // HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent that works the role's step
-// while the role's row where the task stands runs a step of the plan (record.StepWorkerAt, the
-// workflow's one rule: the claim the row names, the role's own token where it names none, and the
-// claim the plan step runs on where the step's row does not stand yet), "" for a row that runs no
-// step.
+// while the role's row where the task stands runs a step of the plan (record.StepWorkerAt), "" for
+// a row that runs no step.
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -71,16 +69,16 @@ type completionPosition struct {
 // route reads and the completion route does not), and, of the implementer's row, the handoff
 // record it last named for a file-backed phase (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	row, _ := p.roleRowFound(role)
+	row, _, _ := p.roleRowFound(role)
 	return row
 }
 
 // roleRowFound is role's row where the task stands, on the task's place, its steps and the phase
-// the issue stands in for that task, and how it was found (record.RoleRowAt), by which stepClaim
-// names the worker of the row's step (record.StepWorkerAt). p holds an issue.
-func (p completionPosition) roleRowFound(role claim.Role) (record.PhaseRow, record.RowFound) {
-	row, _, found := record.RoleRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
-	return row, found
+// the issue stands in for that task, with its place in the task and how it was found
+// (record.RoleRowAt), by which stepClaim names the worker of the row's step (record.StepWorkerAt).
+// p holds an issue.
+func (p completionPosition) roleRowFound(role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound) {
+	return record.RoleRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
 }
 
 // handoffPosition reads key's position (completionPosition) for completing, the claim of role
@@ -157,8 +155,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 			return err
 		}
-		if row, found := pos.roleRowFound(role); row.StepTask != "" {
-			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, pos.steps); err != nil {
+		if row, place, found := pos.roleRowFound(role); row.StepTask != "" {
+			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, place, pos.steps); err != nil {
 				return err
 			}
 		}

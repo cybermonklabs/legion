@@ -2880,10 +2880,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 }
 
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
-// claim of role on issue, whose step another claim, worker, works (the claim record.StepWorkerAt
-// gives — the row's claim where a row that runs a step names one, the role's own token where it
-// names none, the claim the plan step runs on where the step's row does not stand yet, and ""
-// where the role runs no step), and nil when the completion goes on. Two judges ask it, as they ask
+// claim of role on issue, whose step another claim, worker, works (record.StepWorkerAt; "" where
+// the role runs no step), and nil when the completion goes on. Two judges ask it, as they ask
 // EntryFence: the completion route, before it records the pull request GitHub shows (api's
 // answerCompletion), whose refusal wrote nothing, and the workflow's handoff in the fact's
 // transaction, for a step that moved since. A refusal there leaves that pull request recorded,

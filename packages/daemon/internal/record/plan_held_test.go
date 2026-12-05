@@ -339,8 +339,7 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 // A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
 // stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
 // waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
-// steps alone (RunningSteps) hold x's step and z's and not y's, and the step of agent k (the first
-// running step whose plan agent, RunningStep.Agent, is k) is x's. Once y's wait ends, its step is
+// steps alone (RunningSteps) hold x's step and z's and not y's. Once y's wait ends, its step is
 // among the running steps again, in task id order.
 //
 // The fault it catches is a read of the running steps that keeps a step that waits, which would
@@ -395,9 +394,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			must(t, err)
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)
-			}
-			if at := slices.IndexFunc(read.Running, func(step RunningStep) bool { return step.Agent == "k" }); at < 0 || read.Running[at] != x {
-				t.Fatalf("the first running step of plan agent k of %s, of %+v, is not x's step %+v", issue.Key, read.Running, x)
 			}
 		})
 	}

@@ -194,22 +194,17 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, issue.Phase)
 }
 
-// PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
-// a silence only the store can answer: false for a phase its terminating fact has met
-// (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
-// phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
-// role's row now, read with no walk (phaseRowNow). It answers that row too, so the silence repair
-// reads it once.
-func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
+// PhaseWorkerOwedTurn is whether the worker of a step of issue, whose row is row (the step's row,
+// OpenStepWorkers), is still owed a turn, the half of a silence only the store can answer: false
+// for a phase its terminating fact has met (PhaseFinished) and for a role whose completion of this
+// phase entry the workflow accepted (row's CompletedAt, which the next phase's start clears in
+// clearHandoff).
+func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, row record.PhaseRow) (bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
-		return record.PhaseRow{}, false, err
+		return false, err
 	}
-	row, err := phaseRowNow(ctx, store, tx, issue, role)
-	if err != nil {
-		return record.PhaseRow{}, false, err
-	}
-	return row, row.CompletedAt.IsZero(), nil
+	return row.CompletedAt.IsZero(), nil
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -1638,11 +1633,11 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	case record.RowOfTheStep:
 		row.LastHandoff = now.LastHandoff
 	case record.RowOfNoStep:
-		row.StepTask, row.StepPlace = w.Task, place
-		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place)
+		row.StepTask, row.StepPlace = w.Task, place.Position
+		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Position)
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
-		row.StepTask, row.StepPlace = w.Task, place
+		row.StepTask, row.StepPlace = w.Task, place.Position
 	}
 	return row, nil
 }

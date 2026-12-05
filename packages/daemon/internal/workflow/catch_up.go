@@ -434,8 +434,7 @@ func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 // role, the ready of each step's claim is that step's own; and whether ready is the worker. stepped
 // says it found such a step. Where role has open steps and no row of theirs names ready, ready is
 // no worker. Where role has no open step, ready is the worker where it is the claim role's row now
-// names (stepWorkers.of), the read before tasks, which the ready's conflict notice, ask and hold
-// read there.
+// names (stepWorkers.of), which the ready's conflict notice, ask and hold read there.
 func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, workers stepWorkers) (scope TaskScope, stepped, works bool, err error) {
 	open := false
 	for _, step := range OpenStepsOf(issue) {

@@ -1666,9 +1666,9 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	}
 	// The members first, then the root's architect, since the gate is the root's. The workers told
 	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles (the name of the claim that runs the step,
-	// record.RunningStep.RunsAsAgent), so a held step names nobody, and neither does a member's step
-	// of the architect, since accepting is an architect's own.
+	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
+	// nobody, and neither does a member's step of the architect, since accepting is an architect's
+	// own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
@@ -1873,9 +1873,9 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 }
 
 // acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting),
-// by the name of the claim that runs it (record.RunningStep.RunsAsAgent): the record the architect
-// that holds member in the holder form is told on, "" for a step of the key owner, whose agent has
-// no name on the issue, and for a member at no accepting step.
+// by record.RunningStep.RunsAsAgent: the record the architect that holds member in the holder form
+// is told on, "" for a step of the key owner, whose agent has no name on the issue, and for a
+// member at no accepting step.
 func acceptingStepAgent(member record.Issue) claim.Agent {
 	if at := member.RunningAt(phase.Accepting); len(at) > 0 {
 		return at[0].RunsAsAgent

@@ -62,20 +62,17 @@ type NewsHolder struct {
 
 // PhaseHolder is the holder of agent's step of member where a phase worker holds it: in the
 // project whose token is c.project, the claim that works the role of member's running step whose
-// agent is agent (Issue.Running, by the name of the claim that runs the step, under which its news
-// is kept: RunningStep.RunsAsAgent), one of the steps that take work (Issue.TakesWork: not held, not
-// the architect's).
-// The claim is the worker of that running step (StepWorkerAt) over the step's row among the
-// member's phases rows (readPhases): the row of the step's task and place (StepRowOf), and for a
-// run with no plan rows the role's row now (PhaseRowOf, RowNow), as RoleRowAt reads every role of
-// such a run. So where two tasks each stand at a step of one role, each agent's holder is the claim
-// of its own step: the claim that row names, and where that step's own row does not stand yet, the
-// claim its entry will name, from the steps of the task in the plan of the member's run (readPlan),
-// which is read only where the step's own row does not stand. It can belong to a numbered agent of
-// the role on its step (WorkerClaim). An agent with no step that takes work or a role whose own
-// token cannot be built has no phase holder and causes no read. A StepWorkerAt error after that
-// token check breaks an invariant: it must yield either a stored claim, the claim of a plan step,
-// or the role's own token.
+// agent is agent (Issue.Running, by RunningStep.RunsAsAgent), one of the steps that take work
+// (Issue.TakesWork: not held, not the architect's). The claim is the worker of that running step
+// (StepWorkerAt) over the step's row among the member's phases rows (readPhases): the row of the
+// step's task and place (StepRowOf), and for a run with no plan rows the role's row now
+// (PhaseRowOf, RowNow), as RoleRowAt reads every role of such a run. So where two tasks each stand
+// at a step of one role, each agent's holder is the claim of its own step. The plan of the
+// member's run (readPlan), whose task's steps StepWorkerAt reads where the step's own row does not
+// stand, is read only there. An agent with no step that takes work or a role whose own token
+// cannot be built has no phase holder and causes no read. A StepWorkerAt error after that token
+// check breaks an invariant: it must yield either a stored claim, the claim of a plan step, or the
+// role's own token.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
@@ -105,7 +102,7 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 			steps = stored.Steps[step.Task]
 		}
 	}
-	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, steps)
+	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, step.Place, steps)
 	if err != nil {
 		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, step.Role, err)
 	}

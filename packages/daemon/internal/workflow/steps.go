@@ -438,7 +438,8 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's. The worker is the role of the
 // step at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs,
-// it is never another task's role, and the rows of both roles are read once.
+// it is never another task's role; its claim is the worker of that step (ScopeWorker) and its
+// moment that step's row's, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
 	issue, w := s.issue, s.walk
 	worker := w.endingRole(at)
@@ -459,11 +460,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 			return "", time.Time{}, nil
 		}
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	agent, err := record.WorkerClaim(project, issue.Key, worker, rows)
+	agent, err := ScopeWorker(s, worker, rows)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
@@ -471,7 +468,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody for a merge
 // GitHub has already made, where no merger starts, and otherwise the claim the step at s's task's
 // place runs as, of the role of that step (Walk.endingRole), never another task's at the same
-// phase (stepRunsOn: the plan step's own token for a planned non-owner step, the role's own else).
+// phase (stepRunsOn, record.PlaceClaim).
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -502,21 +499,18 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	return stepClaim(issue, issue.Key, worker)
 }
 
-// agentOf is the name of the agent whose claim works place on w, under which that agent's record
-// of the design news is kept (record.PlaceAgents' claimAgent, record.RunningStep.RunsAsAgent, over
-// the plan step stepOf finds for it): baselineTold writes and reads the records under it.
+// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (record.PlaceAgents'
+// claimAgent, over the plan step stepOf finds for it), under which that agent's record of the
+// design news is kept: baselineTold writes and reads the records under it.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	step, planned := stepOf(w, place)
 	_, claimAgent := record.PlaceAgents(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 	return claimAgent
 }
 
-// stepRunsOn is the claim the step a role enters runs on, the one rule startAgent and entryClaim
-// share with the worker of a step whose row does not stand yet (record.PlaceClaim under issue's
-// project token, which record.StepWorkerAt reads too): the step's own token where the step is
-// planned and not the key owner's (record.StepToken — a second agent of a role on its own numbered
-// claim, a keyed agent of another role on that role's own claim), and the role's own token
-// otherwise. step and planned are stepOf's read of the place the role stands at.
+// stepRunsOn is the claim the step a role enters runs on (record.PlaceClaim under issue's project
+// token), which startAgent and entryClaim read. step and planned are stepOf's read of the place the
+// role stands at.
 func stepRunsOn(issue record.Issue, role claim.Role, step record.PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

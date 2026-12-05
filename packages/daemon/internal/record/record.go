@@ -811,7 +811,7 @@ type HeldTask struct {
 // held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
 // decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
-// of (api's heldTaskOfRole). None where stored is nil.
+// of (api's heldTaskOfClaim). None where stored is nil.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
@@ -1166,8 +1166,9 @@ func (i Issue) WorkingPhase() phase.Phase {
 // here once, which each reader's doc points to: a read that goes from a claim to its step reads
 // RunsAsAgent, through StepOfClaimAgent, since a claim is a session — the completion's task
 // (workflow's completionScope, api's completingTask), a move back's (workflow's backwardScope,
-// api's taskOfAgent, the architect's read), a merge forward's (workflow's agentTask) and a start's
-// branch (workflow's nameStartBranch); a read that asks whether an agent is busy or waits for it
+// api's taskOfAgent), a failure's and a restart's (workflow's scopeOfRole), a retry's held task
+// (api's heldTaskOfClaim), a merge forward's (workflow's agentTask) and a start's branch
+// (workflow's nameStartBranch); a read that asks whether an agent is busy or waits for it
 // reads Agent — workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters
 // (Store.AgentWaiters). The design news is kept under RunsAsAgent too (DesignTold.Agent), so it
 // follows the claim and its session: the holder of an agent's news (PhaseHolder,
@@ -1276,11 +1277,11 @@ func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 // (RunningStep): agent is the plan's name of it (PlaceAgent), and claimAgent the name of the agent
 // whose claim runs the place, under which the record of what that agent took of the design is kept
 // (DesignTold.Agent). For a planned step that is not the key owner's claimAgent is the name
-// RunsAsAgent gives the step, the one rule StepToken reads too, so the claim and the record never
-// drift; "" for a planned step of the key owner, so its record is the issue's own, which runs on
-// the claim of the issue's own architect (OwnerClaim). Every place no plan step works gives both
-// names the role of at, as PlaceAgent names it, the accepting place among them, where that role is
-// the architect (OwnerClaim).
+// RunsAsAgent gives the step; "" for a planned step of the key owner, so its record is the issue's
+// own, which runs on the claim of the issue's own architect (OwnerClaim). The claim a planned
+// step's worker runs on is built from claimAgent (PlaceClaim), so the claim and the record never
+// drift. Every place no plan step works gives both names the role of at, as PlaceAgent names it,
+// the accepting place among them, where that role is the architect (OwnerClaim).
 func PlaceAgents(step PlanStep, planned bool, at phase.Phase) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, at)
 	switch {
@@ -1371,10 +1372,9 @@ func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 // runs each step (RunningStep.RunsAsAgent), false where none does: the read every reader that goes
 // from a claim to its step takes, by the rule RunningStep states. No claim's agent is named "", so
 // none is its step: a step of the key owner runs on the issue's own architect's claim. The first
-// match is the step only because at most one running step runs on a claim at a time, which
-// INFRA-4112's claim check gives (the keys of two tasks on one role run on the role's own claim and
-// never start on it at once), so a later change that lets two steps run on one claim must change
-// this read too.
+// match is the step because at most one running step runs on a claim at a time, which holds while
+// a plan holds one task (plan.Supported refuses a plan of more than one), so a change that lets two
+// steps run on one claim must change this read too.
 func (i Issue) StepOfClaimAgent(agent claim.Agent) (RunningStep, bool) {
 	if agent == "" {
 		return RunningStep{}, false
@@ -1784,6 +1784,12 @@ type PhaseEntry struct {
 	// Claim and StepTask are the row's PhaseRow.Claim and PhaseRow.StepTask.
 	Claim    claim.Token
 	StepTask string
+}
+
+// EntryOfRow is what PhaseEntries answers for row, the role's row now, read from the row itself,
+// for a reader that holds the issue's rows whole (admit's readSlotHolders, over Store.PhasesOf).
+func EntryOfRow(row PhaseRow) PhaseEntry {
+	return PhaseEntry{Entry: row.Entry, RaisedAt: row.EntryRaisedAt, Resumed: row.EntryAwaiting != nil, Claim: row.Claim, StepTask: row.StepTask}
 }
 
 // ReviewDecision is what one review decided: its state (changes_requested or approved), its body,
@@ -3537,6 +3543,13 @@ type Store interface {
 	// row the record does not hold is absent from the answer, which reads as the zero entry: a
 	// role no transition has ever handed work on.
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
+	// PhasesOf is every phases row of each of issues, by issue, read in one statement whatever the
+	// number of issues: each issue's rows are what Phases answers for it, in the same order, and an
+	// issue with no row has no entry. Admission's repairs over phase workers name the worker of each
+	// open step from them (admit's phaseWorkers and readSlotHolders, through
+	// workflow.OpenStepWorkers), where a read an issue would cost a round trip a candidate on every
+	// pass.
+	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
@@ -4076,6 +4089,11 @@ type Store interface {
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
+	// PlansOf is the plan of each of issues at the issue's own generation, by issue, as Plan
+	// answers it, a plan that holds no task among them, read in one statement whatever the number of
+	// issues; an issue with no plan rows at its generation has no entry. It is read beside PhasesOf
+	// for the same callers.
+	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
 	// PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.
@@ -5044,10 +5062,8 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 }
 
 // WorkerClaimOfRow is WorkerClaim read from the one row given, row, the role's row as its caller
-// already holds it (StepWorkerAt passes the row of the step, and WorkerClaim passes PhaseRowOf):
-// row.Claim where that row runs a step of the plan (StepTask set) and names a claim of project
-// (claim.Token.Project), the role's own token (claim.NewToken) otherwise. Every reader that holds
-// the role's one row reads the worker through here.
+// already holds it: row.Claim where that row runs a step of the plan (StepTask set) and names a
+// claim of project (claim.Token.Project), the role's own token (claim.NewToken) otherwise.
 func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (claim.Token, error) {
 	if row.StepTask != "" && row.Claim != "" {
 		if of, ok := row.Claim.Project(); ok && of == project {
@@ -5057,26 +5073,23 @@ func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (cla
 	return claim.NewToken(project, issue, role)
 }
 
-// StepWorkerAt is the claim of the agent that works the step of row, role's row where a task
-// stands as the caller's own lookup found it (found: RoleRowAt, StepRowOf), on steps, that task's
-// steps: the one rule of the worker of a task's step. Where the step's own row stands
-// (RowOfTheStep), and for a row raised before the plan (RowOfNoStep) or the role's row now
-// (RowNow), it is the claim row names, else the role's own token (WorkerClaimOfRow). Where the
-// step's own row does not stand yet (NoRowOfTheStep: a task that stands at the step with no entry
-// of it), it is the claim that step's entry will name on its row (PlaceClaim, over the plan step
-// StepOfPlace finds at the row's place, rowPlace): a second agent of the role works its step, and
-// the retro after its task's last step of the type implementation, on its own numbered claim; the
-// key owner's step, the merge and a run with no plan rows on the role's own token. So a step's
-// worker is the same claim before its entry and after it. The step-worker fences
-// (intake.StepWorkerFence: the completion route's handoffPosition, the workflow's completion and
-// move back), the workflow's ScopeWorker (a start, a hook's prompt, a ready, admission) and the
-// holder of a step's design news (PhaseHolder) each read the worker here, over its own lookup of
-// the row.
-func StepWorkerAt(project, issue string, role claim.Role, row PhaseRow, found RowFound, steps []PlanStep) (claim.Token, error) {
-	if found != NoRowOfTheStep {
+// StepWorkerAt is the claim of the agent that works role's step at place at of a task, on steps,
+// that task's steps, where the caller's own lookup of the role's row there found row as found
+// (RoleRowAt, StepRowOf): the one rule of the worker of a task's step. Where the step's own row
+// stands (RowOfTheStep), and for the role's row now (RowNow: a role the task gives no place, and
+// every role of a run with no plan rows), it is the claim row names, else the role's own token
+// (WorkerClaimOfRow). Where the step's own row does not stand yet, whether the role's row of no
+// step stands for it (RowOfNoStep: a row a new generation cleared, which keeps the claim it named,
+// or a row the release before wrote) or no row does (NoRowOfTheStep), it is the claim the step's
+// entry will name on its row (PlaceClaim, over the plan step StepOfPlace finds at at): a second
+// agent of the role works its step, and the retro after its task's last step of the type
+// implementation, on its own numbered claim; the key owner's step and the merge on the role's own
+// token. So a step's worker is the same claim before its entry and after it.
+func StepWorkerAt(project, issue string, role claim.Role, row PhaseRow, found RowFound, at TaskPlace, steps []PlanStep) (claim.Token, error) {
+	if found == RowOfTheStep || found == RowNow {
 		return WorkerClaimOfRow(project, issue, role, row)
 	}
-	step, planned := StepOfPlace(steps, rowPlace(role, row))
+	step, planned := StepOfPlace(steps, at)
 	return PlaceClaim(project, issue, role, step, planned)
 }
 

@@ -1374,7 +1374,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// later call under that key is judged by the fence again. The row read here, on the walk of the
 	// completion's scope (completionScope), is the one pastCompletion reads below, and that scope is
 	// the one pastCompletion and returnToOf read, since nothing is written before them.
-	row, rowFound, err := e.stepRowOn(ctx, tx, *issue, s.walk, fact.Role)
+	row, rowPlace, rowFound, err := e.stepRowOn(ctx, tx, *issue, s.walk, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1382,9 +1382,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// Two claims of one issue can hold one role (record.WorkerClaim), and the step's worker is the
-	// claim the role's row names, or, before the step's entry wrote its row, the claim its plan step
-	// runs on (stepWorkerOf, record.StepWorkerAt). A completion from the other is no report of
+	// Two claims of one issue can hold one role (record.WorkerClaim), and the step's worker is one
+	// of them (stepWorkerOf, record.StepWorkerAt). A completion from the other is no report of
 	// the step: taken, it would move the issue and write its own claim on the row, and every later
 	// start and message of the step would reach it. It is refused before this transaction writes
 	// anything (intake.StepWorkerFence says what the route can have recorded by then), and left
@@ -1392,7 +1391,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// claim. A row that runs no step of the plan names no worker, and a completion that names no
 	// claim, from a route before the claim was carried, is judged by its role as before.
 	if row.StepTask != "" {
-		worker, err := stepWorkerOf(*issue, s.walk, fact.Role, row, rowFound)
+		worker, err := stepWorkerOf(*issue, s.walk, fact.Role, row, rowPlace, rowFound)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -2903,8 +2902,8 @@ func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 // that names no claim is the architect's of the role's step as it stands, and is never refused
 // here. The operator's retry names its claim's token whole, the role's own included (api's
 // restartWorkedPhase, intake.RestartPhase.Claim), so a step that moved from the role's own claim to
-// a numbered agent's (record.WorkerClaim) is refused too. An issue whose key names no claim
-// (recordsSteps) has no worker to refuse a restart for.
+// a numbered agent's is refused too. An issue whose key names no claim (recordsSteps) has no worker
+// to refuse a restart for.
 func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, asked claim.Token) (*intake.Refusal, error) {
 	if asked == "" || !recordsSteps(s.issue) {
 		return nil, nil
@@ -3242,7 +3241,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
 	}
-	row, rowFound, err := e.stepRowOn(ctx, tx, *issue, w, fact.Requester)
+	row, rowPlace, rowFound, err := e.stepRowOn(ctx, tx, *issue, w, fact.Requester)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3259,12 +3258,12 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// A phase worker's move is its step's worker's decision: two claims of one issue can hold one
 	// role (record.WorkerClaim), and the move names the claim that asked it (By). A claim that does
-	// not work the step (stepWorkerOf: the claim the role's row names on it, or the claim its plan
-	// step runs on before its entry wrote that row) works nothing the move would send back, so its
-	// move is refused, unspent. A row that runs no step of the plan names no worker, and a move that
-	// names no claim, from a route before the claim was carried, is judged by its role as before.
+	// not work the step (stepWorkerOf, record.StepWorkerAt) works nothing the move would send back,
+	// so its move is refused, unspent. A row that runs no step of the plan names no worker, and a
+	// move that names no claim, from a route before the claim was carried, is judged by its role as
+	// before.
 	if fact.Requester != claim.RoleArchitect && fact.By != "" && row.StepTask != "" {
-		worker, err := stepWorkerOf(*issue, w, fact.Requester, row, rowFound)
+		worker, err := stepWorkerOf(*issue, w, fact.Requester, row, rowPlace, rowFound)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -4502,21 +4501,52 @@ func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // ScopeWorker is the claim of the worker on role's step of s's task, read from rows, the issue's
-// phases rows: record.StepWorkerAt, the one rule of a task's step's worker, over role's row of the
-// step where s's task stands (roleRowIn, the one rule of a role's row on a walk) and that task's
-// steps (stepWorkerOf) — the claim that row names, the role's own token where it runs no step of
-// the plan or names no claim, and where the step's own row does not stand yet the claim its entry
-// will name (record.PlaceClaim, as entryClaim names it). A task's scope reads its own task's row,
-// so where two tasks of one plan each stand at a step of one role (dispatch://INFRA-4113), each
-// names the claim of its own step. A scope with no plan rows reads the role's row now
-// (record.RowNow), the read before tasks. Each reader that holds a task's scope reads the worker
-// of that task's step here: the start a scope's door builds (scopeWorkerNamed), a hook's prompt,
-// the ready of a claim (readyStepOf), a failure's and a restart's check of the claim they name
-// (claimWorksOn, stepMovedRefusal) and admission's promotion of a member's owners (admit's
-// startMidPhaseMembers).
+// phases rows: the worker of that step (stepWorkerOf, record.StepWorkerAt) over role's row where
+// s's task stands (roleRowIn, the one rule of a role's row on a walk). A task's scope reads its own
+// task's row, so where two tasks of one plan each stand at a step of one role, each names the claim
+// of its own step. A scope with no plan rows reads the role's row now (record.RowNow).
 func ScopeWorker(s TaskScope, role claim.Role, rows []record.PhaseRow) (claim.Token, error) {
-	row, _, found := roleRowIn(rows, s.issue, s.walk, role)
-	return stepWorkerOf(s.issue, s.walk, role, row, found)
+	row, place, found := roleRowIn(rows, s.issue, s.walk, role)
+	return stepWorkerOf(s.issue, s.walk, role, row, place, found)
+}
+
+// StepWorker is one of an issue's open steps as OpenStepWorkers names it.
+type StepWorker struct {
+	Step  record.RunningStep
+	Scope TaskScope
+	Token claim.Token
+	Row   record.PhaseRow
+}
+
+// OpenStepWorkers is the worker of each of issue's open steps (OpenStepsOf, in task id order), on
+// stored, the plan of issue's run, and rows, its phases rows: the step; the scope of its task, at
+// the phase the step runs as (scopeOfStepOn); the claim of the worker on that step, ScopeWorker on
+// that scope; and the step's role's row read from that scope, stamped with the issue and the role
+// (phaseRowIn). A claim that works two of the steps is named once, for the first. It is the one rule
+// by which a repair that starts or weighs a phase worker takes the worker's claim, its row and the
+// scope its start is built on, each of one step: admission's selection of phase workers, for its
+// owed-entry repair and the tick's silent list (admit's phaseWorkersOf), the boot's resume
+// (suspendedPhaseOwners) and the silence repairs (phaseWorkerRecord). So where two tasks each stand
+// at a step of one role, each step's start carries its own task's claim, row and entry, never the
+// role's row now across the issue, and a repair that starts from a claim takes the step whose
+// worker that claim is, as the ready of a claim does (readyStepOf).
+func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) ([]StepWorker, error) {
+	var workers []StepWorker
+	for _, step := range OpenStepsOf(issue) {
+		s, err := scopeOfStepOn(issue, stored, step)
+		if err != nil {
+			return nil, err
+		}
+		token, err := ScopeWorker(s, step.Role, rows)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(workers, func(named StepWorker) bool { return named.Token == token }) {
+			continue
+		}
+		workers = append(workers, StepWorker{Step: step, Scope: s, Token: token, Row: phaseRowIn(rows, s.issue, s.walk, step.Role)})
+	}
+	return workers, nil
 }
 
 // scopeWorkerOf is ScopeWorker over the issue's phases rows: from workers where the caller read
@@ -4653,18 +4683,6 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return targets, nil
 }
 
-// phaseRowNow is role's row now among issue's phases rows (record.PhaseRowOf), read with no walk and
-// stamped with the issue and the role, also where the record holds none.
-func phaseRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
-	rows, err := store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return record.PhaseRow{}, err
-	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue.Key, role
-	return row, nil
-}
-
 // phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
 // stamped with the issue and the role, also where the record holds none: every caller that writes
 // the row back writes the row the role's next entry raises, and a caller that only reads it reads
@@ -4680,41 +4698,42 @@ func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, ro
 // phaseRowOn is phaseRow on w, the walk of issue's run as the caller holds it in tx, so a caller
 // that read the walk reads it once.
 func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, error) {
-	row, _, err := e.stepRowOn(ctx, tx, issue, w, role)
+	row, _, _, err := e.stepRowOn(ctx, tx, issue, w, role)
 	return row, err
 }
 
-// stepRowOn is phaseRowOn with how the row was found (stepRowIn), by which the step-worker fences
-// name the worker of the row's step (stepWorkerOf).
-func (e *Engine) stepRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.RowFound, error) {
+// stepRowOn is phaseRowOn with the place of the row in the task and how it was found (stepRowIn),
+// by which the step-worker fences name the worker of the row's step (stepWorkerOf).
+func (e *Engine) stepRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound, error) {
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
-		return record.PhaseRow{}, 0, err
+		return record.PhaseRow{}, record.TaskPlace{}, 0, err
 	}
-	row, found := stepRowIn(rows, issue, w, role)
-	return row, found, nil
+	row, place, found := stepRowIn(rows, issue, w, role)
+	return row, place, found, nil
 }
 
 // phaseRowIn is phaseRowOn on rows, issue's phases rows as the caller read them in tx, so a caller
 // that reads two rows, or the rows for something else too, reads them once.
 func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) record.PhaseRow {
-	row, _ := stepRowIn(rows, issue, w, role)
+	row, _, _ := stepRowIn(rows, issue, w, role)
 	return row
 }
 
-// stepRowIn is role's row among rows, issue's phases rows, where the task of w stands, and how it
-// was found (roleRowIn), stamped with the issue and the role, also where the record holds none.
-func stepRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.RowFound) {
-	row, _, found := roleRowIn(rows, issue, w, role)
+// stepRowIn is role's row among rows, issue's phases rows, where the task of w stands, with its
+// place in the task and how it was found (roleRowIn), stamped with the issue and the role, also
+// where the record holds none.
+func stepRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound) {
+	row, place, found := roleRowIn(rows, issue, w, role)
 	row.Issue, row.Role = issue.Key, role
-	return row, found
+	return row, place, found
 }
 
 // roleRowIn is role's row among rows, issue's phases rows, where the task of w, the walk of
 // issue's run, stands, with its place in the task and how it was found (record.RoleRowAt): the one
 // rule of the row every read and write of a role on a walk reads and every entry of a role raises.
 // A walk with no plan rows reads no task, so each role reads its one row (record.RowNow).
-func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
+func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, record.TaskPlace, record.RowFound) {
 	var task string
 	if w.Stored {
 		task = w.Task
@@ -4734,10 +4753,11 @@ func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
 }
 
-// rowWorker is the claim of the agent that works role's step, read from row, the role's row now, as
-// record.WorkerClaimOfRow reads it from one row: row.Claim where that row runs a step of the plan
-// and names a claim of issue's project, the role's own token otherwise, so a row that runs a step
-// but names none reads as the role's own claim's step rather than no worker's.
+// rowWorker is the claim of the agent that works role's step, read from row, the one row of role
+// the caller holds — the role's row now or the row an entry raises (enter), or the row where the
+// task stands (phaseRowOn) — as record.WorkerClaimOfRow reads it: row.Claim where that row runs a
+// step of the plan and names a claim of issue's project, the role's own token otherwise, so a row
+// that runs a step but names none reads as the role's own claim's step rather than no worker's.
 func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -4746,18 +4766,15 @@ func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.
 	return record.WorkerClaimOfRow(project, issue.Key, role, row)
 }
 
-// stepWorkerOf is the claim of the agent that works the step of row, role's row where the task of
-// w, the walk of issue's run, stands, as roleRowIn found it (found): record.StepWorkerAt under
-// issue's project token on w's steps, the claim the row names, as rowWorker reads it, where the
-// row stands, and the claim the step's entry will name (record.PlaceClaim, the rule stepRunsOn
-// reads) where the step's own row does not stand yet. The step-worker fences of a completion
-// (handoff) and of a move back (backward), and ScopeWorker, read the worker here.
-func stepWorkerOf(issue record.Issue, w Walk, role claim.Role, row record.PhaseRow, found record.RowFound) (claim.Token, error) {
+// stepWorkerOf is the claim of the agent that works role's step at place of the task of w, the walk
+// of issue's run, where roleRowIn found role's row there as row, found: record.StepWorkerAt under
+// issue's project token, on w's steps.
+func stepWorkerOf(issue record.Issue, w Walk, role claim.Role, row record.PhaseRow, place record.TaskPlace, found record.RowFound) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.StepWorkerAt(project, issue.Key, role, row, found, w.Steps)
+	return record.StepWorkerAt(project, issue.Key, role, row, found, place, w.Steps)
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what

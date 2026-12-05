@@ -1354,6 +1354,40 @@ func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string)
 	return entries, nil
 }
 
+// PhasesOf is every phases row of each of issues, by issue, in one statement whatever the number
+// of issues: each issue's rows are the rows Phases answers for it, in the same order (by role, task
+// and place), every column among them, for a caller that must read the rows of many issues and may
+// make no read for each (admit's phaseWorkers and readSlotHolders). An issue with no row has no
+// entry, which reads as the empty list Phases answers for it, and no issues reads nothing: the
+// query is not made. An error names how many issues the read was of and the first of them.
+func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
+	phases := make(map[string][]PhaseRow, len(issues))
+	if len(issues) == 0 {
+		return phases, nil
+	}
+	describe := "list the phases of " + issues[0]
+	if len(issues) > 1 {
+		describe = fmt.Sprintf("list the phases of %d issues from %s", len(issues), issues[0])
+	}
+	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
+		where issue = any($1) order by issue, role, step_task, step_place`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		phase, err := scanPhase(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+		phases[phase.Issue] = append(phases[phase.Issue], phase)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return phases, nil
+}
+
 // PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace), the
 // key of a phases row, so the run of each step a role runs keeps a row of its own.
 func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error {
