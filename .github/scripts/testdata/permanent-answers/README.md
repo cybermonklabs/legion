@@ -40,6 +40,14 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 | `git-503.transient.stderr` | git 2.47.3 | the same |
 | `sha256sum-gnu.permanent.stderr` | GNU coreutils | `sha256sum --check` of a file against another digest |
 | `sha256sum-busybox.permanent.stderr` | BusyBox | `busybox sha256sum -c` of a file against another digest |
+| `apk-404.permanent.stderr` | apk-tools 3.0.11 (Alpine's `apk-tools-static`) | `apk.static --usermode --root <dir> --initdb --no-cache --allow-untrusted --arch x86_64 --repository http://127.0.0.1:<port>/alpine/v3.24/main --no-scripts add git`, the index answered 404: one request |
+| `apk-504.transient.stderr` | apk-tools 3.0.11 | the same, the index answered 504 |
+| `uv-404.permanent.stderr` | uv 0.13.5 | `UV_PYTHON_INSTALL_MIRROR=http://127.0.0.1:<port>/py uv python install 3.13.1 --install-dir <dir>`, the archive answered 404: one request |
+| `uv-504.transient.stderr` | uv 0.13.5 | the same, the archive answered 504: uv made four requests |
+| `corepack-404.permanent.stderr` | corepack 0.36.0 (Node 24.22.1) | `COREPACK_NPM_REGISTRY=http://127.0.0.1:<port> COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm@11.24.0 --version`, the registry answered 404: one request |
+| `corepack-504.transient.stderr` | corepack 0.36.0 | the same, the registry answered 504 |
+| `playwright-404.permanent.stderr` | Playwright 1.64.1 | `PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:<port> node /tmp/playwright-core/cli.js install webkit`, the archive answered 404: Playwright made five requests; the stack lines name the module at `/tmp/playwright-core/`, where the worker image's webkit-check stage puts it, in place of the pod's own path |
+| `playwright-504.transient.stderr` | Playwright 1.64.1 | the same, the archive answered 504 |
 
 ## Copied from cybermonklabs/legion#7157
 

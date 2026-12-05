@@ -1258,4 +1258,107 @@ run_retry "a tool" 5 --
 check "a call with nothing after -- is refused" "$(is "$status" 2)"
 check "and names the --" "$(contains "$out" '^::error::.*--')"
 
+# The RUNs whose retried commands run apk, uv, Playwright or corepack. Each of those tools names an
+# answer no retry changes in its own words (testdata/permanent-answers/: apk's `HTTP 404`, uv's
+# `404 Not Found`, Playwright's `server returned code 404`, corepack's `HTTP 404`), so check
+# c-permanent-one-attempt of dispatch://INFRA-1545 asks their copy of retry() to end the ladder at
+# that answer, as the curl, apt, Bun and Go copies above end theirs, and to go on through the
+# tool's 504. Each such RUN is found by the tool its retried commands run, and the case counts them,
+# so a RUN that stops running the tool, or one more that runs it, changes the count it reads.
+echo "case: each RUN that retries apk, uv, Playwright or corepack ends its ladder at that tool's 404, and goes on through its 504"
+mkdir -p "$work/tool-copies"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$repository" "$work/tool-copies" <<'PY'
+import os
+import re
+import sys
+
+repository, out = sys.argv[1:3]
+files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
+         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+# The words of a retried command that name each tool, read after `retry <bound> "<what>"`.
+marks = [("apk", re.compile(r"^apk$")), ("uv", re.compile(r"(^|/)uv$")),
+         ("playwright", re.compile(r"playwright-core/cli\.js$")),
+         ("corepack", re.compile(r"^\"?\$?\{?(shim|pnpm|pnpx|yarn|yarnpkg)\}?\"?$"))]
+found = 0
+for name in files:
+    with open(os.path.join(repository, name)) as handle:
+        lines = handle.read().split("\n")
+    logical, start = [], None
+    for number, line in enumerate(lines, 1):
+        if start is not None and line.lstrip().startswith("#"):
+            continue
+        if start is None:
+            start, logical = number, []
+        if line.endswith("\\"):
+            logical.append(line[:-1])
+            continue
+        logical.append(line)
+        text = "".join(logical)
+        begin = text.find("retry() {")
+        if text.startswith("RUN ") and begin >= 0:
+            ran = set()
+            for words in re.findall(r"retry [0-9]+ \"[^\"]*\" ([^;&|)]*)", text):
+                for word in words.split():
+                    if word == "env" or re.match(r"^[A-Z_]+=", word):
+                        continue
+                    for tool, mark in marks:
+                        if mark.search(word) or (tool == "playwright" and any(mark.search(w) for w in words.split())):
+                            ran.add(tool)
+                    break
+            for tool in sorted(ran):
+                found += 1
+                end = text.index("done; }", begin) + len("done; }")
+                pattern = re.search(r"permanent='([^']*)'", text[:begin])
+                base = os.path.join(out, str(found))
+                with open(base + ".where", "w") as f:
+                    f.write(f"{name}:{start} ({tool})\n")
+                with open(base + ".tool", "w") as f:
+                    f.write(tool + "\n")
+                with open(base + ".function", "w") as f:
+                    f.write(text[begin:end] + "\n")
+                with open(base + ".pattern", "w") as f:
+                    f.write("" if pattern is None else pattern.group(1))
+        start = None
+print(found)
+PY
+tool_copies=$(find "$work/tool-copies" -name '*.where' | wc -l | tr -d ' ')
+# apk in go-base and in the tar stage of the worker image, in the Envoy image's build stage and in
+# the held-port image's wrapper stage; uv in the worker image's azure-cli RUN; Playwright in its
+# webkit-check stage; corepack's shims in its runtime stage.
+check "the RUNs that retry apk, uv, Playwright or corepack are the seven this case names" "$(is "$tool_copies" 7)"
+for (( n = 1; n <= tool_copies; n++ )); do
+  where=$(cat "$work/tool-copies/$n.where")
+  tool=$(cat "$work/tool-copies/$n.tool")
+  {
+    printf 'sleep() { :; }\n'
+    printf "permanent='%s'; " "$(cat "$work/tool-copies/$n.pattern")"
+    cat "$work/tool-copies/$n.function"
+    printf 'retry 5 "the stand-in" "$1" "$2" "$3"\n'
+  } > "$work/tool-copy.sh"
+  for shell in dash busybox; do
+    if [ "$shell" = dash ]; then
+      run=(dash "$work/tool-copy.sh") path=$PATH
+    else
+      run=(busybox sh "$work/tool-copy.sh") path="$work/busybox-bin:$PATH"
+    fi
+    for sample in "$answers/$tool"-*.stderr; do
+      : > "$work/answering.count"
+      set +e
+      PATH="$path" "${run[@]}" "$work/answering" "$sample" "$work/answering.count" > /dev/null 2> "$work/tool-copy.err"
+      copy_status=$?
+      set -e
+      made=$(grep -c . "$work/answering.count" || true)
+      case ${sample##*/} in
+        *.permanent.stderr)
+          check "$where under $shell: ${sample##*/} is one attempt, with the line of an answer no retry changes" \
+            "$(is "$made|$copy_status|$(grep -cx 'retry: the stand-in: attempt 1 of 5 failed with an answer no retry changes (exit 1)' "$work/tool-copy.err" || true)" "1|1|1")"
+          ;;
+        *)
+          check "$where under $shell: ${sample##*/} is five attempts" "$(is "$made|$copy_status" "5|1")"
+          ;;
+      esac
+    done
+  done
+done
+
 summary "ci-retry.sh"
