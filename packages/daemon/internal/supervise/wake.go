@@ -183,7 +183,7 @@ type wake struct {
 	dueAtJoin time.Time
 	kind      WakeKind
 	state     ClaimState
-	run    func(context.Context) error
+	run       func(context.Context) error
 	// again is the work this wake holds raised again from the top (launchAfter), for the turn
 	// whose own lifecycle recheck the store could not answer: that retry waits the probe interval
 	// (relaunchLater, relaunchAgain) and must recheck the lifecycle when it comes, as every launch
@@ -321,7 +321,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// The operator counts the paced wakes of a minute against the rate and the burst this line
 		// names (R6), so a wake no pacing could have held — the pacing off, or this wake let
 		// through — says so rather than swelling that count.
-		m.wakeRan(kind, false, 0, wakepace.Let{}, time.Time{})
+		m.wakeRan(kind, false, 0, wakepace.Let{}, nil)
 		return run(ctx)
 	}
 	// Past the return above there is a pacer and this wake is not one it lets through, so the
@@ -331,7 +331,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	place := m.placeFor(carried, now)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
-		m.wakeRan(kind, true, 0, let, time.Time{})
+		m.wakeRan(kind, true, 0, let, nil)
 		return run(ctx)
 	}
 	// The intent of a stale-plugin relaunch travels with the launch it names, so the wake that
@@ -365,7 +365,8 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	m.parkedWake = parkedWake{kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,
 		"kind", w.kind, "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
-		"messageQueue", first, "otherQueue", second, "rate", m.deps.WakePace.Rate, "burst", m.deps.WakePace.Burst)
+		"passes", w.place.Passes(), "messageQueue", first, "otherQueue", second,
+		"rate", m.deps.WakePace.Rate, "burst", m.deps.WakePace.Burst)
 }
 
 // parkedWake is the last wake of a claim that began to wait in the pacing, kept on the machine so
@@ -632,7 +633,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		if paced {
 			let, _ = waiting.letOut()
 		}
-		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting.dueAtJoin)
+		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
 	}
 	return waiting.run(ctx)
 }
@@ -710,14 +711,22 @@ const messageLate = 45 * time.Minute
 // came late for the message, at Warn and under the same message text, so that one grep still
 // finds every wake. rate and burst are the pace it was held to, so one line says both what
 // happened and what the operator set. The claim is the logger's own (NewMachine).
-func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, dueAtJoin time.Time) {
+func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, w *wake) {
 	late := !let.At.IsZero() && m.claim.MessageMarked() && let.At.Sub(m.claim.MessageMarkAt) > messageLate
 	level := slog.LevelInfo
 	if late {
 		level = slog.LevelWarn
 	}
+	var due time.Time
+	var passed, left int
+	if w != nil {
+		due = w.dueAtJoin
+		if w.place != nil {
+			passed, left = w.place.Waited()
+		}
+	}
 	m.log.Log(context.Background(), level, WakeRanMessage,
-		WakeRanFields(kind, paced, waitedFor, let, late, m.deps.WakePace.Rate, m.deps.WakePace.Burst, dueAtJoin)...)
+		WakeRanFields(kind, paced, waitedFor, let, late, m.deps.WakePace.Rate, m.deps.WakePace.Burst, due, passed, left)...)
 }
 
 // WakeRanMessage and WakeRanFields are the shape of that line, for the one wake lane outside this
@@ -736,11 +745,16 @@ const WakeRanMessage = "supervise: wake ran"
 //
 // dueAtJoin is the moment the pacing estimated for this wake as it began to wait (wake.dueAtJoin),
 // and the zero time for a wake that never waited or whose lane keeps no such estimate. Where it
-// stands, the line also names how much later than that moment the wake really ran (`laterThanDue`):
-// the wakes that joined ahead of it meanwhile, the jitter and any late timer, all of which move a
-// due time with nothing written anywhere else (dispatch://INFRA-8048 R2). A negative difference is
-// a wake let out earlier than its join was told, which a Leave ahead of it does.
-func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, lateForMessage bool, rate, burst int, dueAtJoin time.Time) []any {
+// stands, the line names how much later than that moment the wake really ran (`laterThanDue`) and
+// the three things that make up the difference, each of which moves a due time with nothing
+// written anywhere else (dispatch://INFRA-8048 R2): how many wakes went ahead of this one after
+// it joined (`passedBy`), how many waiting ahead of it gave their place up (`leftAhead`), and how
+// long after the moment the limiter reserved the turn really came (`turnLate`), which is named
+// only when it is more than one interval of the operator's rate, since a shorter delay is the
+// clock's own grain. The rest of the difference is the jitter the limiter drew.
+func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, lateForMessage bool, rate, burst int,
+	dueAtJoin time.Time, passedBy, leftAhead int,
+) []any {
 	fields := []any{"kind", kind, "waited", waitedFor > 0}
 	if waitedFor > 0 {
 		fields = append(fields, "waitedFor", waitedFor)
@@ -750,10 +764,13 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 		fields = append(fields, "queue", let.Queue.String(), "turnsWaited", let.Turns)
 	}
 	if !dueAtJoin.IsZero() {
-		fields = append(fields, "dueAtJoin", dueAtJoin)
+		fields = append(fields, "dueAtJoin", dueAtJoin, "passedBy", passedBy, "leftAhead", leftAhead)
 		if !let.At.IsZero() {
 			fields = append(fields, "laterThanDue", let.At.Sub(dueAtJoin))
 		}
+	}
+	if rate > 0 && let.Late > time.Minute/time.Duration(rate) {
+		fields = append(fields, "turnLate", let.Late)
 	}
 	if lateForMessage {
 		fields = append(fields, "lateForMessage", true)

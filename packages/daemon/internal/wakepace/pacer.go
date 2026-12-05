@@ -91,9 +91,18 @@ type Place struct {
 	queue Queue
 	state placeState
 	// joined is the pacer's turns at the Join, from which Let.Turns counts.
-	joined  int
-	let     Let
-	release func(Let)
+	joined int
+	// passed is how many wakes went ahead of this one after it joined, and left how many waiting
+	// ahead of it gave their place up. They are the two things that move a waiting place's
+	// estimate while the place itself does nothing, so the daemon names them in the line the wake
+	// writes when it runs: a reader of one line then knows whether the wait was the queue it
+	// joined or the queue that formed over it (dispatch://INFRA-8048 R2).
+	passed int
+	left   int
+	// joinPassed is how many waiting places this one went ahead of as it took its place (Passes).
+	joinPassed int
+	let        Let
+	release    func(Let)
 }
 
 // placeState is where a place is in its life: waiting in a queue, let out, or gone by a Leave.
@@ -115,6 +124,13 @@ type Let struct {
 	// Turns is how many turns came from the place's Join to its let-out, the turn that let it out
 	// among them: 0 for a place let out at its Join, 1 for one let out at the turn pending then.
 	Turns int
+	// Late is how long after the moment the limiter reserved for this turn the turn really came:
+	// the clock's timer firing late, a goroutine that waited for a processor, or a release ahead
+	// of it that held the turn's goroutine. It is zero for a turn that came on time and for a
+	// place let out at its Join, which reserves no turn to be late for. The daemon names it in
+	// the line the wake writes when a turn is more than one interval late, which is a delay no
+	// queue and no estimate accounts for (dispatch://INFRA-8048 R2).
+	Late time.Duration
 }
 
 // Join takes a place at the back of q. On a pacer with both queues empty and no turn pending it
@@ -134,7 +150,7 @@ func (p *Pacer) Join(q Queue) *Place {
 	}
 	turn := p.limiter.Reserve(now)
 	if !turn.After(now) {
-		p.letOut(pl, now, 0)
+		p.letOut(pl, now, 0, 0)
 		p.mu.Unlock()
 		return pl
 	}
@@ -148,17 +164,37 @@ func (p *Pacer) Join(q Queue) *Place {
 	return pl
 }
 
-// wait puts pl at the back of its queue. The caller holds mu.
+// wait puts pl at the back of its queue, counting the waiting places it goes ahead of (pass). The
+// caller holds mu.
 func (p *Pacer) wait(pl *Place) {
 	pl.joined = p.turns
 	p.queues[pl.queue] = append(p.queues[pl.queue], pl)
+	if pl.queue == First {
+		pl.joinPassed = p.pass(pl)
+	}
 }
 
-// letOut lets pl out at now, turns turns after its Join, and counts it in the share's run. The
-// caller holds mu, and pl is in no queue.
-func (p *Pacer) letOut(pl *Place, now time.Time, turns int) {
+// pass counts pl ahead of every place waiting in Second: pl joined First, which the share rule
+// lets out three turns in four, so each of them is served later than it would have been. It
+// answers how many, which the caller logs, and is the one place that counts a pass — a Second
+// join passes nobody, since it goes behind every place that waits. The caller holds mu.
+func (p *Pacer) pass(pl *Place) int {
+	passed := 0
+	for _, other := range p.queues[Second] {
+		if other != pl {
+			other.passed++
+			passed++
+		}
+	}
+	return passed
+}
+
+// letOut lets pl out at now, turns turns after its Join and late after the moment the limiter
+// reserved for that turn, and counts it in the share's run. The caller holds mu, and pl is in no
+// queue.
+func (p *Pacer) letOut(pl *Place, now time.Time, turns int, late time.Duration) {
 	pl.state = stateLetOut
-	pl.let = Let{At: now, Queue: pl.queue, Turns: turns}
+	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Late: max(late, 0)}
 	if pl.queue == First {
 		p.run++
 	} else {
@@ -187,7 +223,7 @@ func (p *Pacer) turn() {
 	p.held = false
 	p.turns++
 	if pl := p.head(); pl != nil {
-		p.letOut(pl, now, p.turns-pl.joined)
+		p.letOut(pl, now, p.turns-pl.joined, now.Sub(p.pending))
 		release, let, pl.release = pl.release, pl.let, nil
 	}
 	if len(p.queues[First])+len(p.queues[Second]) > 0 {
@@ -294,19 +330,39 @@ func (pl *Place) Bind(release func(Let)) (Let, bool) {
 // token, and the turn it would have taken goes to the next head; its release is never called. A
 // Leave of a place let out already, or gone, does nothing: a release already on its way still
 // runs, and Let says which came first.
+//
+// Every place still waiting behind it in its queue counts the leave, since the turn it gave up is
+// theirs (Place.left): a wake that runs earlier than its join was told reads that count for the
+// reason (dispatch://INFRA-8048 R2).
 func (pl *Place) Leave() {
 	p := pl.pacer
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	behind := p.behind(pl)
 	if p.remove(pl) {
 		pl.state, pl.release = stateGone, nil
+		for _, other := range behind {
+			other.left++
+		}
 	}
+}
+
+// behind is the waiting places of pl's own queue that stand behind it, and none for a place that
+// does not wait. The caller holds mu.
+func (p *Pacer) behind(pl *Place) []*Place {
+	q := p.queues[pl.queue]
+	i := slices.Index(q, pl)
+	if i < 0 {
+		return nil
+	}
+	return slices.Clone(q[i+1:])
 }
 
 // Mark moves a place waiting in Second to the back of First, and reports whether it moved: false
 // for a place in First already, let out, or gone. It is how a wake a later report marks — the
 // listener's message for a claim already waiting — goes ahead without starting its wait again:
-// its turns still count from its Join.
+// its turns still count from its Join. The places it now goes ahead of count the pass, as they do
+// for a place that joins First outright (wait, pass).
 func (pl *Place) Mark() bool {
 	p := pl.pacer
 	p.mu.Lock()
@@ -316,7 +372,30 @@ func (pl *Place) Mark() bool {
 	}
 	pl.queue = First
 	p.queues[First] = append(p.queues[First], pl)
+	pl.joinPassed += p.pass(pl)
 	return true
+}
+
+// Passes is how many waiting places this one went ahead of as it took its place: the places of the
+// second queue at its join, for a place that joined the first queue, and none for a place that
+// joined the second, which goes behind everything that waits. A Mark adds the places it passed on
+// its way to the first queue.
+func (pl *Place) Passes() int {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return pl.joinPassed
+}
+
+// Waited is what happened to this place's line after it joined: how many wakes went ahead of it
+// (passed) and how many waiting ahead of it gave their place up (left). The two are what move a
+// due time while the place itself does nothing, and the line a wake writes when it runs names
+// them beside the due time its join was given (supervise's wakeRan).
+func (pl *Place) Waited() (passed, left int) {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return pl.passed, pl.left
 }
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,
