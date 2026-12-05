@@ -15719,10 +15719,9 @@ console.log(JSON.stringify(args));
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
-      // A person's own turn from outside the session, which ends a cyber-policy hold.
-      expect(fixture.userMessages).toEqual([
-        { content: DIRECT_MESSAGE_BODY, options: { origin: "outside" } },
-      ]);
+      // A person's own turn, sent with no `origin`: it ends no cyber-policy hold of the host's,
+      // which only its time ends.
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
       // The attempt is in the transcript before the turn goes out, so no crash in between leaves
@@ -15750,13 +15749,13 @@ console.log(JSON.stringify(args));
 
     // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's
     // mode and text are what any publisher wrote, so Dispatch's answer decides both. Either is the
-    // person's own turn, from outside the session, whatever the frame says.
+    // person's own turn, whatever the frame says, sent with no `origin`, so it ends no cooldown.
     for (const [index, [frameMode, storedMode, options]] of (
       [
-        ["steer", "steer", { origin: "outside" }],
-        ["aside", "aside", { deliverAs: "aside", origin: "outside" }],
-        ["steer", "aside", { deliverAs: "aside", origin: "outside" }],
-        ["aside", "steer", { origin: "outside" }],
+        ["steer", "steer", {}],
+        ["aside", "aside", { deliverAs: "aside" }],
+        ["steer", "aside", { deliverAs: "aside" }],
+        ["aside", "steer", {}],
       ] as const
     ).entries()) {
       test(`a frame saying ${frameMode} whose stored attempt is ${storedMode} is delivered as ${storedMode}`, async () => {
@@ -16018,9 +16017,7 @@ console.log(JSON.stringify(args));
       ]);
       expect(accepts[1]?.key).toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toEqual([]);
-      expect(fixture.userMessages).toEqual([
-        { content: DIRECT_MESSAGE_BODY, options: { origin: "outside" } },
-      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
     });
 
     // The ways a session could otherwise make a person's message a fresh user turn (Deep's
@@ -16130,7 +16127,7 @@ console.log(JSON.stringify(args));
       expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
       expect(fixture.userMessages).toEqual([
-        { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside", origin: "outside" } },
+        { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside" } },
       ]);
     });
 
@@ -16381,32 +16378,22 @@ console.log(JSON.stringify(args));
     // Whatever a command printed, or why it did not run, is the session's reply on Dispatch, which
     // the conversation shows; a turn the model now works on is its own answer.
     describe("on a host that runs typed input", () => {
-      // Each is the person's own turn, from outside the session, which ends a cyber-policy hold.
+      // Each is the person's own turn, sent with no `origin`: it ends no cyber-policy hold.
       for (const [name, frameMode, acceptedMode, inputOptions] of [
-        [
-          "a Send accepted as a Send",
-          "steer",
-          "steer",
-          { tag: DIRECT_MESSAGE_ID, origin: "outside" },
-        ],
+        ["a Send accepted as a Send", "steer", "steer", { tag: DIRECT_MESSAGE_ID }],
         [
           "an Aside accepted as an Aside",
           "aside",
           "aside",
-          { deliverAs: "aside", tag: DIRECT_MESSAGE_ID, origin: "outside" },
+          { deliverAs: "aside", tag: DIRECT_MESSAGE_ID },
         ],
         [
           "a frame claiming Send accepted as Aside",
           "steer",
           "aside",
-          { deliverAs: "aside", tag: DIRECT_MESSAGE_ID, origin: "outside" },
+          { deliverAs: "aside", tag: DIRECT_MESSAGE_ID },
         ],
-        [
-          "a frame claiming Aside accepted as Send",
-          "aside",
-          "steer",
-          { tag: DIRECT_MESSAGE_ID, origin: "outside" },
-        ],
+        ["a frame claiming Aside accepted as Send", "aside", "steer", { tag: DIRECT_MESSAGE_ID }],
       ] as const) {
         test(`runs the stored body as typed in ${name}`, async () => {
           const { agent, delivered, fixture, inputs } = await bootDirectSession(
@@ -18384,9 +18371,7 @@ console.log(JSON.stringify(args));
         agent.push(directDispatchEnvelope("steer", "shell-command-no-mark"));
         await delivered(1);
 
-        expect(inputs).toEqual([
-          { options: { tag: DIRECT_MESSAGE_ID, origin: "outside" }, text: "printf hi" },
-        ]);
+        expect(inputs).toEqual([{ options: { tag: DIRECT_MESSAGE_ID }, text: "printf hi" }]);
         expect(sends.map((send) => send.options)).not.toContainEqual({
           deliverAs: "nextTurn",
           triggerTurn: false,
@@ -18457,7 +18442,7 @@ console.log(JSON.stringify(args));
 
         expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
         expect(inputs).toEqual([
-          { options: { tag: DIRECT_MESSAGE_ID, origin: "outside" }, text: DIRECT_MESSAGE_BODY },
+          { options: { tag: DIRECT_MESSAGE_ID }, text: DIRECT_MESSAGE_BODY },
         ]);
       });
 
@@ -18959,7 +18944,8 @@ console.log(JSON.stringify(args));
 
         expect(accepts).toHaveLength(1);
         expect(inputs).toEqual([]);
-        expect(fixture.userMessages).toEqual([{ content: body, options: { origin: "outside" } }]);
+        // A steer with no `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
+        expect(fixture.userMessages).toEqual([{ content: body, options: {} }]);
         expect(
           fixture.entries.filter(({ customType }) => customType === COMMAND_RECEIPT_ENTRY)
         ).toEqual([]);
