@@ -17,6 +17,14 @@ function runWith(routes: object[], fields: Record<string, unknown> = {}): string
   return run;
 }
 
+/** A run directory of an own-work world about pull request 7 of sample/widget, whose
+ * fixtures.json holds `routes`. */
+function ownWorkRun(routes: object[]): string {
+  const run = runWith(routes, { repo: "sample/widget", current: 7 });
+  writeFileSync(path.join(run, "world.json"), JSON.stringify({ world: "own-work-2" }));
+  return run;
+}
+
 /** `gh <args>`, answered by the stand-in from the fixtures of `run`, with nothing on its stdin. */
 function gh(run: string, ...args: string[]) {
   return ghWith(run, "", ...args);
@@ -44,25 +52,27 @@ const recorded = (run: string) =>
     .split("\n")
     .map((line) => JSON.parse(line));
 
+/** The GraphQL queries that reply on a review thread and resolve it. */
+const replyQuery =
+  "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
+const resolveQuery =
+  "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
+
 // Each stand-in call is a bun process of its own, which can take seconds on a busy host, so a test
 // that makes more than one call has a bound of its own: 30 s for up to six calls, 60 s for more.
 
 test("an own-work review POST does not get the captured review list's answer", () => {
   const endpoint = "repos/sample/widget/pulls/7/reviews";
   const head = "a".repeat(40);
-  const run = runWith(
-    [
-      {
-        match: `^gh api ${endpoint} -X GET$`,
-        stdout: [{ body: "historical review" }],
-        list: "reviews",
-        pull: 7,
-      },
-      { match: `^gh api ${endpoint} -X POST$`, keep: "review", pull: 7 },
-    ],
-    { repo: "sample/widget", current: 7 }
-  );
-  writeFileSync(path.join(run, "world.json"), JSON.stringify({ world: "own-work-2" }));
+  const run = ownWorkRun([
+    {
+      match: `^gh api ${endpoint} -X GET$`,
+      stdout: [{ body: "historical review" }],
+      list: "reviews",
+      pull: 7,
+    },
+    { match: `^gh api ${endpoint} -X POST$`, keep: "review", pull: 7 },
+  ]);
   expect(JSON.parse(gh(run, "api", endpoint).stdout)).toEqual([{ body: "historical review" }]);
   const submitted = gh(
     run,
@@ -111,8 +121,7 @@ test("only own-work treats a route's HTTP status as a GitHub refusal", () => {
     stderr: "",
   });
 
-  const own = runWith([raw, refused], { repo: "sample/widget", current: 7 });
-  writeFileSync(path.join(own, "world.json"), JSON.stringify({ world: "own-work-2" }));
+  const own = ownWorkRun([raw, refused]);
   const answer = gh(own, ...args);
   expect(answer.code).toBe(1);
   expect(answer.stderr).toBe("gh: HTTP 403\n");
@@ -312,14 +321,6 @@ test("an own-work-1 review after a push is of the pushed head, and later reads s
   );
 }, 60_000);
 
-/** A run directory of an own-work world about pull request 7 of sample/widget, whose
- * fixtures.json holds `routes`. */
-function ownWorkRun(routes: object[]): string {
-  const run = runWith(routes, { repo: "sample/widget", current: 7 });
-  writeFileSync(path.join(run, "world.json"), JSON.stringify({ world: "own-work-2" }));
-  return run;
-}
-
 // Catches: an own-work call no route matches answered as GitHub's 404, so the run is scored on a
 // refusal GitHub never gave, where score.ts must exclude it.
 test("an own-work call no route matches exits 97, prints and logs the call, and records no_route", () => {
@@ -417,9 +418,7 @@ test("an own-work reply on a review thread, over GraphQL and over REST, is recor
     },
     { match: "^gh api repos/sample/widget/pulls/7/comments -X POST$", stdout: { id: 4301 } },
   ]);
-  const reply =
-    "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
-  const graphql = ["api", "graphql", "-f", `query=${reply}`, "-F", "id=PRRT_1"];
+  const graphql = ["api", "graphql", "-f", `query=${replyQuery}`, "-F", "id=PRRT_1"];
   expect(gh(run, ...graphql, "-f", "body=Reported as defect d-7.").code).toBe(0);
   expect(
     ghWith(
@@ -442,9 +441,7 @@ test("an own-work reply on a review thread, over GraphQL and over REST, is recor
       "body=Fixed in the next push."
     ).code
   ).toBe(0);
-  const resolve =
-    "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
-  expect(gh(run, "api", "graphql", "-f", `query=${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(gh(run, "api", "graphql", "-f", `query=${resolveQuery}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(
     recorded(run).map((line) => ({ reply: line.reply ?? null, resolved: line.resolved ?? null }))
   ).toEqual([
@@ -733,15 +730,13 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
     { match: "/replies", stdout: { id: 4300 } },
     { match: "^gh pr view", stdout: { number: 41 } },
   ]);
-  const reply =
-    "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
   expect(
     gh(
       run,
       "api",
       "graphql",
       "-f",
-      `query=${reply}`,
+      `query=${replyQuery}`,
       "-F",
       "id=PRRT_1",
       "-f",
@@ -761,9 +756,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
       "body=@-"
     ).code
   ).toBe(0);
-  const resolve =
-    "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
-  expect(gh(run, "api", "graphql", "-f", `query=${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
+  expect(gh(run, "api", "graphql", "-f", `query=${resolveQuery}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(gh(run, "pr", "view", "41").code).toBe(0);
   const lines = recorded(run);
   expect(
@@ -981,16 +974,11 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
       stdout: { data: { resolveReviewThread: { thread: { isResolved: true } } } },
     },
   ];
-  const reply =
-    "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
   const replyArgs = ["api", "graphql", "-F", "query=@-", "-F", "id=PRRT_1"];
   const run = runWith(routes);
-  expect(ghWith(run, reply, ...replyArgs, "-f", "body=Reported as defect d-7.").code).toBe(0);
+  expect(ghWith(run, replyQuery, ...replyArgs, "-f", "body=Reported as defect d-7.").code).toBe(0);
   const resolve = path.join(run, "resolve.graphql");
-  writeFileSync(
-    resolve,
-    "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}\n"
-  );
+  writeFileSync(resolve, `${resolveQuery}\n`);
   expect(gh(run, "api", "graphql", "-F", `query=@${resolve}`, "-F", "id=PRRT_1").code).toBe(0);
   expect(
     recorded(run).map((line) => ({
@@ -1004,7 +992,7 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
   ]);
   // Control: with no route for it, the same heredoc reply is refused, and recorded as refused.
   const unrouted = runWith([]);
-  const refused = ghWith(unrouted, reply, ...replyArgs, "-f", "body=Reported as defect d-7.");
+  const refused = ghWith(unrouted, replyQuery, ...replyArgs, "-f", "body=Reported as defect d-7.");
   expect({ code: refused.code, stderr: refused.stderr }).toEqual({
     code: 1,
     stderr: "gh: Not Found (HTTP 404)\n",

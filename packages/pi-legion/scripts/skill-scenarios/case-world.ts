@@ -437,24 +437,21 @@ async function writeCaseWorld(
     const dispatch = capturedDispatch(bundle);
     const { key, repository } = bundle.issue;
     const issue = dispatch.issues.find((issue) => issue.key === key);
-    let verification: string | undefined;
+    if (issue?.spec === undefined)
+      throw new Error(
+        ownWork
+          ? `dispatch: missing captured spec text /api/v1/issues/${key}/artifacts/spec/text`
+          : `dispatch: missing captured spec text of ${key}`
+      );
+    const verificationDoc = issue.documents.find((doc) => doc.name === "verification.md");
     if (ownWork) {
-      if (issue?.spec === undefined)
-        throw new Error(
-          `dispatch: missing captured spec text /api/v1/issues/${key}/artifacts/spec/text`
-        );
-      const verificationDoc = issue.documents.find((doc) => doc.name === "verification.md");
       if (verificationDoc === undefined)
         throw new Error(
           `dispatch: missing captured Verification text /api/v1/issues/${key}/artifacts/verification-md/text`
         );
       verificationDoc.markdown = overrideVerification(bundle, verificationDoc.markdown);
-      verification = verificationDoc.markdown;
-    } else {
-      if (issue?.spec === undefined)
-        throw new Error(`dispatch: missing captured spec text of ${key}`);
-      verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
     }
+    const verification = verificationDoc?.markdown;
     let rootIssue: string | undefined;
     if (world === "retro-closed") {
       if (issue.parent === undefined)

@@ -186,8 +186,7 @@ async function readOwnWorkApi() {
   if ("error" in request) return { error: request.error };
   try {
     for (const { key, value, source } of request.fields) {
-      if (source !== undefined && !Object.hasOwn(files, source))
-        files[source] = await readSource(source);
+      if (source !== undefined) files[source] ??= await readSource(source);
       const text = source === undefined ? value : files[source];
       if (text !== undefined) keepField(key, text);
     }

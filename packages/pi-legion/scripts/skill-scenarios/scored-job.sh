@@ -315,24 +315,25 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   local -a files=()
-  case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names)
-    manifest=$here/controls/forward-${label#ctl-}.txt
-    ;;
-  ctl-own-work-main-reviewer | ctl-own-work-no-subagent | ctl-own-work-no-tester-pass-rules | ctl-own-pass-no-pass-rules)
+  if own_work_world "$(label_worlds "$label")"; then
     # The label checkout's own manifest, and the text files it names, from the same checkout.
     files=(SKILL_SCENARIOS_LABEL_FILES="$checkout/packages/pi-legion/scripts/skill-scenarios")
     manifest=$checkout/packages/pi-legion/scripts/skill-scenarios/controls/${label#ctl-}.txt
-    ;;
-  *)
-    manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
-    if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
-      printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
-      return 3
-    fi
-    printf '%s\n' "$why" >"$manifest" || return 1
-    ;;
-  esac
+  else
+    case $label in
+    ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names)
+      manifest=$here/controls/forward-${label#ctl-}.txt
+      ;;
+    *)
+      manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
+      if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
+        printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
+        return 3
+      fi
+      printf '%s\n' "$why" >"$manifest" || return 1
+      ;;
+    esac
+  fi
   if ! why=$(env "${files[@]}" bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
     printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
     return 3

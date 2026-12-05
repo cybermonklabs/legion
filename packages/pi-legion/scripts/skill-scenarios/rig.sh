@@ -2779,7 +2779,10 @@ run_forward() {
       fail "no score.ts in the own-work scorer checkout"
     launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the own-work launcher commit"
     role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
-    scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
+    scorer_commit=$role_commit
+    if [ "$scorer_checkout" != "$co" ]; then
+      scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
+    fi
     cp "$dir/rebuilt-from.json" "$R/"
     {
       printf 'launcher %s\nrole-texts %s\nscorer %s\n' "$launcher_commit" "$role_commit" "$scorer_commit"
