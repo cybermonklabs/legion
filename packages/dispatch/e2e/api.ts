@@ -417,6 +417,16 @@ export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
 }
 
+/** `GET /api/v1/issues/{key}?referenced_by_count=stored`: the issue read in the new page's form,
+ *  whose `referenced_by_count` is the count the worker stored, or null before its first count. */
+export function getIssueStoredCount(key: string, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/issues/{key}",
+    { params: { key }, query: { referenced_by_count: "stored" } },
+    options
+  );
+}
+
 /** `GET /api/v1/issues/{key}/decisions`: the issue's decision records, each with whether it
  *  waits for the reader's review and the Keep a person recorded. */
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {

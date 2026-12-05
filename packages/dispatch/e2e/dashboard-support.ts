@@ -5,6 +5,7 @@
  *  press the phase track read before the press. */
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { getIssueStoredCount } from "./api";
 import {
   type DashboardSeed,
   type HandoffPhase,
@@ -245,6 +246,23 @@ export function newestOf(rounds: RoundIds, step: Step): string {
 /** Every handoff `rounds` holds of `step`'s phase but the newest, oldest first. */
 export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
   return idsOf(rounds, step).slice(0, -1);
+}
+
+/** How long a row waits for the worker to store its issue's backlink count before its page loads. */
+const COUNT_STORED_TIMEOUT_MS = 15_000;
+
+/** Waits until the worker has stored the backlink count of `key`, read through the issue read's
+ *  `stored` form, and fails the running row by name at the bound. A page that loads an issue with
+ *  a stored count draws that number from its first read and from its subscription's first frame,
+ *  so it sends no second read of the issue (spec R6); a freshly seeded issue's first count lands
+ *  about a second after the load and brings that read (dispatch://INFRA-6776/comment/969baa4b-6097-49fc-bc41-bee3840c3397). */
+export async function untilCountStored(key: string): Promise<void> {
+  await expect
+    .poll(async () => (await getIssueStoredCount(key)).referenced_by_count ?? null, {
+      message: `${test.info().title}: the worker did not store ${key}'s backlink count within ${COUNT_STORED_TIMEOUT_MS} ms`,
+      timeout: COUNT_STORED_TIMEOUT_MS,
+    })
+    .not.toBeNull();
 }
 
 /** Fails unless `reads`, watched from the navigation until the load settled, sent each read of

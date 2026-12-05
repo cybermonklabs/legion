@@ -112,6 +112,7 @@ import {
   TILES,
   testIdOf,
   trackBeforePress,
+  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -171,11 +172,14 @@ function seeded(): Promise<DashboardSeed> {
   return seedDashboard(thisMain());
 }
 
-/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`): its
- *  key, and the ids of each phase's handoffs, oldest first. */
+/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`) and its
+ *  backlink count stored (`untilCountStored`): its key, and the ids of each phase's handoffs,
+ *  oldest first. */
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
   const key = await seedPhaseIssue(SEEDED_LEGION);
-  return { key, rounds: await writeRounds(key) };
+  const rounds = await writeRounds(key);
+  await untilCountStored(key);
+  return { key, rounds };
 }
 
 /** The name of the view the row has on: its pressed toggle's from 1280 px up, and the one

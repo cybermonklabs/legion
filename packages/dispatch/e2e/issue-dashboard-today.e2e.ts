@@ -108,6 +108,7 @@ import {
   TILES,
   testIdOf,
   trackBeforePress,
+  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
@@ -373,6 +374,7 @@ async function expectCardOpened(
 test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
   const rounds = await writeRounds(key);
+  await untilCountStored(key);
   const reads = watchApiRequests(page);
   const panel = await openDashboard(page, key);
   const track = await trackBeforePress(panel, reads, key, rounds);
