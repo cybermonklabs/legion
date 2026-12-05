@@ -165,19 +165,30 @@ func (g *handoffGitHub) serves() []string {
 // The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
+	return newHandoffHarnessWith(t, github, grants, refusal, nil)
+}
+
+// newHandoffHarnessWith is newHandoffHarness with adjust, where it is not nil, changing the
+// server's Options before the server is built.
+func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal, adjust func(*Options)) (*harness, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
 	facts := &factRecorder{refusal: refusal}
 	h.handoffs = &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
-	}).Handler
+	}
+	if adjust != nil {
+		adjust(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts
 }
 

@@ -3618,6 +3618,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The working copy a completion's remedy names is the one the engine's task text names
+	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
+	// branch.
+	var workingCopyArg func(record.Issue, string) string
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -3637,6 +3641,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3692,6 +3697,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:        cfg.ExperimentsDeclared(),
 		ClaimReady:         claimReadyHook(keeper, claimReady),
 		HandoffCompleted:   handoffCompleted,
+		WorkingCopyArg:     workingCopyArg,
 		PromptAgents:       promptAgents(p.roleReferences),
 		CapabilityReported: s.capabilityReported,
 		RoleHoldersChanged: roleHoldersChanged,

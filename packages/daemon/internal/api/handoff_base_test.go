@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,11 +15,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // baseGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
@@ -230,4 +234,55 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 			t.Fatalf("the completion applied %+v, want the implementer's completion of task b", fact)
 		}
 	})
+}
+
+// The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
+// runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
+// workflow's Engine.WorkingCopyArg): for task c, on its own branch legion/LEGION-216.c, the
+// directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
+// LEGION-216.c), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
+// Each refusal applies nothing.
+//
+// The fault it catches is the implementer of a task on its own branch told to fetch and move `@`
+// in the issue's working copy, which the task on the issue's own branch works in (its control:
+// handoff's `working := s.workingCopyArg(*issue, branch)` made
+// `working := "\"$LEGION_WORKSPACE\""`, under which c's refusal names "$LEGION_WORKSPACE").
+func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task, key, branch, base, working string
+		number                                 int
+	}{
+		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", `"/workspaces/LEGION-216.c"`, 11},
+		{"the task on the issue's own branch", "a", "LEGION-217", "legion/LEGION-217", "main", `"$LEGION_WORKSPACE"`, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github, served := newBaseGitHub(t)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				WorkspaceDir: func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/workspaces/" + key }},
+				slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
+			seedIssueAt(t, h, tc.key, phase.Implementing)
+			seedTasksOfBases(t, h, tc.key, tc.task)
+			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
+
+			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			for _, want := range []string{
+				"at head " + pushedSHA + ", not at this completion's commit " + headSHA,
+				"stand on it (`jj -R " + tc.working + " git fetch`, then `jj -R " + tc.working + " new " + tc.branch + "@origin`)",
+				"(`jj -R " + tc.working + " new --no-edit --insert-after @- -m '" + tc.key + ": carry the pull request to the pushed commit'`)",
+			} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the wrong-head refusal of task %s = %q, want it to say %q", tc.task, message, want)
+				}
+			}
+			if tc.task == "c" && strings.Contains(message, "$LEGION_WORKSPACE") {
+				t.Fatalf("the wrong-head refusal of task c on its own branch = %q, want no command in the issue's working copy $LEGION_WORKSPACE", message)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+		})
+	}
 }

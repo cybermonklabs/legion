@@ -700,7 +700,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     applied, not even the pull request's opened: the move would hand the next step a commit
 //     the pull request does not hold. If the pull request's head holds the completion's commit,
 //     stand on that head and write the record there. If the completion's commit is newer, carry
-//     it with an empty commit, push it and complete there.
+//     it with an empty commit, push it and complete there. Its jj commands name the completing
+//     task's working copy (Options.WorkingCopyArg).
 //   - one open at commit and against the task's base, where it has one: when the record does not
 //     already hold it open, apply the intake.PullRequestOpened its webhook would have carried,
 //     using the read's stable id (intake.OpenedRead). A failure to apply it is FACT_APPLY_FAILED,
@@ -800,11 +801,15 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	if pull.Head.SHA != commit {
+		// The jj commands run in the working copy of the completing task: the issue's
+		// ($LEGION_WORKSPACE) on its own branch, and the task's own, as its task text names it, on a
+		// branch of its own (Options.WorkingCopyArg).
+		working := s.workingCopyArg(*issue, branch)
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
-				"If %s holds %s, stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write the handoff record with `head` set to %s, and complete again. "+
-				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there.",
-			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, branch, pull.Head.SHA, commit, issue.Key))
+				"If %s holds %s, stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), write the handoff record with `head` set to %s, and complete again. "+
+				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there.",
+			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, branch, pull.Head.SHA, commit, working, issue.Key))
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {

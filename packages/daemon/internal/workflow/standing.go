@@ -91,6 +91,31 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 	return workingCopyOf(issue, name, dir), nil
 }
 
+// issueWorkingCopyArg is the issue's own working copy as a jj command the daemon tells a worker
+// names it after -R, quoted for the shell: the workspace the runtime gives the issue's process
+// (LEGION_WORKSPACE).
+const issueWorkingCopyArg = `"$LEGION_WORKSPACE"`
+
+// WorkingCopyArg is the working copy a jj command of a remedy the daemon tells the worker of
+// issue's task on branch names after -R, quoted for the shell: for a task on a branch of its own,
+// the directory the working copy line of that task's text names (taskWorkingCopy, under
+// Config.WorkspaceDir), since LEGION_WORKSPACE is the issue's working copy, the one the task on the
+// issue's own branch works in; and "$LEGION_WORKSPACE" for the issue's own branch
+// (claim.IssueBranch), for a run with no plan rows (""), for a task whose line names no directory
+// (no WorkspaceDir, or none it gives: no launch reaches such a record) and for a branch of no task
+// of the issue, which no plan gives. The api's refusal of a completion and the workflow's notice
+// of a pull request at another head both read it, so each names the copy the task text names.
+func (e *Engine) WorkingCopyArg(issue record.Issue, branch string) string {
+	if branch == "" || branch == claim.IssueBranch(issue.Key) {
+		return issueWorkingCopyArg
+	}
+	at, err := taskWorkingCopy(issue, branch, e.cfg.WorkspaceDir)
+	if err != nil || at.where == "" {
+		return issueWorkingCopyArg
+	}
+	return `"` + at.where + `"`
+}
+
 // workingCopyOf is the standing whose working copy line names issue's working copy name
 // (workingCopyName) under the directory dir gives the worker of issue's phase (RoleFor) on the
 // repository issue's record holds, and the branch alone where the record holds no repository or
