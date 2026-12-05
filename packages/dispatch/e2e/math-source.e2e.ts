@@ -4,7 +4,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EditorView } from "@milkdown/prose/view";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, getArtifactText } from "./api";
 import { runDispatch } from "./dispatch-cli";
@@ -13,6 +12,19 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const forms = fixture("math-release");
+
+/** The members of the served ProseMirror view that the link row calls inside the page. The e2e
+ *  program does not depend on the editor's packages, so the shape is written here. */
+interface ServedEditorView {
+  readonly state: {
+    readonly selection: { readonly from: number; readonly to: number };
+    readonly schema: {
+      readonly marks: { readonly link: { create(attrs: { href: string }): unknown } };
+    };
+    readonly tr: { addMark(from: number, to: number, mark: unknown): unknown };
+  };
+  dispatch(tr: unknown): void;
+}
 const source = "e^{i\\pi} + 1 = 0";
 const marked = "[see $x_{linked}$ now](https://example.com/a) and **strong $y_{bold}$**.";
 
@@ -266,7 +278,7 @@ test("selection formatting saves one mark around prose and its inline formula", 
         await documentEditor(page).evaluate((element) => {
           const view = (
             globalThis as unknown as {
-              __dispatchMathViews: WeakMap<Element, EditorView>;
+              __dispatchMathViews: WeakMap<Element, ServedEditorView>;
             }
           ).__dispatchMathViews.get(element);
           if (view === undefined) throw new Error("the served editor view was not captured");
