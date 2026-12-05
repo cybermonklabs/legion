@@ -87,18 +87,11 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	requireKnownTopics(t, "the store after a heartbeat day", known, "ses_known_day", topics)
 	// The watcher delivers the last rewrite's deletes a moment after its write: wait for them, and
 	// judge the fence once they are in. With no marker pass the loop above never waits for them.
-	fenced := func() int {
+	testwait.Until(t, fmt.Sprintf("the chunk copy's fence to hold the record's %d live chunks alone after 144 heartbeats: a replaced chunk's key must leave the fence with its delete", chunks), func() (int, bool) {
 		known.mu.RLock()
 		defer known.mu.RUnlock()
-		return known.chunks.Fenced()
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	testwait.Until(t, "the chunk copy's fence to hold only the live chunks after 144 heartbeats", func() (int, bool) {
-		got := fenced()
-		if got != chunks && !time.Now().Before(deadline) {
-			t.Fatalf("after 144 heartbeats the chunk copy's fence holds %d keys, want the record's %d chunks: a replaced chunk's key must leave the fence with its delete", got, chunks)
-		}
-		return got, got == chunks
+		fenced := known.chunks.Fenced()
+		return fenced, fenced == chunks
 	})
 	return chunks, chunkSubjects(t, conn)
 }

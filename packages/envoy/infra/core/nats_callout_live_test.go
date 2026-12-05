@@ -135,19 +135,31 @@ func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) 
 // auth_users, so it connects without a callout.
 func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) {
 	t.Helper()
-	conn := connectWhenUp(t, uri, r.serviceSeed)
-	_, err := conn.Subscribe("$SYS.REQ.USER.AUTH", r.answering(t, answerDelay))
+	r.connectService(t, uri, "", answerDelay)
+}
+
+// connectService connects the auth service's user to server, with options (connectWhenUp),
+// subscribes it to the server's authorization requests in queue, through answering's handler, and
+// returns once the server holds the subscription. A queue of "" is no queue group:
+// nats.go's QueueSubscribe with no queue is its Subscribe. It is answering's one caller, and it
+// connects first, because t's cleanups run last registered first: answering's cleanup, which waits
+// until no answer is held, then runs before the connection's Close, which does not wait for a
+// running handler.
+func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
+	t.Helper()
+	conn := connectWhenUp(t, server, r.serviceSeed, options...)
+	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
 	require.NoError(t, conn.Flush())
 }
 
 // answering is the auth service's handler for t: it answers each request (answer) after
 // answerDelay, and t's cleanup waits until no answer is held before the service's connection
-// closes. Call it after connectWhenUp, so that cleanup runs before that connection's Close. A row
-// that fails before the service answered, such as a client the server refused at its timeout,
-// would otherwise end while the handler holds an answer, and the handler's report after the test
-// has completed panics the test binary, which ends every test of it; nats.go's Close does not wait
-// for a running handler. A request that arrives once the cleanup has begun is not answered.
+// closes. A row that fails before the service answered, such as a client the server refused at
+// its timeout, would otherwise end while the handler holds an answer, and the handler's report
+// after the test has completed panics the test binary, which ends every test of it; nats.go's
+// Close does not wait for a running handler. A request that arrives once the cleanup has begun is
+// not answered.
 func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false

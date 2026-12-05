@@ -88,15 +88,9 @@ type hangOutcome struct {
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
 	uri, monitor := startHubOn(t, config)
-	replica := func(server, name string) {
-		conn := connectWhenUp(t, server, rig.serviceSeed, natsgo.Name(name))
-		_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, rig.answering(t, 0))
-		require.NoError(t, err)
-		require.NoError(t, conn.Flush())
-	}
-	replica(uri, "example-replica-b")
+	rig.connectService(t, uri, calloutQueue, 0, natsgo.Name("example-replica-b"))
 	proxy := testnats.StartProxy(t, uri)
-	replica(proxy.URL(), replicaA)
+	rig.connectService(t, proxy.URL(), calloutQueue, 0, natsgo.Name(replicaA))
 	_, listed := connection(t, monitor, "open", replicaA)
 	require.True(t, listed, "the server does not list replica A before the hang")
 

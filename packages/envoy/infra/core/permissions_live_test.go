@@ -135,9 +135,8 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 				seed, server, uri := startGrantServer(t, image.Ref, grant)
 				process, port := startListener(t, listener, uri, seed)
-				requireNeverHealthy(t, process, port)
+				requireFailedExitNeverHealthy(t, process, port)
 				output := process.Output.String()
-				require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
 				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
 				require.Contains(t, output, "subscribe refused, shutting down")
 				// The removed subject is what the server refused, and all it refused: the listener
@@ -147,9 +146,8 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 					require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
 				}
 				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-				// The refusal names the subject, and the listener does not retry the bind.
+				// The refusal names the subject.
 				require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
-				require.NotContains(t, output, "subscribe failed, retrying")
 			})
 		})
 	}
@@ -562,10 +560,13 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, window tim
 	return ""
 }
 
-// requireNeverHealthy watches /healthz until the process exits, and fails if it answers "healthy"
-// or logs that it tries the bind again: such a listener never exits, so its wait would otherwise
-// last until the binary's deadline.
-func requireNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
+// requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
+// non-zero, never answered "healthy" on /healthz and never logged that it tries the bind again.
+// The wait fails at once on a "healthy" answer or a retry line: such a listener never exits, so
+// its wait would otherwise last until the binary's deadline. Once the process has exited its exit
+// code is set and its output is whole, so the output is read once more for a retry line logged
+// after the wait's last read.
+func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
 		select {
@@ -581,6 +582,9 @@ func requireNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 		}
 		return process.Output, false
 	})
+	output := process.Output.String()
+	require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
+	require.NotContains(t, output, "subscribe failed, retrying")
 }
 
 // postListener posts body to one of the listener's /v1 routes, requires a 200 and returns the

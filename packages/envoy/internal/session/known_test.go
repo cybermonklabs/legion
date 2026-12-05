@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -443,24 +444,13 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	deadline := time.Now().Add(30 * time.Second)
-	testwait.Until(t, "the store to open its bucket after the grant", func() (bool, bool) {
-		opened := known.Opened()
-		if !opened && !time.Now().Before(deadline) {
-			t.Fatalf("the store did not open the bucket within 30s of the grant:\n%s", logged())
-		}
-		return opened, opened
+	// The reading is the store's log, so a give-up prints what the store said of its bucket.
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
+		return logs, known.Opened()
 	})
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
-	testwait.Until(t, "the known-session bucket is open log line", func() (string, bool) {
-		lines := logged()
-		found := strings.Contains(lines, "the known-session bucket is open")
-		if !found && !time.Now().Before(deadline) {
-			t.Fatalf("the store logged no open within 30s of the grant, want one line:\n%s", lines)
-		}
-		return lines, found
-	})
+	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
@@ -535,12 +525,8 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	deadline := time.Now().Add(60 * time.Second)
-	testwait.Until(t, "the store to open its bucket after the grant", func() (bool, bool) {
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (bool, bool) {
 		opened := known.Opened()
-		if !opened && !time.Now().Before(deadline) {
-			t.Fatal("the store did not open the bucket within 60s of the grant")
-		}
 		return opened, opened
 	})
 	if answered := len(matchedIDs(known, topic)); answered != records {
