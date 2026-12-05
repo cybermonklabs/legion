@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,4 +48,54 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 		return nil
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task})
+}
+
+// nameStartBranch reads the task named by the start producer from stored, or
+// loads the plan when the producer has no scope. A start with no task ID
+// (including a news-only start) selects the step of its worker: the running step
+// of the agent its claim names (record.Issue.StepOfAgent), where that step is of
+// the start's role and phase. A claim that names no agent selects none.
+func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
+	if stored == nil {
+		var err error
+		stored, err = store.Plan(ctx, tx, key, start.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+	}
+	own := claim.IssueBranch(key)
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) != own }) {
+		return nil
+	}
+	id := start.PlanTask
+	token := start.Claim
+	if id == "" {
+		issue, err := store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue != nil {
+			if token == "" {
+				project, err := claim.ProjectToken(issue.Project)
+				if err != nil {
+					return err
+				}
+				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
+					return err
+				}
+			}
+			if step, ok := issue.StepOfAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
+				id = step.Task
+			}
+		}
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
+			start.Role, key, start.Phase, token, id)
+	}
+	if branch := task.BranchOf(key); branch != own {
+		start.Branch = branch
+	}
+	return nil
 }

@@ -61,8 +61,10 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	// Readers of a role no task has a step of, or of a step whose own row is the task's.
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.askMergerAtEntry"}: {calls: 1,
 		how: "the merger, which works the merge of the task that merges, a place no plan step names", test: "TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce"},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAtClose"}: {calls: 1,
-		how: "the agent of the retro after a close, which no plan step names, read once the issue is done", test: "TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun"},
+	{file: "internal/workflow/task_copy.go", fn: "nameStartBranch"}: {calls: 1,
+		how: "the role's row, only for a start that names neither its plan task nor its claim, whose task is then the running step of that claim's agent", test: "TestAStartOfATaskNamesItsBranch"},
+	{file: "internal/daemon/wake.go", fn: "getsBackstop"}: {calls: 1,
+		how: "the role's row: a released or pause-stopped claim gets a backstop only where it is the claim that row names, read as for a plan of one task", test: "TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop"},
 	{file: "internal/workflow/look_id_boot.go", fn: "Engine.lookTaskGivesAnotherID"}: {calls: 1,
 		how: "the production check's role, which works the issue after its merge and no task's step", test: "TestProductionCheckLookIDLive"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.lookBoundAfterPause"}: {calls: 1,

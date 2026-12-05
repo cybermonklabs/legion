@@ -692,10 +692,11 @@ var (
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, and RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified. The broker refused Dispatch, not
-	// the caller, so none is answered at the 401, 403 or 429 the broker wrote, which would tell
-	// the caller its own credential failed or that it sent too many.
+	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
+	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
+	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
+	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
+	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker
@@ -723,6 +724,15 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
+	// IssuerUnavailable is the broker's 503 to Dispatch's call when it could not check Dispatch's
+	// own ServiceAccount token because the key set of the token's issuer could not be read: no
+	// refusal of the token, which may be sound, but an outage the broker asks to be waited out.
+	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
+	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
+	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
+	// wait, so the caller would ask again sooner than the broker asked
+	// (dispatch://INFRA-6421/spec R2).
+	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
 	// broker spends before it verifies any token. It is answered 503 with the broker's Retry-After

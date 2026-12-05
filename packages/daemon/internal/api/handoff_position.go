@@ -70,9 +70,11 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 }
 
 // stepClaim is the claim role's row where the task stands names while that row runs a step of the
-// plan (record.PhaseRow.Claim, set with StepTask), and "" for a row that runs no step. The owed
-// route holds the asking claim to it as the completion route holds a completion to it (workflow's
-// HANDOFF_NOT_THE_STEPS_WORKER), from the row each reads in the same snapshot. p holds an issue.
+// plan (record.PhaseRow.Claim while StepTask is set), and "" for a row that runs no step: enter
+// writes Claim at every worker's entry, so a run with no plan rows holds a Claim with no StepTask
+// and gives "". The owed route holds the asking claim to it as the completion route holds a
+// completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER), from the row each reads in the same
+// snapshot. p holds an issue.
 func (p completionPosition) stepClaim(role claim.Role) claim.Token {
 	if row := p.roleRow(role); row.StepTask != "" {
 		return row.Claim

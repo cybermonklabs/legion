@@ -65,7 +65,7 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, key string) {
 // 20261204000100 lets a task be held where it stands, for the reason of its hold, and keeps the
 // start of a task that the open Dispatch children of its issue hold on the task's own row. The
 // database is one the release before wrote, migrated through every version below this one (the
-// newest of them 20261203085337_phase_step_key), with its issues and plans written
+// newest of them 20261203110224_claim_session_agent), with its issues and plans written
 // in that release's columns by plain SQL: hold_reason is unknown before the migration, which is
 // what shows the fixture is the old shape. The running task of an issue held at the upgrade reads
 // held with the issue's hold reason, so the hold is one fact of the task: a hold for a failed claim

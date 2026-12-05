@@ -71,6 +71,34 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
+// retroAgent chooses the claim the close spares and the retro's row records (retroHoldsRole).
+// It keeps the claim already recorded on the current run's step, which the role's row now names
+// (record.PhaseRowOf, record.RowWorkerClaim): the retro stands at no step of the task, so the row
+// is read as it stands rather than at the place the walk stands. Otherwise it reads the last
+// implementation step on the walk of the run that owes the retro, the walk of its task that merges
+// (mergingScope), whose line holds the retro.
+func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, role claim.Role) (claim.Token, error) {
+	if stood.Generation == issue.Generation {
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		row := record.PhaseRowOf(rows, role)
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return "", err
+		}
+		if token, named, err := record.RowWorkerClaim(project, issue.Key, role, row); named {
+			return token, err
+		}
+	}
+	rs, err := e.mergingScope(ctx, tx, stood)
+	if err != nil {
+		return "", err
+	}
+	return stepToken(stood, rs.walk, record.TaskPlace{Kind: record.PlaceRetro}, role)
+}
+
 // retroCloseKind is what a close owes the retro of the issue's newest run (retroAtClose).
 type retroCloseKind int
 
@@ -129,27 +157,26 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
+	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
+		return retroClosePlan{}, nil
+	}
 	role := e.retroAgentRole(issue)
-	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
-	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
-	agent, err := e.workerClaim(ctx, tx, issue, role)
+	stood := retroStood(issue, newest.Generation)
+	agent, err := e.retroAgent(ctx, tx, issue, stood, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
 	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
-	switch {
-	case !newest.RetroHad():
+	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
-	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
-		return retroClosePlan{}, nil
 	}
-	plan.retroStart = *newest.RetroStartedAt
-	rs, err := e.mergingScope(ctx, tx, issue)
+	rs, err := e.mergingScope(ctx, tx, stood)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
 	w := rs.walk
+	plan.retroStart = *newest.RetroStartedAt
 	if step, ok := stepAt(w, issue, phase.Retro); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {

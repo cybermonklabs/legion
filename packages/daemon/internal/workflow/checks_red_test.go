@@ -376,14 +376,15 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyRefusingNothing(t, pool, engine, settledAt("head", 1, tc.failing...))
 			if got := issuePhase(t, pool); got != phase.Implementing {
 				t.Fatalf("after the settlement the issue is in %s, want implementing", got)
 			}
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", Summary: "implemented",
+				Role: claim.RoleImplementer, Claim: implementer, Commit: "head", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			if got := issuePhase(t, pool); got != phase.Testing {

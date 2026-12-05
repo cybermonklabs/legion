@@ -87,6 +87,38 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 	}
 }
 
+// An agent's ID is the string a start names it by and a claim records the agent of its session by
+// (AgentID), in the form claims.session_agent's fill writes it: `key:<key>` for the agent of a key
+// in any task, `step:<place>:<task>` for the agent of a step with no key. Two agents are one
+// exactly when their IDs are equal: the steps of one key, and a return to a step with no key, give
+// one ID, and another step, another task or a key give another, even where a task's id holds a
+// colon and a digit. The fault: two agents read as one, so the second resumed the first's session.
+func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		agent Agent
+		want  AgentID
+	}{
+		{AgentOf("t", 1, Step{Role: "implementer", Key: "a"}), "key:a"},
+		{AgentOf("u", 3, Step{Role: "tester", Key: "a"}), "key:a"},
+		{AgentOf("t", 2, Step{Role: "reviewer"}), "step:2:t"},
+		{AgentOf("t", 2, Step{Role: "implementer"}), "step:2:t"},
+	} {
+		if got := tc.agent.ID(); got != tc.want {
+			t.Errorf("the ID of %+v = %q, want %q", tc.agent, got, tc.want)
+		}
+	}
+	agents := []Agent{{Key: "a"}, {Key: "b"}, {Task: "t", Place: 1}, {Task: "t", Place: 12}, {Task: "2:t", Place: 1},
+		{Task: "t", Place: 21}, {Task: "1:t", Place: 2}, {Task: "u", Place: 1}}
+	for i, a := range agents {
+		for j, b := range agents {
+			if same := a.ID() == b.ID(); same != (i == j) {
+				t.Errorf("%+v and %+v have IDs %q and %q: one = %t, want %t", a, b, a.ID(), b.ID(), same, i == j)
+			}
+		}
+	}
+}
+
 // The default steps walk today's line: the five steps' phases in order, then Legion's own retro
 // and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {

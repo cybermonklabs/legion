@@ -83,12 +83,13 @@ func TestAStartIsOneRowThatCarriesItsTask(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: oneStartIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: oneStartIssue, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedTreeLifecycle(t, pool, oneStartIssue)
-	seedPhase(t, pool, record.PhaseRow{Issue: oneStartIssue, Role: claim.RolePlanner, Claim: "plan-claim"})
+	planner := wakeTokenOf(t, oneStartIssue, claim.RolePlanner)
+	seedPhase(t, pool, record.PhaseRow{Issue: oneStartIssue, Role: claim.RolePlanner, Claim: planner})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
 
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: oneStartIssue, Role: claim.RolePlanner,
-		Claim: "plan-claim", HandoffRecord: "plan", HandoffVersion: 1})
+		Claim: planner, HandoffRecord: "plan", HandoffVersion: 1})
 
 	starts := oneStartRowsOf(t, pool, oneStartIssue, now)
 	if len(starts) != 1 {

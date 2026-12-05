@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -177,5 +178,20 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			}
 			return err
 		})
+	})
+	t.Run("endLook", func(t *testing.T) {
+		pool := migratedPool(t)
+		stepRoot(t, pool, phase.Implementing)
+		child := stepChild(t, pool, key, phase.Done, nil)
+		openCheck(t, pool, child)
+		check := lookBootCheck()
+		if result, err := intake.ApplyFact(t.Context(), pool, "daemon", "look-bound:"+key, intake.CheckLookEnded{
+			Issue: key, Look: check.Looks, OpenedAt: check.OpenedAt, Cause: "look bound",
+		}, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("end the open look of %s = %+v, %v", key, result.Refusal, err)
+		}
+		if retired := superviseRowsOf(t, pool, key, "retire_look"); len(retired) != 1 || retired[0].Role != check.Role || retired[0].Claim != "" {
+			t.Fatalf("retire_look rows = %+v, want one of %s naming no claim", retired, check.Role)
+		}
 	})
 }

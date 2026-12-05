@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -230,14 +231,11 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 	return e.store.Enqueue(ctx, tx, row)
 }
 
-// queuedRow is the one place this package builds an outbox row (record.NewOutboxRow), so it is the
-// one place every task the daemon queues for a worker passes, whichever path composed it: the rows
-// enqueue and enqueueAt write (a wake's start among them, wakeRow, and a ready worker's catch-up,
-// readyWorkerTask), the start of a phase worker (startOrOwe, which every start Engine.started
-// builds comes through) and a root architect's start that claims the decisions it names
-// (EnqueueNaming). It is where a task takes what every task of its worker must name: the
-// daemon's two sentences of the reviewer's review round (namingTheReviewRound), always the last
-// two of each task of the reviewer, in each phase, so a kind of task added later cannot be queued
+// queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
+// startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
+// for the reviewer, name the review round in its task when the text does not already name it.
+// The reviewer's task ends with the daemon's two sentences of the review round
+// (namingTheReviewRound) in each phase, so a kind of task added later cannot be queued
 // without them.
 //
 // Only a start of the reviewer that carries a task and does not hold the sentences already is
@@ -255,14 +253,34 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 // reason among it.
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
-	if !ok || start.Op != "start" || start.Task == "" || start.Role != claim.RoleReviewer || start.RoundNamed {
+	if !ok {
 		return record.NewOutboxRow(issue, payload, at)
 	}
-	named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
-	if err != nil {
-		return record.OutboxRow{}, err
+	return StartRow(ctx, tx, store, issue, start, at)
+}
+
+// StartRow builds a worker's start, including a start queued for news alone.
+func StartRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time) (record.OutboxRow, error) {
+	return startRowOnPlan(ctx, tx, store, issue, start, at, nil)
+}
+
+// startRowOnPlan uses the caller's plan when it already read the scope of this start.
+func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time, stored *record.StoredPlan) (record.OutboxRow, error) {
+	if start.Op != "start" || (start.Task == "" && !start.News) {
+		return record.NewOutboxRow(issue, start, at)
 	}
-	start.Task, start.RoundNamed = named, true
+	if start.Phase != "" && start.Role != claim.RoleArchitect && start.RetroRun == 0 {
+		if err := nameStartBranch(ctx, tx, store, issue, &start, stored); err != nil {
+			return record.OutboxRow{}, err
+		}
+	}
+	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
+		named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
+		if err != nil {
+			return record.OutboxRow{}, err
+		}
+		start.Task, start.RoundNamed = named, true
+	}
 	return record.NewOutboxRow(issue, start, at)
 }
 
@@ -590,11 +608,12 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 }
 
 // waitForAgent says whether the step at the place of s's task waits for its agent rather than
-// starts, and writes what it waits for (record.Store.SetStepWait). The step's agent is the agent of
-// the step that works that place (Walk.stepAt, record.PlanStep.AgentName): none for a run with no
-// plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
+// starts, and writes what it waits for (record.Store.SetStepWait). The step's agents are those of
+// the step that works that place (stepAgentsAt): the claim that runs it and the agent the plan
+// names, none for a run with no plan rows, for the merge and for a step of the key owner, whose
+// start waits for nothing. The step
 // is busy where the issue's running steps, read from the store in this transaction, since each
-// start before this one in it can have changed them, give it a step of another task whose own start
+// start before this one in it can have changed them, give either agent a step of another task whose own start
 // is not held by a wait on open children (agentBusyIn, on the stored issue read fresh in tx only
 // when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and record.StartHeldByChildren is
 // false when it is nil; an issue the record does not hold is an error — and s.plan, which every
@@ -611,9 +630,8 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // now hold it.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if !ok || agent == "" {
+	agents, ok := stepAgentsAt(*w)
+	if !ok {
 		return false, nil
 	}
 	on := issue
@@ -623,7 +641,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		if stored == nil {
-			return false, fmt.Errorf("read whether agent %s of %s is busy for task %s: the record holds no such issue", agent, issue.Key, w.Task)
+			return false, fmt.Errorf("read whether agent %s of %s is busy for task %s: the record holds no such issue", agents.name(), issue.Key, w.Task)
 		}
 		on = *stored
 	}
@@ -631,7 +649,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	holder, busy := agentBusyIn(running, on, s.plan, agent, w.Task)
+	holder, busy := agentBusyIn(running, on, s.plan, agents, w.Task)
 	behind := ""
 	if !busy {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
@@ -639,7 +657,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		for _, waiter := range waiters {
-			if waiter.Agent != agent || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
+			if !agents.holds(s.plan, waiter) || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
 				continue
 			}
 			if waiter.Task != w.Task {
@@ -666,7 +684,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		}
 		w.Wait, w.WaitSince = record.StepWaitAgent, &since
 	}
-	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agent}
+	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agents.name()}
 	if busy {
 		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
 	} else {
@@ -676,15 +694,56 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	return true, nil
 }
 
-// agentBusyIn is the step of running, the issue's running steps, that holds agent busy for a step
-// of task, and whether there is one: a step agent works for another task, whose own start issue's
-// wait on its open children does not hold (record.StartHeldByChildren, on issue and plan). A step
-// whose start that wait holds has no start under way, so it holds its agent for no other step. It
-// is the one busy rule of a step's agent: the hand-on of a freed agent (handOn) and the start of a
-// step (waitForAgent) each ask it.
-func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agent claim.Agent, task string) (record.RunningStep, bool) {
+// stepAgents are the two agents of the step at a task's place, either of which holds it from its
+// start while a step of another task holds that agent (agentBusyIn): claim, the name of the claim
+// that runs it (record.PlaceAgent), as the issue's running steps and the steps that wait name
+// theirs (record.RunningStep.Agent), and planned, the name the plan gives its agent
+// (record.PlanStep.AgentName), "" for none. A claim runs one step at a time, and so does the agent
+// a plan names, whose steps of two roles run on two claims in this release where claims do not go
+// by task; where they do (Walk.ClaimsByTask), the step runs on the claim of the agent the plan
+// names, and the two names are one.
+type stepAgents struct{ claim, planned claim.Agent }
+
+// stepAgentsAt is the agents of the step at the place of w's task (Walk.stepAt), and false where
+// none holds it: a run with no plan rows, the merge and a step of the key owner, which
+// record.PlaceAgent names no agent.
+func stepAgentsAt(w Walk) (stepAgents, bool) {
+	step, ok := w.stepAt(w.Place)
+	agents := stepAgents{claim: record.PlaceAgent(step, ok, w.ClaimsByTask, w.placePhase()), planned: step.AgentName()}
+	return agents, ok && agents.claim != ""
+}
+
+// holds says whether step, a running step or a step that waits of the run whose plan is stored, is
+// a step of either of a's agents: its claim's (record.RunningStep.Agent) or the plan's agent of the
+// plan step at its place (planStepAt).
+func (a stepAgents) holds(stored *record.StoredPlan, step record.RunningStep) bool {
+	if step.Agent == a.claim {
+		return true
+	}
+	if a.planned == "" || stored == nil {
+		return false
+	}
+	planned, ok := planStepAt(stored.Steps[step.Task], step.Place)
+	return ok && planned.AgentName() == a.planned
+}
+
+// name is the agent a's log lines and errors name: the plan's where it names one, else the claim's.
+func (a stepAgents) name() claim.Agent {
+	if a.planned != "" {
+		return a.planned
+	}
+	return a.claim
+}
+
+// agentBusyIn is the step of running, the issue's running steps, that holds agents busy for a step
+// of task, and whether there is one: a step either of the agents works for another task
+// (stepAgents.holds), whose own start issue's wait on its open children does not hold
+// (record.StartHeldByChildren, on issue and plan). A step whose start that wait holds has no start
+// under way, so it holds its agent for no other step. It is the one busy rule of a step's agent:
+// the hand-on of a freed agent (handOn) and the start of a step (waitForAgent) each ask it.
+func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agents stepAgents, task string) (record.RunningStep, bool) {
 	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
-		return step.Agent == agent && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
+		return agents.holds(plan, step) && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
 	})
 	if at < 0 {
 		return record.RunningStep{}, false
@@ -1016,6 +1075,15 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
 }
 
+// PromotedWorkerClaim is the claim of role's worker on s, the scope a re-admitted tree's promotion
+// starts role on (PromotedScope), read from the step s's copy stands at on s's walk (stepToken).
+// Admission must look up this claim before it starts the worker, but re-admission cleared the
+// phase row's step.
+func PromotedWorkerClaim(s TaskScope, role claim.Role) (claim.Token, error) {
+	place, _ := s.walk.PlaceOf(record.StandsAt(s.issue))
+	return stepToken(s.issue, s.walk, place, role)
+}
+
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
 // the claim's machine how to read that entry and that task, and how to start the claim
 // (record.SuperviseRequest), and the one mark the record reads instead, whether the start is news
@@ -1131,7 +1199,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, worker, task, entry, marks), e.now(), move)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, worker, task, entry, marks), e.now(), move, s.plan)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -1264,7 +1332,7 @@ const (
 // for in any case. The work of an entry that same ready worker stands below is sent through
 // SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
-	return startOrOwe(ctx, tx, store, record.MainRule, issue, payload, at, newsOfTheIssue)
+	return startOrOwe(ctx, tx, store, record.MainRule, issue, payload, at, newsOfTheIssue, nil)
 }
 
 // startOrOwe is StartOrOwe under rule, told whether the start is news of its issue (movement).
@@ -1276,13 +1344,13 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // a rule that keeps a slot in another phase writes the start of that phase waiting for one, and
 // the daemon's own for the exported StartOrOwe its tests call.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue string, payload record.SuperviseRequest,
-	at time.Time, move movement,
+	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue)
 	}
 	payload.NeedsSlot = rule.PhaseKeepsSlot(payload.Phase)
-	row, err := queuedRow(ctx, tx, store, issue, payload, at)
+	row, err := startRowOnPlan(ctx, tx, store, issue, payload, at, stored)
 	if err != nil {
 		return err
 	}
@@ -1394,13 +1462,15 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // agent's rule (baselineTold, record.Store.BaselineAgentTold): each agent of the issue owns its own
 // record (record.DesignTold.Agent). An agent with a record of the session its claim runs keeps it,
 // so an agent that comes back to its task is owed what it never took (record.OwedNews). An agent
-// with none, or with one of another session, is fresh: its record is written from what the agent
-// of its task's step that ran last before it took, so a fresh agent inherits what the agent before
-// it took and is owed what was approved since; where the task ran no step of another agent, from
-// the issue's own record; and where there is none either — the first working phase of the issue's
-// generation, since the records go with the generation (record.Store.ClearGeneration) — at the
-// versions its tree's gate stands approved at now. Its work starts from those versions, so nothing
-// of them is news to it, and a member released after an approval is owed nothing of it.
+// with none, with one of another session, or whose claim records its session as another agent's
+// than the step's, which the step's start leaves behind (baselineTold), is fresh: its record is
+// written from what the agent of its task's step that ran last before it took, so a fresh agent
+// inherits what the agent before it took and is owed what was approved since; where the task ran
+// no step of another agent, from the issue's own record; and where there is none either — the
+// first working phase of the issue's generation, since the records go with the generation
+// (record.Store.ClearGeneration) — at the versions its tree's gate stands approved at now. Its
+// work starts from those versions, so nothing of them is news to it, and a member released after
+// an approval is owed nothing of it.
 //
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to
@@ -1461,6 +1531,16 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	raised := row
 	raised.EntryTask = sent
 	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
+	// A record key that is not an issue key names no claim for the step's agent (recordsSteps).
+	var token claim.Token
+	if worker && recordsSteps(issue) {
+		if token, err = stepClaim(issue, issue.Key, role); err != nil {
+			return 0, "", err
+		}
+		// Record the claim with the entry, before the worker reports anything, so readers
+		// reach the agent that the start names.
+		row.Claim = token
+	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return 0, "", err
 	}
@@ -1468,18 +1548,12 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return row.Entry, row.EntryTask, nil
 	}
 	w := s.walk
-	// The claim of the step's agent, which a record key that is no issue key names none of.
-	var token claim.Token
-	if recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
-			return 0, "", err
-		}
-	}
 	agent := claim.Agent(role)
+	var id plan.AgentID
 	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
-		agent = agentOf(w, place)
+		agent, id = agentOf(w, place), agentIDOf(w, place)
 	}
-	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
+	if err := e.baselineTold(ctx, tx, issue, w, agent, id, token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start

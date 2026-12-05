@@ -100,10 +100,13 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 
 // A completion of no task of its issue's plan completes no phase of it, and is refused
 // HANDOFF_NOT_CURRENT_PHASE before any fact, so nothing is recorded: the tester of LEGION-224 runs
-// no step of either task of its plan, a at tester-2's step and b at implementer-3's, no phases row
-// names its claim, and neither task merges, since no task needs the other, so no task of the plan
-// is the completion's (completingTask). The issue stands in testing, the tester's own phase, so the
-// refusal says that the tester's agent runs no step of any task, not that it runs no testing.
+// no step of either task of its plan, a at tester-2's step and b at implementer-3's. A running
+// step's agent is the name of the claim that runs it (record.PlaceAgent), which on this plan of two
+// tasks, where claims go by task, is the agent the plan names for the step, so a's step is
+// tester-2's and not the tester's own claim's. No phases row names its claim, and neither task
+// merges, since no task needs the other, so no task of the plan is the completion's
+// (completingTask). The issue stands in testing, the tester's own phase, so the refusal says that
+// the tester's agent runs no step of any task, not that it runs no testing.
 //
 // The fault it catches is a completion of no task of the plan taken as the issue's own, as a run
 // with no plan rows is (its control: the route's refusal of a completion of no task removed, under

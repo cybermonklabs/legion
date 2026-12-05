@@ -4084,21 +4084,23 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if err != nil {
 				return err
 			}
-			if !named {
-				if !slices.Contains(claim.Roles, step.Role) {
-					continue
-				}
-				token, err = claim.NewToken(project, member.Key, step.Role)
-				if err != nil {
-					return err
-				}
-			}
-			if slices.ContainsFunc(standing.owners, func(owner promotedOwner) bool { return owner.token == token }) {
+			if !named && !slices.Contains(claim.Roles, step.Role) {
 				continue
 			}
 			scope, err := a.engine.StepScope(ctx, tx, member, step)
 			if err != nil {
 				return err
+			}
+			// A step the plan names no agent's claim for runs on the claim of its plan step's
+			// agent, read on the step's scope (workflow.PromotedWorkerClaim, record.StepToken): the
+			// issue's own architect's for a step of the key owner, its role's own otherwise.
+			if !named {
+				if token, err = workflow.PromotedWorkerClaim(scope, step.Role); err != nil {
+					return err
+				}
+			}
+			if slices.ContainsFunc(standing.owners, func(owner promotedOwner) bool { return owner.token == token }) {
+				continue
 			}
 			at := member.Phase
 			if step.ClaimsByTask {

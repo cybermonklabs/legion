@@ -1285,8 +1285,7 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 // copy on the issue's volume), over the claim's connection. The recorded process must still be the
 // claim's running pod: the connection is its. That is the one rule for a request a role's shim
 // answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy". This release's shim refuses a task's branch, and its daemon sends
-// none (shimwire.AdoptWorkingCopy).
+// "adopt <claim>'s working copy".
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {

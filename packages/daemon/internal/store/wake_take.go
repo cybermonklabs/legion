@@ -49,7 +49,7 @@ func (s *Store) TakePodWake(ctx context.Context, project, issue string, token cl
 		if err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, issue, role, kind, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, issue, token, role, kind, at, pause)
 		return err
 	})
 	return taken, err
@@ -219,7 +219,7 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.NotReleased = !released; wake.NotReleased {
 			return nil
 		}
-		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
+		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, token, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
 			return err
 		}
 		// The take was refused, and the role's open resume is what refuses it. The read above was
@@ -426,7 +426,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // pause on the resume (pod_resumes.pause_id) and pairs with release 0 rather than the issue's
 // latest release (decision 15 of dispatch://INFRA-3759): the pause, not a release, is what kept
 // the role down, so the release measurements leave its wait out.
-func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
+func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return false, err
 	}
@@ -442,7 +442,7 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 	if err != nil || !taken {
 		return false, err
 	}
-	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)
+	return true, CancelPodBackstops(ctx, tx, p.project, issue, token)
 }
 
 // PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role (decision

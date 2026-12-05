@@ -184,7 +184,8 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // handOn starts the step of task id of the issue keyed key that waits for its agent, where no
 // running step of the issue holds that agent: the issue, the task's scope and the running steps
 // are read again, since each start before it in the same settle changed the issue's running steps.
-// The running steps are read on s.issue, the copy of the issue standing at the task's own place
+// The agents are those waitForAgent reads (stepAgentsAt). The running steps are read on
+// s.issue, the copy of the issue standing at the task's own place
 // (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
 // stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
 // no steps for it, whereas s.issue stands at its task's step and reads every running step of the
@@ -214,9 +215,8 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		return err
 	}
 	w := s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" ||
+	agents, ok := stepAgentsAt(w)
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok ||
 		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
@@ -224,16 +224,16 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, busy := agentBusyIn(running, *issue, s.plan, agent, id); busy {
+	if _, busy := agentBusyIn(running, *issue, s.plan, agents, id); busy {
 		return nil
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
+		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agents.name(), key, id)
 	}
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
-		"place", placeWords(w.Place), "role", role, "agent", agent)
+		"place", placeWords(w.Place), "role", role, "agent", agents.name())
 	return e.start(ctx, tx, s, role, row.WaitedStart)
 }
 

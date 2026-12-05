@@ -220,9 +220,9 @@ type Config struct {
 	// (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task kept
 	// across a correction of the issue's repository names the workspace that process is in. Asked
 	// for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place of
-	// key (workingCopyName), it is the directory it gives <KEY>.<part> for that role's process, which
-	// each start of that task names (taskWorkingCopy) and each send names again.
-	// The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
+	// key (workingCopyName), it is the directory beside the issue's workspace for every role, the
+	// reviewer included, which each start of that task names (taskWorkingCopy) and each send names
+	// again. The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
 	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
 	// no directory, and the task names the branch alone: an API-only daemon and every test that
 	// runs no runtime.
@@ -2235,23 +2235,51 @@ func missingList(list []record.VolumeMissing) string {
 // sessionStoreFault quotes its own detail for the same reason. The words of a forgotten session
 // carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
 // agent's registration chose, quoted the same way.
+//
+// A lost session of a keyed claim names the agent, and names its step only while it works that
+// step. Only the current plan can identify a keyed agent: a token named for its role can belong
+// to a keyed or an unkeyed step. The plan is read on the task whose step a fact of the role's claim
+// is of (scopeOfAgent), and the step on the place that task's copy stands at.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	subject, runner := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role)
+	if recordsSteps(*issue) {
+		token, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if _, agent, ok := token.Cut(); ok {
+			s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if w := s.walk; w.keyedAgent(agent) {
+				subject = fmt.Sprintf("The agent %s of %s", agent, issue.Key)
+				if place, ok := w.PlaceOf(s.issue.Phase); ok {
+					step, found := record.StepAt(w.Steps, place)
+					if found && step.Role == string(fact.Role) && step.AgentKey != "" && step.AgentName() == agent {
+						subject += fmt.Sprintf(", on its %s step,", fact.Role)
+					}
+				}
+				runner = "The agent " + string(agent)
+			}
+		}
+	}
 	kind := record.NoticeKind("session-lost")
-	told := fmt.Sprintf("The %s of %s lost the session it recorded: %s. It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
-		fact.Role, issue.Key, strconv.Quote(fact.Detail))
+	told := fmt.Sprintf("%s lost the session it recorded: %s. It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
+		subject, strconv.Quote(fact.Detail))
 	line := "workflow: a worker's recorded session was in no session store"
-	fields := []any{"issue", issue.Key, "role", fact.Role, "detail", fact.Detail}
+	fields := []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "detail", fact.Detail}
 	if fact.Cause == supervise.SessionLossNotResumedByID {
 		kind = "session-forgotten"
-		told = fmt.Sprintf("The %s of %s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
-			"The daemon deleted nothing of that session. The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
-			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
+		told = fmt.Sprintf("%s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
+			"The daemon deleted nothing of that session. %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
+			subject, strconv.Quote(fact.Session), runner)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
-		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
 		return intake.Result{}, err
@@ -4132,8 +4160,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // role's own token (record.SuperviseClaimNamed); a row of a role's own claim, and a row of a role
 // whose worker claim is no stored claim, name the role alone, and a reader of a row's claim reads
 // such a row as the role's own claim (record.SuperviseRequest.ClaimOf). So with no plan that names
-// a key no row carries a claim. The executor acts on the claim each row reads back as (the
-// daemon's outbox).
+// a key no row carries a claim. The executor acts on the claim each row stands for (the daemon's
+// outbox, by ClaimOf), so a row that names a stored claim reaches that claim.
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {

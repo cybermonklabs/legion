@@ -1111,14 +1111,10 @@ func (i Issue) WorkingPhase() phase.Phase {
 // retro and merging at the merge. Role is the role that works the place: at a step the worker of
 // the phase its role runs as (phase.RoleFor of that phase: the architect at the owner's
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
-// implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
-// work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
-// agent of the task's last step of the type implementation; and the role's own name where no
-// step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
-// as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
-// hold (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's
-// task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that step alone.
+// implementer at a retro and the merger at a merge. Agent is the name of the agent that works the
+// place, by PlaceAgent's rule. Whether a step is held is its issue's hold (Issue.Hold), which holds
+// each step the issue runs, or its own task's: Held says the step's task is held (TaskHeld, the
+// row's pods.RunningRow.Held), which holds that step alone.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -1157,7 +1153,7 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 			return nil
 		}
 		place, _ := PlaceOn(phase.Order, at)
-		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: PlaceAgent(PlanStep{}, false, at)}}
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: PlaceAgent(PlanStep{}, false, false, at)}}
 	}
 	var steps []RunningStep
 	for _, row := range rows {
@@ -1200,23 +1196,31 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		step.Phase = plan.RunsAs(row.Role)
 	}
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
-	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
-		row.Role != "", step.Phase)
 	step.ClaimsByTask = row.ByTask && row.Role != ""
+	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
+		row.Role != "", step.ClaimsByTask, step.Phase)
 	return step
 }
 
-// PlaceAgent is the name of the agent that works a place of a task whose phase is at, as
-// RunningStep.Agent names it: where a plan step works the place (planned), that step's agent
-// (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the issue); and
-// otherwise — the merge, a retro no step of the type implementation runs, every place of a run
-// with no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token
-// names it.
-func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
-	if planned {
-		return step.AgentName()
+// PlaceAgent is the name of the agent that works a place of a task whose phase is at: the name
+// RunningStep.Agent holds, under which the record of what that agent took of the design is kept
+// (DesignTold.Agent). It is the one rule of that name, which is the name the claim that runs the
+// place ends in. A planned step of the key owner gives none, so its record is the issue's own: it
+// runs on the claim of the issue's own architect (OwnerClaim). A planned step where claims go by
+// task (byTask: ClaimsByTask, a plan of several tasks) runs on the claim of the agent the plan names
+// for it (PlanAgentClaim, StepAgentClaim), so it gives that name (PlanStep.AgentName) where the
+// plan's write gave it one (NameAgents). Every other place gives the role that works it (roleAt:
+// the role of at, or at phase.Step the step's own role, a role the deployment defines), which in
+// this release is the name the claim that runs it ends in: its role's own claim (workflow's
+// stepClaim), and at accepting, where the role is the architect, OwnerClaim.
+func PlaceAgent(step PlanStep, planned, byTask bool, at phase.Phase) claim.Agent {
+	if planned && step.PlanAgent().Owner() {
+		return ""
 	}
-	return claim.Agent(phase.RoleFor(at))
+	if name := step.AgentName(); planned && byTask && name != "" {
+		return name
+	}
+	return claim.Agent(roleAt(at, claim.Role(step.Role)))
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
@@ -3769,13 +3773,16 @@ type Store interface {
 	// its claim and hold are cleared instead, so the tree it stands in now names it. A row whose
 	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
-	// ClaimSession is the session claims records for token, "" and no error when the token holds
-	// no row. The workflow reads it for the claim of the worker on the reviewer's step (workflow's
-	// reviewersClaim), in the reviewer's first round as in every later one, to tell the reviewer's
-	// own review from another review-App session's by the Legion footer each carries
-	// (PullRequestReview.LegionSession). The session is recorded there when the reviewer's agent
-	// registers; the claim the outbox makes holds none until then.
-	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error)
+	// ClaimSession is the session claims records for token and the agent whose session it is
+	// (claims.session_agent, supervise.Claim.SessionAgent, "" where the claim records none), "", ""
+	// and no error when the token holds no row. The workflow reads the session for the claim of the
+	// worker on the reviewer's step (workflow's reviewersClaim), in the reviewer's first round as in
+	// every later one, to tell the reviewer's own review from another review-App session's by the
+	// Legion footer each carries (PullRequestReview.LegionSession). The session is recorded there
+	// when the reviewer's agent registers; the claim the outbox makes holds none until then. A
+	// step's entry reads both: where the session is another agent's than the step's, the record it
+	// writes names no session (workflow's baselineTold).
+	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -3952,6 +3959,9 @@ type Store interface {
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.
 	PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error)
+	// KeyNames is every name a key's agent held on issue (plan_key_names), the lasting record that
+	// no deletion of a plan removes: NameAgents reserves each for its key beside the plan_steps rows.
+	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
 	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
@@ -4361,13 +4371,16 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
-	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
-	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+	// issue's pod, built before the deployment defined them or, for a start on a task's own branch,
+	// by a daemon whose shim cannot adopt that branch (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
-	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
-	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
-	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	// StartsWaitingForPodSince is those starts of each issue of project, each role once for each
+	// claim ("" for none) and task branch ("" for none) its waiting starts name, in the order of the
+	// oldest row of each, each with when its wait began (WaitingStart): the oldest awaits_pod_since
+	// of its start rows that wait, the moment by the daemon's clock that the first try of the wait
+	// ended (RetryOutbox).
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
@@ -4516,12 +4529,34 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
-// rows that wait (Store.StartsWaitingForPodSince).
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
+// that wait began: the oldest awaits_pod_since of the rows that wait with that role, slot and
+// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Slot is the slot of the
+// claim the row names (claim.Token.Slot), a name no role need have (`implementer-2`), and the
+// role's own where the row names no claim, so a reader asks the pod for the slot the launch would
+// run in; Branch is the start's task branch (SuperviseRequest.Branch), "" for the issue's own.
 type WaitingStart struct {
-	Role  claim.Role
-	Since time.Time
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
+	Since  time.Time
+}
+
+// StartSlot is the slot a start acts on, the one rule the record resolves it by: the slot of the
+// claim its row names (claim.Token.Slot) where it names one, else the role's own (claim.Agent of
+// role) where it names none. A named claim that names no slot is malformed and is an error, which
+// the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's claim always
+// resolves; a reader never takes a malformed claim as none.
+func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
+	if named == "" {
+		return claim.Agent(role), nil
+	}
+	slot, ok := named.Slot()
+	if !ok {
+		return "", fmt.Errorf("the claim %q a start names has no slot", named)
+	}
+	return slot, nil
 }
 
 // RoleRunKey identifies one claim's run of an issue generation: the claim with Token, and the
@@ -4866,12 +4901,23 @@ func rowAbove(row, than *PhaseRow) bool {
 // refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
 // role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
-	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		if of, ok := row.Claim.Project(); ok && of == project {
-			return row.Claim, nil
-		}
+	if token, named, err := RowWorkerClaim(project, issue, role, PhaseRowOf(rows, role)); named {
+		return token, err
 	}
 	return claim.NewToken(project, issue, role)
+}
+
+// RowWorkerClaim resolves the worker a phase row names if it records a step and a claim.
+// A row that names a claim outside project resolves to the role's own token (WorkerClaim).
+func RowWorkerClaim(project, issue string, role claim.Role, row PhaseRow) (claim.Token, bool, error) {
+	if row.StepTask == "" || row.Claim == "" {
+		return "", false, nil
+	}
+	if of, ok := row.Claim.Project(); ok && of == project {
+		return row.Claim, true, nil
+	}
+	token, err := claim.NewToken(project, issue, role)
+	return token, true, err
 }
 
 // WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows
@@ -4973,6 +5019,11 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue string, a
 	if err != nil {
 		return err
 	}
+	return FillIdleClaimsFrom(ctx, store, tx, issue, at, rows, claims)
+}
+
+// FillIdleClaimsFrom fills the facts for claims using phase rows already read in tx.
+func FillIdleClaimsFrom(ctx context.Context, store Store, tx pgx.Tx, issue string, at phase.Phase, rows []PhaseRow, claims []pods.IdleClaim) error {
 	pr, err := store.MergePullRequestRow(ctx, tx, issue)
 	if err != nil {
 		return err

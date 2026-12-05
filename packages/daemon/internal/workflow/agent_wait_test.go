@@ -408,7 +408,10 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // m's step, once, at m's phase; and a failed claim of k (failedClaimOf) holds m and leaves a
 // waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not.
+// m's: m is done, and a is not. A running step's agent is the name of the claim that runs it
+// (record.PlaceAgent), which on this plan of several tasks, where claims go by task, is the agent
+// the plan names for the step: so the step k runs is m's, and k's completion comes from k's own
+// claim.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is

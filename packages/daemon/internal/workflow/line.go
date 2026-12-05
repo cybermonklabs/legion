@@ -77,6 +77,11 @@ type Walk struct {
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
 	Version record.PlanVersion
+	// ClaimsByTask says whether claims go by task in the run (record.ClaimsByTask of its plan: a
+	// plan of several tasks), so a step of the task runs on the claim of the agent the plan names
+	// for it, whose name record.PlaceAgent gives the step's agent (agentOf, stepAgentsAt); false
+	// where the run has no plan rows.
+	ClaimsByTask bool
 }
 
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
@@ -153,7 +158,7 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: line, Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		Version: stored.Version}, nil
+		Version: stored.Version, ClaimsByTask: record.ClaimsByTask(stored)}, nil
 }
 
 // oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
@@ -183,6 +188,15 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 		return record.TaskPlace{}, false
 	}
 	return record.PlaceOn(w.Line, p)
+}
+
+// keyedAgent reports whether a keyed step of the stored plan runs in the named agent's claim:
+// a step whose agent is named for its role (record.PlanStep.RunsInAgentClaim), so its claim is
+// that role's own token.
+func (w Walk) keyedAgent(agent claim.Agent) bool {
+	return w.Stored && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.RunsInAgentClaim() && step.AgentName() == agent
+	})
 }
 
 // endingRole is the role whose step a move of w's task out of from ends. For a run with plan rows

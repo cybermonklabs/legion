@@ -996,13 +996,11 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullR
 // reviewersClaim is the claim of the worker on issue's reviewer's step (stepWorker) and the
 // session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
 // current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
-// review (byReviewer). The claim is the one the reviewer's row names where the row runs a step of
-// the plan (record.WorkerClaim), and the reviewer role's own token where it names none: the
-// completion handler is the one writer of record.PhaseRow.Claim, and the reviewer submits the
-// review of its first round before it completes, so a row no completion has written reads as the
-// role's own token, the claim the daemon starts the reviewer under, and a review of round 1 is
-// judged on it; so is a row with no step, and an issue with no plan rows. The session is "" when
-// the claim has no row or records none: the outbox makes the claim with none, and only the
+// review (byReviewer). enter writes record.PhaseRow.Claim at the worker's entry, before its
+// first review. The claim is the one that row names if it runs a step of the plan and holds a
+// claim of the issue's project (record.RowWorkerClaim). A row with no StepTask or no claim
+// reads as the reviewer's own token. The session is "" when the claim has no row or records
+// none: the outbox makes the claim with none, and only the
 // registration of the reviewer's agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
@@ -1010,7 +1008,7 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || token == "" {
 		return "", "", err
 	}
-	session, err := e.store.ClaimSession(ctx, tx, token)
+	session, _, err := e.store.ClaimSession(ctx, tx, token)
 	return token, session, err
 }
 

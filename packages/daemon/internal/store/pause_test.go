@@ -48,9 +48,11 @@ func seedPauseClaims(t *testing.T, st *Store) {
 	}
 }
 
-// pauseStopRow is the pause service's stop row, encoded and keyed as the daemon does (pause.StopRow
-// and pause.StopKey, which this package's tests cannot import): by the claim's issue, or by the
-// pause's project, naming the claim's issue, for a claim of another project's issue.
+// pauseStopRow is the pause service's stop row, keyed as the daemon's pause.StopRow and
+// pause.StopKey do (which this package's tests cannot import): by the claim's issue, or by the
+// pause's project naming the claim's issue for a claim of another project's issue. It names no
+// claim, where the daemon's StopRow names one for a claim that is not its role's own
+// (record.SuperviseClaimNamed).
 func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role,
 		Generation: stop.Generation, Pause: pause.ID}
@@ -542,10 +544,10 @@ func TestAHeldWakeRecordsItsPauseAndPairsWithNoRelease(t *testing.T) {
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleImplementer, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", releasedToken, claim.RoleImplementer, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleTester, pods.WakeChecks, pausedAt, 0); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", "legion-legion-legion-208-tester", claim.RoleTester, pods.WakeChecks, pausedAt, 0); err != nil || !taken {
 			t.Fatalf("take the tester's wake = %t, %v; want it taken", taken, err)
 		}
 		return nil

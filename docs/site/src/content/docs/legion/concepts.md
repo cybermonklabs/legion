@@ -231,7 +231,19 @@ sub-architect's, is an owner of each issue that stands in that tree now, and can
 some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
-where `acceptance:owner` is the architect's own acceptance in `accepting`. It writes
+where `acceptance:owner` is the architect's own acceptance in `accepting`.
+Any other step may carry a key after its role, as in `implementer:a tester reviewer`, which in this
+release names the agent of its step. This release refuses a key whose steps in one task are of two
+or more roles (`PLAN_REFUSED`, with a reason that ends
+`This release of Legion does not carry it out yet.`).
+A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that no step
+of the type implementation in that task holds, since an agent passes no work that it wrote. This
+release stores each key and the name of its agent, but still runs each step in the agent of its
+role.
+A key keeps the name it held in an earlier version, and any other agent takes
+the name of its first step's role, so a later version that needs a name another agent or key
+holds is refused. The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -239,7 +251,9 @@ starts: for a child, before `release_children` releases it, since a released chi
 first step in the same admission pass. Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the retro and the merge, so an issue with that plan runs no
-planner and no tester. Legion refuses any other plan with `PLAN_REFUSED` and its reasons: the
+planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
+rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
+take, a key's 32 bytes and a name another agent or key holds. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
@@ -719,8 +733,10 @@ The merge carries a message the merger writes itself,
 (`squash_merge_commit_message` of `COMMIT_MESSAGES`) joins every commit message of the branch into
 the squash commit, which would put the tree's Dispatch keys and its `Omp-Session:` and
 `Legion-Role:` trailers on your default branch. `enqueuePullRequest` can carry no message, so on a
-merge-queue base whose repository setting still joins them the merger enqueues nothing and tells
-the architect: only a person can change that setting, to `PR_BODY` or `BLANK`.
+merge-queue base GitHub writes the squash commit under the repository's own setting, and with
+`COMMIT_MESSAGES` those trailers land on the default branch beside the change. The merger enqueues
+either way and asks no person. A repository that wants only the title and body on its default
+branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion

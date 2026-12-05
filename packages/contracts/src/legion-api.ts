@@ -1244,9 +1244,10 @@ const legionIssue = z.object({
    * none, and a caller whose contract is below that entry is served every issue without it (the
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
-  /** The roles whose start waits because the issue's pod was built before the deployment defined
-   * them, which runs no process of theirs yet (`api.Issue.StartWaitsForPod`), each once in the
-   * order their starts were queued: absent for an issue no such start waits on. A daemon before
+  /** The roles whose start waits for the issue's pod, built before the deployment defined them or,
+   * for a start on a task's own branch, by a daemon whose shim cannot adopt that branch, which
+   * runs no process of that start yet (`api.Issue.StartWaitsForPod`), each once in the order their
+   * starts were queued: absent for an issue no such start waits on. A daemon before
    * entry 20261201150105 (start-waits-for-pod) writes none, and a caller whose contract is below
    * that entry is served every issue without it (the daemon's `withoutStartWaitsForPod`), which is
    * why a reader takes it as optional. */
@@ -2087,7 +2088,8 @@ export type LegionHealth = z.output<typeof LegionHealthResponse>;
  * `replaces` (contract entry 20261125170509) is the session this registration replaces: the claim's session that
  * the daemon forgot, when it is another session than the one registering. The session names it
  * as `previous_session_id` in its Envoy role claim, so the listener hands that session's unread
- * messages to it. Absent when the claim forgot no session, or forgot this very one. */
+ * messages to it. Absent when the claim forgot no session, forgot this very one, or forgot a
+ * session that was another agent's than the one the claim records now. */
 export const LegionRegisterResponse = z.object({
   claimToken: nonEmptyString,
   tree: nonEmptyString,

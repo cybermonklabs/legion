@@ -101,6 +101,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
+	// Read the step's worker before a later plan or generation changes its phase row.
 	worker, err := e.workerNamed(ctx, tx, issue, s.plan, role, nil)
 	if err != nil {
 		return nil, err

@@ -545,7 +545,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role, Generation: start.Issue.Generation, News: true}
 			if start.Role != claim.RoleArchitect {
-				request.Phase = start.Issue.Phase
+				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}
 			// The start names the holder's claim where it is not its role's own token, since a row
 			// naming none reaches that token (record.SuperviseRequest.ClaimOf).
@@ -554,7 +554,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				return err
 			}
 			request.Claim = named
-			queue, err := record.NewOutboxRow(start.Issue.Key, request, now)
+			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
 				return err
 			}

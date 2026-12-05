@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -2708,15 +2709,15 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 	return nil
 }
 
-func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error) {
-	var session string
-	if err := tx.QueryRow(ctx, "select session from claims where token = $1", string(token)).Scan(&session); err != nil {
+func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error) {
+	var session, agent string
+	if err := tx.QueryRow(ctx, "select session, session_agent from claims where token = $1", string(token)).Scan(&session, &agent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return "", "", nil
 		}
-		return "", fmt.Errorf("read the session of claim %s: %w", token, err)
+		return "", "", fmt.Errorf("read the session of claim %s: %w", token, err)
 	}
-	return session, nil
+	return session, plan.AgentID(agent), nil
 }
 
 // IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
@@ -5469,8 +5470,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because the
-// issue's pod was built before the deployment defined them: a supervise start whose
+// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+// issue's pod, built before the deployment defined them or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch: a supervise start whose
 // awaits_pod_since RetryOutbox set (pods.StartWaitsForPodSQL, the one test the idle view and the
 // release read too). Each role once, in the order of its rows. It answers the roles alone; the
 // column holds when each wait began, by the daemon's clock, and no row's last error is read.
@@ -5498,31 +5500,40 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
-// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
-// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
-// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
-// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
-// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
-// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
-// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
-// over the pod, or keep one found open at the boot going, and the walk reads the dates against
-// the moment of a decline of it.
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the
+// order of its oldest such row, and each with when its wait began: the oldest awaits_pod_since of
+// the rows with that role, claim and branch. RetryOutbox writes that column, by the daemon's clock,
+// at the first try of a row that ends in the wait and keeps it at each later one, so it is the
+// moment the wait began; a row's created_at is not, since a start may begin to wait long after its
+// row was queued. Each start's slot is the one its claim runs in (claim.Token.Slot), the role's own
+// where the row names no claim, so the walk and a launch ask the pod for the slot the launch would
+// run in, a name no role need have (`implementer-2`); its branch is the row's task branch, "" for
+// the issue's own, so they ask too whether the pod can adopt it. It is the daemon's one read of the
+// starts that wait: the walk's, and a launch's reading of a round found open at the boot
+// (internal/daemon's startsWaitingForPod). The slots, roles and branches open a round over the
+// pod, or keep one found open at the boot going, and the walk reads the dates against the moment of
+// a decline.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role' order by min(id)`, project)
+		group by issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	defer rows.Close()
 	waiting := map[string][]WaitingStart{}
 	for rows.Next() {
-		var issue string
+		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
+		slot, err := StartSlot(start.Role, claim.Token(claimed))
+		if err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		start.Slot = slot
 		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {
