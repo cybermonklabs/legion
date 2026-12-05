@@ -1,5 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   closeSync,
   existsSync,
@@ -10,7 +11,12 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import {
+  agentStreamControlSubject,
+  IDEMPOTENCY_KEY_COMMITTED,
+  legacyAgentSubject,
+} from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
@@ -18,6 +24,9 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
@@ -46,6 +55,8 @@ import {
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
+import { type CodexServer, codexHomes, startCodexServer } from "./codex-server-process"
+import { FakeNatsServer } from "./fake-nats-server"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -1183,4 +1194,194 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
   await router.recover?.()
   expect(state.receiptAttempts()).toEqual([])
   expect(queued).toBe(0)
+})
+
+test("the Codex server's lost-accept fallback keeps native identity and recovers without a second Send", async () => {
+  const root = join(directory, "consumer-fallback")
+  const sessionId = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
+  const subject = legacyAgentSubject(sessionId)
+  const modes: string[] = []
+  const recover = Promise.withResolvers<void>()
+  const broker = new FakeNatsServer()
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const url = new URL(request.url)
+        if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
+          return Response.json({
+            session_id: sessionId,
+            machine_id: "test",
+            dir: root,
+            topics: [subject],
+            delivery: consumerDelivery(sessionId),
+          })
+        }
+        if (request.method === "GET" && url.pathname === `/v1/interests/${sessionId}`) {
+          return Response.json({
+            session_id: sessionId,
+            machine_id: "test",
+            dir: root,
+            topics: [subject],
+          })
+        }
+        if (url.pathname === `/api/v1/messages/${MESSAGE}/deliveries/1/accept`) {
+          const mode = url.searchParams.get("write_receipt") ?? ""
+          modes.push(mode)
+          if (mode === "required")
+            return Response.json(
+              { code: IDEMPOTENCY_KEY_COMMITTED, error: "accept committed; answer lost" },
+              { status: 409 },
+            )
+          if (mode === "recover") await recover.promise
+          return Response.json({
+            message_id: MESSAGE,
+            body: "stored Send",
+            delivery: "steer",
+            write_receipt: mode === "written" ? "written" : "pending",
+          })
+        }
+        if (request.method === "DELETE") return new Response(null, { status: 200 })
+        return new Response(`unexpected request: ${request.method} ${url.pathname}`, {
+          status: 404,
+        })
+      },
+      { judged: (response) => response.ok || response.status === 409 },
+    ),
+  })
+  let server: CodexServer | undefined
+  try {
+    const envoy = { url: `http://127.0.0.1:${listener.port}`, natsUrls: [broker.url] }
+    const homes = codexHomes(root, envoy)
+    writeFileSync(
+      join(homes.home, ".config", "legion", "envoy.json"),
+      JSON.stringify({ envoy, dispatch: { enabled: true } }),
+    )
+    const executable = join(root, "codex")
+    const log = join(root, "queued")
+    const transcript = join(homes.codexHome, "rollout.jsonl")
+    writeFileSync(transcript, "")
+    writeFileSync(executable, `#!/bin/sh\nprintf '%s\\0' "$@" >> '${log}'\n`)
+    chmodSync(executable, 0o755)
+    await writeCodexSessionRecord(codexSessionRecordFile(homes.pluginData, process.pid), {
+      codex_executable: executable,
+      codex_home: homes.codexHome,
+      codex_started: processStarted(process.pid) ?? null,
+      cwd: homes.cwd,
+      session_id: sessionId,
+      source: "startup",
+      transcript_path: transcript,
+    })
+    server = startCodexServer(
+      {
+        HOME: homes.home,
+        PLUGIN_DATA: homes.pluginData,
+        TMPDIR: process.env["TMPDIR"] ?? root,
+        DISPATCH_URL: `http://127.0.0.1:${listener.port}`,
+        DISPATCH_TOKEN: fixtureSecret("dsp"),
+        ENVOY_HEARTBEAT_MS: "200",
+      },
+      root,
+    )
+    const state = () => server?.stderr() ?? ""
+    await waitFor(
+      async () =>
+        broker.subscribed.includes(deliverSubject(sessionId)) &&
+        broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+      "the real Codex server's session and transcript follower",
+      state,
+      HANG_GUARD_MS,
+    )
+    broker.deliver(agentStreamControlSubject(sessionId), JSON.stringify({ type: "watch" }))
+    broker.deliverRelay(sessionId, {
+      subject,
+      seq: 1,
+      reply: "_INBOX.fallback",
+      payload: JSON.stringify({
+        event_id: "evt-fallback",
+        source: "dispatch",
+        source_event_id: "src-fallback",
+        topic: subject,
+        dedupe_key: `agent.${sessionId}.${MESSAGE}:steer`,
+        issued_at: Date.now(),
+        payload_summary: "stored Send",
+        payload: JSON.stringify({
+          event: {
+            actor: { id: "alice", kind: "user" },
+            issue_key: null,
+            type: "message.created",
+            payload: {
+              author: { id: "alice", kind: "user" },
+              body: "stored Send",
+              created_at: new Date().toISOString(),
+              deliveries: [],
+              id: MESSAGE,
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${sessionId}`,
+            },
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+        trace_id: "trace-fallback",
+      }),
+    })
+    await waitFor(
+      async () =>
+        broker.published.some(
+          (frame) => frame.subject === "_INBOX.fallback" && frame.payload === "done",
+        ),
+      "the fallback's real consumer acknowledgement",
+      state,
+      HANG_GUARD_MS,
+    )
+    const queued = () =>
+      readFileSync(log, "utf8")
+        .split("\0")
+        .filter((arg) => arg.startsWith("--message="))
+    expect(queued()).toHaveLength(1)
+    const prompt = queued()[0]?.slice("--message=".length) ?? ""
+    // The native row is exactly the text the real notifier put through codex queue.
+    appendFileSync(
+      transcript,
+      `${JSON.stringify({
+        type: "response_item",
+        payload: {
+          id: "native-fallback",
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: prompt }],
+          internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+        },
+      })}\n${JSON.stringify({
+        type: "turn_context",
+        payload: { model: "after-fallback-native-row" },
+      })}\n`,
+    )
+    await waitFor(
+      async () =>
+        broker.published.some((frame) => frame.payload.includes("after-fallback-native-row")),
+      "the follower to read the fallback's native row before recovery",
+      state,
+      HANG_GUARD_MS,
+    )
+    recover.resolve()
+    const file = userTurnStateFile(homes.pluginData, sessionId)
+    await waitFor(
+      async () =>
+        (await readUserTurnState(file)).confirmed_receipts?.includes(`${MESSAGE}#1`) === true,
+      "the native fallback's recovered receipt",
+      state,
+      HANG_GUARD_MS,
+    )
+    expect(prompt.startsWith(`[[dispatch-message:${MESSAGE}]]\n`)).toBe(true)
+    expect(modes).toEqual(["required", "recover", "written"])
+    expect(queued()).toHaveLength(1)
+  } finally {
+    recover.resolve()
+    await server?.stop()
+    listener.stop(true)
+    await broker.stop()
+  }
 })

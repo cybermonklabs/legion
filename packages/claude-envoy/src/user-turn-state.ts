@@ -17,6 +17,8 @@
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
+//   - native-write evidence for reservations whose receipt still needs confirmation. It is
+//     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -55,6 +57,7 @@ export const UserTurnStateSchema = z.object({
   receipts: z.array(z.string()).optional(),
   host_queued: z.array(z.string()).optional(),
   confirmed_receipts: z.array(z.string()).optional(),
+  native_writes: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -106,6 +109,10 @@ export interface UserTurnState {
    *  it: the bound on this file's other lists never drops one. */
   receiptAttempts(): readonly string[]
   confirmReceipt(key: string): Promise<void>
+  /** Positive native evidence, retained independently of the bounded row history. */
+  nativeWritten(key: string): boolean
+  /** Persists a native write before confirming it, sharing an in-flight or successful receipt. */
+  settleNativeWrite(key: string, receipt: () => Promise<void>): Promise<void>
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
@@ -132,6 +139,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const receipts = new Set(restored.receipts ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
   const confirmedReceipts = new Set(restored.confirmed_receipts ?? [])
+  const nativeWrites = new Set(restored.native_writes ?? [])
+  const confirmingNative = new Map<string, Promise<void>>()
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
@@ -146,6 +155,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       if (!confirmedReceipts.has(old)) continue
       receipts.delete(old)
       confirmedReceipts.delete(old)
+      nativeWrites.delete(old)
     }
   }
 
@@ -155,6 +165,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       ...(receipts.size === 0 ? {} : { receipts: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
       ...(confirmedReceipts.size === 0 ? {} : { confirmed_receipts: [...confirmedReceipts] }),
+      ...(nativeWrites.size === 0 ? {} : { native_writes: [...nativeWrites] }),
       commands: [...commands].map(([key, receipt]) => [
         key,
         receipt === "interrupted" ? "queued" : receipt,
@@ -177,6 +188,11 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const confirmReceipt = (key: string): Promise<void> => {
+    if (!receipts.has(key) || confirmedReceipts.has(key)) return writing
+    confirmedReceipts.add(key)
+    return write()
+  }
 
   return {
     handled: (key) => handled.has(key),
@@ -189,6 +205,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     receiptMode(key, supported) {
       if (supported || !receipts.delete(key)) return Promise.resolve()
       confirmedReceipts.delete(key)
+      nativeWrites.delete(key)
       return write()
     },
     hostQueued: (key) => hostQueued.has(key),
@@ -197,10 +214,21 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return write()
     },
     receiptAttempts: () => [...receipts].filter((key) => !confirmedReceipts.has(key)),
-    confirmReceipt(key) {
+    confirmReceipt,
+    nativeWritten: (key) => nativeWrites.has(key),
+    settleNativeWrite(key, receipt) {
+      const pending = confirmingNative.get(key)
+      if (pending !== undefined) return pending
       if (!receipts.has(key) || confirmedReceipts.has(key)) return writing
-      confirmedReceipts.add(key)
-      return write()
+      const confirmation = (async () => {
+        nativeWrites.add(key)
+        // Write again after a failed persistence attempt, even when the evidence is in memory.
+        await write()
+        await receipt()
+        await confirmReceipt(key)
+      })().finally(() => confirmingNative.delete(key))
+      confirmingNative.set(key, confirmation)
+      return confirmation
     },
     command: (key) => commands.get(key),
     queueCommand(key) {

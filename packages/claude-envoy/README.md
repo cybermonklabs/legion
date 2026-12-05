@@ -366,6 +366,7 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  A Send's fallback card keeps the same native Dispatch marker, so recovery recognises its native row rather than writing a second Send.
   The synchronous `UserPromptSubmit` admission hook (`hooks/codex-admission-hook.ts`) claims each
   Send's stable Dispatch marker for the native host's PID and process start before a user row or
   model call; `PostToolUse` uses that same claim.
@@ -628,6 +629,12 @@ This outcome is not a stored command refusal.
 The original message can still arrive if the original session resumes.
 A late native receipt corrects the outcome to delivered without writing another turn.
 A stored reply remains authoritative.
+
+For receipt-aware accepts, Claude records each native write before posting its receipt.
+If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
+This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
+Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
+Legacy or null receipt metadata keeps the legacy delivery behavior.
 
 On resume, the plugin retries a missing command reply without running the command again.
 An interrupted command whose result was lost reports an unknown result.

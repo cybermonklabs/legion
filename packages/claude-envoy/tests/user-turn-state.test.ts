@@ -198,3 +198,78 @@ test("later Sends never drop a reservation whose positive receipt is still missi
   await resumed.receiptMode("unconfirmed#1", false)
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
+
+test("native evidence survives handled and row history pruning until its receipt settles", async () => {
+  const file = userTurnStateFile(commandState(), "native-evidence-retention")
+  const key = "unconfirmed#1"
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index) => `later-${index}#1`)
+  const state = userTurnState(file, {
+    handled: [key, ...later],
+    commands: [],
+    rows: [
+      { row: "native-row", message_id: "unconfirmed" },
+      ...later.map((message_id) => ({ row: `row-${message_id}`, message_id })),
+    ],
+    receipts: [key, ...later],
+    confirmed_receipts: later,
+  })
+  await expect(
+    state.settleNativeWrite(key, async () => {
+      expect((await readUserTurnState(file)).native_writes).toEqual([key])
+      throw new Error("receipt failed")
+    }),
+  ).rejects.toThrow("receipt failed")
+  await state.handle("newest#1")
+  await state.confirmReceipt("newest#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.handled(key)).toBe(false)
+  expect(resumed.messageOf("native-row")).toBeUndefined()
+  expect(resumed.nativeWritten(key)).toBe(true)
+  expect(resumed.receiptAttempts()).toEqual([key])
+  let confirmations = 0
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  await resumed.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  const saved = userTurnState(file, await readUserTurnState(file))
+  expect(saved.receiptAttempts()).toEqual([])
+  expect(confirmations).toBe(1)
+})
+
+test("native confirmation shares pending work, retries a failure and leaves legacy attempts alone", async () => {
+  const file = userTurnStateFile(commandState(), "native-confirmation")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = "native#1"
+  await state.handle(key)
+  const posting = Promise.withResolvers<void>()
+  let confirmations = 0
+  const first = state.settleNativeWrite(key, async () => {
+    confirmations++
+    await posting.promise
+    throw new Error("receipt failed")
+  })
+  const again = state.settleNativeWrite(key, async () => {
+    throw new Error("a concurrent confirmation posted twice")
+  })
+  expect(again).toBe(first)
+  posting.resolve()
+  await expect(first).rejects.toThrow("receipt failed")
+  expect(state.receiptAttempts()).toEqual([key])
+  await state.settleNativeWrite(key, async () => {
+    confirmations++
+  })
+  expect(confirmations).toBe(2)
+  const restored = userTurnState(file, await readUserTurnState(file))
+  await restored.settleNativeWrite(key, async () => {
+    throw new Error("a successful confirmation posted after restart")
+  })
+  await restored.handle("legacy#1")
+  await restored.receiptMode("legacy#1", false)
+  await restored.settleNativeWrite("legacy#1", async () => {
+    throw new Error("legacy metadata gained a native receipt")
+  })
+  expect(restored.nativeWritten("legacy#1")).toBe(false)
+  expect(restored.receiptAttempts()).toEqual([])
+})

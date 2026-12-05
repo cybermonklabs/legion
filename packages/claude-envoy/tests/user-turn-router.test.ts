@@ -16,18 +16,23 @@ import {
 import {
   type DispatchClient,
   DispatchGatewayError,
+  DispatchProxyRefusalError,
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import { createChannelDelivery } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
 import {
   commandPrintedNothing,
   createUserTurnRouter,
   modelPicked,
   thinkingPicked,
+  type UserTurnRouter,
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -35,7 +40,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
-import { settled, waitFor } from "./channel-session-harness"
+import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -44,6 +49,7 @@ setDefaultTimeout(HANG_GUARD_MS)
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
+const receiptDirectories = temporaryDirectories("claude-native-receipts")
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
  *  harness built with `repliesLand` throws, and whose message the line about it carries. */
@@ -128,6 +134,8 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
+  readonly recover: () => Promise<void>
+  readonly nativeRouter: UserTurnRouter
   readonly router: { route(rendered: RenderInboundResult): Promise<boolean> }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
@@ -156,6 +164,7 @@ async function harness(input: {
   readonly link: FakeModLink
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
+  readonly dispatch?: () => Promise<DispatchClient | undefined>
   readonly inbox?: (line: {
     readonly content: string
     readonly blocks?: unknown
@@ -190,14 +199,16 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async (id: string, attempt: number) => {
-          accepts.push({ id, attempt })
-          if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
-          return input.accept(id, attempt)
-        },
-      }) as unknown as DispatchClient,
+    dispatch:
+      input.dispatch ??
+      (async () =>
+        ({
+          acceptMessageDelivery: async (id: string, attempt: number) => {
+            accepts.push({ id, attempt })
+            if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
+            return input.accept(id, attempt)
+          },
+        }) as unknown as DispatchClient),
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result) => {
@@ -227,6 +238,8 @@ async function harness(input: {
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
   })
   return {
+    recover: async () => router.recover?.(),
+    nativeRouter: router,
     accepts,
     directory,
     // As the live view taps the link (`startAgentStream`, `../src/agent-stream-runner`): the
@@ -1058,4 +1071,219 @@ test("a confirmed native write prevents another Claude handoff without local rep
       await rm(session.directory, { recursive: true, force: true })
     }
   }
+})
+
+for (const restart of [false, true]) {
+  test(`a Claude native receipt recovers ${restart ? "after restart" : "live after frame acknowledgement"} without another host handoff`, async () => {
+    const modes: string[] = []
+    let failReceipt = true
+    const directory = receiptDirectories()
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const client = {
+      acceptMessageDelivery: async (
+        _id: string,
+        _attempt: number,
+        _actor: unknown,
+        _check: unknown,
+        mode: string,
+      ) => {
+        modes.push(mode)
+        if (mode === "written") {
+          const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+          expect(saved.native_writes).toEqual([`${MESSAGE}#1`])
+          if (failReceipt) throw new Error("receipt HTTP failure")
+        }
+        return {
+          ...accepted("native words"),
+          write_receipt: mode === "written" ? "written" : "pending",
+        }
+      },
+    } as unknown as DispatchClient
+    const input = { directory, link: mod.link, dispatch: async () => client }
+    const first = await harness(input)
+    const channel = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, directory),
+      notifier: {
+        notification: async () => {
+          throw new Error("a native Send must not become a card")
+        },
+      },
+      reply: async () => {
+        throw new Error("a native Send needs no reply")
+      },
+      routing: () => ({ router: first.nativeRouter, state: first.state }),
+      stderr: (line) => first.warnings.push(line),
+    })
+    // The relay can acknowledge this handoff before its native append arrives.
+    expect(
+      await channel.enqueue({ subject: DIRECT, raw: personSends("frame words") }, openDelivery),
+    ).toBe(true)
+    expect(modes).toEqual(["required"])
+    await first.recover()
+    expect(modes).toEqual(["required"]) // A taken prompt is not evidence of a native write.
+    first.observe({
+      kind: "append",
+      uuid: "native-prompt-row",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "native words" }] },
+    })
+    await waitFor(async () => first.warnings.length === 1, "the failed native receipt")
+    expect(first.state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    expect(first.state.messageOf("native-prompt-row")).toBe(MESSAGE)
+    failReceipt = false
+    const resumed = restart ? await harness(input) : first
+    await resumed.recover()
+    expect(modes).toEqual(["required", "written", "recover", "written"])
+    expect(resumed.state.receiptAttempts()).toEqual([])
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    await resumed.recover()
+    expect(modes).toHaveLength(4)
+    const saved = userTurnState(resumed.stateFile, await readUserTurnState(resumed.stateFile))
+    expect(saved.receiptAttempts()).toEqual([])
+  })
+}
+
+for (const appendFirst of [false, true]) {
+  test(`Claude shares ${appendFirst ? "in-flight" : "successful"} native confirmation between delivery and observation`, async () => {
+    const returned = Promise.withResolvers<ModCallResults["session.message"]>()
+    const confirming = Promise.withResolvers<void>()
+    const modes: string[] = []
+    const mod = fakeMod({ "session.message": () => returned.promise })
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (
+            _id: string,
+            _attempt: number,
+            _actor: unknown,
+            _check: unknown,
+            mode: string,
+          ) => {
+            modes.push(mode)
+            if (mode === "written") await confirming.promise
+            return {
+              ...accepted("one write"),
+              write_receipt: mode === "written" ? "written" : "pending",
+            }
+          },
+        }) as unknown as DispatchClient,
+    })
+    const write = session.router.route(frame(personSends("one write")))
+    let recovery: Promise<void> | undefined
+    try {
+      await waitFor(async () => mod.calls.length === 1, "the native handoff")
+      const observe = () =>
+        session.observe({
+          kind: "append",
+          uuid: "native-shared-row",
+          door: "prompt",
+          origin: { kind: "user" },
+          message: { type: "user", content: [{ type: "text", text: "one write" }] },
+        })
+      if (appendFirst) {
+        observe()
+        await waitFor(async () => modes.includes("written"), "the observer's receipt POST")
+        recovery = session.recover()
+      }
+      returned.resolve({ as: "row", uuid: "native-shared-row" })
+      confirming.resolve()
+      await write
+      if (!appendFirst) observe()
+      await recovery
+      await session.state.idle()
+      await settled()
+      expect(modes).toEqual(["required", "written"])
+      expect(session.state.receiptAttempts()).toEqual([])
+    } finally {
+      returned.resolve({ as: "row", uuid: "native-shared-row" })
+      confirming.resolve()
+      await write
+      await recovery
+    }
+  })
+}
+
+for (const [outcome, answer] of [
+  ["legacy metadata", {}],
+  ["null receipt metadata", { write_receipt: null }],
+  ["an existing write", { write_receipt: "written" }],
+  ["a stored reply", { write_receipt: "pending", reply_id: "stored-reply" }],
+  ["a host error", { write_receipt: "pending", answered: true }],
+] as const) {
+  test(`Claude native receipt recovery preserves ${outcome}`, async () => {
+    const modes: string[] = []
+    const mod = fakeMod()
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (
+            _id: string,
+            _attempt: number,
+            _actor: unknown,
+            _check: unknown,
+            mode: string,
+          ) => {
+            modes.push(mode)
+            return { ...accepted("stored words"), ...answer }
+          },
+        }) as unknown as DispatchClient,
+    })
+    const key = `${MESSAGE}#1`
+    await session.state.handle(key)
+    await expect(
+      session.state.settleNativeWrite(key, async () => {
+        throw new Error("the first receipt was lost")
+      }),
+    ).rejects.toThrow("the first receipt was lost")
+    await session.recover()
+    expect(modes).toEqual(["recover"])
+    expect(session.state.receiptAttempts()).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(mod.calls).toEqual([])
+    await session.recover()
+    expect(modes).toEqual(["recover"])
+  })
+}
+
+test("only Dispatch's own refusal discards a Claude native receipt after failed recovery", async () => {
+  let refusal: Error = new DispatchProxyRefusalError(
+    "ACCEPT_ALREADY_ACCEPTED",
+    409,
+    "a proxy's response",
+  )
+  const mod = fakeMod()
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          throw refusal
+        },
+      }) as unknown as DispatchClient,
+  })
+  const key = `${MESSAGE}#1`
+  await session.state.handle(key)
+  await expect(
+    session.state.settleNativeWrite(key, async () => {
+      throw new Error("the first receipt was lost")
+    }),
+  ).rejects.toThrow("the first receipt was lost")
+  await session.recover()
+  expect(session.state.receiptAttempts()).toEqual([key])
+  expect(session.state.nativeWritten(key)).toBe(true)
+  refusal = new DispatchServiceError(
+    "ACCEPT_ALREADY_ACCEPTED",
+    409,
+    "no reservation for this session",
+  )
+  await session.recover()
+  expect(session.state.receiptAttempts()).toEqual([])
+  expect(session.state.nativeWritten(key)).toBe(false)
+  expect(mod.calls).toEqual([])
 })

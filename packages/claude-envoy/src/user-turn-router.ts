@@ -546,7 +546,54 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    recover: () => recoverCommandReplies(options),
+    async recover() {
+      await recoverCommandReplies(options)
+      for (const key of state.receiptAttempts()) {
+        // An accepted or queued prompt is not proof that Claude wrote it.
+        if (!state.nativeWritten(key)) continue
+        const split = key.lastIndexOf("#")
+        const id = key.slice(0, split)
+        const attempt = Number(key.slice(split + 1))
+        if (split < 1 || !Number.isSafeInteger(attempt) || attempt < 1) continue
+        try {
+          await state.settleNativeWrite(key, async () => {
+            const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
+            if (client === undefined)
+              throw new Error("Dispatch is not configured for the write receipt")
+            const actor = { actor: { id: options.sessionId(), kind: "session" as const } }
+            const answer = await client.acceptMessageDelivery(
+              id,
+              attempt,
+              actor,
+              undefined,
+              "recover",
+            )
+            if (answer.message_id !== id) throw new Error("recovery answered for another message")
+            if (answer.write_receipt == null) {
+              await state.receiptMode(key, false)
+              return
+            }
+            if (
+              answer.answered === true ||
+              answer.reply_id != null ||
+              answer.write_receipt === "written"
+            )
+              return
+            await client.acceptMessageDelivery(id, attempt, actor, undefined, "written")
+          })
+        } catch (error) {
+          if (
+            error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            error.code === "ACCEPT_ALREADY_ACCEPTED"
+          ) {
+            await state.receiptMode(key, false)
+            continue
+          }
+          warn(`could not recover Claude message ${id}: ${messageFor(error)}`)
+        }
+      }
+    },
     async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
@@ -575,14 +622,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
       const receipt = accept.written
       const written =
-        receipt === undefined
-          ? undefined
-          : async () => {
-              await receipt()
-              await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))
-            }
+        receipt === undefined ? undefined : () => state.settleNativeWrite(key, receipt)
+      if (state.nativeWritten(key)) {
+        await written?.()
+        return { handoff: startHandoff }
+      }
       return {
         acceptedKind: "plain",
         ...(accept.written === undefined ? {} : { unconfirmedWrite: true }),
