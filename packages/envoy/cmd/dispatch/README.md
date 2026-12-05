@@ -966,7 +966,7 @@ If a pull request at that head is already in the queue, the check stays successf
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
-The one other keep, under a queue cap, ends on the same conditions: it needs the queue record and GitHub read, and it never covers a hold or an unread fact (below).
+The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
 A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
 The window recomputes this on each pass.
