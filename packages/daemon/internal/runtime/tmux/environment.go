@@ -202,10 +202,11 @@ type removedClass struct {
 //
 // The names a runtime tells a pane itself are no class here: their rows are the ones
 // VariablesTheRuntimeSets and EmptiedGHVariables name, and legionOwns reads those lists of its
-// own after these classes. That test reads the other rows of a variable the runtime sets from
-// where each is set: PATH (ownedNames), each launch secret's pointer (runtime.LaunchSecrets), the
-// identities of the issue's roles (runtime.RoleIdentitiesVariable) and, under a pane user, HOME,
-// USER and LOGNAME (paneUserAccountNames).
+// own after these classes. That test reads the other rows of a variable a pane is told from where
+// each is set: PATH from the export in the pane's own command (shimShellCommand), every name a
+// launch spec carries and each launch secret's pointer from the list internal/daemon holds to the
+// daemon's builders (testdata/launch_spec_names.txt), and, under a pane user, HOME, USER and
+// LOGNAME (paneUserAccountNames) and the SUDO_* the sudo of the pane's own command sets.
 //
 // The names of the daemon's own account that PaneUserEnvironment removes under a pane user
 // (daemonAccountNames, and every name xdgPrefix begins) are no class here either, since a pane of
@@ -386,11 +387,12 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 // the daemon resolves for each launch (leakguard.CheckVar), the configuration directory and
 // turned-off features of a Claude Code pane and the variable that holds a resumed Oh My Pi pane to
 // its session — each less the gh names it sets to the empty value, which are their own rows
-// (EmptiedGHVariables). The table's other rows of a variable the runtime sets are not here, and
-// that test reads each from where it is set: PATH, which a launch composes (ownedNames), each
-// launch secret's `<NAME>_FILE` pointer (runtime.LaunchSecrets), the identities of the issue's
-// roles (runtime.RoleIdentitiesVariable), and, under a pane user, HOME, USER and LOGNAME
-// (paneUserAccountNames).
+// (EmptiedGHVariables). The table's other rows of a variable a pane is told are not here, and
+// that test reads each from where it is set: PATH from the export in the pane's own command
+// (shimShellCommand), every name a launch spec carries and each launch secret's `<NAME>_FILE`
+// pointer from the list internal/daemon holds to the daemon's builders
+// (testdata/launch_spec_names.txt), and, under a pane user, HOME, USER and LOGNAME
+// (paneUserAccountNames) and the SUDO_* the sudo of the pane's own command sets.
 var VariablesTheRuntimeSets = func() []string {
 	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {

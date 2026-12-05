@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // runtimeTmuxBlockExtract is the copy of the deployment guide's `runtime.tmux` table committed
@@ -33,28 +31,46 @@ var blockActs = []string{"sets", "empties", "removes"}
 // pattern such as `LEGION_*` for a class), and what the runtime does to it.
 type blockVariable struct{ name, act string }
 
+// launchSpecNamesList is the committed list of the names a launch spec carries
+// (runtime.SpawnSpec), one a line: `env <NAME>` for each name of a spec's Env, a numbered name as
+// its class (`GIT_CONFIG_KEY_*`), and `secret <NAME>` for each secret of its Secrets. The daemon
+// builds the specs, and this package cannot run its builders, so internal/daemon's
+// TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry holds the list to what they put in
+// a spec, and this package's test reads the list; the list's header says the rest.
+const launchSpecNamesList = "testdata/launch_spec_names.txt"
+
+// paneSudo is the sudo the table's test builds a pane's command with, as boot resolves one under a
+// pane user (Options.PaneUser).
+const paneSudo = "/usr/bin/sudo"
+
 // Every variable the tmux runtime sets, empties or removes in a pane is a row of the
 // `runtime.tmux` table in docs/deployment.md, with a reason, and the table names no other.
 // The rows are read from the code that sets or removes each name: the runtime's own sets
-// (VariablesTheRuntimeSets); PATH, which a launch composes and the pane's own command exports
-// (ownedNames); the pointer each launch sets to each launch secret (runtime.LaunchSecrets); the
-// identities of the issue's roles, which every workflow launch sets
-// (runtime.RoleIdentitiesVariable); the gh names it empties (EmptiedGHVariables); the classes
-// legionOwns reads (variablesTheRuntimeRemoves); and, under a pane user, the three names of that
-// user's account PaneUserEnvironment sets (paneUserAccountNames) and the names of the daemon's
-// own account it removes (daemonAccountNames, and every name xdgPrefix begins). So a variable
-// the runtime starts or stops setting fails here until the guide says so, and a row for a
-// variable the runtime no longer touches fails too.
+// (VariablesTheRuntimeSets); each name the pane's own command exports, which is PATH, read out of
+// that command built with a path (shimShellCommand); every name a launch spec carries, which a
+// pane is told as it stands, and the `<NAME>_FILE` pointer to each secret it carries, read out of
+// the list internal/daemon holds to the daemon's own builders and launch secrets
+// (launchSpecNamesList); the gh names it empties (EmptiedGHVariables); the classes legionOwns
+// reads (variablesTheRuntimeRemoves); and, under a pane user, the three names of that user's
+// account PaneUserEnvironment sets (paneUserAccountNames), the class SUDO_* the sudo that the
+// pane's command runs sets, read out of that command built with a pane user (shimShellCommand),
+// and the names of the daemon's own account it removes (daemonAccountNames, and every name
+// xdgPrefix begins). So a variable the runtime or a launch spec starts or stops setting fails here
+// until the guide says so, and a row for a variable nothing sets any more fails too.
 // What a reason says is a reader's to judge; that each row has one is this test's.
 func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.T) {
-	sets := slices.Concat(VariablesTheRuntimeSets, []string{runtime.RoleIdentitiesVariable}, paneUserAccountNames)
-	for name := range ownedNames {
-		if !slices.Contains(EmptiedGHVariables, name) {
-			sets = append(sets, name)
-		}
-	}
-	for _, secret := range runtime.LaunchSecrets {
-		sets = append(sets, secret+"_FILE")
+	command := shimShellCommand(shimCommand{
+		tmux: "/usr/bin/tmux", socket: "/state/tmux/legion.sock", path: "/state/bin:/usr/bin",
+		workspace: "/state/workspaces/LEGION-43", legion: "/usr/local/bin/legion", streamAddress: "127.0.0.1:13371",
+		bootTokenFile: "/state/secrets/legion-acme-LEGION-43-implementer", sudo: paneSudo, paneUser: "legion-pane",
+		inner: "omp --mode rpc",
+	})
+	sets := slices.Concat(VariablesTheRuntimeSets, paneUserAccountNames, exportedNames(command), launchSpecVariables(t))
+	// The sudo a pane's command runs sets names of its own on the command it runs: sudo 1.9.16p2,
+	// Debian 13's, sets SUDO_COMMAND, SUDO_USER, SUDO_UID, SUDO_GID and SUDO_HOME
+	// (plugins/sudoers/env.c), and a later sudo may set more, so the row is the class.
+	if slices.Contains(strings.Fields(command), paneSudo) {
+		sets = append(sets, "SUDO_*")
 	}
 	want := map[blockVariable]bool{}
 	for act, names := range map[string][]string{
@@ -137,4 +153,50 @@ func runtimeTmuxBlockRows(t *testing.T) map[blockVariable]bool {
 		t.Fatalf("%s holds no row under %q", runtimeTmuxBlockExtract, runtimeTmuxBlockHeading)
 	}
 	return rows
+}
+
+// exportedNames is every name command exports: the word after each `export`, up to its `=`.
+func exportedNames(command string) []string {
+	var names []string
+	words := strings.Fields(command)
+	for i, word := range words {
+		if word == "export" && i+1 < len(words) {
+			name, _, _ := strings.Cut(words[i+1], "=")
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// launchSpecVariables is the variable a pane is told for each line of launchSpecNamesList under
+// its header, the run of `#` lines it opens with and the blank line under them: an `env` line's
+// name, which panePairs tells a pane as the spec holds it, and a `secret` line's `<NAME>_FILE`
+// pointer, which panePairs tells for the file secretFiles writes that secret to.
+func launchSpecVariables(t *testing.T) []string {
+	t.Helper()
+	body, err := os.ReadFile(launchSpecNamesList)
+	if err != nil {
+		t.Fatalf("read %s: %v", launchSpecNamesList, err)
+	}
+	list := string(body)
+	for strings.HasPrefix(list, "#") {
+		_, list, _ = strings.Cut(list, "\n")
+	}
+	var variables []string
+	for _, line := range strings.Split(list, "\n") {
+		kind, name, _ := strings.Cut(line, " ")
+		switch {
+		case line == "":
+		case kind == "env":
+			variables = append(variables, name)
+		case kind == "secret":
+			variables = append(variables, name+"_FILE")
+		default:
+			t.Fatalf("the line %q of %s is neither `env <NAME>` nor `secret <NAME>`", line, launchSpecNamesList)
+		}
+	}
+	if len(variables) == 0 {
+		t.Fatalf("%s lists no name under its header", launchSpecNamesList)
+	}
+	return variables
 }

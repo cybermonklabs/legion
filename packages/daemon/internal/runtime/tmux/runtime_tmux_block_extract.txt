@@ -65,9 +65,24 @@
 | `GIT_AUTHOR_EMAIL` | sets | The same identity's address for a plain `git commit`'s author. |
 | `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
+| `GIT_CONFIG_GLOBAL` | sets | `/dev/null` on a reviewer's pane, so the reviewer's git reads no global configuration, which another role's run can write and which can name a program for git to run. |
+| `GIT_CONFIG_NOSYSTEM` | sets | `1` on a reviewer's pane, so the reviewer's git reads no system configuration either. |
+| `GIT_CONFIG_COUNT` | sets | On a reviewer's pane, the count of the git configuration pairs its git reads after every configuration file: the pairs every pod's role carries, then the fsmonitor off and the hooks at `/dev/null`, so the head under review runs no hook and no fsmonitor program. |
+| `GIT_CONFIG_KEY_*` | sets | On a reviewer's pane, the numbered keys of those pairs. |
+| `GIT_CONFIG_VALUE_*` | sets | On a reviewer's pane, the numbered values beside them. |
+| `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_CALL_BOUND_MS` | sets | The bound the pane's plugin gives a tool call that no deadline judges; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the pane's plugin gives a tool call over the deadline the call declared for itself; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_REMINDER_MS` | sets | How long after a settle that earned a reminder the pane's plugin delivers it; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_STEP_MS` | sets | The gap between the steps of the pane's plugin's recovery ladder for an overdue tool call; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_WAITING_MS` | sets | How long a WAITING reply buys before the pane's plugin reminds the worker again; told only where the daemon's own environment holds it. |
+| `LEGION_REFUSAL_COOLDOWN_MS` | sets | How long the pane's session first stays on the weaker model after a provider's content filter refused a turn; told only where the daemon's own environment holds it. |
+| `LEGION_REFUSAL_COOLDOWN_MAX_MS` | sets | The longest the pane's session stays on the weaker model after such refusals; told only where the daemon's own environment holds it. |
 | `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
 | `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
 | `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |
+| `SUDO_*` | sets | Under a pane user, the `sudo` that the pane's own command runs to become that user sets these, not Legion: sudo 1.9.16p2, Debian 13's, sets `SUDO_COMMAND`, `SUDO_USER`, `SUDO_UID`, `SUDO_GID` and `SUDO_HOME`, and a later sudo may set more, such as `SUDO_TTY`. |
 | `GH_TOKEN` | empties | A token in the daemon's own environment would outrank the bundle's `hosts.yml`, and the pane's gh would act as whoever that token is. |
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |

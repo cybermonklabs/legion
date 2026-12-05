@@ -106,10 +106,12 @@ var Bounds = map[string]*time.Duration{
 	// 3 h 20 min — 22 commands under the slow-command budget (workspace.CommandTimeout, five
 	// minutes each), its clone under workspace.CloneTimeout (30 minutes) and its checkout under
 	// workspace.CheckoutTimeout (an hour), counted with a recording runner over
-	// workspace.Provision on the host's path — and the rest is the act's waits for the store lock
-	// and a checkout place, which it spends under the same bound. A later provision of the
-	// repository runs 21 or 18 commands and no clone, and a removal three. The provision of the
-	// round-trip's one-commit repository took 1.60 s, a review clone 0.42 s and a removal 0.19 s.
+	// workspace.Provision on the host's path — and the rest is the act's waits for the store lock,
+	// the lock of the shared clone (the helper's wait for the clone's flock, cmd/legion's
+	// storeAndCloneLock) and a checkout place, which it spends under the same bound. A later
+	// provision of the repository runs 21 or 18 commands and no clone, and a removal three. The
+	// provision of the round-trip's one-commit repository took 1.60 s, a review clone 0.42 s and a
+	// removal 0.19 s.
 	OpWorkspace: new(4 * time.Hour),
 	// Ten minutes: the fix-up of two clones took 1.34 s, and each clone costs it three git
 	// configuration reads and, where one is stale, six writes. The boot waits on it.

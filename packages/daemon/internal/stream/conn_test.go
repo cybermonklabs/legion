@@ -1386,6 +1386,88 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 	}
 }
 
+// The adoption and the start at the branch are each awaited for the budget the shim is told and the
+// RPC timeout more, the round trip, and no longer: under a pane user the shim that answers them is
+// a process of that user's, which can read the frame and never answer. Each request returns
+// runtime.ErrNoAnswer once that sum has passed and not before, a failure that is no refusal of
+// either and no close, and the connection stays open: the shim's late answer reaches no request,
+// and the next request goes out on the same connection and takes its own answer. The budget and the
+// RPC timeout each fall short of the sum, so a wait for either alone fails the row.
+func TestAnUnansweredAdoptionOrStartEndsAtItsBudgetAndTheRPCTimeout(t *testing.T) {
+	const timeout, rpcTimeout = 200 * time.Millisecond, 150 * time.Millisecond
+	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("e", 40)}
+	for _, row := range []struct {
+		name string
+		// ask sends the request over conn and returns its error.
+		ask func(conn *Conn) error
+		// read is the shim's read of the request's frame: the frame's id and the budget it names.
+		read func(p *peer) (id string, timeoutMs int)
+		// answer is the shim's successful answer to the request of id.
+		answer func(id string) shimwire.Frame
+		// refused is the refusal of this request, which a request that got no answer is not.
+		refused error
+	}{
+		{name: "the adoption of a task's working copy",
+			ask: func(conn *Conn) error {
+				return conn.AdoptWorkingCopy(context.Background(), identity, "legion/ACME-1.d", timeout)
+			},
+			read: func(p *peer) (string, int) {
+				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+				return request.ID, request.TimeoutMs
+			},
+			answer:  func(id string) shimwire.Frame { return shimwire.AdoptWorkingCopyResult{ID: id, OK: true} },
+			refused: runtime.ErrAdoptRefused,
+		},
+		{name: "the start at the branch",
+			ask: func(conn *Conn) error {
+				_, err := conn.StartAtBranch(context.Background(), at, timeout)
+				return err
+			},
+			read: func(p *peer) (string, int) {
+				request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+				return request.ID, request.TimeoutMs
+			},
+			answer: func(id string) shimwire.Frame {
+				return shimwire.StartAtBranchResult{ID: id, OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+			},
+			refused: runtime.ErrStartAtRefused,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout})
+			p := h.connect(testToken)
+			conn := h.conn()
+
+			began := time.Now()
+			result := async(func() error { return row.ask(conn) })
+			id, budget := row.read(p)
+			if budget != int(timeout.Milliseconds()) {
+				t.Fatalf("the shim was told a budget of %d ms, want %d", budget, timeout.Milliseconds())
+			}
+			err := awaitResult(t, result)
+			waited := time.Since(began)
+			if !errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, row.refused) || isClosed(err) {
+				t.Fatalf("%s that the shim never answered = %v, want runtime.ErrNoAnswer, and neither a refusal nor a close", row.name, err)
+			}
+			if waited < timeout+rpcTimeout {
+				t.Fatalf("%s that the shim never answered returned after %s, before its budget and the RPC timeout, %s, had passed", row.name, waited, timeout+rpcTimeout)
+			}
+
+			p.send(row.answer(id))
+			result = async(func() error { return row.ask(conn) })
+			next, _ := row.read(p)
+			p.send(row.answer(next))
+			if err := awaitResult(t, result); err != nil {
+				t.Fatalf("%s after the unanswered one = %v, want the shim's answer on the same connection", row.name, err)
+			}
+			if found, ok := h.listener.Conn(testClaim); !ok || found != runtime.Conn(conn) {
+				t.Fatalf("the claim's connection after the unanswered request = %v, %v; want the same connection, still open", found, ok)
+			}
+		})
+	}
+}
+
 func TestAgentSecretsEnrollmentIsAnsweredByTheShim(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
