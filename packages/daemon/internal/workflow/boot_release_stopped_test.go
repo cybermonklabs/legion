@@ -551,10 +551,10 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
@@ -617,7 +617,7 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, Entry: seededEntry, EntryTask: work,
 				EntryRaisedAt: seededRaisedAt, StepTask: "a", StepPlace: 2})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)

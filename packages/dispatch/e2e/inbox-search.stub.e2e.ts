@@ -50,7 +50,7 @@ test.describe("inbox search", () => {
     const box = inboxSearchBox(page);
     await expect(box).toHaveCount(1);
     await expect(box).toHaveValue("");
-    await expect(box).toHaveAttribute("placeholder", "Issue, title, question or author");
+    await expect(box).toHaveAttribute("placeholder", "Search");
     // The cap is the shared box's own (`SearchBox`'s `maxLength`), so no reader types a query
     // the server would refuse; the change handler cuts a paste the field takes whole as well
     // (proved by the address row below).
@@ -468,11 +468,13 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("button", { name: "Clear agent filter" });
+    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
     await expect(clear).toHaveText("Asks from Morning auditor×");
     await clear.click();
 
-    await expect(page.getByRole("button", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
+    ).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
