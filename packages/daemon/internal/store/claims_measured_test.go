@@ -150,8 +150,19 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string]string, marks
 // (claims-statements-at-main.txt), not from the inventory's marks alone, and the marks agree with
 // it. A statement whose text changed while its mark did not, and a marked statement with no pair,
 // each fail it (R3 of dispatch://INFRA-7786, cd-measured).
+//
+// testdata/claims-statements-at-main.txt holds the statement texts of main at the merge base of
+// the change that measures, made with `go test ./internal/textcheck/ -run
+// '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
+// -dump-statements=<file>`. So the test is evidence for that change's measurement, not a lasting
+// rule: main moves on, and a later change that measures writes the file again. It runs beside the
+// measurement and skips without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction
+// does.
 func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	t.Parallel()
+	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
+		t.Skip("LEGION_CLAIMS_MEASURE is unset: the pairs hold this change's statements to main's texts at its merge base, evidence for its measurement and not a lasting rule; set it to 1 to check them beside the measurement")
+	}
 	result, err := claimwalk.Walk("../..", "claims")
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +213,40 @@ select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i -
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
-insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
+` + measuredSeedRest
+
+// measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
+// place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for
+// the nth retired one, so four or five retired claims stand between two live ones and, once the
+// pages keep the room the test leaves them (fillfactor 70), every page of claims holds a live
+// claim: the table PostgreSQL's cost model supposes when it plans a read of the live claims, on
+// which a read through claims_live saves least (cd-measured of dispatch://INFRA-7786).
+const measuredSpreadSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
+select token, project, tree, issue, role, generation, session, session_file, state,
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation
+from (
+	select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 1) / 200 * 200 + 1), 'INFRA-' || i, r.role, 1,
+		'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
+		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 25200
+	from generate_series(0, 25199) as n,
+		lateral (select n / 5 + 1 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r
+	union all
+	select format('legion-infra-infra-%s-%s', i, r.role), 'infra', 'INFRA-' || ((i - 10001) % 26 * 200 + 1), 'INFRA-' || i, r.role, 1,
+		'ses-r' || n, '', 'retired',
+		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
+		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 115800
+	from generate_series(0, 115799) as n,
+		lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r
+) as seeded (token, project, tree, issue, role, generation, session, session_file, state,
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, place)
+order by place;
+` + measuredSeedRest
+
+// measuredSeedRest is what both seeds write beside their claims: a pending delivery for about every
+// fifth live claim, the issues rows of the live issues and 50 slots; then it analyzes the database.
+const measuredSeedRest = `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 select token, 'delivery-' || token, 'a task', now() from claims where state <> 'retired' and right(md5(token), 1) in ('0', '1', '2');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'INFRA-' || i, 'INFRA-' || ((i - 1) / 200 * 200 + 1), 'INFRA', 'issue ' || i, 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
@@ -230,6 +274,155 @@ func parameters(sql string) int {
 	return most
 }
 
+// seededBeforeClaimsReads is a database of the release before this change holding seed, a store on
+// it, and how many claims it holds and how many of those are live. The pages of claims keep the
+// free room a production table's updates leave, so a claim's write stays HOT as a turn's does there
+// (R4), before the migration and after it alike.
+func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int) {
+	t.Helper()
+	ctx := context.Background()
+	dsn, st := beforeClaimsReads(t)
+	if _, err := st.pool.Exec(ctx, seed); err != nil {
+		t.Fatalf("seed ten times production's claims: %v", err)
+	}
+	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims", "analyze claims"} {
+		if _, err := st.pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var counts [2]int
+	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
+		t.Fatal(err)
+	}
+	if counts[0] < 141000 || counts[1] < 25200 {
+		t.Fatalf("the seed holds %d claims, %d of them live; want at least 141,000 and 25,200", counts[0], counts[1])
+	}
+	return dsn, st, counts
+}
+
+// liveReads are the reads of the project's live claims, each by its inventory line: the reads that
+// plan with liveReadPageCost (claims.go).
+var liveReads = []string{"internal/store Store.LiveClaims 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+
+// liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
+// project, infra.
+func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
+	tx := func(body func(ctx context.Context, tx pgx.Tx) error) func() error {
+		return func() error { return Transact(ctx, st.pool, body) }
+	}
+	return map[string]func() error{
+		"internal/store Store.LiveClaims 1": func() error { _, err := st.LiveClaims(ctx, "infra"); return err },
+		"internal/store Store.LiveClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.LiveClaimsTx(ctx, tx, "infra")
+			return err
+		}),
+		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.RecordClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-1"})
+			return err
+		}),
+	}
+}
+
+// requireThroughClaimsLive fails t unless each plan form of statement, the live read key sent on
+// the first seed, reads claims through claims_live (an index scan of claims using it) and scans
+// no claim sequentially, naming the read and the form.
+func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statement) {
+	t.Helper()
+	for _, measured := range statement.Measured {
+		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == "claims_live" })
+		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
+			t.Errorf("%s, %s plan on the first seed: reads claims through claims_live %t and scans claims sequentially %d times, want claims_live and no sequential scan:\n%s",
+				key, measured.Form, throughLive, len(sequential), pgplan.Outline(t, measured.Plan))
+		}
+	}
+}
+
+// spreadSeed is what the second seed measured: its claims and live claims, its pages, and each
+// live read in each plan form.
+type spreadSeed struct {
+	counts [2]int
+	// tablePages is the heap pages of claims, claimPages those of them that hold a claim (the
+	// migration's rewrite of claims leaves a few empty pages at its end), livePages those that hold
+	// a live claim, and indexPages the pages of claims_live.
+	tablePages, claimPages, livePages, indexPages int64
+	rows                                          []liveReadRow
+}
+
+// liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
+// with liveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
+type liveReadRow struct {
+	key         string
+	read, alone pgplan.Measurement
+}
+
+// measureSpreadSeed writes measuredSpreadSeed on a database of the release before this change,
+// migrates it as the first seed's copy is migrated, and measures each live read on it twice: sent
+// through its store function, and the same statement with the same values sent in a plain
+// transaction with no planner setting changed, through the same meter. It fails where the
+// function's read takes more shared blocks (hits and reads) a call than the plain one, in either
+// plan form, naming the read, the form and both counts.
+func measureSpreadSeed(t *testing.T) spreadSeed {
+	t.Helper()
+	ctx := context.Background()
+	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
+	seed := spreadSeed{counts: counts}
+	migrateThrough(t, seeding, claimsReadsVersion)
+	if _, err := seeding.pool.Exec(ctx, "analyze claims"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
+			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
+			pg_relation_size('claims_live') / current_setting('block_size')::bigint
+		from claims`).Scan(&seed.tablePages, &seed.claimPages, &seed.livePages, &seed.indexPages); err != nil {
+		t.Fatalf("read the second seed's pages: %v", err)
+	}
+	seeding.Close()
+
+	meter := pgplan.New(t, "claims")
+	st := meteredStore(t, dsn, meter)
+	defer st.Close()
+	calls := liveReadCalls(ctx, st)
+	for _, key := range liveReads {
+		meter.Reset()
+		if err := calls[key](); err != nil {
+			t.Errorf("%s on the second seed: %v", key, err)
+			continue
+		}
+		read := meter.Statements()
+		if len(read) != 1 || len(read[0].Measured) != 2 {
+			t.Errorf("%s on the second seed sent %d statements that read claims, want one measured in both plan forms", key, len(read))
+			continue
+		}
+		meter.Reset()
+		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, read[0].SQL, read[0].Args...)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
+		}); err != nil {
+			t.Errorf("%s's statement with no planner setting on the second seed: %v", key, err)
+			continue
+		}
+		alone := meter.Statements()
+		if len(alone) != 1 || len(alone[0].Measured) != 2 {
+			t.Errorf("%s's statement with no planner setting on the second seed was not measured in both plan forms", key)
+			continue
+		}
+		for form := range 2 {
+			row := liveReadRow{key: key, read: read[0].Measured[form], alone: alone[0].Measured[form]}
+			readBlocks, aloneBlocks := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
+			if readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read; readTotal > aloneTotal {
+				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above the %d of the same statement as PostgreSQL plans it alone",
+					key, row.read.Form, readTotal, aloneTotal)
+			}
+			seed.rows = append(seed.rows, row)
+		}
+	}
+	return seed
+}
+
 // The statements of the spec's Problem table and each statement whose text this change writes,
 // main's and the new one, measured on a test Postgres seeded with ten times production's claims:
 // shared hits, shared reads, rows read and heap rows fetched (pgplan's counters) and time a call,
@@ -238,31 +431,22 @@ func parameters(sql string) int {
 // migration, with the values the new statement was sent with (the leading ones a shorter text
 // takes). It fails where a new statement's hits and reads are above main's, a Problem statement's
 // are not below, or the migration takes 30 s or more (R3 of dispatch://INFRA-7786, cd-measured).
-// The seed is too large for each CI run: it skips without LEGION_CLAIMS_MEASURE.
+//
+// The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
+// hold them to it, in each plan form. On that seed each reads claims through claims_live and
+// scans no claim sequentially. On a second seed of the same rows, whose live claims lie on every
+// page of claims (measuredSpreadSeed), each reads no more shared blocks a call through its store
+// function than the same statement with the same values as PostgreSQL plans it alone, with no
+// planner setting changed (measureSpreadSeed); the table's second section holds both reads and
+// the second seed's pages. The first seed's stores are closed before the second is written.
+// The seeds are too large for each CI run: it skips without LEGION_CLAIMS_MEASURE.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
 		t.Skip("LEGION_CLAIMS_MEASURE is unset: the run seeds 141,000 claims, too large for each CI run; set it to 1 to measure")
 	}
 	ctx := context.Background()
-	before, beforeStore := beforeClaimsReads(t)
-	if _, err := beforeStore.pool.Exec(ctx, measuredSeed); err != nil {
-		t.Fatalf("seed ten times production's claims: %v", err)
-	}
-	// The pages keep the free room a production table's updates leave, so a claim's write stays
-	// HOT as a turn's does there (R4), in main's storage and in the migrated copy alike.
-	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims", "analyze claims"} {
-		if _, err := beforeStore.pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	var counts [2]int
-	if err := beforeStore.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
-		t.Fatal(err)
-	}
-	if counts[0] < 141000 || counts[1] < 25200 {
-		t.Fatalf("the seed holds %d claims, %d of them live; want at least 141,000 and 25,200", counts[0], counts[1])
-	}
+	before, beforeStore, counts := seededBeforeClaimsReads(t, measuredSeed)
 	beforeStore.Close()
 
 	migrated := pgplan.Copy(t, before)
@@ -383,15 +567,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := nowStore.IssuesClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-8"})
 			return err
 		}),
-		"internal/store Store.LiveClaims 1": func() error { _, err := nowStore.LiveClaims(ctx, "infra"); return err },
-		"internal/store Store.LiveClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.LiveClaimsTx(ctx, tx, "infra")
-			return err
-		}),
-		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.RecordClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-1"})
-			return err
-		}),
 		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "infra"); return err },
 		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "infra", "INFRA-1"); return err },
 		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -412,12 +587,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return upsertClaim(ctx, tx, stored)
 		}),
 	}
+	maps.Copy(calls, liveReadCalls(ctx, nowStore))
 	// mainArgs is the values main's statement takes where they are not the new statement's.
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"infra"},
 	}
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
+	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
+	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
 	for _, pair := range pairs {
 		call, ok := calls[pair.now]
@@ -435,6 +613,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s: the call sent no measured statement that reads claims", pair.now)
 			continue
 		}
+		measuredNow[pair.now] = sent[0]
 		mainSQL := atMain[pair.main]
 		args, explicit := mainArgs[pair.now]
 		if !explicit {
@@ -466,6 +645,17 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("the run measured %s, which claims-measured.txt does not list", key)
 		}
 	}
+	// The first bound: on the first seed each live read reads claims through claims_live.
+	for _, key := range liveReads {
+		statement, ok := measuredNow[key]
+		if !ok {
+			t.Errorf("%s was not measured on the first seed", key)
+			continue
+		}
+		requireThroughClaimsLive(t, key, statement)
+	}
+	nowStore.Close()
+	mainStore.Close()
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
@@ -498,10 +688,30 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
 	}
-	t.Logf("cd-measured:\n%s", table.String())
-	if out := os.Getenv("LEGION_CLAIMS_MEASURE_OUT"); out != "" {
-		if err := os.WriteFile(out, []byte(table.String()), 0o644); err != nil {
-			t.Errorf("write the table to %s: %v", out, err)
+	// The table is written however the second seed's run ends, a seed or a migration that fails it
+	// included, so the first seed's measurement is never lost to it.
+	defer func() {
+		t.Logf("cd-measured:\n%s", table.String())
+		if out := os.Getenv("LEGION_CLAIMS_MEASURE_OUT"); out != "" {
+			if err := os.WriteFile(out, []byte(table.String()), 0o644); err != nil {
+				t.Errorf("write the table to %s: %v", out, err)
+			}
 		}
+	}()
+
+	spread := measureSpreadSeed(t)
+	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+
+		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
+		"Each live read sent through its store function (random_page_cost %s in a savepoint of its transaction), "+
+		"beside the same statement with the same values sent with no planner setting changed:\n\n",
+		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, liveReadPageCost)
+	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
+	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, row := range spread.rows {
+		read, alone := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
+		fmt.Fprintf(&table, "| %s | %s | %d → %d | %d → %d | %d → %d | %d → %d | %d → %d | %.3f → %.3f |\n",
+			strings.TrimPrefix(row.key, "internal/"), row.read.Form, read.Hit, alone.Hit, read.Read, alone.Read,
+			read.Hit+read.Read, alone.Hit+alone.Read, row.read.RowsRead, row.alone.RowsRead,
+			row.read.Workers, row.alone.Workers, row.read.ExecutionTime, row.alone.ExecutionTime)
 	}
 }
