@@ -1563,6 +1563,46 @@ test("a rotation keeps older turns while the replay adds new turns", async () =>
   expect(connectionStatus()).toEqual(["Live"]);
 });
 
+test("a gap shows before a streamed turn that borrowed its identically spelled stored key", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(3, at, body, "m1");
+  const kept = "Before the rotation.";
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates(),
+    replay: [userFrame(1, at - 2_000, kept)],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = (await thread.findByText(body)).closest("[data-message-id]");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(thread.queryByTestId("agent-history-gap")).toBeNull();
+
+  act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const second = sockets.latest();
+  act(() => {
+    second.open();
+    const sub = agentSubscription(second);
+    second.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    second.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: {
+        frames: [{ ...tagged, message: { ...tagged.message, id: "dispatch:m1" } }],
+        session_id: SESSION,
+        v: 1,
+      },
+    });
+  });
+
+  const gap = await thread.findByTestId("agent-history-gap");
+  expect(gap).toHaveTextContent("Some turns may be missing.");
+  expect(gap.previousElementSibling).toBe(thread.getByText(kept).closest("[data-message-id]"));
+  expect(gap.nextElementSibling).toBe(row);
+});
+
 // Dispatch relays a session's conversation only to a credential holding the `person` scope, which
 // a signed-in browser holds. Refused, the view says it cannot reach the conversation, and that
 // holds for this session: no reconnect of the tab's socket sends the view again or shows it

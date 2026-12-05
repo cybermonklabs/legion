@@ -815,6 +815,46 @@ test("the replacement top cursor marks a newer tail page and still reaches the s
   expect(historyTopControl(complete.history)).toBeUndefined();
 });
 
+test("a refreshed top walk closes a gap still using the previous host's cursor", () => {
+  const initial = acceptHistoryReplay(empty, [turn(2)], "old before t2", 1, true, undefined);
+  const split = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial, true) },
+    [turn(3)],
+    "old before t3",
+    2,
+    true,
+    undefined
+  );
+  // The host restarts with the view open. The first top press finds its cursor has expired.
+  const expired = rejectHistoryPage(split.history, readAtTop(split.history), true, 2);
+  expect(expired.resubscribe).toBe(true);
+  const waiting = { ...split, history: expired.history };
+  const replayed = acceptHistoryReplay(
+    { ...waiting, history: pauseHistory(waiting) },
+    [],
+    "new tail",
+    3,
+    true,
+    undefined
+  );
+  expect(firstPageableGap(replayed.history).before).toBe("old before t3");
+  const tail = readAtTop(replayed.history);
+  expect(tail).toMatchObject({ cursor: { before: "new tail" }, kind: "top" });
+
+  const lowerOnly = acceptHistoryPage(replayed, tail, [turn(2)], "new before t2", 3);
+  expect(lowerOnly.history.gaps).toEqual(replayed.history.gaps);
+
+  const duplicate = acceptHistoryPage(replayed, tail, [turn(3)], "new before t3", 3);
+  expect(duplicate.conversation.messages).toBe(replayed.conversation.messages);
+  expect(duplicate.history.gaps).toMatchObject([{ newer: { id: "t3" }, older: { id: "t2" } }]);
+  const next = readAtTop(duplicate.history);
+  expect(next).toMatchObject({ cursor: { before: "new before t3", kind: "error" }, kind: "top" });
+
+  const joined = acceptHistoryPage(duplicate, next, [turn(2)], "new before t2", 3);
+  expect(joined.conversation.messages).toBe(duplicate.conversation.messages);
+  expect(joined.history.gaps).toEqual([]);
+});
+
 test("a refreshed inline walk preserves gaps when its tail page is newer than both", () => {
   const initial = acceptHistoryReplay(
     empty,

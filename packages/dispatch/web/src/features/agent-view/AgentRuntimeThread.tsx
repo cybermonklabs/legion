@@ -216,7 +216,7 @@ export function AgentRuntimeThread({
       }
       if (borrowed !== undefined) nextKeys.borrowed.set(rawId, borrowed);
       const id = borrowed === undefined ? ownId : dispatchId(borrowed);
-      if (id !== rawId) renamed.set(id, rawId);
+      if (borrowed !== undefined || id !== rawId) renamed.set(id, rawId);
       if (borrowed === undefined && source === undefined) {
         return id === rawId ? message : { ...message, id };
       }

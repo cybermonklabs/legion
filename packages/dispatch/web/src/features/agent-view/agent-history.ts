@@ -528,7 +528,9 @@ function fillGaps(
     if (reachesUpperEdge && reachesLowerEdge) return [];
     if (reachesUpperEdge) {
       const edge = first.id === newer.id ? newer : first;
-      if (!requested && edge === newer) return [gap];
+      // Even a duplicate can locate a fresh continuation immediately before this edge.
+      const sameUnrequestedEdge = !requested && edge === newer;
+      if (sameUnrequestedEdge && next === undefined) return [gap];
       const cursor = next ?? (gap.kind === "gap" ? gap.before : undefined);
       const replayBefore = gap.kind === "gap" ? gap.replayBefore : next;
       return [
@@ -537,7 +539,9 @@ function fillGaps(
           edge,
           cursor,
           replayBefore,
-          next === undefined || (!addedTurns && edge === newer)
+          sameUnrequestedEdge
+            ? gap.kind === "gap" && gap.error
+            : next === undefined || (!addedTurns && edge === newer)
         ),
       ];
     }
