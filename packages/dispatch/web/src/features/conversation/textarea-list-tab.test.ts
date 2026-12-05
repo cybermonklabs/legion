@@ -193,3 +193,20 @@ for (const [parent, marker] of [
     expect(itemDepth(`${outdented ?? ""}Typed`, "Typed")).toBe(1);
   });
 }
+
+// R2: Shift+Tab outdents its own item and changes no other item's level. The item's later
+// siblings stay at their level as its children, as the Proof editor's lift leaves them: a
+// document stores `2. Charlie\n   1. Delta` for the first row. Left as they were, `   3. Delta`
+// becomes more of Charlie's paragraph, and `  2. Charlie` follows Bravo out to the first level.
+for (const [before, word, later] of [
+  ["1. Alpha\n   1. Bravo\n   2. Charlie\n   3. Delta", "Charlie", "Delta"],
+  ["- Alpha\n  1. Bravo\n  2. Charlie", "Bravo", "Charlie"],
+] as const) {
+  test(`Shift+Tab keeps a later sibling's level: ${JSON.stringify(before)}`, () => {
+    expect(itemDepth(before, later)).toBe(2);
+    const after = applyListKey(before, before.indexOf(word) + 3, true);
+    expect(after).toBeDefined();
+    expect(itemDepth(after ?? "", word)).toBe(1);
+    expect(itemDepth(after ?? "", later)).toBe(2);
+  });
+}
