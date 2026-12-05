@@ -323,7 +323,7 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 		return "", err
 	}
 	for _, name := range ManifestFiles {
-		mode := os.FileMode(0o400)
+		mode := os.FileMode(0o444) // INFRA-7828 planted defect PP-COPY: the copy's read-only files are readable by group and others
 		if name == checkName {
 			mode = 0o500
 		}
