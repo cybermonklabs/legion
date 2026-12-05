@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // planted and planted2 are the option-like values a row plants on a git call. Where git reads one
@@ -338,7 +340,7 @@ func (g *standInGit) plant(t *testing.T, answers ...plantedAnswer) {
 	}
 	script += "exec " + shellQuote(t, g.real) + " \"$@\"\n"
 	written := g.script + ".new"
-	if err := os.WriteFile(written, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(written, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(written, g.script); err != nil {
@@ -405,7 +407,7 @@ func afterMarker(t *testing.T, calls [][]string, subcommand string, values ...st
 			if at < 0 {
 				continue
 			}
-			carried = carried || subcommandOf(args) == subcommand
+			carried = carried || gitSubcommand(withoutConfig(args)) == subcommand
 			if marker := slices.IndexFunc(args, isMarker); marker < 0 || at < marker {
 				t.Errorf("git %q: %q stands before any -- or --end-of-options, where git reads it as an option", withoutConfig(args), args[at])
 			}
@@ -421,7 +423,7 @@ func afterMarker(t *testing.T, calls [][]string, subcommand string, values ...st
 func follows(t *testing.T, calls [][]string, subcommand, option, value string) {
 	t.Helper()
 	for _, args := range calls {
-		if at := slices.Index(args, value); subcommandOf(args) == subcommand && at > 0 && args[at-1] == option {
+		if at := slices.Index(args, value); gitSubcommand(withoutConfig(args)) == subcommand && at > 0 && args[at-1] == option {
 			return
 		}
 	}
@@ -430,22 +432,8 @@ func follows(t *testing.T, calls [][]string, subcommand, option, value string) {
 
 func isMarker(arg string) bool { return arg == "--" || arg == "--end-of-options" }
 
-// subcommandOf answers the git subcommand args name, past execute's -c pairs and any option
-// before it.
-func subcommandOf(args []string) string {
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-c" {
-			i++
-			continue
-		}
-		if !strings.HasPrefix(args[i], "-") {
-			return args[i]
-		}
-	}
-	return ""
-}
-
-// withoutConfig answers args past execute's leading -c pairs, for a failure's text.
+// withoutConfig answers args past execute's leading -c pairs, for a failure's text and for
+// gitSubcommand, which would take a -c pair's value for the subcommand.
 func withoutConfig(args []string) []string {
 	for len(args) >= 2 && args[0] == "-c" {
 		args = args[2:]

@@ -187,31 +187,29 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // An owner starts with a letter or digit and can include an underscore for a managed user.
 // Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
-// and neither part reads as a Git option. repoRule is the owner's rule and nameRule joined by
-// '/', over the whole value: it accepts exactly an owner, one '/' and a name.
+// and neither part reads as a Git option. repoRule matches the whole value: exactly an owner of
+// at most 39 characters, one '/' and a name of at most 100, counting any .git suffix supplied.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
-var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules, as
-// parseRepo does. The name must fit before stripping .git for validation. Callers keep the
-// suffix as supplied.
+// parseRepo does. The name must fit with any .git suffix it was supplied with, and callers keep
+// that suffix as supplied.
 func CheckRepo(repo string) error {
 	_, err := parseRepo(repo)
 	return err
 }
 
 // parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
-// Every path and git argument the worker builds from a repository comes from its answer. The
-// answer is the value repoRule matched whole, as parseCommit's is the value shaRule matched, so
-// CodeQL's go/command-injection query reads it as checked where it reaches git's argv (the
-// clone's remote.origin.url, execute): a match on each part strings.Cut gives would check other
-// values than the one that flows.
+// Every path and git argument the worker builds from a repository comes from its answer: the
+// value repoRule matched whole, as parseCommit's is the value shaRule matched, so CodeQL's
+// go/command-injection query reads it as checked where it reaches git's argv (the clone's
+// remote.origin.url, execute). A match on a part of repo would check another value than the one
+// that flows.
 func parseRepo(repo string) (string, error) {
-	_, name, _ := strings.Cut(repo, "/")
-	if !repoRule.MatchString(repo) || !nameRule.MatchString(strings.TrimSuffix(strings.ToLower(name), ".git")) {
+	if !repoRule.MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
