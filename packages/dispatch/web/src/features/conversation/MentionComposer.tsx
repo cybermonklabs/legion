@@ -226,7 +226,8 @@ function ComposerDiscardQuestion({
   return confirming ? <DiscardDraftPrompt onDiscard={onDiscard} onKeep={onKeep} /> : null;
 }
 
-/** The line under Send: why it refuses the draft while it does, else how to send it. */
+/** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
+ *  hover it - and once the draft can go, how to send it. */
 function ComposerSendHint({
   footId,
   footTone,
