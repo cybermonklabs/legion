@@ -503,6 +503,43 @@ const OUTSIDE_THE_VIEWS =
  *  21", and no longer a sentence. A chip in a row's trail is outside the words' markdown. */
 const IN_A_SENTENCE = ".dispatch-markdown, [data-answer-text], [data-spec-whole]";
 
+/** The other targets of a row that a link's words are read against besides the controls and
+ *  links A1 and A2 read: the row's kind tag, "plan task" on a step's row, which design part 8's
+ *  A22 counts among the targets of the row. */
+const KIND_TAG = "[data-node-tag]";
+
+/** The words of a link that stands on its own (`STANDALONE_LINKS`), as A1, A2 and A22 read them:
+ *  the design's part 8 bounds such a link's box by its words' own line boxes and holds each of
+ *  those clear of the other targets of its row (the architect's ruling,
+ *  dispatch://INFRA-6968/comment/4b97977e-6529-4a50-8335-5d8a40758dee). */
+export interface LinkWords {
+  /** Its words, their white space collapsed, whole. */
+  readonly text: string;
+  /** How many lines its words take: one for each top of their line boxes (`getClientRects` of
+   *  its text) more than 4 px under the one before. */
+  readonly lines: number;
+  /** The height of its words' own line boxes, from the first line's top to the last line's foot,
+   *  each the box `getClientRects` gives its text grown by half of what the text's line-height is
+   *  taller: the line it stands in, 20 px for 12 px words in a line of `leading-5`, whose letters
+   *  stand 2.7 px inside it. */
+  readonly height: number;
+  /** The other targets of its row that its line boxes are read against, each named as a failure
+   *  names it: every control and link A1 and A2 read (`isRead` in `controlTargets`) in its row
+   *  (`[data-node-row]`), or, where it stands in no row, in its view's header or its own line of
+   *  links; and that row's kind tag (`KIND_TAG`). */
+  readonly targets: readonly string[];
+  /** Each line box of its words (`getClientRects` of its text, the box its letters are drawn in)
+   *  that overlaps the drawn box (`getBoundingClientRect`) of one of `targets` by more than 1 px
+   *  each way: its words run under another target there. */
+  readonly overlaps: readonly string[];
+  /** Whether a line clamp (`-webkit-line-clamp`) holds the link or an element between its text
+   *  and it. */
+  readonly clamped: boolean;
+  /** Each line box of its words at whose middle `elementFromPoint` answers no node of the link:
+   *  a line cut away by a box that hides its overflow, or drawn over. */
+  readonly hidden: readonly string[];
+}
+
 /** One control of part 4's first row, as A1 and A2 read it. */
 export interface ControlTarget {
   /** The control as a failure names it: its role, its name and the part of the page it is in. */
@@ -512,6 +549,9 @@ export interface ControlTarget {
   /** The group of `STANDALONE_LINKS` it belongs to where it is a link that stands on its own;
    *  undefined for a control of part 4's first row by role. */
   readonly link: StandaloneLink | undefined;
+  /** Its words where it is a link that stands on its own (`LinkWords`); undefined for a control
+   *  of part 4's first row by role. */
+  readonly words: LinkWords | undefined;
   /** Whether it stands in the box at the foot of Conversation (`[data-issue-composer]`): its
    *  Send and its kind chips, which A1 and A2 find by that and by their words. */
   readonly composer: boolean;
@@ -533,14 +573,15 @@ export interface ControlTarget {
  * first group, the page scrolled down to a check's facts). A line of a list, and a control inside
  * one, is read by `listLines` instead, and a link inside a sentence is read by neither
  * (`IN_A_SENTENCE`). A link that stands on its own in a line of links is read as a control is,
- * by the corners of its 44 px square (`STANDALONE_LINKS`).
+ * by the corners of its 44 px square (`STANDALONE_LINKS`), and its words are read where it
+ * stands, against the other targets of its row (`LinkWords`).
  */
 export function controlTargets(
   page: Page,
   regions: readonly string[] = CONTROL_REGIONS
 ): Promise<ControlTarget[]> {
   return page.evaluate(
-    async ({ controls, groups, lists, outside, regions, sentence }) => {
+    async ({ controls, groups, lists, outside, regions, sentence, tag }) => {
       const seen = new Set<Element>();
       const found: {
         composer: boolean;
@@ -548,29 +589,124 @@ export function controlTargets(
         height: number;
         link: StandaloneLink | undefined;
         missed: string[];
+        words: LinkWords | undefined;
       }[] = [];
       const words = (element: Element) =>
         (element.getAttribute("aria-label") ?? element.textContent ?? "")
           .replace(/\s+/g, " ")
           .trim()
           .slice(0, 60);
+      const standsAlone = (element: Element) =>
+        groups.some(([, selector]) => element.matches(selector));
+      // What A1 and A2 read as a control: outside the header and Details, and outside a line of a
+      // list (`listLines` reads that) unless it is a link that stands on its own, which is a
+      // target in its own right wherever it stands - in a chart row opened in place, which is a
+      // line of a list, the statements it serves are links of their own (part 4's last row), and
+      // not the line's second target - and outside a sentence.
+      const isRead = (element: HTMLElement) =>
+        element.closest(outside) === null &&
+        (standsAlone(element) || element.closest(lists) === null) &&
+        element.closest(sentence) === null &&
+        element.checkVisibility({ visibilityProperty: true });
+      const targetName = (element: Element) =>
+        element.matches(tag)
+          ? `kind tag "${words(element)}"`
+          : `${element.getAttribute("role") ?? element.tagName.toLowerCase()} "${words(element)}"`;
+      const round = (value: number) => Math.round(value * 10) / 10;
+      // A link's words where it stands now (`LinkWords`), read in the frame its box is read in.
+      const linkWords = (link: HTMLElement): LinkWords => {
+        const boxes: DOMRect[] = [];
+        let top = Number.POSITIVE_INFINITY;
+        let bottom = Number.NEGATIVE_INFINITY;
+        let clamped = false;
+        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+          const parent = text.parentElement;
+          if ((text.textContent ?? "").trim() === "" || parent === null) continue;
+          if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+          for (let at: Element | null = parent; at !== null; at = at.parentElement) {
+            if (getComputedStyle(at).getPropertyValue("-webkit-line-clamp") !== "none") {
+              clamped = true;
+            }
+            if (at === link) break;
+          }
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const lineHeight = Number.parseFloat(getComputedStyle(parent).lineHeight);
+          for (const rect of range.getClientRects()) {
+            if (rect.width <= 2 || rect.height <= 2) continue;
+            boxes.push(rect);
+            const leading = Number.isNaN(lineHeight)
+              ? 0
+              : Math.max(0, (lineHeight - rect.height) / 2);
+            top = Math.min(top, rect.top - leading);
+            bottom = Math.max(bottom, rect.bottom + leading);
+          }
+        }
+        let lines = 0;
+        let lineTop = Number.NEGATIVE_INFINITY;
+        for (const boxTop of boxes.map((rect) => rect.top).sort((a, b) => a - b)) {
+          if (boxTop - lineTop > 4) {
+            lines += 1;
+            lineTop = boxTop;
+          }
+        }
+        // The other targets of its row: in its row, or where it stands in no row, in its view's
+        // header (Decisions' counts) or else its own line of links.
+        const row = link.closest("[data-node-row]");
+        const line = row ?? link.closest("[data-view-header]") ?? link.parentElement;
+        const others = [
+          ...(line?.querySelectorAll<HTMLElement>(`${controls}, ${tag}`) ?? []),
+        ].filter(
+          (other) =>
+            other !== link &&
+            !other.contains(link) &&
+            !link.contains(other) &&
+            other.closest("[data-node-row]") === row &&
+            (other.matches(tag)
+              ? other.checkVisibility({ visibilityProperty: true })
+              : isRead(other))
+        );
+        const overlaps: string[] = [];
+        for (const other of others) {
+          const box = other.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          for (const [at, rect] of boxes.entries()) {
+            const wide = Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
+            const tall = Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+            if (wide > 1 && tall > 1) {
+              overlaps.push(
+                `its words' line box ${at + 1} of ${boxes.length} runs under ${targetName(other)} by ${round(wide)} by ${round(tall)} px`
+              );
+            }
+          }
+        }
+        const hidden = boxes.flatMap((rect, at) => {
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2
+          );
+          if (hit !== null && link.contains(hit)) return [];
+          return [
+            `line box ${at + 1} of ${boxes.length} (${hit === null ? "nothing" : targetName(hit)})`,
+          ];
+        });
+        return {
+          clamped,
+          height: boxes.length === 0 ? 0 : round(bottom - top),
+          hidden,
+          lines,
+          overlaps,
+          targets: others.map(targetName),
+          text: (link.textContent ?? "").replace(/\s+/g, " ").trim(),
+        };
+      };
       for (const region of regions) {
         for (const scope of document.querySelectorAll(region)) {
           for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
             if (seen.has(control)) continue;
             seen.add(control);
-            // A link that stands on its own is a target in its own right wherever it stands: in
-            // a chart row opened in place, which is a line of a list, the statements it serves
-            // are links of their own (part 4's last row), and not the line's second target.
-            const alone = groups.some(([, selector]) => control.matches(selector));
-            if (
-              control.closest(outside) !== null ||
-              (!alone && control.closest(lists) !== null) ||
-              control.closest(sentence) !== null
-            ) {
-              continue;
-            }
-            if (!control.checkVisibility({ visibilityProperty: true })) continue;
+            if (!isRead(control)) continue;
             const before = window.scrollY;
             control.scrollIntoView({ block: "center", inline: "center" });
             if (window.scrollY !== before) {
@@ -626,11 +762,12 @@ export function controlTargets(
             found.push({
               composer: control.closest("[data-issue-composer]") !== null,
               control: `${role} "${words(control)}" in ${region}`,
-              height: Math.round(box.height * 10) / 10,
+              height: round(box.height),
               link: groups.find(([, selector]) => control.matches(selector))?.[0] as
                 | StandaloneLink
                 | undefined,
               missed,
+              words: standsAlone(control) ? linkWords(control) : undefined,
             });
           }
         }
@@ -644,8 +781,32 @@ export function controlTargets(
       outside: OUTSIDE_THE_VIEWS,
       regions: [...regions],
       sentence: IN_A_SENTENCE,
+      tag: KIND_TAG,
     }
   );
+}
+
+/**
+ * What part 4 refuses of one control as A1 and A2 read it (`controlTargets`), where `bound` is
+ * the page's control height, 36 px by touch and 28 px with a mouse: a control of part 4's first
+ * row drawn taller than `bound`; a link that stands on its own drawn taller than the larger of
+ * `bound` and its words' own line boxes (`LinkWords.height`, within 1 px), since it adds no height
+ * beyond its words; and each line box of such a link's words that runs under another target of
+ * its row (`LinkWords.overlaps`), which reaches a wrapped link's last line where the corners of
+ * its 44 px square do not (design part 8, rows A1 and A2; the architect's ruling,
+ * dispatch://INFRA-6968/comment/4b97977e-6529-4a50-8335-5d8a40758dee, and its ruling on A2).
+ */
+export function heightFailures(target: ControlTarget, bound: number): string[] {
+  const { control, height, words } = target;
+  if (words === undefined) return height > bound ? [`${control} is ${height} px tall`] : [];
+  return [
+    ...(height > Math.max(bound, words.height + 1)
+      ? [
+          `${control} is ${height} px tall, taller than ${bound} px and than its words' line boxes, ${words.height} px`,
+        ]
+      : []),
+    ...words.overlaps.map((overlap) => `${control}: ${overlap}`),
+  ];
 }
 
 /** One line of a list that is its own target, by its drawn height. */

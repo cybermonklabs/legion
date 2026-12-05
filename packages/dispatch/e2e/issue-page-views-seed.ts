@@ -3,21 +3,23 @@
  * that holds the largest real issues' counts, written through the API as a person and the agents
  * write it, and a second, small issue that lands at the page's end.
  *
- * - **The parent** holds 44 statements, one of 12,000 words (`LONG_STATEMENT`), and the three
- *   sentences of In short. Its Verification document holds 150 checks: 60 serve one statement
- *   (`COVERED_STATEMENT`), 85 serve no statement, four serve one other statement each, and one
- *   serves four statements. Those checks hold 1,200 results, one check 79 of them
- *   (`MOST_RESULTS_CHECK`), and stand in six states the server answers - Passed, Failed, Out of
- *   date, Retracted, Cannot tell, No result - and the seventh, Could not read, which no server of
- *   this build sends: a row's context takes `pass_stands` out of the results answer for
- *   `UNREADABLE_CHECK` (`issue-page-views.ts`'s `withViews`), the one way a page meets a server
- *   that does not send it (`issue-page-v.e2e.ts`'s first row does the same).
+ * - **The parent** holds 44 statements, one of 12,000 words (`LONG_STATEMENT`) and one whose
+ *   first line wraps past two lines of a step's line of links in Steps at 390×844
+ *   (`WRAPPING_STATEMENT`), and the three sentences of In short. Its Verification document holds
+ *   150 checks: 60 serve one statement (`COVERED_STATEMENT`), 85 serve no statement, four serve
+ *   one other statement each, and one serves four statements. Those checks hold 1,200 results,
+ *   one check 79 of them (`MOST_RESULTS_CHECK`), and stand in six states the server answers -
+ *   Passed, Failed, Out of date, Retracted, Cannot tell, No result - and the seventh, Could not
+ *   read, which no server of this build sends: a row's context takes `pass_stands` out of the
+ *   results answer for `UNREADABLE_CHECK` (`issue-page-views.ts`'s `withViews`), the one way a
+ *   page meets a server that does not send it (`issue-page-v.e2e.ts`'s first row does the same).
  * - **Three children**, each with a Verification document whose checks serve the covered
  *   statement, 83 in all, so its coverage counts 143, and each with a plan of its own steps.
  * - **68 plan steps** of the parent, none with a size: a needs chain of 13 (`t1` to `t13`), a
  *   second chain of 7 (`t14` to `t20`) that needs nothing of the first, pairs after that, one step
  *   that serves eight statements, so it stands under one and has seven other parents
- *   (`SEVEN_PARENTS_STEP`), and one that serves none.
+ *   (`SEVEN_PARENTS_STEP`), one that serves none, and the one that serves the statement whose
+ *   first line wraps (`WRAPPING_STEP`).
  * - **135 asks**, 47 answered: 30 by the reader and 17 by bob. The other 88 are open and handed
  *   to bob, so none waits on the reader and the parent's page opens at its top. One of them is
  *   an `ask` block of the spec, which the reader's first thread quotes. Her fourth thread is
@@ -178,6 +180,23 @@ const SEVEN_PARENTS = [20, 21, 22, 23, 24, 25, 26, 27] as const;
 const UNSERVING_STEP = VIEWS_SIZES.planSteps;
 const NEEDING_STEP = 7;
 
+/** The statement whose first line, R1's cut of a first sentence past 100 characters, takes three
+ *  lines of a step's line of links in Steps at 390×844, where the link has about 255 px for its
+ *  words at 12 px (the design's part 2, so that A1 and A22 read a link of Steps' line whose words
+ *  take three lines; the architect's ruling,
+ *  dispatch://INFRA-6968/comment/4b97977e-6529-4a50-8335-5d8a40758dee). Its first line is 566 px
+ *  of Inter at 12 px, by the typeface's advance widths, so it takes three lines in up to 290 px.
+ *  The step that serves it is the step of its number (`servedBySteps`), the only one, and it needs
+ *  no step and no step needs it (`neededStep`), so its line of links holds its size and this link
+ *  alone, and on a phone the row's kind tag "plan task" stands on the line under the link's last
+ *  line, the other target of the row its words could run under. No count of part 2 moves: the
+ *  statement's first sentence is longer, and nothing else of the seed changes. */
+const WRAPPING_STATEMENT = 41;
+const WRAPPING_STEP = WRAPPING_STATEMENT;
+export const WRAPPING_WORDS =
+  `Statement ${WRAPPING_STATEMENT} of the views holds a first sentence long enough that the link a ` +
+  "step in Steps draws to it wraps past two lines at 390 px, as the statements of a real plan do.";
+
 /** The block id of the spec's `ask` block, which the reader's first thread is anchored under. */
 const SPEC_QUESTION_BLOCK = "q-views";
 const SPEC_QUESTION = "Which statement does the reader's first note hang under?";
@@ -236,6 +255,7 @@ export function statementWords(index: number): string {
   if (index === LONG_STATEMENT) {
     return `${LONG_OPENING}\n\n${longWords("far", VIEWS_SIZES.longWords - 10)}`;
   }
+  if (index === WRAPPING_STATEMENT) return WRAPPING_WORDS;
   return `Statement ${index} of the views stands on a row of its own.`;
 }
 
@@ -400,6 +420,9 @@ export interface ViewsSeed {
   readonly sevenParents: string;
   readonly needing: string;
   readonly unserving: string;
+  /** The step that serves the statement whose first line wraps past two lines of its line of
+   *  links in Steps at 390×844 (`WRAPPING_STATEMENT`). */
+  readonly wrapping: string;
   /** The statements the seven-parents step serves beyond its first. */
   readonly otherParents: readonly string[];
   readonly comments: {
@@ -980,6 +1003,13 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     covered?.checks === VIEWS_SIZES.coveredChecks,
     `the covered statement's coverage counts ${covered?.checks}, not ${VIEWS_SIZES.coveredChecks}`
   );
+  // A seed written before the wrapping statement's first line was made long holds every count and
+  // not this one: A1 and A22 read its step's link three lines tall in Steps at 390×844.
+  const wrapping = coverage.find((one) => one.block_id === requirementBlockId(WRAPPING_STATEMENT));
+  held(
+    wrapping?.text.includes(WRAPPING_WORDS) === true,
+    `statement ${WRAPPING_STATEMENT} does not hold the words whose first line wraps in Steps`
+  );
 
   const results = resultsRead.checks ?? [];
   held(
@@ -1109,6 +1139,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     unserving: step(UNSERVING_STEP),
     weighed,
     writtenAt: parent?.created_at ?? "",
+    wrapping: step(WRAPPING_STEP),
   };
 }
 

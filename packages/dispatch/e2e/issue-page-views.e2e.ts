@@ -108,9 +108,14 @@
  *   `STANDALONE_LINKS` (`e2e/issue-page-views.ts`): the chips of a row's trail, Decisions' header
  *   counts, a check's "Also serves", the statements an opened chart row serves and the statement
  *   a step's line under Plan's Steps names. A link inside the words of a node, an answer or a
- *   decision's line is left as it is (`IN_A_SENTENCE`). A22 reads the squares of the seven other
- *   parents of one step (no two overlap, at most two lines at 390 px) and of the one other parent
- *   of a decision that cites two questions, which has no number (`WEIGHED_DECISION`).
+ *   decision's line is left as it is (`IN_A_SENTENCE`). A link that stands on its own adds no
+ *   height beyond its words: A1 by touch and A2 with a mouse hold its box to the larger of the
+ *   page's control height and its words' own line boxes, and each of those line boxes clear of
+ *   the other targets of its row, its kind tag among them (`heightFailures`, `LinkWords`). A22
+ *   reads the squares of the seven other parents of one step (no two overlap, at most two lines
+ *   at 390 px) and of the one other parent of a decision that cites two questions, which has no
+ *   number (`WEIGHED_DECISION`), and, in Steps by touch, the link of the seed's step whose
+ *   statement's first line wraps past two lines (`WRAPPING_WORDS`).
  * - Conversation: every level drawn at every width, a child's words at least 16 px right of its
  *   parent's (24 px in a column of 480 px or more), and `button` "Fold" or "Unfold"
  *   (`CONTROL_LABELS.fold`, `unfold`) on every row that holds rows (part 5.1).
@@ -181,11 +186,13 @@ import {
   type Route,
   test,
 } from "@playwright/test";
+import { drawnLine, firstLineOf } from "../web/src/features/issue-page/first-line";
 import { issueAddress, presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import {
   CONTROL_LABELS,
   NODE_STATE_WORDS,
+  NODE_TYPE_NAMES,
   PLAN_WORDS,
   PRESET_NAMES,
   SPEC_WORDS,
@@ -226,6 +233,7 @@ import { TYPEFACE } from "./issue-page-typeface";
 import {
   ACTS_SIZES,
   boxFailures,
+  type ControlTarget,
   coldLoad,
   contentsEntry,
   controlTargets,
@@ -247,6 +255,7 @@ import {
   headingLine,
   headingReading,
   headingsInView,
+  heightFailures,
   hideControl,
   holdReads,
   INVENTORY_STATES,
@@ -284,7 +293,6 @@ import {
   SECTIONS,
   SEED_ROWS_MS,
   STATE_WORDS,
-  type StandaloneLink,
   type StatedLineReading,
   type StateInventory,
   scrollDocumentTo,
@@ -344,6 +352,7 @@ import {
   type ViewsSeed,
   viewsSeedOnce,
   WORD_ENDS_OPENING,
+  WRAPPING_WORDS,
   writeFocusIssue,
 } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
@@ -385,15 +394,9 @@ function seeded(): ViewsSeed {
 /** What A1 and A2 read in each state: every control of part 4's first row, every list line, and
  *  each menu the design draws that the page does not, which the row names among its failures. */
 interface ControlsRead {
-  readonly controls: {
-    readonly composer: boolean;
-    readonly control: string;
-    readonly height: number;
-    /** The group of links that stand on their own it belongs to, if it is one. */
-    readonly link: StandaloneLink | undefined;
-    readonly missed: readonly string[];
-    readonly state: string;
-  }[];
+  /** Each control and link that stands on its own (`controlTargets`), with the state it was read
+   *  in. */
+  readonly controls: (ControlTarget & { readonly state: string })[];
   readonly lines: { readonly height: number; readonly line: string; readonly state: string }[];
   readonly missing: string[];
 }
@@ -622,8 +625,8 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
       const read = await readEveryControl(page, seed, size);
       failures.push(...read.missing);
       for (const one of read.controls) {
-        if (one.height > 36)
-          failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        for (const failure of heightFailures(one, 36))
+          failures.push(`${sizeName(size)}, ${one.state}: ${failure}`);
         // The box's Send and Question chip are drawn at the page's control height, 36 px by
         // touch, and not under it: the preview read them 24 px tall with a mouse at 1440.
         if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 35.5)
@@ -696,7 +699,7 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
   });
   expect(
     failures,
-    `controls over 36 px tall or without their 44 px hit area, or a Filter menu cut short:\n${failures.join("\n")}`
+    `controls over 36 px tall or without their 44 px hit area, links taller than their words or with words under another target, or a Filter menu cut short:\n${failures.join("\n")}`
   ).toEqual([]);
 });
 
@@ -713,8 +716,8 @@ test("A2 with a mouse, every control is at most 28 px tall and a list line at mo
       const read = await readEveryControl(page, seed, size);
       failures.push(...read.missing);
       for (const one of read.controls) {
-        if (one.height > 28)
-          failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        for (const failure of heightFailures(one, 28))
+          failures.push(`${sizeName(size)}, ${one.state}: ${failure}`);
         // The box's Send and Question chip are drawn at the page's control height, 28 px with a
         // mouse, and not under it: the preview read them 24 px tall at 1440.
         if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 27.5)
@@ -730,9 +733,10 @@ test("A2 with a mouse, every control is at most 28 px tall and a list line at mo
       }
     });
   }
-  expect(failures, `controls over 28 px or list lines over 32 px:\n${failures.join("\n")}`).toEqual(
-    []
-  );
+  expect(
+    failures,
+    `controls over 28 px, links taller than their words or with words under another target, or list lines over 32 px:\n${failures.join("\n")}`
+  ).toEqual([]);
 });
 
 /** The Contents pane where it stands, else the Outline sheet opened by the Outline control, with
@@ -3859,6 +3863,62 @@ test("A22 by touch, a step under Plan's Steps draws no word over another where i
       ).toEqual([]);
     });
   }
+});
+
+// The design's part 8, A22 (version 86), on the seed's own step whose statement's first line wraps
+// past two lines in Steps at 390×844 (`WRAPPING_WORDS`; the architect's ruling,
+// dispatch://INFRA-6968/comment/4b97977e-6529-4a50-8335-5d8a40758dee): by touch the link draws
+// the statement's whole first line as R1 gives it, with no line clamp and no further cut, and no
+// line box of its words runs under another target of the row, the kind tag "plan task" among
+// them. The link and the row are read as A1 reads every link that stands on its own
+// (`controlTargets`, `LinkWords`). Its negative control is the link held at 36 px, whose last line
+// then runs under the kind tag on the line under it.
+// SLOW(>=2s): the views seed, then Plan loaded at 390 px by touch, Steps pressed, and the link of
+// the step brought to the middle of the screen and read.
+test("A22 by touch, the seed's step whose statement's first line wraps past two lines draws that whole line in Steps, none of its words under another target of the row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  // R1's first line of the statement, as every one line of a node is drawn (`useNodeLine`): its
+  // first sentence, past 100 characters, cut at a word with "…".
+  const firstLine = drawnLine(firstLineOf(WRAPPING_WORDS));
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "plan");
+    await settleAfter(page, () =>
+      issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).tap()
+    );
+    const row = `[data-issue-page] [data-node-row][data-node-id="${seed.wrapping}"]`;
+    await expect(
+      page.locator(row),
+      "Steps draws no row of the step whose statement's first line wraps"
+    ).toHaveCount(1);
+    const links = (await controlTargets(page, [row])).filter((one) => one.link === "parent");
+    expect(
+      links,
+      "the step's line of links draws no one link to the statement it serves"
+    ).toHaveLength(1);
+    const words = links[0]?.words;
+    expect
+      .soft(words?.text, "the link does not draw its statement's whole first line (R1)")
+      .toBe(firstLine);
+    expect
+      .soft(
+        words?.lines ?? 0,
+        "the link's words take two lines or fewer at 390×844, so the row reads no wrap past two lines"
+      )
+      .toBeGreaterThanOrEqual(3);
+    expect.soft(words?.clamped, "a line clamp holds the link's words").toBe(false);
+    expect
+      .soft(words?.hidden, "a line of the link's words is not drawn where it stands")
+      .toEqual([]);
+    expect
+      .soft(words?.targets ?? [], "the row's kind tag is not read as a target of the row")
+      .toContain(`kind tag "${NODE_TYPE_NAMES.plan_task}"`);
+    expect
+      .soft(words?.overlaps, "a line box of the link's words runs under another target of the row")
+      .toEqual([]);
+  });
 });
 
 // SLOW(>=2s): the views seed, then at two sizes each view loaded cold and opened again from the
