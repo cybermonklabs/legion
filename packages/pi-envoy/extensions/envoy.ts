@@ -492,8 +492,6 @@ const LATE_BTW_NOTE =
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
-const TYPED_SLASH_COMMAND = /^\/\S+/;
-
 function commandReply(
   body: string,
   mode: AcceptedUserTurn["mode"] | undefined,
@@ -509,7 +507,7 @@ function typedInputAnswer(
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   if (turn.mode !== "steer") return { body };
-  const command = TYPED_SLASH_COMMAND.exec(turn.body)?.[0];
+  const command = slashCommandFrom(turn.body);
   if (command === undefined) return { body };
   if (
     "error" in result ||

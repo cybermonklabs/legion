@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When the Claude Code session that accepted a slash Send replies, it tells Dispatch whether the command ran, was refused, or was not sent because its relay closed before execution. Resumed commands use their recorded accepted mode; older receipts without it still get replies without outcome metadata. A still-running notice does not report an outcome.
+  When the Claude Code session that accepted a slash Send replies, it tells Dispatch whether the command ran, was refused, or was not sent because its relay closed before execution. Resumed commands use their recorded accepted mode; older receipts without it still get replies without outcome metadata. Bare `/` messages and `/` followed only by whitespace keep their refusal replies after a relay closes or the session resumes, without outcome metadata Dispatch rejects. A still-running notice does not report an outcome.
 time: 2026-12-03T22:43:56Z
 custom:
     Issue: pr6972

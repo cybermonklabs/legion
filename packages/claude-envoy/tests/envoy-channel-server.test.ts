@@ -23,6 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
+import { z } from "zod"
 import codexMarketplace from "../../../.agents/plugins/marketplace.json" with { type: "json" }
 import marketplace from "../../../.claude-plugin/marketplace.json" with { type: "json" }
 import plugin from "../.claude-plugin/plugin.json" with { type: "json" }
@@ -360,37 +361,56 @@ async function paneSendHarness(
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: keyedLayer(async (request: Request) => {
-      const { pathname: path, search } = new URL(request.url)
-      if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
-        pictureReads.push(path)
-        await options.pictureGate
-        return new Response(null, { status: 404 })
-      }
-      const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
-      if (request.method === "POST" && repliedTo !== undefined) {
-        replies.push({ messageId: repliedTo, query: search, request: await request.json() })
-        await options.replyGate
-        return Response.json({})
-      }
-      const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-      if (request.method !== "POST" || messageId === undefined) {
-        return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
-      }
-      const body: unknown = await request.json()
-      const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
-      accepts.push({ messageId, request: body, handled })
-      if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
-      return Response.json({
-        message_id: messageId,
-        body:
-          options.acceptedBody ??
-          (options.pictureGate === undefined
-            ? `stored ${messageId}`
-            : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
-        delivery: options.acceptedMode ?? "steer",
-      })
-    }),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const { pathname: path, search } = new URL(request.url)
+        if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
+          pictureReads.push(path)
+          await options.pictureGate
+          return new Response(null, { status: 404 })
+        }
+        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
+        if (request.method === "POST" && repliedTo !== undefined) {
+          const body = z.record(z.string(), z.unknown()).parse(await request.json())
+          replies.push({ messageId: repliedTo, query: search, request: body })
+          // Dispatch rejects the entire reply if its stored slash message has no command token.
+          if (
+            body["command_outcome"] !== undefined &&
+            options.acceptedBody?.startsWith("/") &&
+            !/^\/\S+/.test(options.acceptedBody)
+          ) {
+            return Response.json(
+              {
+                code: "REPLY_FORBIDDEN",
+                error:
+                  "command_outcome requires the original session of an accepted direct command Send",
+              },
+              { status: 403 },
+            )
+          }
+          await options.replyGate
+          return Response.json({})
+        }
+        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
+        if (request.method !== "POST" || messageId === undefined) {
+          return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
+        }
+        const body: unknown = await request.json()
+        const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
+        accepts.push({ messageId, request: body, handled })
+        if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
+        return Response.json({
+          message_id: messageId,
+          body:
+            options.acceptedBody ??
+            (options.pictureGate === undefined
+              ? `stored ${messageId}`
+              : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
+          delivery: options.acceptedMode ?? "steer",
+        })
+      },
+      { judged: (response) => response.ok || response.status === 403 },
+    ),
   })
   try {
     process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
@@ -766,76 +786,97 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
-  test(`a closed ${host} relay refuses an accepted slash command before settling it`, async () => {
-    const reply = Promise.withResolvers<void>()
-    const {
-      accepts,
-      firstWrite,
-      modCalls,
-      move,
-      nats,
-      replies,
-      secondWrite,
-      stateDirectory,
-      stop,
-      writes,
-    } = await paneSendHarness({ host, acceptedBody: "/compact", replyGate: reply.promise })
-    const recipient = "ses_claude"
-    // The frame says "Run the migration". Only Dispatch's accepted body is a command.
-    const command = listenerSend("command", { messageId: FIRST_SEND, recipient })
-    try {
-      relayed(nats, 1, deliveryRaw)
-      await waitFor(async () => writes.length === 1, "the old session's card to start writing")
-      relayed(nats, 2, command)
-      await waitFor(async () => accepts.length === 1, "Dispatch to take the slash command accept")
-      expect(accepts[0]?.request).toEqual({ actor: { kind: "session", id: recipient } })
-      expect(replies).toEqual([])
-      expect(modCalls).toEqual([])
-
-      await move("ses_new")
-      await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
-      const refusal = {
+  for (const [body, suffix, outcome] of [
+    ["/compact", "", "not_sent"],
+    ["/", " for a bare slash", undefined],
+    ["/ ", " for a space-only slash suffix", undefined],
+    ["/ \t\r\n\u00a0", " for a whitespace-only slash suffix", undefined],
+  ] as const) {
+    test(`a closed ${host} relay refuses an accepted slash command before settling it${suffix}`, async () => {
+      const reply = Promise.withResolvers<void>()
+      const {
+        accepts,
+        firstWrite,
+        modCalls,
+        move,
+        nats,
+        replies,
+        secondWrite,
+        sideTurns,
+        stateDirectory,
+        stop,
+        writes,
+      } = await paneSendHarness({ host, acceptedBody: body, replyGate: reply.promise })
+      const recipient = "ses_claude"
+      const key = handledAttemptKey(FIRST_SEND, 1)
+      const file = userTurnStateFile(stateDirectory, recipient)
+      // Only Dispatch's stored body decides whether the refusal can report an outcome.
+      const command = listenerSend("command", {
         messageId: FIRST_SEND,
-        query: "",
-        request: {
-          actor: { kind: "session", id: recipient },
-          attempt: 1,
-          body: "The message was not sent: this session closed before the command ran.",
-          command_outcome: "not_sent",
-        },
+        recipient,
+        body: body === "/compact" ? "Run the migration" : "/compact",
+      })
+      try {
+        relayed(nats, 1, deliveryRaw)
+        await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+        relayed(nats, 2, command)
+        await waitFor(
+          async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
+          "the accepted slash command receipt to reach disk",
+        )
+        expect(accepts.map(({ request }) => request)).toEqual([
+          { actor: { kind: "session", id: recipient } },
+        ])
+        expect(replies).toEqual([])
+        expect(modCalls).toEqual([])
+
+        await move("ses_new")
+        await waitFor(
+          async () => replies.length === 1,
+          "the slash command refusal to reach Dispatch",
+        )
+        const refusal = movedSendReply(
+          FIRST_SEND,
+          recipient,
+          "The message was not sent: this session closed before the command ran.",
+          outcome,
+        )
+        expect(replies).toEqual([refusal])
+        expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+        expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+        reply.resolve()
+        expect(await nats.settled("_INBOX.2")).toBe("done")
+        expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+
+        await move(recipient)
+        firstWrite.resolve()
+        secondWrite.resolve()
+        // A rebuilt consumer can resend a frame it did not save the ACK for.
+        relayed(nats, 3, command, recipient, 2)
+        relayed(nats, 4, roleForwardRaw)
+        expect(await nats.settled("_INBOX.3")).toBe("done")
+        expect(await nats.settled("_INBOX.4")).toBe("done")
+        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
+        expect(modCalls).toEqual([])
+        expect(sideTurns).toEqual([])
+        expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+        expect(replies).toEqual([refusal])
+      } finally {
+        reply.resolve()
+        await stop()
       }
-      expect(replies).toEqual([refusal])
-      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
-      reply.resolve()
-      expect(await nats.settled("_INBOX.2")).toBe("done")
-      expect(
-        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).commands,
-      ).toEqual([[handledAttemptKey(FIRST_SEND, 1), "answered"]])
+    })
+  }
 
-      await move(recipient)
-      firstWrite.resolve()
-      secondWrite.resolve()
-      // A rebuilt consumer can resend a frame it did not save the ACK for.
-      relayed(nats, 3, command, recipient, 2)
-      relayed(nats, 4, roleForwardRaw)
-      expect(await nats.settled("_INBOX.3")).toBe("done")
-      expect(await nats.settled("_INBOX.4")).toBe("done")
-      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
-      expect(modCalls).toEqual([])
-      expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
-      expect(replies).toEqual([refusal])
-    } finally {
-      reply.resolve()
-      await stop()
-    }
-  })
-
-  for (const [status, mode, suffix] of [
-    ["queued", "steer", ""],
-    ["started", "steer", ""],
-    ["queued", "aside", " accepted as an Aside"],
-    ["queued", undefined, " from an older receipt"],
+  for (const [status, mode, suffix, body] of [
+    ["queued", "steer", "", "/compact"],
+    ["started", "steer", "", "/compact"],
+    ["queued", "aside", " accepted as an Aside", "/compact"],
+    ["queued", undefined, " from an older receipt", "/compact"],
+    ["queued", undefined, " for a bare slash", "/"],
+    ["queued", undefined, " for a space-only slash suffix", "/ "],
+    ["queued", undefined, " for a whitespace-only slash suffix", "/ \t\r\n\u00a0"],
   ] as const) {
     test(`a ${host} restart settles a ${status} slash command without running or showing it${suffix}`, async () => {
       const recipient = "ses_claude"
@@ -845,9 +886,16 @@ for (const host of ["Claude Code", "Codex"] as const) {
         recipient,
         body: "/compact",
       })
+      // A replay may lie about both the body and mode; neither can change the receipt.
+      const replay = listenerSend("command-restart", {
+        messageId: FIRST_SEND,
+        recipient,
+        body: body === "/compact" ? "/" : "/compact",
+        mode: mode === "steer" ? "aside" : "steer",
+      })
       const live = await paneSendHarness({
         host,
-        acceptedBody: "/compact",
+        acceptedBody: body,
         acceptedMode: mode ?? "steer",
       })
       const stateDirectory = scratchState()
@@ -877,25 +925,26 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(snapshot).toEqual({
           handled: [key],
           commands: [[key, status]],
-          command_modes: [[key, mode ?? "steer"]],
+          ...(body === "/compact" ? { command_modes: [[key, mode ?? "steer"]] } : {}),
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         // An older release keeps the command tuple but has no accepted-mode record.
-        if (mode === undefined) delete snapshot.command_modes
+        if (body === "/compact" && mode === undefined) delete snapshot.command_modes
         await writeFile(restoredFile, JSON.stringify(snapshot))
       } finally {
         await live.stop()
       }
 
-      const resumed = await paneSendHarness({ host, stateDirectory })
+      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: body })
       try {
-        relayed(resumed.nats, 1, command, recipient, 2)
+        relayed(resumed.nats, 1, replay, recipient, 2)
         expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
-        relayed(resumed.nats, 2, command, recipient, 3)
+        relayed(resumed.nats, 2, replay, recipient, 3)
         expect(await resumed.nats.settled("_INBOX.2")).toBe("done")
         expect(resumed.accepts).toEqual([])
         expect(resumed.modCalls).toEqual([])
+        expect(resumed.sideTurns).toEqual([])
         expect(resumed.writes).toEqual([])
         expect(resumed.replies).toEqual(
           status === "queued"

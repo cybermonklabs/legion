@@ -2,7 +2,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
-import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { slashCommandFrom, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { acceptLanded, answerBtw, replyWarning, type UserTurnRouter } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
@@ -84,7 +84,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",
-          acceptedMode: turn.mode,
+          ...(slashCommandFrom(turn.body) === undefined ? {} : { acceptedMode: turn.mode }),
           handoff: () => {
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {

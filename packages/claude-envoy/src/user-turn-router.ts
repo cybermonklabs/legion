@@ -36,6 +36,7 @@ import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
   handledAttemptKey,
+  slashCommandFrom,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
@@ -228,7 +229,8 @@ export interface UserTurnRouterOptions {
 export type PreparedUserTurn =
   | {
       readonly acceptedKind: "command"
-      readonly acceptedMode: AcceptedUserTurn["mode"]
+      /** Accepted mode only when the stored body has a command token eligible for outcomes. */
+      readonly acceptedMode?: AcceptedUserTurn["mode"]
       readonly handoff: () => void
     }
   | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
@@ -579,7 +581,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // The command starts in order but does not hold the queue until its reply.
         return {
           acceptedKind: "command",
-          acceptedMode: turn.mode,
+          ...(slashCommandFrom(turn.body) === undefined ? {} : { acceptedMode: turn.mode }),
           handoff: () => {
             void runTyped(delivery, turn, acceptingSessionId).catch((error: unknown) => {
               warn(`a command from Dispatch failed — ${messageFor(error)}`)
