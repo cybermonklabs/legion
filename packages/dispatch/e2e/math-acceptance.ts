@@ -10,7 +10,7 @@ import { dropDatabase, sqlAt } from "./psql";
 const mode = process.argv[2] ?? "";
 const specs: Record<string, string[]> = {
   ordinary: ["math-unchanged.e2e.ts"],
-  source: ["math-reference-link.e2e.ts", "math-source.e2e.ts"],
+  source: ["math-reference-link.e2e.ts", "math-source.e2e.ts", "math-keyboard.e2e.ts"],
   staged: ["math-render.e2e.ts", "math-load.e2e.ts"],
 };
 if (specs[mode] === undefined)

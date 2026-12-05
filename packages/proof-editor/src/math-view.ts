@@ -138,7 +138,67 @@ export const mathViewPlugin = $prose(() => {
       if (state.selection.from > pos && state.selection.to < pos + node.nodeSize) return null;
       return state.tr.delete(pos, pos + node.nodeSize);
     },
-    props: { nodeViews: { math_inline: create, math_block: create } },
+    props: {
+      // Each edge of an inline formula is one caret stop. From beside the formula an arrow key
+      // enters its source, as a click on its drawing does. From an end of the source, an arrow
+      // key toward that end, Backspace at the start or Delete at the end leaves to that edge and
+      // deletes nothing. The browser's own motion passes over the hidden source and skips the
+      // place beside the formula, and its own deletion there reaches past the formula's edge.
+      handleKeyDown(view, event) {
+        const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight";
+        if (
+          (!arrow && event.key !== "Backspace" && event.key !== "Delete") ||
+          event.shiftKey ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          !view.editable
+        )
+          return false;
+        const selection = view.state.selection;
+        const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
+        if (!$cursor) return false;
+        // Backspace and Delete go by the text's order; an arrow key goes by the screen's.
+        const forward = arrow
+          ? (event.key === "ArrowRight") !==
+            (view.dom.ownerDocument.defaultView?.getComputedStyle(view.dom).direction === "rtl")
+          : event.key === "Delete";
+        let target: number | undefined;
+        if ($cursor.parent.type.name === "math_inline") {
+          if ($cursor.parentOffset === (forward ? $cursor.parent.content.size : 0))
+            target = forward ? $cursor.after() : $cursor.before();
+        } else if (
+          arrow &&
+          (forward ? $cursor.nodeAfter : $cursor.nodeBefore)?.type.name === "math_inline"
+        ) {
+          target = forward ? $cursor.pos + 1 : $cursor.pos - 1;
+        }
+        if (target === undefined) return false;
+        view.dispatch(
+          view.state.tr.setSelection(TextSelection.create(view.state.doc, target)).scrollIntoView()
+        );
+        return true;
+      },
+      // Chrome types a character at the start of a formula's source into the text before the
+      // formula, a place that looks the same: put it where the caret is.
+      handleTextInput(view, from, to, text) {
+        const selection = view.state.selection;
+        const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
+        if (
+          view.composing ||
+          $cursor?.parent.type.name !== "math_inline" ||
+          $cursor.parentOffset !== 0 ||
+          from !== $cursor.pos - 1 ||
+          to !== from
+        )
+          return false;
+        view.dispatch(
+          view.state.tr.insert($cursor.pos, view.state.schema.text(text)).scrollIntoView()
+        );
+        return true;
+      },
+      nodeViews: { math_inline: create, math_block: create },
+    },
     view: () => ({
       update: () => {
         for (const math of views) math.syncSelection();

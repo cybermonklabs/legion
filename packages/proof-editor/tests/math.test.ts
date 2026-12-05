@@ -501,6 +501,102 @@ test("selection formatting marks the formula node and never its raw source", asy
   );
 });
 
+test("each edge of an inline formula is one caret stop for arrow keys, Backspace and Delete", async () => {
+  await withMarksEditor(
+    "Before $q_1$ after.\n",
+    async ({ view, handle }) => {
+      // The view draws through math-dom's lazy import of the renderer: wait for that same
+      // module, then for the drawing callback it queued.
+      const settle = async () => {
+        await import("../src/math-katex");
+        await Promise.resolve();
+      };
+      const shell = view.dom.querySelector<HTMLElement>('[data-math="inline"]');
+      const source = shell?.querySelector<HTMLElement>("[data-math-source]");
+      let start = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "math_inline") start = pos;
+      });
+      const end = start + (view.state.doc.nodeAt(start)?.nodeSize ?? 0);
+      const window = view.dom.ownerDocument.defaultView as Window & typeof globalThis;
+      const keyCodes = { ArrowLeft: 37, ArrowRight: 39, Backspace: 8, Delete: 46 } as const;
+      // What ProseMirror's own keydown listener does with the key: offer it to each plugin.
+      const press = (key: keyof typeof keyCodes, shiftKey = false) => {
+        const event = new window.KeyboardEvent("keydown", {
+          key,
+          keyCode: keyCodes[key],
+          shiftKey,
+        });
+        return view.someProp("handleKeyDown", (handler) => handler(view, event)) ?? false;
+      };
+      // A letter typed where Chrome's own insertion lands, as ProseMirror reads it back.
+      const typeAt = (at: number) => {
+        const typed = () => view.state.tr.insertText("Z", at);
+        if (!view.someProp("handleTextInput", (input) => input(view, at, at, "Z", typed)))
+          view.dispatch(typed());
+      };
+      // Chrome inserts at the source's start in the text before the formula, a place that looks
+      // the same.
+      for (const [edge, key, inside, typedAt, saved] of [
+        [start, "ArrowRight", start + 1, start, "Before $Zq_1$ after.\n"],
+        [end, "ArrowLeft", end - 1, end - 1, "Before $q_1Z$ after.\n"],
+      ] as const) {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, edge)));
+        await settle();
+        expect(shell?.dataset.mathState).toBe("ready");
+        expect(source?.hidden).toBe(true);
+        // Shift still extends a range over the formula, as selection formatting needs.
+        expect(press(key, true)).toBe(false);
+        expect(press(key)).toBe(true);
+        expect(view.state.selection.empty).toBe(true);
+        expect(view.state.selection.from).toBe(inside);
+        expect(source?.hidden).toBe(false);
+        typeAt(typedAt);
+        expect(formulas(view.state.doc)).toHaveLength(1);
+        expect(handle.getMarkdown()).toBe(saved);
+        expect(view.state.selection.from).toBe(inside + 1);
+        view.dispatch(view.state.tr.delete(inside, inside + 1));
+      }
+      // From an end of the source, an arrow key toward it, Backspace at the start and Delete at
+      // the end leave to the formula's edge there and delete nothing, so the next letter stands
+      // right beside the formula. The paragraph is read with marks aside: the editor records
+      // that alice wrote the letter.
+      for (const [inside, key, edge, reading] of [
+        [start + 1, "ArrowLeft", start, "Before Z$q_1$ after."],
+        [start + 1, "Backspace", start, "Before Z$q_1$ after."],
+        [end - 1, "ArrowRight", end, "Before $q_1$Z after."],
+        [end - 1, "Delete", end, "Before $q_1$Z after."],
+      ] as const) {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, inside)));
+        expect(source?.hidden).toBe(false);
+        expect(press(key)).toBe(true);
+        expect(view.state.selection.empty).toBe(true);
+        expect(view.state.selection.from).toBe(edge);
+        expect(handle.getMarkdown()).toBe("Before $q_1$ after.\n");
+        await settle();
+        expect(source?.hidden).toBe(true);
+        typeAt(edge);
+        let paragraph = "";
+        view.state.doc.firstChild?.forEach((node) => {
+          paragraph +=
+            node.type.name === "math_inline" ? `$${node.textContent}$` : (node.text ?? "");
+        });
+        expect(paragraph).toBe(reading);
+        view.dispatch(view.state.tr.delete(edge, edge + 1));
+      }
+      // Leaving an emptied source still removes the formula, as the caret leaving it always does.
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start + 1)));
+      view.dispatch(view.state.tr.delete(start + 1, end - 1));
+      expect(formulas(view.state.doc)).toEqual([""]);
+      expect(press("ArrowRight")).toBe(true);
+      expect(formulas(view.state.doc)).toEqual([]);
+      expect(view.state.selection.from).toBe(start);
+      expect(handle.getMarkdown()).toBe("Before  after.\n");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
 test("the real math typing path handles repeated failing escapes with linear CPU growth", async () => {
   await withMarksEditor(
     "",

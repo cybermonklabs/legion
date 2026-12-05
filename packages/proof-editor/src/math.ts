@@ -1,4 +1,4 @@
-import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { Fragment, type Mark, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { AddMarkStep } from "@milkdown/kit/prose/transform";
 import type { NodeSchema } from "@milkdown/kit/transformer";
@@ -231,8 +231,7 @@ function mathSchema(name: "math_inline" | "math_block") {
     const spec: NodeSchema = {
       group: inline ? "inline" : "block",
       inline,
-      // ProseMirror's AddMarkStep marks inline atoms, not non-leaf inline containers.
-      atom: inline,
+      // No atom: the caret enters an inline formula's source. `mathInputPlugin` gives it marks.
       content: "text*",
       // Raw formula text takes no marks; surrounding marks belong to the inline node itself.
       marks: "",
@@ -272,27 +271,44 @@ export const mathInputPlugin = (schema: BlockSchema | undefined) =>
   $prose(() => {
     const enabled = mathCreatable(schema);
     return new Plugin({
+      // ProseMirror's AddMarkStep marks only atoms among inline nodes, so each mark a step adds
+      // also goes on the formulas wholly inside the step's range, as it would on an atom.
+      // RemoveMarkStep already takes a mark off every inline node it covers. The preset's code
+      // command still formats prose, but cannot turn a formula into code.
       appendTransaction(transactions, _oldState, state) {
-        if (
-          !transactions.some((tr) =>
-            tr.steps.some(
-              (step) => step instanceof AddMarkStep && step.mark.type.name === "inlineCode"
-            )
-          )
-        )
-          return null;
-        // The preset's code command still formats prose, but cannot turn a formula into code.
-        const code = state.schema.marks.inlineCode;
-        let tr: typeof state.tr | null = null;
-        state.doc.descendants((node, pos) => {
-          if (node.type.name !== "math_inline") return true;
-          if (code.isInSet(node.marks)) {
-            tr ??= state.tr;
-            tr.setNodeMarkup(pos, undefined, node.attrs, code.removeFromSet(node.marks));
+        // Each added mark's range, in the coordinates of the final document.
+        const added: { from: number; to: number; mark: Mark }[] = [];
+        for (const transaction of transactions) {
+          for (const range of added) {
+            range.from = transaction.mapping.map(range.from, 1);
+            range.to = transaction.mapping.map(range.to, -1);
           }
-          return false;
-        });
-        return tr;
+          for (const [index, step] of transaction.steps.entries()) {
+            if (!(step instanceof AddMarkStep) || step.mark.type.name === "inlineCode") continue;
+            const after = transaction.mapping.slice(index + 1);
+            added.push({
+              from: after.map(step.from, 1),
+              to: after.map(step.to, -1),
+              mark: step.mark,
+            });
+          }
+        }
+        if (added.length === 0) return null;
+        const tr = state.tr;
+        for (const { from, to, mark } of added) {
+          tr.doc.nodesBetween(from, to, (node, pos, parent) => {
+            if (node.type.name !== "math_inline") return true;
+            if (
+              pos >= from &&
+              pos + node.nodeSize <= to &&
+              parent?.type.allowsMarkType(mark.type) &&
+              !mark.isInSet(node.marks)
+            )
+              tr.addNodeMark(pos, mark);
+            return false;
+          });
+        }
+        return tr.docChanged ? tr : null;
       },
       props: {
         handleTextInput(view, from, to, text) {

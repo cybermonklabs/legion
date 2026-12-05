@@ -14,4 +14,5 @@ body: |-
   Inline formulas charge their live element and raw source text to the write's element budget; ordinary Markdown admission is unchanged.
   Empty inline formulas are omitted from writes and removed from the editor when the caret leaves; empty display formulas retain tight-list spacing.
   Selection formatting covers inline formulas, and reference links preserve their rendered formula DOM and MathML.
+  Each edge of an inline formula is one caret stop: arrow keys move into its source and back out beside it, and Backspace or Delete at an end of the source moves out without deleting, so a typed character goes into the source or right beside the formula, never in place of a formula the person did not select.
   A test-only staged server advertises its staged writers so a staged dashboard can create and save formulas through normal document admission.
