@@ -17,6 +17,9 @@ body: |-
   request pool runs as that role; `GET /api/v1/search/coverage` answers
   `503 SEARCH_COVERAGE_NOT_FILLED` until its counts, now kept by project, are filled once after the
   deploy.
+  CI-results refusal reasons that can name projects are rebuilt at read time from the code and
+  the reader's visible projects, including refusals stored earlier; an open viewer with no
+  private project keeps the exact stored response.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

@@ -19,15 +19,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -290,6 +293,75 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			answeredAsMissing(t, "bob's read of a hidden "+read.kind, bob(t, http.MethodGet, read.hidden, nil), bob(t, http.MethodGet, missing, nil), read.hiddenName, missingName)
 		}
+	})
+	t.Run("a_hidden_projects_spec_check_results_and_run_reads_read_as_a_missing_projects", func(t *testing.T) {
+		// HUSH and OPEN each hold, at one commit, a read of a CI-results run that recorded one
+		// result and a read that refused a run, written on the system store as the reader of
+		// CI-results runs writes them (specresults.RecordRead, specresults.RefuseRead). GET
+		// /api/v1/projects/{key}/results reads the results and the run reads in one transaction of
+		// the request store (readSpecCheckResults): alice, who sees HUSH, reads HUSH's result and
+		// both its reads, and bob reads OPEN's; bob's read of HUSH answers as his read of a project
+		// nobody holds, since the policies of spec_check_results and spec_check_run_reads hide
+		// HUSH's rows from him.
+		const workflow = ".github/workflows/ci-results.yaml"
+		ctx := t.Context()
+		commit := strings.Repeat("c4", 20)
+		for number, project := range []string{rlsHush, rlsOpen} {
+			repository := fmt.Sprintf("acme/ci-results-%d", number)
+			run := int64(9601 + 2*number)
+			read := specresults.RunRead{
+				RunKey:  specresults.RunKey{Repository: repository, RunID: run, Attempt: 1},
+				Project: project, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: commit,
+			}
+			refused := read
+			refused.RunID = run + 1
+			tx, err := w.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the reads of %s's runs: %v", project, err)
+			}
+			_, alreadyRead, err := specresults.RecordRead(ctx, tx, read, []specresults.Row{{
+				Project: project, Check: "k1", ProcedureDigest: "sha256:" + strings.Repeat("0", 64), Job: "go-checks",
+				Run: oauthwire.Run{
+					Repository: repository, WorkflowRef: repository + "/" + workflow + "@refs/heads/main", Ref: "refs/heads/main",
+					SHA: commit, JobWorkflowSHA: commit, EventName: "push", RunnerEnvironment: "github-hosted", Workflow: workflow,
+					ID: run, Attempt: 1, CheckRun: run,
+				},
+				Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+			}})
+			if err == nil && !alreadyRead {
+				alreadyRead, err = specresults.RefuseRead(ctx, tx, refused, "CALLER_SHAPE_REFUSED", "the caller's job holds a second key")
+			}
+			if err == nil && !alreadyRead {
+				err = tx.Commit(ctx)
+			}
+			_ = tx.Rollback(ctx)
+			if err != nil || alreadyRead {
+				t.Fatalf("record the reads of %s's runs: already read %v, %v", project, alreadyRead, err)
+			}
+		}
+		results := func(send rlsSend, project string) *httptest.ResponseRecorder {
+			return send(t, http.MethodGet, "/api/v1/projects/"+project+"/results?commit="+commit, nil)
+		}
+		for _, sight := range []struct {
+			who, project string
+			send         rlsSend
+		}{{"alice", rlsHush, w.browser(rlsOwner)}, {"bob", rlsOpen, bob}} {
+			response := results(sight.send, sight.project)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's read of %s's results: status=%d body=%s, want 200", sight.who, sight.project, response.Code, cutBody(response.Body.String()))
+			}
+			answer := decodeBody[specCheckResults](t, response)
+			outcomes := make([]string, 0, len(answer.RunReads))
+			for _, read := range answer.RunReads {
+				outcomes = append(outcomes, read.Outcome)
+			}
+			slices.Sort(outcomes)
+			if len(answer.Results) != 1 || !slices.Equal(outcomes, []string{specresults.ReadRecorded, specresults.ReadRefused}) {
+				t.Errorf("%s's read of %s's results answers %d results and run reads of the outcomes %v, want its one result and its recorded and refused reads",
+					sight.who, sight.project, len(answer.Results), outcomes)
+			}
+		}
+		answeredAsMissing(t, "bob's read of a hidden project's results and run reads", results(bob, rlsHush), results(bob, rlsMissingProject), rlsHush, rlsMissingProject)
 	})
 	t.Run("lists_hold_no_hidden_row", func(t *testing.T) {
 		for _, list := range []struct{ what, target, visible string }{
@@ -3124,4 +3196,128 @@ func aliceTokenViewer() model.Viewer {
 	owner := rlsOwner
 	return model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsList, rlsOpen}, AnyPrivate: true,
 		Credential: &model.CallerCredential{Kind: "token", ID: "alice-token", Owner: &owner}}
+}
+
+// TestACIResultsRefusalNamesNoProjectTheViewerCannotSee holds a recorded refusal to the same
+// viewer rule as the project's results: a run of a repository shared with a hidden project
+// must not disclose that project's key through the read's reason.
+func TestACIResultsRefusalNamesNoProjectTheViewerCannotSee(t *testing.T) {
+	w := newRLSWorld(t)
+	const repository = "acme/shared-ci"
+	commit := strings.Repeat("d6", 20)
+	for _, project := range []string{rlsOpen, rlsVeil} {
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
+			map[string]any{"repo": repository}, http.StatusOK)
+	}
+	options := resultsGitHubOptions(t, map[string]bool{repository: true}, nil, "main", nil, nil,
+		gitHubRoute{"GET /repos/{owner}/{repo}/actions/runs/{run}", func(out http.ResponseWriter, _ *http.Request) {
+			WriteJSON(out, http.StatusOK, map[string]any{
+				"id": 9651, "run_attempt": 1, "head_sha": commit, "status": "completed",
+				"repository": map[string]string{"full_name": repository},
+				"path":       contracts.CIResultsPath, "event": "schedule", "head_branch": "main",
+			})
+		}})
+	github, err := githubapp.New(options.app, options.githubAPIBase)
+	if err != nil {
+		t.Fatalf("open the CI-results reader's GitHub client: %v", err)
+	}
+	projects, err := specresults.DefaultRepositoryProjects(t.Context(), w.database.Pool, refs.Renames{}, repository)
+	if err != nil || !slices.Equal(projects, []string{rlsOpen, rlsVeil}) {
+		t.Fatalf("the projects sharing %s = %v, %v, want [OPEN VEIL] in that order", repository, projects, err)
+	}
+	read, err := delivery.NewCIResults(w.database.Pool, github, refs.Renames{}).Read(t.Context(), projects[0],
+		specresults.RunKey{Repository: repository, RunID: 9651, Attempt: 1})
+	if err != nil || read.Outcome != specresults.ReadRefused {
+		t.Fatalf("read the shared repository's run for %s: %+v, %v, want its recorded refusal", projects[0], read, err)
+	}
+	response := w.asOK(t, rlsMember, http.MethodGet, "/api/v1/projects/"+rlsOpen+"/results?commit="+commit, nil, http.StatusOK)
+	t.Logf("bob's GET results: status=%d body=%s", response.Code, response.Body.String())
+	answer := decodeBody[specCheckResults](t, response)
+	if len(answer.RunReads) != 1 {
+		t.Fatalf("bob reads %d run reads, want the one refusal", len(answer.RunReads))
+	}
+	if strings.Contains(answer.RunReads[0].Reason, rlsVeil) {
+		t.Errorf("bob's run_reads[0].reason names the hidden project %s: %s", rlsVeil, answer.RunReads[0].Reason)
+	}
+}
+
+// Stored refusals predate the reader's current viewer and repository settings. Every branch of
+// REPOSITORY_NOT_THE_PROJECTS must give a true reason without using those stored words.
+func TestStoredCIResultsRefusalsUseTheReadersProjectVisibility(t *testing.T) {
+	w := newRLSWorld(t)
+	const repository = "acme/legacy-ci"
+	commit := strings.Repeat("e7", 20)
+	for _, project := range []string{rlsOpen, rlsVeil} {
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
+			map[string]any{"repo": repository}, http.StatusOK)
+	}
+	cases := []struct{ name, code, words string }{
+		{"GitHub named a different repository", "REPOSITORY_NOT_THE_PROJECTS",
+			`GitHub names "acme/other" as the repository of run 9661, which was read as a run of acme/legacy-ci: a run's results are recorded as a run of its own repository alone, which must be the default repository of project OPEN`},
+		{"the repository was not the project's default", "REPOSITORY_NOT_THE_PROJECTS",
+			"acme/legacy-ci, the repository GitHub names run 9662 by, is not the default repository of project OPEN"},
+		{"a legacy refusal named a hidden project", "REPOSITORY_NOT_THE_PROJECTS",
+			"acme/legacy-ci, the repository GitHub names run 9663 by, is the default repository of the projects OPEN, VEIL: a run's results are recorded for the one project whose default repository the run's repository is, so Dispatch records them for none of these until one of them defaults to another repository"},
+		{"a refusal that names no project", "RUN_NOT_THE_PAIRS", "the run is not a CI-results workflow on its required event"},
+	}
+	for index, row := range cases {
+		read := specresults.RunRead{
+			RunKey:  specresults.RunKey{Repository: repository, RunID: int64(9661 + index), Attempt: 1},
+			Project: rlsOpen, WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: commit,
+		}
+		if alreadyRead, err := specresults.RefuseRead(t.Context(), w.database.Pool, read, row.code, row.words); err != nil || alreadyRead {
+			t.Fatalf("store %s: already read %v, %v", row.name, alreadyRead, err)
+		}
+	}
+	response := w.asOK(t, rlsMember, http.MethodGet, "/api/v1/projects/"+rlsOpen+"/results?commit="+commit, nil, http.StatusOK)
+	answer := decodeBody[specCheckResults](t, response)
+	if len(answer.RunReads) != len(cases) {
+		t.Fatalf("bob reads %d run reads, want %d", len(answer.RunReads), len(cases))
+	}
+	for index, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			read := answer.RunReads[len(cases)-1-index]
+			if read.ReasonCode != row.code {
+				t.Fatalf("reason_code = %q, want %q", read.ReasonCode, row.code)
+			}
+			if row.code == "REPOSITORY_NOT_THE_PROJECTS" {
+				if !strings.Contains(read.Reason, rlsOpen) || strings.Contains(read.Reason, rlsVeil) ||
+					!strings.Contains(read.Reason, "Projects visible to you") || read.Reason == row.words {
+					t.Errorf("bob's reason = %q, want a reason rebuilt from OPEN and an explicitly viewer-limited project list, without VEIL or the stored words", read.Reason)
+				}
+			} else if read.Reason != row.words {
+				t.Errorf("bob's reason = %q, want the unchanged project-free reason %q", read.Reason, row.words)
+			}
+		})
+	}
+}
+
+// With no private project and no limited member the results response keeps the stored reasons
+// byte for byte, as a read of the raw rows on the system store spells them.
+func TestAllPublicCIResultsReasonsKeepTheStoredResponseByteForByte(t *testing.T) {
+	rig := newSpecResultsRig(t)
+	if viewer := personViewer(t, rig.database, brokerTestPerson); !viewer.ReadsEveryRow() {
+		t.Fatal("the control's viewer does not read every row")
+	}
+	const words = "the repository is shared by projects ACME, OTHER; these are the stored words"
+	if alreadyRead, err := specresults.RefuseRead(t.Context(), rig.database.Pool, specresults.RunRead{
+		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 9671, Attempt: 1},
+		Project: specResultsProject, WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: specResultsCommit,
+	}, "REPOSITORY_NOT_THE_PROJECTS", words); err != nil || alreadyRead {
+		t.Fatalf("store the control's refusal: already read %v, %v", alreadyRead, err)
+	}
+	results, err := specresults.Results(t.Context(), rig.database.Pool, specResultsProject, specResultsCommit, "")
+	if err != nil {
+		t.Fatalf("read the control's stored results: %v", err)
+	}
+	reads, err := specresults.ReadsAt(t.Context(), rig.database.Pool, specResultsProject, specResultsCommit)
+	if err != nil {
+		t.Fatalf("read the control's stored run reads: %v", err)
+	}
+	want := httptest.NewRecorder()
+	WriteJSON(want, http.StatusOK, specCheckResults{Results: results, RunReads: reads})
+	got := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
+	if difference := allPublicDifference(got, want, nil); difference != "" {
+		t.Fatal(difference)
+	}
 }
