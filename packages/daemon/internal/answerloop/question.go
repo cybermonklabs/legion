@@ -85,17 +85,18 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 // (keepForResume), whatever the agent: no reply is recorded, and nothing is posted or passed on.
 //
 // Every model call the loop makes is this one, so it is here that a conversation held for
-// OpenAI's cyber-policy refusal (Gate.HeldForCyberPolicy) is refused one: no action the daemon
-// starts by itself may send that session's content to OpenAI again, and an answer from its
-// conversation would. The hold is read of the conversation's own session, not of the claim's state
-// alone: a retry of a held claim starts its agent in a new session and ends the claim's hold, and
-// the refused session's conversation, which a reply to an ask it opened or a role message before
-// the new session registers is answered from, stays held. Such a question goes to the controller
-// with the daemon's reply naming the hold, and a decision held on it for a wake goes where an
-// unreleased agent's decision goes (passHeld); so does a question whose answer OpenAI refused so
-// (answer.CyberPolicy), once the refusal is recorded on the claim (Gate.CyberPolicyRefused), so
-// the hold reads it for every later question of the session. A record that fails is an error, and
-// nothing is recorded, posted or passed on: the next pass takes q again.
+// OpenAI's cyber-policy refusal (Gate.HeldForCyberPolicy) is refused one: an answer runs with no
+// model fallback (retry.modelFallback false in the settings internal/answer writes), so an answer
+// from that conversation would send the refused content to OpenAI again. The hold is read of the
+// conversation's own session, not of the claim's state alone: a retry of a held claim starts its
+// agent in a new session and ends the claim's hold, and the refused session's conversation, which a
+// reply to an ask it opened or a role message before the new session registers is answered from,
+// stays held. Such a question goes to the controller with the daemon's reply naming the hold, and a
+// decision held on it for a wake goes where an unreleased agent's decision goes (passHeld); so does
+// a question whose answer OpenAI refused so (answer.CyberPolicy), once the refusal is recorded on
+// the claim (Gate.CyberPolicyRefused), so the hold reads it for every later question of the
+// session. A record that fails is an error, and nothing is recorded, posted or passed on: the next
+// pass takes q again.
 func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if decided(q) {
 		l.cfg.Log.Info("answers: the question's reply is recorded already; it is settled, not answered again",

@@ -34,7 +34,15 @@
 // before the retry that ends its claim's hold and after it, and to any conversation of a claim
 // held for such a refusal now (Gate.HeldForCyberPolicy), and no model is called for it; and a
 // question whose answer OpenAI refused so (answer.CyberPolicy), whose refusal the loop records on
-// the claim first (Gate.CyberPolicyRefused), so the hold reads it for every later question.
+// the claim first (Gate.CyberPolicyRefused), so the hold reads it for every later question. The
+// loop holds a conversation only on evidence of the refusal: an answer's Oh My Pi met it, which
+// that record keeps, or a daemon before main's #6963 held the claim for it. An answer runs with no
+// model fallback (internal/answer's settings), so each new question to such a conversation would
+// send the refused content to OpenAI again, with no other model to move to. A refusal the claim's
+// running agent meets is not recorded: since main's #6963 the agent's turn goes on in the same
+// session on the next model of its chain, and the session goes back to OpenAI once the refused
+// model's cooldown ends (supervise's classifyProviderError), so such a record would protect nothing
+// the agent honours.
 //
 // An agent whose claim the daemon released (an idle release of its issue pod, or a project's
 // pause: Gate.Released) is answered for as any stopped agent, and given everything else that
@@ -46,12 +54,13 @@
 // that asks nothing), which is then not posted, and the loop's own answer to it as an asker. The
 // controller and the architect are told none of these. A question the loop answered wakes
 // nothing; one that came with a decision is answered and posted first, and the decision's row
-// then says where. Once the claim is held for OpenAI's cyber-policy refusal such a question wakes
-// nothing, and its decision goes on as an unreleased agent's does (passHeld). A row that carries a
-// decision and finds the claim failed or retired before it can wake it passes that decision on
-// the same way (Wake.Decision). Both go by whether the parked-decision relay carries the decision
-// as Receive read it, once, at the hand-off (Decisions.Relayed and Pass), and never read the relay
-// again.
+// then says where. Once its conversation is held for OpenAI's cyber-policy refusal
+// (Gate.HeldForCyberPolicy), or OpenAI refuses the question's own answer so (answer.CyberPolicy),
+// such a question wakes nothing, and its decision goes on as an unreleased agent's does (passHeld).
+// A row that carries a decision and finds the claim failed or retired before it can wake it passes
+// that decision on the same way (Wake.Decision). Both go by whether the parked-decision relay
+// carries the decision as Receive read it, once, at the hand-off (Decisions.Relayed and Pass), and
+// never read the relay again.
 //
 // While the project is paused (Config.Paused) the loop answers, posts and passes on as it does
 // while the project runs, and the answer's tools run their reads and refuse every write
@@ -125,17 +134,24 @@ type Envoy interface {
 // daemon released the claim (supervise.Claim.Released: an idle release of its issue pod, or a
 // project's pause), which runs nothing and is not starting: the loop answers such an agent's
 // questions as any stopped agent's, and gives it everything else it does not answer through
-// Wakes. HeldForCyberPolicy is whether session's conversation, of token's claim, holds content
-// OpenAI refused under its cyber policy, or the claim is held for such a refusal now
-// (supervise.Claim.SessionHeldForCyberPolicy): no action the daemon starts by itself may send that
-// content to OpenAI again, so the loop calls no model for such a conversation (generate), and a
-// retry of the claim, which starts its agent in a new session, ends the hold of none of its
-// refused sessions. CyberPolicyRefused records that OpenAI refused session's content, of token's
-// claim, under its cyber policy, as an answer's Oh My Pi met it (answer.CyberPolicy): the daemon
-// adds the session to the claim's cyber_policy_sessions (supervise.Claim.CyberPolicySessions, the
-// column claims.cyber_policy_sessions), so HeldForCyberPolicy reads the refusal from then on and
-// no later question sends that content to OpenAI again. An error records nothing, and the loop
-// passes the question on only once the refusal is recorded (generate).
+// Wakes. HeldForCyberPolicy is whether the loop has evidence that OpenAI refused the content of
+// session's conversation, of token's claim, under its cyber policy
+// (supervise.Claim.SessionHeldForCyberPolicy): the claim's cyber_policy_sessions lists the session,
+// or the claim is held for such a refusal now (supervise.Claim.HeldForCyberPolicy), which only a
+// daemon before main's #6963 failed claims under. The loop calls no model for such a conversation
+// (generate): an answer runs with no model fallback (retry.modelFallback false in the settings
+// internal/answer writes), so each new question would send the refused content to OpenAI again,
+// with no other model of a chain to move to. A retry of the claim, which starts its agent in a new
+// session, ends the hold of none of its refused sessions. CyberPolicyRefused records that OpenAI
+// refused session's content, of token's claim, under its cyber policy, as an answer's Oh My Pi met
+// it (answer.CyberPolicy): the daemon adds the session to the claim's cyber_policy_sessions
+// (supervise.Claim.CyberPolicySessions, the column claims.cyber_policy_sessions), so
+// HeldForCyberPolicy reads the refusal from then on and no later question sends that content to
+// OpenAI again. An error records nothing, and the loop passes the question on only once the refusal
+// is recorded (generate). No refusal that the claim's running agent meets is recorded there: since
+// main's #6963 that agent's turn goes on in the same session on the next model of its chain, and
+// the session goes back to OpenAI once the refused model's cooldown ends (supervise's
+// classifyProviderError), so such a record would protect nothing the agent honours.
 type Gate interface {
 	Running(token claim.Token, session string) bool
 	Released(token claim.Token, session string) bool

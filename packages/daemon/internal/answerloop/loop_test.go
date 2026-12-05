@@ -1113,8 +1113,8 @@ const heldReply = "My conversation is held since OpenAI refused its content unde
 	"and I cannot answer from it. I passed your question to the Legion controller."
 
 // A question to an agent whose claim is held for OpenAI's cyber-policy refusal of its session's
-// content makes no model call: no action the daemon starts by itself may send that content to
-// OpenAI again, and an answer from the conversation would. The daemon replies in the agent's name
+// content makes no model call: an answer runs with no model fallback, so an answer from the
+// conversation would send that content to OpenAI again. The daemon replies in the agent's name
 // that the conversation is held and passes the question to the controller as
 // held_for_cyber_policy. A person's decision that also asks, received while the agent's claim was
 // released and so held on its question for the agent's wake, wakes nothing once the claim is held,
