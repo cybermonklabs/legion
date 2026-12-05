@@ -170,10 +170,10 @@ fi
 # gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
 # line says its suite runs is the output's own expression, evaluated over what the step is handed,
 # so these cases hand .github/scripts/lane-verdicts.py the env a workflow's step evaluates to
-# (--step-env), and hold every line - all fifteen suites, not one - to the output it is about, on a
-# pull request with no label, with one lane label and with full-ci, a merge group, a dispatch of
-# main, a scheduled run, a dispatch of a branch with and without every-job, and filters that say
-# no. Each case but one runs the script once through statement_of, which keeps its exit status and
+# (--step-env), and hold every line - all sixteen suites, not one - to the output it is about, on a
+# pull request with no label and with labels that turn nothing on, a merge group, a dispatch of
+# main, a scheduled run, and filters that say no. Each case but one runs the script once through
+# statement_of, which keeps its exit status and
 # stderr; the unreadable-labels case runs it directly, since no env a step evaluates to can hand
 # it bad JSON.
 # lines_hold reports a non-zero exit and every ::error:: as lines that do not hold, naming the

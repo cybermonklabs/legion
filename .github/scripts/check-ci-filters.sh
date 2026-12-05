@@ -583,9 +583,9 @@
 #  28. a job of ci.yaml whose wait steps - each step of it, or of a job of the workflow it calls
 #      that runs under it, whose env: sets WAIT_IN_PLACE_PRODUCERS, space-separated job ids of
 #      ci.yaml - name other producers than .github/wait-in-place-producers.yaml's entry for it,
-#      naming the job, both lists and the file: a request of the job starts the producers the
-#      file names (.github/scripts/ci-job-graph.jq#prerequisites), so a wait step without its
-#      entry waits, on a request, for a producer nothing started, and an entry without its step
+#      naming the job, both lists and the file: a request of the job starts the producers the file
+#      names (`.github/scripts/ci-job-graph.jq#prerequisites`), so a wait step without its entry
+#      waits, on a request, for a producer nothing started, and an entry without its step
 #      starts a producer nothing waits for. Also a key or a producer of the file that is no job id
 #      of ci.yaml, an entry that is not a list of job ids, a key with an empty list, and a file
 #      that is missing, that the YAML parser refuses or that holds no mapping (an empty one is

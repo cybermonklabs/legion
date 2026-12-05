@@ -63,7 +63,7 @@
 #     crediting the job with the filter's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
 #     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
+#     steps.scope.outputs.x && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
 #     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape
 #     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
@@ -281,7 +281,7 @@ EQUALS_TRUE = re.compile(r"needs\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'true'")
 # `github.run_attempt == '1'` is neutral in the same sense: a re-run attempt runs on the commit
 # attempt 1 ran on, so a term that admits attempt 1 alone narrows by attempt and never by path,
 # and every change still reaches the build on its first attempt. ci.yaml's merge-group runs carry
-# it (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
+# it (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-each-job-carries says
 # why a re-run of a group must do nothing). Only
 # that one comparison is admitted: `github.run_attempt` against any other value, or against
 # nothing at all, can skip the first attempt of a change, so it stays refused.
@@ -1187,12 +1187,12 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.filter.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.filter.outputs.x }}`, the shape ci.yaml's
-        every-job term writes. An earlier disjunct may only widen, which `widening`
+        `${{ <term> && 'true' || steps.filter.outputs.x }}`, the shape each filter-backed output
+        of ci.yaml writes. An earlier disjunct may only widen, which `widening`
         holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
         the literal `'true'` either falls through to the reference or hands the job 'true',
         and the filter's match reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
+        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.x`).
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
         `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of a held-back
@@ -1234,7 +1234,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's every-job term) and a bare `'true'` are the two."""
+    (each output's own scope flag in ci.yaml) and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 

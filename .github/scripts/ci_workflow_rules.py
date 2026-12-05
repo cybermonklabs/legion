@@ -1594,10 +1594,11 @@ def check_ci_results_workflow(problems: list) -> None:
 # ------------------------------------------------- the producers each job waits for in place (rule 28)
 # A job that waits in place for a producer, rather than through `needs:`, names the producers in
 # the WAIT_IN_PLACE_PRODUCERS env of its wait step (space-separated job ids of ci.yaml), and the
-# producers file lists the same ids for it, which ci-job-graph.jq#prerequisites reads, so a request
-# of the job starts its producers beside it. A wait step without its entry would wait on a
-# request for a producer the request never started; an entry without its step would start a
-# producer nothing waits for. dispatch://INFRA-7838 adds the first wait steps and entries.
+# producers file lists the same ids for it, which `.github/scripts/ci-job-graph.jq#prerequisites`
+# reads, so a request of the job starts its producers beside it. A wait step without its entry
+# would wait on a request for a producer the request never started; an entry without its step
+# would start a producer nothing waits for. dispatch://INFRA-7838 adds the first wait steps and
+# entries.
 PRODUCERS_FILE = ".github/wait-in-place-producers.yaml"
 WAIT_ENV = "WAIT_IN_PLACE_PRODUCERS"
 
@@ -1809,15 +1810,16 @@ def check_request_conditions(document: dict, problems: list) -> None:
     """Rule 29: each job a request may name starts on a successful request of it and on no other
     dispatch, and each job the list does not reach is skipped on every dispatch.
 
-    The jobs a request may name are every job of ci.yaml that ci-job-graph.jq#dispatch_reason
-    refuses neither itself nor any member of its closure. Each is held to LIST_SHOWN: a top-level
-    `||` is refused, and so is any other conjunct, naming it; a test of an output that is no flag
-    (flag_outputs), or of a step gate (step_gates), own or shared, naming the job that reads the
-    gate; a shared flag's test without the dispatch term with the job's own id; no start gate, or
-    a second; a status function without a dispatch term; the fail-open term without the bare one;
-    the dispatch term with an id on a job that does not need changes; and a job whose one gate is
-    that term and whose `if:` holds a status function beside a need but changes, which would start
-    on the release comparison beside that skipped need, since the list holds no skip guard yet.
+    The jobs a request may name are every job of ci.yaml that
+    `.github/scripts/ci-job-graph.jq#dispatch_reason` refuses neither itself nor any member of its
+    closure. Each is held to LIST_SHOWN: a top-level `||` is refused, and so is any other conjunct,
+    naming it; a test of an output that is no flag (flag_outputs), or of a step gate (step_gates),
+    own or shared, naming the job that reads the gate; a shared flag's test without the dispatch
+    term with the job's own id; no start gate, or a second; a status function without a dispatch
+    term; the fail-open term without the bare one; the dispatch term with an id on a job that does
+    not need changes; and a job whose one gate is that term and whose `if:` holds a status function
+    beside a need but changes, which would start on the release comparison beside that skipped
+    need, since the list holds no skip guard yet.
     Read on a passing release comparison, as GitHub decides (a flag test holds there only for
     RELEASE_FLAGS, every other conjunct of the list holds, and only without a status function does
     each need but changes have to start there), a job that starts there but RELEASE_JOBS is refused.

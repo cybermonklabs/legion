@@ -2,14 +2,14 @@
 """What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
 ref, one set of pull request labels, one set of workflow_dispatch inputs and one set of
 paths-filter verdicts, read as GitHub Actions evaluates an expression. Its harness,
-ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a `lane:<output>`
-label turns on that one output, and every other label, `full-ci` among them, turns on nothing
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
+ci-router-outputs.test.sh, holds the outputs' hold terms to what they promise: no `lane:` label
+and no `full-ci` label turns any held-back output on for a pull-request push
+(.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request);
 it holds a dispatched run's selection and the workflow's cancel key to what they promise: a
-dispatch of main selects every job, a dispatch of a branch selects what a merge group with the
-same verdicts selects and its filters are measured against its merge base with main as a merge
-group's are against its base, and a newer dispatch of a branch cancels that branch's older one
-(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job);
+dispatch of main selects every job, a dispatch off main names one job in `job` and starts that
+job, its `needs:` and its wait-in-place producers (with `every-job` removed), a dispatch never
+fails open, and a dispatch naming `job` runs in a concurrency group of its own run id
+(.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table);
 it holds a scheduled run to selecting every job, in a group keyed on its own run id
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
 and it reads, with --steps, whether each step a called workflow gates on what the changes job
@@ -25,8 +25,8 @@ It reads the expressions themselves rather than a copy of them, so a change to a
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
-step that carries an `id` runs in bash inside a run root built once per invocation (the workflow
-under test as `.github/workflows/ci.yaml`, `.github/scripts` beside this script, a producers file
+step that carries an `id` runs in bash inside a run root built once per invocation (this script's
+own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml`, a producers file
 at `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git` at `--checkout-sha`, and a
 stand-in `gh` first on `PATH`) with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_NAME,
 GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, RUNNER_TEMP and GITHUB_OUTPUT set, and its
@@ -498,9 +498,9 @@ def parse_github_output(text, where, allow_incomplete=False):
 
 class RunRoot:
     """Lazy per-invocation fixture root for `run:` steps of the changes job:
-    `.github/workflows/ci.yaml`, `.github/scripts`, `.github/wait-in-place-producers.yaml`, a
-    detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and `_bin/gh` stand-in on PATH. Built at most
-    once per invocation."""
+    `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, the producers file at
+    `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
+    `_bin/gh` stand-in on PATH. Built at most once per invocation."""
 
     def __init__(self, workflow, producers, checkout_sha, gh_env):
         self.workflow = Path(workflow).resolve()

@@ -75,7 +75,7 @@ env:
     ]
 
 jobs:
-  # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
+  # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-each-job-carries
   changes:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
@@ -91,8 +91,7 @@ jobs:
       checks: write
       pull-requests: read
     outputs:
-      # why, for each output below with a hold term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
-      # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
+      # why, for each output below with a hold term: .github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}
       test: ${{ steps.scope.outputs.test && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.test || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
@@ -171,7 +170,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       tool_fallback: ${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.proof_sdk_offline && 'true' || steps.filter.outputs.proof_sdk_offline }}
-      # why: .github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-label-term
+      # why: .github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-hold-term
       filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
@@ -205,7 +204,7 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
+      # why: .github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Read what a scheduled run or a dispatch selects
@@ -715,7 +714,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:
     needs: changes
-    # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
+    # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-each-job-carries
     if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read

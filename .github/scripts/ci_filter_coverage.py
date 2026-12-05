@@ -1239,7 +1239,7 @@ FILTER_STEP_ID = "filter"
 def flag_term(name: str) -> str:
     """How the filter-backed output <name> opens: the scope step's output of the same name, its
     flag, then `'true' ||` and the paths filter's verdict of that name, held back on a pull request
-    for a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request)."""
+    for a slow suite (.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request)."""
     return f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{name} && 'true' || "
 
 

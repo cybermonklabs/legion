@@ -18,24 +18,28 @@ gh pr list --repo cybermonklabs/legion --state closed --limit 2 --json headRefNa
 Each captured file was written with:
 
 - `pulls-one.json`:
+
   ```bash
   gh api "repos/cybermonklabs/legion/pulls?state=open&head=cybermonklabs:legion/INFRA-7684&per_page=100" \
     --jq '[.[] | {number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}]' \
     > .github/scripts/testdata/ci-scope/pulls-one.json
   ```
 - `pulls-none.json`:
+
   ```bash
   gh api "repos/cybermonklabs/legion/pulls?state=open&head=cybermonklabs:main&per_page=100" \
     --jq '[.[] | {number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}]' \
     > .github/scripts/testdata/ci-scope/pulls-none.json
   ```
 - `pull-one.json`:
+
   ```bash
   gh api repos/cybermonklabs/legion/pulls/7154 \
     --jq '{number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}' \
     > .github/scripts/testdata/ci-scope/pull-one.json
   ```
 - `pull-closed.json`:
+
   ```bash
   gh api repos/cybermonklabs/legion/pulls/7151 \
     --jq '{number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}' \
@@ -59,15 +63,16 @@ gh api repos/cybermonklabs/legion/pulls/7153 \
 
 ## Derived fixtures
 
-- `pulls-two.json`: derived from `pulls-one.json` (#7154) and the #7153 capture, with #7153's
-  `head.ref` set to `legion/INFRA-7684` so both open pull requests share the same head branch:
+- `pulls-two.json`: derived from `pulls-one.json`, the capture of #7154, and the #7153 capture,
+  with #7153's `head.ref` set to `legion/INFRA-7684` so both open pull requests share the same head
+  branch:
   ```bash
   jq -s '.[0] + [.[1] | .head.ref = "legion/INFRA-7684"]' \
     .github/scripts/testdata/ci-scope/pulls-one.json "$scratch/pull-7153.json" \
     > .github/scripts/testdata/ci-scope/pulls-two.json
   ```
-- `pulls-fork.json`: derived from `pulls-one.json` (#7154), with `head.repo.full_name` set to
-  `someone/legion` (a fork):
+- `pulls-fork.json`: derived from `pulls-one.json`, the capture of #7154, with `head.repo.full_name`
+  set to `someone/legion` (a fork):
   ```bash
   jq '[.[] | .head.repo.full_name = "someone/legion"]' \
     .github/scripts/testdata/ci-scope/pulls-one.json \
@@ -80,11 +85,11 @@ gh api repos/cybermonklabs/legion/pulls/7153 \
   jq '[. | .head.ref = "legion/INFRA-7684"]' "$scratch/pull-7153.json" \
     > .github/scripts/testdata/ci-scope/pulls-page-one.json
   ```
-- `pulls-page-two.json`: derived from `pulls-one.json` (#7154), one array of 101 objects in the
-  shape `gh api --paginate` prints (below): 100 open pull requests of the same head branch from
-  another repository of the same owner (`cybermonklabs/legion-fork`, numbered 9001 to 9100), a full
-  first page, and the captured same-repository #7154 at position 101, as when such a fork fills
-  GitHub's first page of the branch's open pull requests:
+- `pulls-page-two.json`: derived from `pulls-one.json`, the capture of #7154, one array of 101
+  objects in the shape `gh api --paginate` prints (below): 100 open pull requests of the same head
+  branch from another repository of the same owner (`cybermonklabs/legion-fork`, numbered 9001 to
+  9100), a full first page, and the captured same-repository #7154 at position 101, as when such a
+  fork fills GitHub's first page of the branch's open pull requests:
   ```bash
   jq -c '[range(100) as $i | .[0] | .number = 9001 + $i | .head.repo.full_name = "cybermonklabs/legion-fork"] + .' \
     .github/scripts/testdata/ci-scope/pulls-one.json \

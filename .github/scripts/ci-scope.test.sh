@@ -203,7 +203,7 @@ refused() {
 # whose head is $head (pulls-one.json, pull-one.json), and the four values that name it right.
 on_pr=(GITHUB_REF=refs/heads/legion/INFRA-7684 CI_SCOPE_GH_PULLS="$fixtures/pulls-one.json"
   CI_SCOPE_GH_PULL="$fixtures/pull-one.json")
-four=(PULL_REQUEST=7154 HEAD_SHA=$head ISSUE=INFRA-7843 CHECK=c-test-at-head)
+four=(PULL_REQUEST=7154 "HEAD_SHA=$head" ISSUE=INFRA-7843 CHECK=c-test-at-head)
 # pull_like <name> <jq update>: a copy of pull-one.json with that update made; echoes its path.
 pull_like() {
   jq "$2" "$fixtures/pull-one.json" > "$work/$1.json"
@@ -441,7 +441,7 @@ accepted_shape() {
   flags=${flags_cache[$workflow]:-$(flags_of "$workflow")}
   all_jobs=${jobs_cache[$workflow]:-$(yq '.jobs | keys | .[]' "$workflow" | tr '\n' ' ')}
   requested=$(out requested_jobs)
-  # shellcheck disable=SC2086 # the closure and job ids are words.
+  # shellcheck disable=SC2046,SC2086 # the closure, the job ids and the word lists are words.
   want=$(printf '%s\n' $(words_in "$(tests "$workflow" $closure)" "$flags") $gates \
     $(words_out "$flags" "$(tests "$workflow" $all_jobs)") | sed '/^$/d' | sort -u | tr '\n' ' ')
   got=$(words_in "$(written)" "$flags")

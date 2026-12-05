@@ -7869,13 +7869,13 @@ echo "case: an output without its own flag in front fails"
 # The hand fix a rebase invites: an output added on main with the every-job term of before
 # requests, which selects its job on every request of another job, or the old dispatch term, which
 # selects it on every dispatch of a branch; and another output's flag.
-shapes=0
+own_flag_case=0
 for shape in "\${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.app }}" \
   "\${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.app }}" \
   '${{ steps.filter.outputs.app }}' \
   "\${{ steps.scope.outputs.image && 'true' || steps.filter.outputs.app }}"; do
-  shapes=$((shapes + 1))
-  root=$(fixture "output-no-own-flag-$shapes")
+  own_flag_case=$((own_flag_case + 1))
+  root=$(fixture "output-no-own-flag-$own_flag_case")
   replace "$root/.github/workflows/ci.yaml" "$(flag_output app)" "      app: $shape"
   run_check "$root"
   check "$shape: fails" "$(is "$status" 1)"

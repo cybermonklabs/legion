@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The changes job's scope step (.github/workflows/ci.yaml#changes): what a scheduled run and a
+# The changes job's scope step (`.github/workflows/ci.yaml#changes`): what a scheduled run and a
 # workflow_dispatch select, written as outputs of the step, one for each output of changes that it
 # turns on. On every other event (a pull request, a merge group, an approval's call) it writes
 # nothing, and those runs select through the paths filter alone.
@@ -25,14 +25,15 @@
 #     CI_OK_EXEMPT names among them, never off ci-ok's classes, which leave each exempt job out.
 #
 # A request is refused when: it names no job, or both job and two-builds-previous; the job is no job
-# of ci.yaml, or ci-job-graph.jq#dispatch_reason rules it or a member of its closure out;
-# pull-request is not a positive integer, head-sha not 40 lower-case hexadecimal characters, or issue
-# not a Dispatch issue key (packages/envoy/internal/dispatch/api/server.go#issueKeyShape); check is
-# any id, taken whole; head-sha differs from the run's commit or the checked-out one; the read of the
-# branch's open pull requests fails; the branch is the head of an open pull request of this
-# repository and a request does not name all four of pull-request, head-sha, issue and check; the
-# pull request it names, read directly, is not open, is of another branch or repository, or has
-# another head, or cannot be read; or it names a pull request on a ref that is the head of none.
+# of ci.yaml, or `.github/scripts/ci-job-graph.jq#dispatch_reason` rules it or a member of its
+# closure out; pull-request is not a positive integer, head-sha not 40 lower-case hexadecimal
+# characters, or issue not a Dispatch issue key
+# (`packages/envoy/internal/dispatch/api/server.go#issueKeyShape`); check is any id, taken whole;
+# head-sha differs from the run's commit or the checked-out one; the read of the branch's open pull
+# requests fails; the branch is the head of an open pull request of this repository and a request
+# does not name all four of pull-request, head-sha, issue and check; the pull request it names,
+# read directly, is not open, is of another branch or repository, or has another head, or cannot be
+# read; or it names a pull request on a ref that is the head of none.
 # The list is read with --paginate, since GitHub's `head` filter selects by owner and branch, so a
 # fork of the same owner can fill a first page with pull requests of the same branch name, and only
 # entries whose head repository is this one count. No pull request is read on any other run.
@@ -148,8 +149,9 @@ graph() {
   jq -L "$script_dir" "${@:1:$#-1}" "include \"ci-job-graph\"; ${!#}" <<<"$document"
 }
 requested=$(graph -c --arg job "$JOB" '[$job] + prerequisites($job)')
-# The first member of the closure a request may not name, with ci-job-graph.jq#dispatch_reason's
-# reason: read off its own `if:`, never off ci-ok's classes.
+# The first member of the closure a request may not name, with the reason
+# `.github/scripts/ci-job-graph.jq#dispatch_reason` gives: read off its own `if:`, never off ci-ok's
+# classes.
 refused=$(graph -r --arg job "$JOB" '. as $graph | [[$job] + prerequisites($job) | .[] | . as $member
   | {job: $member, reason: (if $graph.workflow.jobs | has($member) then $graph | dispatch_reason($member) else "it is no job of ci.yaml" end)}
   | select(.reason)][0] // empty | "\(.job)\t\(.reason)"')
@@ -208,8 +210,8 @@ if [ -n "$PULL_REQUEST" ]; then
     refuse "the read of pull request #$PULL_REQUEST failed"
   fi
   # Joined by the unit separator, which no field can hold and which `read` does not run together.
-  fields=$(jq -r '[.state, .head.ref, .head.repo.full_name, .head.sha] | map(. // "" | tostring) | join("\u001f")' <<<"$pull")
-  IFS=$'\x1f' read -r state ref repository sha <<<"$fields"
+  pull_fields=$(jq -r '[.state, .head.ref, .head.repo.full_name, .head.sha] | map(. // "" | tostring) | join("\u001f")' <<<"$pull")
+  IFS=$'\x1f' read -r state ref repository sha <<<"$pull_fields"
   [ "$state" = open ] || refuse "pull request #$PULL_REQUEST is $state, not open"
   [ "$ref" = "$branch" ] || refuse "pull request #$PULL_REQUEST's head branch is $ref, not $branch"
   [ "$repository" = "$GITHUB_REPOSITORY" ] ||

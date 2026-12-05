@@ -10,7 +10,7 @@
 #
 # `$out.filter_verdicts` is the paths filter's own answer for every filter, which the `changes`
 # job publishes beside the outputs
-# (.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-label-term
+# (.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-hold-term
 # says why). It is what tells a job a pull request held back from one its paths never selected:
 # a slow suite's output is written `false` on every pull-request push whether the filter said yes
 # or no, so the output alone reads the same in both cases. Only a pull request can hold a job back
