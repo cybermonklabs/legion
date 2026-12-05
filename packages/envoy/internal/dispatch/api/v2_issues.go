@@ -705,17 +705,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	// At a cut the request carries no pinned filter (refuseCutElements), and the listing walks the
+	// relations at the cut, which priority_members does not hold, as GET /api/v1/issues does.
 	_, atCut := asof.CutFrom(r.Context())
-	listQuery := listIssuesV2Query
-	switch {
-	case atCut:
-		listQuery = listIssuesV2PageQueryAtCut
-	case filters.Pinned && inSQL:
-		listQuery = listPinnedIssuesV2PageQuery
-	case filters.Pinned:
-		listQuery = listPinnedIssuesV2Query
-	case inSQL:
-		listQuery = listIssuesV2PageQuery
+	listQuery := listIssuesV2PageQueryAtCut
+	if !atCut {
+		stored := s.storedListing(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		listQuery = listingTextsV2.selectText(filters.Pinned, inSQL, stored)
 	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)

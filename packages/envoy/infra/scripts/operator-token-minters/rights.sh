@@ -89,12 +89,9 @@ ADMISSION_ALWAYS=(mutatingwebhookconfigurations validatingwebhookconfigurations)
 # ADMISSION_CODE_RIGHTS: the admission rights the code step reads, with no cluster's discovery to
 # read: create, update and patch of the two webhook configurations and of the admission policies
 # and their bindings, mutating and validating.
-ADMISSION_CODE_RIGHTS="$(jq -n -c '[("mutatingwebhookconfigurations", "validatingwebhookconfigurations", "mutatingadmissionpolicies",
-    "mutatingadmissionpolicybindings", "validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
-  | ("create", "update", "patch")
-  | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "",
-     label: "\(.) \($res).admissionregistration.k8s.io cluster-wide"}
-  | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]')"
+# Filled together with NODE_CLIENT_RIGHTS, TABLE_JSON, GUARD_RIGHTS and RIGHTS_DB by
+# broker-fence.sh's startup jq.
+ADMISSION_CODE_RIGHTS=""
 # The certificate signing chain, asked cluster-wide on every cluster of the pool: a certificate
 # signed for kubernetes.io/kube-apiserver-client authenticates as any user and groups its request
 # names but system:masters, one for kubernetes.io/kube-apiserver-client-kubelet as a node, whose
@@ -107,21 +104,11 @@ ADMISSION_CODE_RIGHTS="$(jq -n -c '[("mutatingwebhookconfigurations", "validatin
 CSR_CREATE="create certificatesigningrequests.certificates.k8s.io cluster-wide"
 CSR_SIGNER_PREFIX="approve signers.certificates.k8s.io "
 CSR_ANY_SIGNER="${CSR_SIGNER_PREFIX}of any name cluster-wide"
-CSR_RIGHTS="$(jq -n -c --arg create "$CSR_CREATE" --arg signer "$CSR_SIGNER_PREFIX" --arg any "$CSR_ANY_SIGNER" '
-  [{verb: "create", group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: "", ns: "", name: "", label: $create},
-   (("update", "patch") | {verb: ., group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: "approval", ns: "", name: "",
-     label: "\(.) certificatesigningrequests/approval.certificates.k8s.io cluster-wide"}),
-   ("kubernetes.io/kube-apiserver-client", "kubernetes.io/kube-apiserver-client-kubelet", "kubernetes.io/legacy-unknown", "kubernetes.io/*"
-    | {verb: "approve", group: "certificates.k8s.io", resource: "signers", sub: "", ns: "", name: ., label: "\($signer)\(.) cluster-wide"}),
-   {verb: "approve", group: "certificates.k8s.io", resource: "signers", sub: "", ns: "", name: "", label: $any}]
-  | map(. + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))})')"
+# The chain's rights are the startup jq's $csr (broker-fence.sh), which guard-rights.jq adds.
 # NODE_CLIENT_RIGHTS: on a fleet member that is no GKE cluster, whose kube-controller-manager
 # approves by itself a kubelet's client certificate request from a holder of create on
 # certificatesigningrequests/nodeclient or selfnodeclient, each is asked too.
-NODE_CLIENT_RIGHTS="$(jq -n -c '[("nodeclient", "selfnodeclient")
-  | {verb: "create", group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: ., ns: "", name: "",
-     label: "create certificatesigningrequests/\(.).certificates.k8s.io cluster-wide, which kube-controller-manager approves by itself"}
-  | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]')"
+NODE_CLIENT_RIGHTS=""
 # The container.* permission of each right: what GKE's IAM authorizer checks for the same call,
 # with container.namespaces.create and container.serviceAccounts.create for the Workload Identity
 # step's other clusters. watch secrets is container.secrets.list's, as list is, and patch is
@@ -205,42 +192,16 @@ granting_role() {
   esac
 }
 
-# rights_json [db]: the rights as a JSON array of {verb, group, resource, sub, ns, name, key,
-# label}, each right of the table for each guarded pair, each once, with `db` the hold writers' get
-# on --db-secret too. key is how a review's answer, which echoes its attributes, finds its right.
-# The shell builds the lines, and jq reads them from a here-string, whose closing line break is one
-# more empty line, which the program drops as it drops each, so no process but jq starts.
-rights_json() {
-  local verb group resource sub scope ns name pair line lines=""
-  for pair in "${GUARDED[@]}"; do
-    while read -r verb group resource sub scope; do
-      [ -n "$verb" ] || continue
-      [ "$group" != - ] || group=""
-      [ "$sub" != - ] || sub=""
-      ns="${pair%%/*}" name=""
-      case "$scope" in cluster) ns="" ;; named) name="${pair#*/}" ;; esac
-      printf -v line '%s\t%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$ns" "$name"
-      lines+="$line"
-    done <<<"$RIGHTS_TABLE"
-  done
-  if [ "${1:-}" = db ] && [ -n "$DB_SECRET" ]; then
-    printf -v line 'get\t\tsecrets\t\t%s\t%s\n' "${DB_SECRET%%/*}" "${DB_SECRET#*/}"
-    lines+="$line"
-  fi
-  jq -R -s -c -L "$LIB" 'include "rec"; [split("\n")[] | select(length > 0) | split("\t")
-      | {verb: .[0], group: .[1], resource: .[2], sub: .[3], ns: .[4], name: .[5]}
-      | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|")),
-             label: ("\(.verb) \(.resource)\(if .sub != "" then "/" + .sub else "" end)\(if .group != "" then "." + .group else "" end)"
-                     + (if .name != "" then " " + .name else "" end) + (if .ns != "" then " in " + .ns else " cluster-wide" end))}]
-    | once_by_key' <<<"$lines"
-}
-# rights_db: sets RIGHTS_DB to rights_json db, made once a run: the code step and the RBAC step both
-# join it, and the table, the pairs and --db-secret it reads stay as the run began. rights_json
-# writes its one line to a file the shell reads, so no subshell starts.
-RIGHTS_DB=""
-rights_db() { [ -n "$RIGHTS_DB" ] || { rights_json db >"$WORK/rights-db.json" && IFS= read -r RIGHTS_DB <"$WORK/rights-db.json"; } || true; }
-# read_rights FILE NAME: whether FILE, what one `jq -c` printed, is exactly one JSON array, as
-# rights_json writes rights, the rule rec.jq's is_one_array holds a --slurpfile value to; when it
+# RIGHTS_DB: the rights as a JSON array of {verb, group, resource, sub, ns, name, key, label}, the
+# shape every other part's rights take, each right of the table for each guarded pair, each
+# once, with the hold writers' get on --db-secret too. key is how a review's answer, which echoes
+# its attributes, finds its right. The code step and the RBAC step both join it, so the startup jq
+# of broker-fence.sh makes it once, from the table, the pairs and --db-secret as the run began, with
+# its joins the steps start from: RIGHTS_DB_GUARD, with GUARD_RIGHTS, and CODE_BASE_RIGHTS, with
+# ADMISSION_CODE_RIGHTS too.
+RIGHTS_DB="" RIGHTS_DB_GUARD="" CODE_BASE_RIGHTS=""
+# read_rights FILE NAME: whether FILE, what one `jq -c` printed, is exactly one JSON array, as the
+# startup writes rights, the rule rec.jq's is_one_array holds a --slurpfile value to; when it
 # is, sets NAME to it. jq -c prints each value whole on a line of its own (compact JSON writes a
 # line break in a string as \n), so that is one line that starts with `[`, which the shell reads
 # with no process. An empty FILE, which a jq program that printed nothing leaves, holds none, so a
@@ -292,27 +253,11 @@ join_rights() {
 # a namespace to become a ServiceAccount of it that follow_becomes asks; `named` rows name the
 # ServiceAccount. A patch or update of a Role is left out: RBAC lets one who writes a role add only
 # rules it already holds unless it may escalate (asked beside it), so a write of a role alone is no
-# way to become anyone, and a chain through one would be a false finding. table_json sets it once:
-# the shell builds the rows' lines, and jq, reading them from a here-string (its closing line break
-# one more empty line, which the program drops), writes its one line to a file the shell reads, so
-# no process but jq starts.
-table_json() {
-  local verb group resource sub scope line lines=""
-  while read -r verb group resource sub scope; do
-    [ -n "$verb" ] && [ "$scope" != cluster ] || continue
-    case "$verb $resource" in "patch roles" | "update roles") continue ;; esac
-    [ "$group" != - ] || group=""
-    [ "$sub" != - ] || sub=""
-    printf -v line '%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$scope"
-    lines+="$line"
-  done <<<"$RIGHTS_TABLE"
-  jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
-    | {verb: .[0], group: .[1], resource: .[2], sub: .[3], named: (.[4] == "named")}]' <<<"$lines" >"$WORK/table.json"
-  IFS= read -r TABLE_JSON <"$WORK/table.json" || true
-}
-table_json
+# way to become anyone, and a chain through one would be a false finding. The startup jq of
+# broker-fence.sh makes it.
+TABLE_JSON=""
 # GUARD_RIGHTS: the rights no principal the Workload Identity step reviews may hold on a cluster of
-# the pool, as rights_json writes rights: create namespaces cluster-wide, and for each guarded
+# the pool, as RIGHTS_DB holds rights: create namespaces cluster-wide, and for each guarded
 # pair's namespace, create serviceaccounts and create pods there. A pod in the namespace runs as
 # any ServiceAccount of it, and the ServiceAccount is the pair the pool binds, so either lets its
 # maker act as the pair's Google service account. Beside them, the escalation rights by which a
@@ -320,15 +265,14 @@ table_json
 # bind clusterroles, patch and update clusterroles, and create, patch and update
 # clusterrolebindings, cluster-wide, and create and get nodes/proxy; bind and escalate roles,
 # patch and update roles, and create, patch and update rolebindings in each guarded namespace
-# (guard-rights.jq); and the certificate signing chain's rights (CSR_RIGHTS), which guard-rights.jq
+# (guard-rights.jq); and the certificate signing chain's rights ($csr), which guard-rights.jq
 # adds after them. The admission rights are each cluster's own (admission_rights), and the writes of
 # a binding or a role in each other namespace that holds a RoleBinding are binding_rights'.
 # GUARDED_LINES: the guarded pairs a line, as `printf '%s\n' "${GUARDED[@]}"` prints them less the
-# last line break, which a here-string adds back: a jq reads them on its stdin with no printf
-# process. guard-rights.jq writes its one line to a file the shell reads, so no subshell starts.
+# last line break: the startup jq of broker-fence.sh reads them as a string and runs guard-rights.jq
+# on it, with the certificate chain's rights as its $csr, so no printf process starts.
 printf -v GUARDED_LINES '%s\n' "${GUARDED[@]}"
 GUARDED_LINES="${GUARDED_LINES%$'\n'}"
-jq -R -s -c --argjson csr "$CSR_RIGHTS" -f "$LIB/guard-rights.jq" <<<"$GUARDED_LINES" >"$WORK/guard-rights.json"
-IFS= read -r GUARD_RIGHTS <"$WORK/guard-rights.json" || true
+GUARD_RIGHTS=""
 printf -v GUARDED_TEXT '%s, ' "${GUARDED[@]}"
 GUARDED_TEXT="${GUARDED_TEXT%, }"

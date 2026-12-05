@@ -251,8 +251,7 @@ const (
 //
 // It marks as the agent (memoryguard.Class.Agent) one process of each role at most, by the session
 // peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the role's shim that
-// runs the agent executable of the role's running generation (child.agent), the start's
-// AgentExecutable with its links resolved. So a start wrapper that has not exec'd yet runs
+// runs the executable recorded for the generation (child.agent). A start wrapper that has not exec'd yet runs
 // another executable and is no agent, and once it has the agent is that process. A Claude Code
 // start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
 // Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
@@ -610,11 +609,9 @@ func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memo
 	return nil
 }
 
-// roleAgent is the agent of the role whose shim is shim: the oldest direct child of shim whose
-// executable, as its exe link reads it, is exe, the generation's agent executable with its links
-// resolved (resolveAgentExecutable). It is the one rule for the agent, the session peer's. With no
-// exe, which a Claude Code start and a start that names no agent executable have, no process is the
-// agent, and neither is a process whose exe link did not read.
+// roleAgent returns the oldest direct child of shim whose exe link matches the executable
+// recorded for the generation (child.agent). The session peer uses the same rule.
+// It skips children whose exe link cannot be read. With no expected executable, it finds no agent.
 func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *memoryguard.Process {
 	if exe == "" {
 		return nil

@@ -91,7 +91,6 @@ function combinedLines(summary: Summary): string[] {
   ];
 }
 
-/** The report: the combined section first, then Python's sections and table columns. */
 export function renderSummary(summary: Summary): string {
   const { window, merged, other, forcePushes, snapshot } = summary;
   const lines = [
@@ -148,7 +147,6 @@ export function renderSummary(summary: Summary): string {
   return lines.join("\n");
 }
 
-/** Before → after over the two runs' combined sections, as markdown tables. */
 export function renderComparison(c: Comparison): string {
   const sides = [c.before, c.after];
   const row = (label: string, cell: (side: ComparisonSide) => string) =>

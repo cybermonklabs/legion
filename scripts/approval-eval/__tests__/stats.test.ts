@@ -56,12 +56,10 @@ const CONFIDENCE = 0.9;
 /** How far a bound may sit from the reading computed by scipy, in percentage points. */
 const TOLERANCE = 0.001;
 
-/** One judged case, with only the fields the arithmetic reads named. */
 function judged(caseId: string, confidence: number, agreed: boolean): Judgement {
   return { caseId, confidence, agreed };
 }
 
-/** `count` cases at one confidence, the first `disagreements` of them wrong. */
 function judgedCases(
   prefix: string,
   count: number,
@@ -188,7 +186,6 @@ describe("kishEffectiveSize and effectiveSizeInterval", () => {
 });
 
 describe("the paired interval of mcnemarExact", () => {
-  /** `armOnly` pairs the arm won, `otherOnly` the other won, the rest agreed with both. */
   function paired(armOnly: number, otherOnly: number, counted: number): PairedCase[] {
     return [
       ...Array.from({ length: armOnly }, () => ({ armAgreed: true, otherAgreed: false })),
@@ -224,11 +221,6 @@ describe("the paired interval of mcnemarExact", () => {
   });
 });
 
-/**
- * 45 cases the judgements agreed on at 0.9, every one of them right, and 15 at 0.5 of which 5 are
- * wrong. So deciding at 0.9 is 45 clean cases, whose bound is 4.988 percent, and deciding at 0.5
- * is 60 cases with 5 disagreements, whose bound is far above any rate worth holding.
- */
 const twoBands = [...judgedCases("high", 45, 0.9, 0), ...judgedCases("low", 15, 0.5, 5)];
 
 describe("decidedAt", () => {
@@ -313,10 +305,6 @@ describe("chooseThreshold", () => {
 });
 
 describe("zeroDisagreementBand", () => {
-  /**
-   * 10 right at 0.95, 10 more right at 0.8, and 10 at 0.6 of which one is wrong. The bands at
-   * 0.95 and 0.8 are clean; the one at 0.6 is not, so the largest clean band is 20 cases at 0.8.
-   */
   const threeBands = [
     ...judgedCases("top", 10, 0.95, 0),
     ...judgedCases("middle", 10, 0.8, 0),
