@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
@@ -184,6 +185,20 @@ func TestResultIdentityKeepsConfigurationRunShardAndAttempt(t *testing.T) {
 	slices.Sort(shards)
 	if !slices.Equal(shards, []int32{1, 2}) || sharded.TestResults[0].ID.Attempt != 1 || sharded.TestResults[1].ID.Attempt != 1 {
 		t.Errorf("sharded: %+v, want shards 1 and 2 of attempt 1", sharded.TestResults)
+	}
+}
+
+// The replay (tools/bazelci/cmd/bazel-replay) takes each test's time from these two fields.
+func TestResultKeepsAttemptStartAndDuration(t *testing.T) {
+	t.Parallel()
+	s := readShape(t, "cold")
+	i := slices.IndexFunc(s.TestResults, func(r bep.TestResult) bool { return r.ID.Label == "//:pass_test" })
+	if i < 0 {
+		t.Fatalf("cold: no TestResult of //:pass_test in %+v", s.TestResults)
+	}
+	r := s.TestResults[i]
+	if want := time.Date(2026, 12, 5, 22, 23, 53, 503_000_000, time.UTC); !r.Start.Equal(want) || r.Duration != 288*time.Millisecond {
+		t.Errorf("cold //:pass_test: start %v and duration %v, want %v and 288ms (testAttemptStart, testAttemptDuration)", r.Start, r.Duration, want)
 	}
 }
 

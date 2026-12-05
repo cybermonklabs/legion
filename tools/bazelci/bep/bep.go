@@ -21,6 +21,8 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // Stream is what a build-event stream holds.
@@ -121,6 +123,11 @@ type TestResult struct {
 	// CachedLocally says Bazel's persistent local cache served the result.
 	CachedLocally bool
 	ExecutionInfo ExecutionInfo
+	// Start and Duration are the attempt's testAttemptStart and testAttemptDuration, or their
+	// testAttemptStartMillisEpoch and testAttemptDurationMillis forms where the event has only
+	// those; zero where it has neither.
+	Start    time.Time
+	Duration time.Duration
 	// Outputs are the testActionOutput references, in the event's order.
 	Outputs  []File
 	Warnings []string
@@ -291,10 +298,14 @@ type eventJSON struct {
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		Status        string `json:"status"`
-		StatusDetails string `json:"statusDetails"`
-		CachedLocally bool   `json:"cachedLocally"`
-		ExecutionInfo *struct {
+		Status                      string    `json:"status"`
+		StatusDetails               string    `json:"statusDetails"`
+		CachedLocally               bool      `json:"cachedLocally"`
+		TestAttemptStart            string    `json:"testAttemptStart"`
+		TestAttemptDuration         string    `json:"testAttemptDuration"`
+		TestAttemptStartMillisEpoch int64Text `json:"testAttemptStartMillisEpoch"`
+		TestAttemptDurationMillis   int64Text `json:"testAttemptDurationMillis"`
+		ExecutionInfo               *struct {
 			TimeoutSeconds int32  `json:"timeoutSeconds"`
 			Strategy       string `json:"strategy"`
 			CachedRemotely bool   `json:"cachedRemotely"`
@@ -399,6 +410,10 @@ func (s *Stream) event(line []byte) error {
 				r.Status = p.Status
 			}
 			r.StatusDetails, r.CachedLocally, r.Outputs, r.Warnings = p.StatusDetails, p.CachedLocally, p.TestActionOutput, p.Warning
+			var err error
+			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), int64(p.TestAttemptDurationMillis)); err != nil {
+				return fmt.Errorf("TestResult %+v: %w", r.ID, err)
+			}
 			if x := p.ExecutionInfo; x != nil {
 				r.ExecutionInfo = ExecutionInfo{Strategy: x.Strategy, CachedRemotely: x.CachedRemotely, ExitCode: x.ExitCode, Hostname: x.Hostname, TimeoutSeconds: x.TimeoutSeconds}
 			}
@@ -424,6 +439,33 @@ func (s *Stream) event(line []byte) error {
 		s.Finished = f
 	}
 	return nil
+}
+
+// attemptTime reads a TestResult's start (a proto3 JSON Timestamp, RFC 3339) and duration (a
+// proto3 JSON Duration, decimal seconds and "s"), each from its millisecond field where the event
+// has no Timestamp or Duration form.
+func attemptTime(start, duration string, startMillis, durationMillis int64) (time.Time, time.Duration, error) {
+	var t time.Time
+	switch {
+	case start != "":
+		var err error
+		if t, err = time.Parse(time.RFC3339Nano, start); err != nil {
+			return time.Time{}, 0, fmt.Errorf("testAttemptStart: %w", err)
+		}
+	case startMillis != 0:
+		t = time.UnixMilli(startMillis).UTC()
+	}
+	d := time.Duration(durationMillis) * time.Millisecond
+	if duration != "" {
+		if !strings.HasSuffix(duration, "s") {
+			return time.Time{}, 0, fmt.Errorf("testAttemptDuration %q is no proto3 JSON Duration", duration)
+		}
+		var err error
+		if d, err = time.ParseDuration(duration); err != nil {
+			return time.Time{}, 0, fmt.Errorf("testAttemptDuration: %w", err)
+		}
+	}
+	return t, d, nil
 }
 
 // Result returns the TestResult of the event with ordinal event, or nil.
