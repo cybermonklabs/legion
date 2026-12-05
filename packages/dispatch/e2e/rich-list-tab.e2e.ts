@@ -1,4 +1,5 @@
-/** Dispatch stores the Markdown that the list keys leave in a document, a priority description and
+/** @stack real
+ * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
  * an issue-page row, and serves that Markdown again when each editor reopens. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 

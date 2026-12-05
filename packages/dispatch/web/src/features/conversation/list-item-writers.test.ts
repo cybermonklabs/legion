@@ -51,7 +51,7 @@ function proofTree(node: ProseMirrorNode): Tree {
 
 /** `tree` with the caret mark in its words replaced by `typed`. */
 function typedTree(tree: Tree, typed: string): Tree {
-  return tree.map(([words, items]) => [words.replace("|", typed), typedTree(items, typed)]);
+  return tree.map(([words, items]) => [words.replaceAll("|", typed), typedTree(items, typed)]);
 }
 
 /** The last list item in document order: the deepest item at the document's end. */
@@ -138,7 +138,7 @@ for (const [before, tree] of [
 ] satisfies readonly (readonly [string, Tree])[]) {
   test(`the textarea's Tab nests the last item, and the Proof engine saves and reopens that nesting: ${JSON.stringify(before)}`, async () => {
     const caret = before.indexOf("|");
-    const text = before.replace("|", "");
+    const text = before.replaceAll("|", "");
     const edit = listTabEdit(text, caret, false);
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No list edit");
