@@ -135,10 +135,10 @@ jobs:
   dispatch-ui-harness:
     runs-on: ubuntu-24.04-arm
     # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
-    # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
-    # This measurement does not guarantee future run times.
+    # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s,
+    # and this job installs no zsh now. This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    timeout-minutes: 15 # 829 s < 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -194,13 +194,6 @@ jobs:
       - name: Check every TypeScript file is a root of exactly one program
         run: bun run check:programs
         working-directory: packages/dispatch
-      # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
-      # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
-      # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
-      # (dash, the other shell they run under, is Ubuntu's /bin/sh).
-      - name: Install zsh
-        timeout-minutes: 1
-        uses: ./.github/actions/install-zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
       # has no `postgres:` service. A container of the pinned image for
@@ -211,12 +204,9 @@ jobs:
       # database cases of psql-session.test.ts test psql's session protocol against a real server.
       # Both are proven on any machine with psql on its PATH and LEGION_TEST_PG_DSN set, where
       # psql-session makes a database of its own. A developer runs them with `bun run test` in
-      # packages/dispatch. The rows of replace-blocks-guard.test.ts that need a server skip here
-      # for the same reason, and that file's head says what they test. In an issue pod, where
-      # README.md's Development section sends the whole-package run out of the pod, a role whose
-      # change touches what these three files cover runs the three files by name in
-      # packages/dispatch, with this command:
-      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts`
+      # packages/dispatch. In an issue pod, where README.md's Development section sends the
+      # whole-package run out of the pod, run just these two files in packages/dispatch:
+      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts`
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
       # multi-worker run of the browser suite itself.
       #

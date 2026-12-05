@@ -25,11 +25,8 @@
 # token, which reaches curl in a header file of mode 0600 alone, never on a command line; prints the
 # answer's status, 000 when none came, and leaves its body in OUT.
 full_token_get() {
-  local status
-  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -o "$2" -w '%{http_code}' -H "@$token_header" \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$1" 2>"$work/token.err" </dev/null)
-  [ "${#status}" -eq 3 ] || status=000
-  printf '%s' "$status"
+  dispatch_request "$2" "$OUTSIDE_TAILNET_DISPATCH_URL$1" \
+    --bearer-file "$token_header" --max-time 15 --no-proxy --stderr "$work/token.err" || :
 }
 
 # token_setup: writes the full member's token into token_header, mode 0600; prints why it could

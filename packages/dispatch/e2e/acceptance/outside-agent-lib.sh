@@ -1,9 +1,14 @@
 # shellcheck shell=bash
 # What the legs of the outside agent's acceptance share: outside-agent-public.sh,
 # outside-agent-tailnet.sh and outside-agent-codex.sh source this file from beside them. It is
-# written for bash 3.2, as the public leg is. It defines functions alone. They read two variables
-# of the leg that sources them: `allow_http`, OUTSIDE_ALLOW_HTTP's value, and `background`, the
-# pids of the leg's background children, which `reap` stops.
+# written for bash 3.2, as the public leg is, and sources lib.sh for dispatch_request. The
+# functions read two variables of the leg that sources them: `allow_http`, OUTSIDE_ALLOW_HTTP's
+# value, and `background`, the pids of the leg's background children, which `reap` stops.
+
+case ${BASH_SOURCE[0]} in
+  */*) . "${BASH_SOURCE[0]%/*}/lib.sh" ;;
+  *) . ./lib.sh ;;
+esac
 
 # outside_issue_title: the title of the scratch project's issue that names the repository the edge
 # relays: the tailnet leg finds or makes it (row issue), and the Codex leg comments on it (C3).
@@ -182,15 +187,15 @@ forget() {
   background=$kept
 }
 
-# A wait ends the moment what it waits for holds, and its bound only says how long it may take
-# before the leg goes on without it: each wait looks at its fact every `pause`, a child's end as
-# much as a file, a socket or a screen. A child's end is not waited for with a `wait PID` that a
-# trapped signal ends at the bound: under bash 3.2 a trapped signal that ends a `wait` can leave
-# SIGCHLD blocked, and the shell then sleeps for good with no child left, as one of eight stress
-# runs of 60 such waits did at its eleventh (INFRA-3904).
+# Polls read their fact at a named interval and stop when it holds or at their named bound. Most
+# use `pause` to look for a child's end, a file, a socket or a screen. We do not use a trapped
+# signal to interrupt `wait PID`: bash 3.2 can leave SIGCHLD blocked and sleep for good with no
+# child left, as one of eight stress runs of 60 such waits did at its eleventh.
 
-# pause: the time between two looks at a state a wait is for, a tenth of a second.
-pause() { sleep 0.1; }
+# pause: the time between two looks at a state a wait is for. A tenth of a second is how soon
+# after the fact holds the wait sees it, with no busy loop; it is a pace, not a measurement.
+readonly pause_s=0.1
+pause() { sleep "$pause_s"; }
 
 # end_within PID SECONDS: waits for the child PID to end, for at most SECONDS (none at all for 0 or
 # less), and returns within a pause of its end. Once it has ended, waits for it: end_within_exit is
@@ -224,6 +229,10 @@ kill_child() {
   wait "$1" 2>/dev/null
 }
 
+# How long a child has after TERM to end and finish writing before it is killed: a bound on a child
+# that ignores TERM or hangs in its cleanup, not a measurement.
+readonly child_stop_s=10
+
 # stop_child PID: stops one background child of the leg, if it still runs: TERM, up to 10 s for it
 # to end (end_within), then KILL, and waits for it, so it writes nothing after the leg goes on; and
 # forgets it.
@@ -232,7 +241,7 @@ stop_child() {
   forget "$1"
   running_child "$1" || return 0
   kill "$1" 2>/dev/null
-  end_within "$1" 10
+  end_within "$1" "$child_stop_s"
   kill_child "$1"
   return 0
 }
@@ -249,7 +258,7 @@ reap() {
   background=''
   [ -n "$live" ] || return 0
   for pid in $live; do kill "$pid" 2>/dev/null; done
-  deadline=$(($(now) + 10))
+  deadline=$(($(now) + child_stop_s))
   for pid in $live; do
     end_within "$pid" $((deadline - $(now)))
     kill_child "$pid"
@@ -261,11 +270,14 @@ reap() {
 # the server's child, not the leg's, so its end is looked at every pause.
 stop_tmux() {
   local pane deadline
+  # An exiting Oh My Pi writes under its HOME and session directory; ten seconds bounds a pane
+  # process that outlives its server, and is not a measurement.
+  local pane_stop_s=10
   [ -S "$1" ] || return 0
   pane=$(tmux -S "$1" display-message -p '#{pane_pid}' 2>/dev/null)
   tmux -S "$1" kill-server 2>/dev/null
   [ -n "$pane" ] || return 0
-  deadline=$(($(now) + 10))
+  deadline=$(($(now) + pane_stop_s))
   while kill -0 "$pane" 2>/dev/null && [ "$(now)" -lt "$deadline" ]; do pause; done
 }
 
@@ -277,6 +289,9 @@ stop_tmux() {
 # the quiet the answer is read over, not a wait for something to happen.
 omp_clear_screens() {
   local checks=0 clear=0
+  # quiet_s is the quiet the answer is read over, clear_checks the reads in a row it needs, and
+  # max_checks the reads at most: 19 quiet intervals of 2 s, 38 s, bound screens that keep coming.
+  local quiet_s=2 clear_checks=3 max_checks=20
   while :; do
     checks=$((checks + 1))
     case $(tmux -S "$1" capture-pane -p -t "$2" 2>/dev/null) in
@@ -290,7 +305,7 @@ omp_clear_screens() {
         ;;
       *) clear=$((clear + 1)) ;;
     esac
-    [ "$clear" -lt 3 ] && [ "$checks" -lt 20 ] || return 0
-    sleep 2
+    [ "$clear" -lt "$clear_checks" ] && [ "$checks" -lt "$max_checks" ] || return 0
+    sleep "$quiet_s"
   done
 }

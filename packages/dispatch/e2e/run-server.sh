@@ -114,9 +114,8 @@ fi
 # account. It is off unless DISPATCH_E2E_EMBEDDER=1 asks for it, and it goes only with dev
 # sign-in, the one shape the server reads it in: a suite whose assertions count search hits
 # counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
-# spec but the ones that drive meaning search is written against. The acceptance driver and the
-# two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
-# the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
+# spec but the ones that drive meaning search is written against. The two-process run asks for
+# it (the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
 # INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
 # rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
 # dev embedder calls no model service, so leaving it on costs that run nothing.

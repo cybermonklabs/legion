@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "paths": {
+      "@legion/contracts": ["../../../contracts/src/index.ts"],
+      "@legion/envoy-client/broker-credential": ["../../../envoy-client/src/broker-credential.ts"],
+      "@legion/test-fixtures/bounded-run": ["../../../test-fixtures/src/bounded-run.ts"],
+      "@legion/test-fixtures/host-tools": ["../../../test-fixtures/src/host-tools.ts"],
+      "@legion/test-fixtures/refused-port": ["../../../test-fixtures/src/refused-port.ts"],
+      "@legion/test-fixtures/temporary-directories": [
+        "../../../test-fixtures/src/temporary-directories.ts"
+      ]
+    },
+    "strict": true,
+    "noEmit": true,
+    "types": ["bun"],
+    "skipLibCheck": true
+  },
+  "include": ["**/*.ts"]
+}

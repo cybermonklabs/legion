@@ -14,8 +14,6 @@ CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
-    (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
@@ -60,8 +58,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                        f"packages/dispatch/web/tsconfig.scripts.json lists it in its files, so {DISPATCH_UI_TYPECHECK} compiles it"),
     ("biome.json", "`packages/dispatch/e2e/__tests__/editor-import-rule.test.ts#BIOME_CONFIG` copies it into each tree the editor import rule's rows lint, "
                    f"and {DISPATCH_UI_HARNESS} runs that suite"),
-    ("scripts/e2e/lib/process-tree.sh", "`packages/dispatch/e2e/acceptance/replace-blocks.sh#$repo_root/scripts/e2e/lib/process-tree.sh` sources it, and "
-                                        f"e2e/__tests__/replace-blocks-guard.test.ts, which {DISPATCH_UI_HARNESS} runs, runs that script"),
     (f"{ENVOY}/internal/dispatch/githubapi/testdata/proxy-contract.json",
      "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#proxyContract` reads it at a new URL: the GitHub "
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
@@ -71,9 +67,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
      "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
      f"text as GitHub's runner cancels it, and {DISPATCH_UI_HARNESS} runs both"),
-    (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` sources it, and "
-                                       "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
-                                       f"{DISPATCH_UI_HARNESS} runs both"),
+    (f"{ENVOY}/scripts/lib/pg-url.sh", f"`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` "
+                                       f"sources it, and {DISPATCH_UI_HARNESS} runs that test"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#corpus` reads it at a new URL"),
     ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#serverSignIns` runs packages/dispatch/e2e/run-server.sh, "
                                      f"which holds its server's port through it (`packages/dispatch/e2e/run-server.sh#held_port`); {DISPATCH_UI_HARNESS} runs that file"),

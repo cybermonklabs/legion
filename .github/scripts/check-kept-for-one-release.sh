@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Some things are kept for one release, for the root's own pull request to
-# delete: packages/dispatch/e2e/acceptance/root-deletes.txt lists them, one line each, its id, a
+# delete: .github/scripts/root-deletes.txt lists them, one line each, its id, a
 # tab, the thing, a tab, and what holds it. Every place in the repository that serves a kept thing
 # carries one marker comment, the words "kept for one release", a colon, a space and the id, with
 # the id the last thing on its line (blanks and a carriage return after it aside). A sentence that
@@ -21,7 +21,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-list=packages/dispatch/e2e/acceptance/root-deletes.txt
+list=.github/scripts/root-deletes.txt
 # The marker's words, in two pieces so this file holds no marker.
 words='kept for one'
 words+=' release'

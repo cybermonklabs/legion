@@ -4,7 +4,6 @@ The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
 The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `README.md` has the commands, the local instance, and the accessibility and visual review.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
-`e2e/acceptance/README.md` has the acceptance drivers.
 `e2e/stub/README.md` has the stubbed layer.
 `docs/testing.md` at the repository root has the rules a unit test follows, and its sections "A Dispatch browser row" and "What a spec costs the browser lane".
 

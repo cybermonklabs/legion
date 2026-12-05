@@ -89,10 +89,12 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-if [ ! -r "$here/outside-agent-lib.sh" ]; then
-  echo "UNKNOWN: outside-agent-lib.sh is not beside this file in $here"
-  exit 2
-fi
+for support in outside-agent-lib.sh lib.sh; do
+  if [ ! -r "$here/$support" ]; then
+    echo "UNKNOWN: $support is not beside this file in $here"
+    exit 2
+  fi
+done
 # shellcheck source=outside-agent-lib.sh
 . "$here/outside-agent-lib.sh"
 tab=$(printf '\t')
@@ -116,11 +118,16 @@ readonly wait_calls=60
 readonly wait_seconds=2
 readonly main_seconds=300
 readonly short_seconds=150
-list_seconds=${OUTSIDE_CODEX_LIST_SECONDS:-30}
-case $list_seconds in '' | *[!0-9]*) list_seconds=30 ;; esac
-# How long an interactive start may take, its screens answered, before its turn begins.
-start_seconds=${OUTSIDE_CODEX_START_SECONDS:-90}
-case $start_seconds in '' | *[!0-9]*) start_seconds=90 ;; esac
+# How long the leg waits for the SessionStart hook's record and for the listener's list to name the
+# session: a bound on a hook that never runs or a session that never registers, not a measurement.
+readonly list_default_s=30
+list_seconds=${OUTSIDE_CODEX_LIST_SECONDS:-$list_default_s}
+case $list_seconds in '' | *[!0-9]*) list_seconds=$list_default_s ;; esac
+# How long an interactive start, its screens answered, may take before its turn begins: a bound on
+# a start held by a screen this leg does not expect, not a measurement.
+readonly start_default_s=90
+start_seconds=${OUTSIDE_CODEX_START_SECONDS:-$start_default_s}
+case $start_seconds in '' | *[!0-9]*) start_seconds=$start_default_s ;; esac
 # C4: the message the probe sends is in a model request within this many seconds; C5: the
 # probe reads the session's message within this many seconds of the model's send.
 readonly inbound_bound=20
@@ -426,7 +433,10 @@ background="$background $!"
 model_port=''
 ready_port=''
 squatted=''
-deadline=$(($(now) + 30))
+# How long the stand-in model may take to print its port and answer this run's nonce: a bound on a
+# model that never binds or never answers, not a measurement.
+readonly model_ready_s=30
+deadline=$(($(now) + model_ready_s))
 while [ -z "$ready_port" ] && [ -z "$squatted" ] && [ "$(now)" -lt "$deadline" ]; do
   model_line=$(cat "$work/model.out")
   model_port=$(json_field port "$model_line")
@@ -447,7 +457,7 @@ if [ -n "$squatted" ]; then
   all_unknown "the stand-in model did not answer this run's nonce at the port it printed ($model_port): the server there answered $(cell "${squatted:0:100}"): $(text_of "$work/model.out")"
   finish
 elif [ -z "$ready_port" ]; then
-  all_unknown "the stand-in model did not answer this run's nonce at the port it printed (${model_port:-none}) within 30 s: $(text_of "$work/model.out")"
+  all_unknown "the stand-in model did not answer this run's nonce at the port it printed (${model_port:-none}) within $model_ready_s s: $(text_of "$work/model.out")"
   finish
 fi
 model_port=$ready_port
@@ -858,7 +868,10 @@ probe_as=$receiver probe_exec receive "$main_seconds" "$outbound_text" >"$work/r
 receive_pid=$!
 background="$background $receive_pid"
 receiver_ready=''
-deadline=$(($(now) + 30))
+# How long the probe's receiver may take to register and print `"ready":true`: a bound on a
+# receiver that never starts, not a measurement.
+readonly receiver_ready_s=30
+deadline=$(($(now) + receiver_ready_s))
 while [ -z "$receiver_ready" ] && [ "$(now)" -lt "$deadline" ] && running_child "$receive_pid"; do
   case $(cat "$work/receive.out") in *'"ready":true'*) receiver_ready=yes ;; *) pause ;; esac
 done
@@ -884,6 +897,9 @@ list_answer=''
 list_read=''
 if [ -n "$session" ]; then
   # The list is read once before the bound is, as session_of reads the records.
+  # Each read of the list starts a probe and asks the listener, so reads come 2 s apart: a pace,
+  # not a measurement; list_seconds bounds them.
+  readonly list_every_s=2
   deadline=$(($(now) + list_seconds))
   while codex_alive main; do
     list_answer=$(probe sessions)
@@ -893,7 +909,7 @@ if [ -n "$session" ]; then
     fi
     [ -z "$listed" ] || break
     [ "$(now)" -lt "$deadline" ] || break
-    sleep 2
+    sleep "$list_every_s"
   done
 fi
 control_answer=''
@@ -920,15 +936,16 @@ else
   codex_stop main
   main_end=${main_problem:-Codex main ended}
 fi
-# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line): then the
-# receiver has up to 15 s more for the message. With no such line, nothing the receiver reads is
-# read, so it is stopped at once. The line is read once, here, and C5 judges this same read: a
-# line written after it, by a Codex that outlived codex_stop's 10 s, came once the receiver was
-# stopped, and C5 reads no line.
+# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line). The
+# receiver has up to 15 s more, past C5's outbound_bound (10 s), so a late message is still read
+# and judged rather than missed. Without a `sent` line the receiver is stopped at once and its
+# reads are ignored. C5 judges this one read of the line: a line from Codex after this read, past
+# codex_stop's 10 s, came once the receiver was stopped, and C5 reads no line.
+readonly receive_after_send_s=15
 main_sent=$(logged main sent)
 if [ -n "$receiver_ready" ]; then
   child_exit=''
-  [ -z "$main_sent" ] || await_child "$receive_pid" 15
+  [ -z "$main_sent" ] || await_child "$receive_pid" "$receive_after_send_s"
   [ -n "$child_exit" ] || stop_child "$receive_pid"
 fi
 

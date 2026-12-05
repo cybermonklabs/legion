@@ -5,6 +5,10 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./bounded-run": {
+      "types": "./src/bounded-run.ts",
+      "bun": "./src/bounded-run.ts"
+    },
     "./bun-child-environment": {
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"

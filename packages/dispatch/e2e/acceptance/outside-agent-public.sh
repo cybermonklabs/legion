@@ -40,7 +40,9 @@
 #                             names a package path or tarball instead, for a local stack.
 #   OUTSIDE_REPOSITORY        owner/name of the repository the scratch project's issue resolves
 #                             to, whose events P5 must be admitted to.
-#   OUTSIDE_PATH_TARGETS      the target list outside-path-reach.sh reads (P9).
+#   OUTSIDE_PATH_REACH       the path of the deployment repository's TCP reach check (P9),
+#                             passed by its workflow.
+#   OUTSIDE_PATH_TARGETS     the target list that check reads.
 #   OUTSIDE_REVOKE_COMMAND    the workflow's revoke step (row revocations), and OUTSIDE_T5_COMMAND
 #                             its browser in the T5 window (rows T5-cookie and T5-passkey).
 #   OUTSIDE_INSIDE_DISPATCH_URL
@@ -81,10 +83,12 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-if [ ! -r "$here/outside-agent-lib.sh" ]; then
-  echo "UNKNOWN: outside-agent-lib.sh is not beside this file in $here"
-  exit 2
-fi
+for support in outside-agent-lib.sh lib.sh; do
+  if [ ! -r "$here/$support" ]; then
+    echo "UNKNOWN: $support is not beside this file in $here"
+    exit 2
+  fi
+done
 # shellcheck source=outside-agent-lib.sh
 . "$here/outside-agent-lib.sh"
 tab=$(printf '\t')
@@ -121,8 +125,8 @@ passed() {
   [ "${!name:-}" = PASS ]
 }
 say() { printf 'outside-agent-public: %s\n' "$1" >&2; }
-# stamp: this runner's clock in Unix ms, to the second, which bash 3.2's date can give.
-stamp() { printf '%s000' "$(date -u '+%s')"; }
+# unix_ms: this runner's clock in Unix ms, to the second, which bash 3.2's date can give.
+unix_ms() { printf '%s000' "$(date -u '+%s')"; }
 
 emit "row${tab}want${tab}got${tab}verdict"
 
@@ -137,6 +141,8 @@ other_project=${OUTSIDE_OTHER_PROJECT:-EXAMPLE}
 [ "$other_project" != "$project" ] || other_project="${project}X"
 other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 [ "$other_repository" != "$repository" ] || other_repository="${repository}-other"
+# P5's wait for an event of the admitted topic, 15 minutes when unset: a bound on an event that never
+# comes, not a measurement.
 event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
 
 # --- The scratch directory, its HOME and its cleanup: every background child, stopped and waited
@@ -285,6 +291,12 @@ fi
 # --- P2: the device login, approved by the test person's browser. ---
 want2="dispatch login --device --person ${person:-<OUTSIDE_PERSON>} prints a code, the approve command approves it, the login exits 0 and keeps ~/.config/legion/device-login.json mode 0600"
 login_file="$home/.config/legion/device-login.json"
+# How long the device login may take to print its code: a bound on a login that never reaches the
+# broker, not a measurement.
+readonly device_code_s=60
+# How long the approved login may take to end and keep its file: a bound on a login that never
+# sees its approval, not a measurement.
+readonly device_login_s=300
 problem=$(lacking OUTSIDE_BROKER_URL OUTSIDE_PERSON OUTSIDE_APPROVE_COMMAND)
 if [ -n "$problem" ]; then
   row P2 "$want2" "$problem" UNKNOWN
@@ -299,7 +311,7 @@ else
   background="$background $p2_pid"
   code=''
   p2_ended=''
-  deadline=$(($(now) + 60))
+  deadline=$(($(now) + device_code_s))
   # Whether the login still runs is read before its log: a login that has ended has written all it
   # printed, so a code it printed as it ended is still read, and the wait ends on that read.
   while [ -z "$code" ] && [ -z "$p2_ended" ] && [ "$(now)" -lt "$deadline" ]; do
@@ -314,7 +326,7 @@ else
     if [ -n "$p2_ended" ]; then
       row P2 "$want2" "dispatch login ended and printed no code: ${last:0:300}" UNKNOWN
     else
-      row P2 "$want2" "dispatch login printed no code within 60 s: ${last:0:300}" UNKNOWN
+      row P2 "$want2" "dispatch login printed no code within $device_code_s s: ${last:0:300}" UNKNOWN
     fi
   else
     set -f
@@ -325,7 +337,7 @@ else
     approved=$?
     p2_code=$code
     answer=$(tr '\n' ' ' <"$work/p2.approve")
-    await_child "$p2_pid" 300
+    await_child "$p2_pid" "$device_login_s"
     exited=$child_exit
     mode=''
     # The mode as ls prints it: stat's flags differ between GNU and BSD, and macOS ships BSD's.
@@ -344,7 +356,7 @@ else
     fi
     if [ -z "${verdict_P2:-}" ]; then
       if [ -z "$exited" ]; then
-        row P2 "$want2" "code $code approved; dispatch login had not ended 300 s later" UNKNOWN
+        row P2 "$want2" "code $code approved; dispatch login had not ended $device_login_s s later" UNKNOWN
       elif [ "$exited" -ne 0 ]; then
         last=$(tr '\n' ' ' <"$work/p2.log")
         row P2 "$want2" "code $code approved; dispatch login exited $exited: ${last:0:300}" FAIL
@@ -432,9 +444,12 @@ session_id=''
 session_seen_at=''
 model_port=''
 if [ -z "$problem" ]; then
+  # How long the scripted model may take to print its port: a bound on a model that never starts,
+  # not a measurement.
+  readonly model_port_s=30
   env -i "${session_env[@]}" bun "$here/outside-agent-probe.ts" model >"$work/model.log" 2>&1 </dev/null &
   background="$background $!"
-  deadline=$(($(now) + 30))
+  deadline=$(($(now) + model_port_s))
   while [ -z "$model_port" ] && [ "$(now)" -lt "$deadline" ]; do
     model_port=$(json_field port "$(cat "$work/model.log")")
     [ -n "$model_port" ] || pause
@@ -446,7 +461,7 @@ if [ -z "$problem" ]; then
       '        name: outside-e2e scripted reply' '        reasoning: false' '        input: [text]' \
       '        contextWindow: 128000' '        maxTokens: 1024' >"$home/.omp/agent/models.yml"
   else
-    problem="the scripted model did not listen within 30 s: $(text_of "$work/model.log")"
+    problem="the scripted model did not listen within $model_port_s s: $(text_of "$work/model.log")"
   fi
 fi
 if [ -n "$problem" ]; then
@@ -514,8 +529,11 @@ EOF
     return 1
   }
   # The TUI names its directory once it runs; the session registers from then on.
+  # How long the TUI may take to name its directory: a bound on a TUI that never starts, not a
+  # measurement.
+  readonly pane_ready_s=60
   ready=''
-  deadline=$(($(now) + 60))
+  deadline=$(($(now) + pane_ready_s))
   while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
     case $(pane) in *"outside-e2e-$nonce"*) ready=yes ;; *) pause ;; esac
   done
@@ -525,12 +543,16 @@ EOF
   # registers (pi-envoy's envoy.ts, `ENVOY_INBOUND=listener`), so with no socket it never registers,
   # and its registration is not waited for.
   served=$(json_field granted "$(probe relay-sub "notifications.envoy.deliver.$probe_session")")
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ "$served" = true ] || break
+  # Each look at the session list starts a probe and asks the edge, so looks come 3 s apart (a
+  # pace), and 30 s bounds a session that never registers. Neither is a measurement.
+  readonly session_list_s=30 session_list_every_s=3
+  deadline=$(($(now) + session_list_s))
+  while [ "$served" = true ] && [ "$(now)" -lt "$deadline" ]; do
     session_id=$(json_field at_dir "$(probe sessions "$session_dir")")
     [ -z "$session_id" ] || [ "$session_id" = null ] || break
     session_id=''
-    sleep 3
+    [ "$(now)" -lt "$deadline" ] || break
+    sleep "$session_list_every_s"
   done
   # When the session is first read on the list: its socket opened before it registered, so every
   # token that socket rode was traded before this (P8).
@@ -542,17 +564,20 @@ EOF
   reply_at=''
   ping_sent=''
   reply_sent=''
+  # How long the peer, a model's turn on a developer box, may take to answer each message: a bound
+  # on a peer that never answers, not a measurement; the row's lags are measured apart from it.
+  readonly peer_message_s=240
   if [ -n "$ready" ] && [ -n "$session_id" ] && [ "$served" = true ]; then
-    ping_at=$(stamp)
+    ping_at=$(unix_ms)
     if p4_send "outside-e2e ping $nonce at $ping_at"; then
       ping_sent=yes
-      pong_lag=$(wait_seen pong 240) || pong_lag=''
-      [ -z "$pong_lag" ] || { hello_lag=$(wait_seen hello 240) || hello_lag=''; }
+      pong_lag=$(wait_seen pong "$peer_message_s") || pong_lag=''
+      [ -z "$pong_lag" ] || { hello_lag=$(wait_seen hello "$peer_message_s") || hello_lag=''; }
       if [ -n "$hello_lag" ]; then
-        reply_at=$(stamp)
+        reply_at=$(unix_ms)
         if p4_send "outside-e2e reply $nonce at $reply_at"; then
           reply_sent=yes
-          done_lag=$(wait_seen 'done' 240) || done_lag=''
+          done_lag=$(wait_seen 'done' "$peer_message_s") || done_lag=''
         fi
       fi
     fi
@@ -560,7 +585,7 @@ EOF
   # The tailnet leg reads these from the row to find the peer's side of the same exchange.
   marks="nonce=$nonce ping_at=${ping_at:-none} reply_at=${reply_at:-none}"
   if [ -z "$ready" ]; then
-    row P4 "$want4" "the Oh My Pi TUI did not name its directory within 60 s" UNKNOWN
+    row P4 "$want4" "the Oh My Pi TUI did not name its directory within $pane_ready_s s" UNKNOWN
   elif [ "$served" = false ]; then
     row P4 "$want4" "the relay socket refused the probe's session its own relay subject" FAIL
   elif [ "$served" != true ]; then
@@ -572,13 +597,13 @@ EOF
   elif [ -z "$ping_sent" ]; then
     row P4 "$want4" "session $session_id registered; $send_problem; $marks" "$send_verdict"
   elif [ -z "$pong_lag" ]; then
-    row P4 "$want4" "session $session_id: no pong from $peer held within 240 s of the ping; $marks" FAIL
+    row P4 "$want4" "session $session_id: no pong from $peer held within $peer_message_s s of the ping; $marks" FAIL
   elif [ -z "$hello_lag" ]; then
-    row P4 "$want4" "session $session_id: pong held ${pong_lag} s after the peer sent it; no hello within 240 s; $marks" FAIL
+    row P4 "$want4" "session $session_id: pong held ${pong_lag} s after the peer sent it; no hello within $peer_message_s s; $marks" FAIL
   elif [ -z "$reply_sent" ]; then
     row P4 "$want4" "session $session_id: pong and hello held; $send_problem; $marks" "$send_verdict"
   elif [ -z "$done_lag" ]; then
-    row P4 "$want4" "session $session_id: pong and hello held; no done from $peer within 240 s of the reply; $marks" FAIL
+    row P4 "$want4" "session $session_id: pong and hello held; no done from $peer within $peer_message_s s of the reply; $marks" FAIL
   elif [ "$pong_lag" = unread ] || [ "$hello_lag" = unread ] || [ "$done_lag" = unread ]; then
     row P4 "$want4" "session $session_id: pong, hello and done held, and the transcript gave no send time for one of them (pong $pong_lag, hello $hello_lag, done $done_lag); $marks" UNKNOWN
   elif [ "$pong_lag" -gt 10 ] || [ "$hello_lag" -gt 10 ] || [ "$done_lag" -gt 10 ]; then
@@ -607,7 +632,10 @@ else
   refused interest 'notifications.github.>' repository_not_in_project
   refused publish "notifications.dispatch.issue.$project.$project-1.comment.created" topic_not_published
   say "P5: waiting for the event probe"
-  await_child "$event_pid" $((event_seconds + 120))
+  # The event probe waits event_seconds itself; two minutes more bounds its start and its answer,
+  # and is not a measurement.
+  readonly event_probe_margin_s=120
+  await_child "$event_pid" $((event_seconds + event_probe_margin_s))
   event=$(cat "$work/p5.event" 2>/dev/null)
   status=$(json_field status "$event")
   delivered=$(json_field event "$event")
@@ -723,7 +751,10 @@ else
 fi
 
 # --- P8: a socket closes 4401 at its token's expiry, and the session reopens and receives. ---
-want8="a relay socket closes 4401 within 25 s after its token's exp, at most 300 s after the trade; the Oh My Pi session reopens and holds a message sent after that"
+# What P8 holds the edge to: a traded token lasts at most 300 s, and a socket closes within 25 s
+# after its token's exp.
+readonly token_life_s=300 socket_close_s=25
+want8="a relay socket closes 4401 within $socket_close_s s after its token's exp, at most $token_life_s s after the trade; the Oh My Pi session reopens and holds a message sent after that"
 problem=$(lacking OUTSIDE_LISTENER_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
@@ -731,8 +762,11 @@ if [ -n "$problem" ]; then
 elif ! passed P4; then
   row P8 "$want8" "not run: P4 did not pass, so there is no open session socket to watch" UNKNOWN
 else
-  say "P8: waiting for a token to expire (up to 300 s)"
-  closed=$(probe_as="outside-e2e-expiry-$nonce" probe expiry 60 300)
+  say "P8: waiting for a token to expire (up to $token_life_s s)"
+  # How long past the token's exp the probe watches the socket: past socket_close_s, so a close
+  # that comes late is still read and judged. A bound, not a measurement.
+  readonly expiry_watch_s=60
+  closed=$(probe_as="outside-e2e-expiry-$nonce" probe expiry "$expiry_watch_s" "$token_life_s")
   wrong=''
   unread=''
   traded=$(json_field traded_at "$closed")
@@ -741,15 +775,15 @@ else
   code=$(json_field code "$closed")
   case $traded$expires in *[!0-9]* | '') unread="the expiry probe: ${closed:0:200}" ;; esac
   if [ -z "$unread" ]; then
-    if [ $((expires - traded)) -gt 301000 ]; then
-      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past 300 s"
+    if [ $((expires - traded)) -gt $(((token_life_s + 1) * 1000)) ]; then
+      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past $token_life_s s"
     elif [ "$code" = null ]; then
-      wrong="the socket was still open 60 s after its token's exp"
+      wrong="the socket was still open $expiry_watch_s s after its token's exp"
     elif [ $((closed_at - expires)) -lt 0 ]; then
       # A close before the expiry (a dropped connection, a listener that restarted) shows nothing
       # of whether the edge closes a socket at the expiry, which is what this part reads.
       unread="the socket closed $code $(((expires - closed_at) / 1000)) s before its token's exp, so its close at the exp was not read"
-    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt 25000 ]; then
+    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt $((socket_close_s * 1000)) ]; then
       wrong="closed $code $(((closed_at - expires) / 1000)) s after the token's exp"
     fi
   fi
@@ -757,12 +791,17 @@ else
   # expired 300 s after that read at the latest, and the socket it opened with that token closed
   # 25 s after: the session opens its socket before it registers. What it holds after that came
   # through a socket it opened again. The leg sleeps until then, and no longer.
-  left=$((session_seen_at + 330 - $(now)))
+  # Five seconds past the token's life and its close, so the last socket that rode a token traded
+  # before the listing has surely closed: a margin, not a measurement.
+  readonly reopen_margin_s=5
+  left=$((session_seen_at + token_life_s + socket_close_s + reopen_margin_s - $(now)))
   [ "$left" -le 0 ] || sleep "$left"
   sent=$(probe send "$session_id" "outside-e2e after-reopen $nonce")
   sent_at=$(now)
   shown=''
-  while [ -z "$shown" ] && [ "$(now)" -le $((sent_at + 10)) ]; do
+  # P8 holds the session to showing the message within 10 s of its send.
+  readonly reopen_delivery_s=10
+  while [ -z "$shown" ] && [ "$(now)" -le $((sent_at + reopen_delivery_s)) ]; do
     case $(shown_text) in *"outside-e2e after-reopen $nonce"*) shown=$(($(now) - sent_at)) ;; *) pause ;; esac
   done
   sent_status=$(json_field status "$sent")
@@ -771,7 +810,7 @@ else
   elif [ "${sent_status#2}" = "$sent_status" ]; then
     wrong="${wrong:+$wrong; }the send after the reopen answered $sent_status"
   elif [ -z "$shown" ]; then
-    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within 10 s"
+    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within $reopen_delivery_s s"
   fi
   if [ -n "$wrong" ]; then
     row P8 "$want8" "$wrong${unread:+; $unread}" FAIL
@@ -783,15 +822,15 @@ else
 fi
 
 # --- P9: the TCP reach check finds every internal address unreachable. ---
-want9="outside-path-reach.sh from ${dispatch:-<OUTSIDE_DISPATCH_URL>}: PASS, every target unreachable"
-problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PATH_TARGETS)
+want9="${OUTSIDE_PATH_REACH:-<OUTSIDE_PATH_REACH>} from ${dispatch:-<OUTSIDE_DISPATCH_URL>}: PASS, every target unreachable"
+problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PATH_TARGETS OUTSIDE_PATH_REACH)
 if [ -n "$problem" ]; then
   row P9 "$want9" "$problem" UNKNOWN
-elif [ ! -f "$here/outside-path-reach.sh" ]; then
-  row P9 "$want9" "outside-path-reach.sh is not beside this file in $here" UNKNOWN
+elif [ ! -f "$OUTSIDE_PATH_REACH" ]; then
+  row P9 "$want9" "OUTSIDE_PATH_REACH names no file: $OUTSIDE_PATH_REACH" UNKNOWN
 else
   reach=$(OUTSIDE_ORIGIN="$dispatch" OUTSIDE_PATH_TARGETS="$OUTSIDE_PATH_TARGETS" \
-    OUTSIDE_PATH_ALLOW_HTTP="$allow_http" bash "$here/outside-path-reach.sh" 2>&1 </dev/null)
+    OUTSIDE_PATH_ALLOW_HTTP="$allow_http" bash "$OUTSIDE_PATH_REACH" 2>&1 </dev/null)
   status=$?
   printf '%s\n' "$reach" >&2
   last=${reach##*"$newline"}
@@ -906,7 +945,18 @@ fi
 # it with OUTSIDE_T5_DEADLINE (Unix s) and OUTSIDE_T5_TSV: it polls the person's cookie until it
 # gets 401 and then tries the passkey sign-in, writing rows T5-cookie and T5-passkey there, which
 # are copied into this leg's TSV. ---
+# The longest the T5 window stays open, 20 minutes when unset: a bound on an owner who never makes
+# the removal, not a measurement.
 t5_seconds=${OUTSIDE_T5_SECONDS:-1200}
+# T5's pace: one trade every 10 s, before the refusal and after it, a deliberate sample of whether
+# trades are still answered, not a retry.
+readonly trade_every_s=10
+# How long a new socket's probe may take to print its first line: a bound on a probe that never
+# opens or refuses, not a measurement.
+readonly socket_first_line_s=3
+# The socket open at the refusal rode a token of at most token_life_s, and closes within
+# socket_close_s after its exp: 325 s after the refusal at the latest.
+readonly refused_socket_s=$((token_life_s + socket_close_s))
 want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the relay socket open at that moment closes 4401 or 4403"
 want_t5c="the person's cookie answered 401 after the removal"
 want_t5p="the person's passkey sign-in refused after the removal"
@@ -919,7 +969,7 @@ if [ -n "$problem" ]; then
 else
   opened=$(now)
   deadline=$((opened + t5_seconds))
-  told=$(probe send "$peer" "outside-e2e t5-open $nonce at $(stamp)")
+  told=$(probe send "$peer" "outside-e2e t5-open $nonce at $(unix_ms)")
   say "T5: window open for up to $t5_seconds s: $told"
   t5_driver=''
   if [ -n "${OUTSIDE_T5_COMMAND:-}" ]; then
@@ -963,13 +1013,13 @@ else
       background="$background $socket_pid"
       # Its first line, `opened_at` or `unknown`, looked at every pause for up to 3 s; a socket
       # that ended has written all it will.
-      socket_until=$(($(now) + 3))
+      socket_until=$(($(now) + socket_first_line_s))
       while [ ! -s "$socket_log" ] && running_child "$socket_pid" && [ "$(now)" -lt "$socket_until" ]; do
         pause
       done
       case $(cat "$socket_log") in *'"unknown"'*) socket_unread=$(text_of "$socket_log") ;; esac
     fi
-    sleep 10
+    sleep "$trade_every_s"
   done
   # The socket open at the refusal, watched until it closes or 325 s pass, the trades going on. A
   # later trade that got no readable answer (no status, a malformed line, no broker reached) is
@@ -982,9 +1032,13 @@ else
     if [ -z "$socket_unread" ] && [ -n "$socket_pid" ] && running_child "$socket_pid"; then
       socket_open=yes
     fi
-    while [ "$(now)" -le $((refused_at + 325)) ]; do
-      # The 10 s between two trades, cut short by the close of the socket this watch is for.
-      if [ -n "$socket_open" ]; then end_within "$socket_pid" 10; else sleep 10; fi
+    while [ "$(now)" -le $((refused_at + refused_socket_s)) ]; do
+      # Take the next sample at the same pace, or sooner if the open socket closes.
+      if [ -n "$socket_open" ]; then
+        end_within "$socket_pid" "$trade_every_s"
+      else
+        sleep "$trade_every_s"
+      fi
       answer=$(probe trade)
       case $(json_field traded "$answer") in
         false) refusals=$((refusals + 1)) ;;
@@ -1014,7 +1068,7 @@ else
   elif [ -z "$socket_open" ]; then
     row T5-agent "$want_t5a" "the trades were refused; no relay socket was open at the first refusal (the removal came before one opened, or as one had closed), so the socket part was not read; $marks" UNKNOWN
   elif [ -z "$closed_at" ]; then
-    row T5-agent "$want_t5a" "the trades were refused, and the socket open at the first refusal was still open 325 s later; $marks" FAIL
+    row T5-agent "$want_t5a" "the trades were refused, and the socket open at the first refusal was still open $refused_socket_s s later; $marks" FAIL
   else
     case $close_code in
       4401 | 4403) row T5-agent "$want_t5a" "the trades were refused (status $(json_field status "$refusal")) and the socket open then closed $close_code; $marks" PASS ;;
@@ -1025,7 +1079,10 @@ else
     row T5-cookie "$want_t5c" "OUTSIDE_T5_COMMAND is unset, so the browser was not read" UNKNOWN
     row T5-passkey "$want_t5p" "OUTSIDE_T5_COMMAND is unset, so the browser was not read" UNKNOWN
   else
-    await_child "$t5_driver" $((deadline + 30 - $(now)))
+    # The browser driver ends at the window's deadline; 30 s more bounds its last rows and its
+    # exit, and is not a measurement.
+    readonly browser_finish_margin_s=30
+    await_child "$t5_driver" $((deadline + browser_finish_margin_s - $(now)))
     driver_end="${child_exit:+exit $child_exit}"
     driver_end=${driver_end:-still running}
     for name in T5-cookie T5-passkey; do
