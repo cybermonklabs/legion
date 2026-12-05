@@ -57,6 +57,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
 	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1, tests: []string{
 		"TestOpenPhaseWorkerReadsEachTasksStepsAgent"}},
+	{file: "internal/daemon/wake.go", fn: "getsBackstop"}: {calls: 1, tests: []string{
+		"TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep", "TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},

@@ -818,7 +818,9 @@ const (
 
 // getsBackstop is whether c, a claim of its issue's open phase's role (at, at the issue's
 // generation), gets a backstop when its pod is released or a pause stops it. A claim of the same
-// role that does not work the step gets backstopNotStepsWorker (record.WorkerClaim). The worker
+// role that works no running step of it gets backstopNotStepsWorker (workedStep: where claims go by
+// task, the agent the plan names for its task's step, record.StepWorkerClaim; otherwise the claim
+// the role's phases row names, record.WorkerClaim). The worker
 // gets backstopArmed if it owes that phase its completion, by the rule the owed answer and the
 // idle release's reminder hold read (record.PhaseOwed), or it is of one of the two kinds of claim
 // that owe nothing and
@@ -833,8 +835,9 @@ const (
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
-// view reads them (record.FillIdleClaims), the entry its role's phases row stands on, whether that
-// row records its completion, whether a merge forward of the issue's pull request holds its role
+// view reads them (record.FillIdleClaims), the entry the phases row of the step c works stands on
+// (its task's own row and phase where claims go by task, workedStep), whether that row records its
+// completion, whether a merge forward of the issue's pull request holds its role
 // and whether that pull request is merged while the issue stands in merging. It answers those
 // facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
 // (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
@@ -856,13 +859,21 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase
 	if err != nil {
 		return pods.IdleClaim{}, backstopNotStepsWorker, fmt.Errorf("read the phases rows of %s: %w", c.Issue, err)
 	}
-	worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, rows)
-	if err != nil || worker != c.Token {
+	issue, err := records.Issue(ctx, tx, c.Issue)
+	if err != nil {
+		return pods.IdleClaim{}, backstopNotStepsWorker, fmt.Errorf("read %s: %w", c.Issue, err)
+	}
+	var running []record.RunningStep
+	if issue != nil {
+		running = issue.Running
+	}
+	own, at, works, err := workedStep(c, running, rows, at)
+	if err != nil || !works {
 		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
 	facts := []pods.IdleClaim{{Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
-	if err := record.FillIdleClaimsFrom(ctx, records, tx, c.Issue, at, rows, facts); err != nil {
+	if err := record.FillIdleClaimsFrom(ctx, records, tx, c.Issue, at, own, facts); err != nil {
 		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
@@ -872,6 +883,41 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase
 		return f, backstopArmed, nil
 	}
 	return f, backstopNotOwed, nil
+}
+
+// workedStep is whether c works a running step of its role among running, the running steps of its
+// issue, and the phase and the phases rows the facts of its backstop are read at (getsBackstop). A
+// step whose claims go by task is worked by the claim of the agent the plan names for it
+// (record.StepWorkerClaim), whose facts are read at that step's phase and on that step's own row
+// (record.StepRowOf), since the role's row now can be another task's step's. Any other step of its
+// role is worked by the claim the role's phases row names (record.WorkerClaim, through
+// StepWorkerClaim), read at at on rows, and so is the role where no step of it runs: a plan of one
+// task and a run with no plan rows read the role's row as they always did.
+func workedStep(c supervise.Claim, running []record.RunningStep, rows []record.PhaseRow, at phase.Phase) ([]record.PhaseRow, phase.Phase, bool, error) {
+	ran := false
+	for _, step := range running {
+		if step.Role != c.Role {
+			continue
+		}
+		ran = true
+		token, byAgent, err := record.StepWorkerClaim(c.Project, c.Issue, step, rows)
+		if err != nil {
+			return nil, at, false, err
+		}
+		if token != c.Token {
+			continue
+		}
+		if !byAgent {
+			return rows, at, true, nil
+		}
+		row, _ := record.StepRowOf(rows, c.Role, step.Task, step.Place.Position)
+		return []record.PhaseRow{row}, step.Phase, true, nil
+	}
+	if ran {
+		return nil, at, false, nil
+	}
+	worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, rows)
+	return rows, at, err == nil && worker == c.Token, err
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
