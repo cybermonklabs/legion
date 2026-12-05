@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:c0dcb63b4fb2e3a127bd679b1c1f4b1ee1c24b6ddf4f696677620bb86a777817
       options: --user 1001 --ipc=host --init
       # why: .github/ci-notes/dispatch-browser.md#why-a-second-read-runs-only-after-its-limit-cut-the-first-read
       volumes:
@@ -295,7 +295,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-alone-job-and-what-it-keeps-the-same-as-the-shard-job
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:c0dcb63b4fb2e3a127bd679b1c1f4b1ee1c24b6ddf4f696677620bb86a777817
       options: --user 1001 --ipc=host --init
       # why: .github/ci-notes/dispatch-browser.md#why-a-second-read-runs-only-after-its-limit-cut-the-first-read
       volumes:
