@@ -380,8 +380,8 @@ test("stepVariant names the experiment and the variant the newest run's records 
 // this file wrote by hand. `answered` is a file as the generated shape reads it; `table` is what
 // the model drew of it, one line for each planned step and each run, which every row compares
 // whole. The fault is a model that drops a task with no run; the control is the model that keeps
-// the tasks with a run alone, under which `two-running` and `waits-for-join-and-for-agent` fail,
-// each at its list of tasks.
+// the tasks with a run alone, under which every row below but `node-without-needs`, each of whose
+// tasks has a run, fails at its list of tasks.
 function answered(file: object): IssueSteps {
   return file as IssueSteps;
 }
