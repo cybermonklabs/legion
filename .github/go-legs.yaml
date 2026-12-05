@@ -290,6 +290,7 @@ packages/envoy:
       - internal/cipher/wire
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
+      - internal/cipher/api/unreadablekeysettest
     # Dispatch's commands and the lighter half of its packages.
     3:
       - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
@@ -347,6 +348,7 @@ packages/envoy:
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
+      - internal/dispatch/agentstream/agentstreamtest
       - internal/dispatch/bytelru
       - internal/dispatch/envoy
       - internal/dispatch/rank
@@ -384,7 +386,7 @@ packages/envoy:
     5:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
-      - internal/dispatch/legionfacts           # ~70 s
+      - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
@@ -475,6 +477,7 @@ packages/envoy:
       - internal/testnats/cmd/refillrig
       - internal/testnats/hooktest
       - internal/testpg
+      - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest

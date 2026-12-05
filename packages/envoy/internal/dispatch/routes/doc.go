@@ -68,7 +68,8 @@
 // A code over the limit gives "the callback's code is longer than 2048 bytes".
 //
 // The callback returns 503 SIGNIN_UNAVAILABLE before issuer discovery succeeds. It also returns
-// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response.
+// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response,
+// and when the issuer's key set cannot be read to check the ID token.
 //
 // Other failed exchanges return 502 SIGNIN_FAILED. Examples are other 4xx responses, a 2xx with an
 // OAuth error or no token, and a 3xx response.

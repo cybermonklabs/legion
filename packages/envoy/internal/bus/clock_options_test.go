@@ -408,13 +408,24 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			}
 		}},
 		{name: "the largest value's read", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
-			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, newStuckStreams(conn))
+			streams := newStuckStreams(conn)
+			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
+			formatted := make(chan error, 1)
+			go func() {
+				formatted <- kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+			}()
+			// The diagnostic can stop waiting before Stream returns. Let the read start
+			// before the row moves the clock, then read the context's own deadline error.
+			readCtx := testwait.Receive(t, "the largest value's read to receive its request context", streams.started)
+			if _, ok := readCtx.Deadline(); !ok {
+				t.Fatal("the largest value's read received no deadline")
+			}
 			return func() error {
-				err := kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+				err := testwait.Receive(t, "the largest value's diagnostic to return", formatted)
 				if !errors.Is(err, ErrTooLarge) {
 					return fmt.Errorf("the refusal is not ErrTooLarge: %w", err)
 				}
-				return kv.streams.(*stuckStreams).ended
+				return readCtx.Err()
 			}
 		}},
 		{name: "GetFromLeader", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
@@ -839,22 +850,24 @@ func (js *stuckJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 	return nil, errors.New("the row ended")
 }
 
-// stuckStreams is a jetstream context on conn that answers no read of a stream: each read waits for
-// its context to end and returns its error, which ended keeps for the row.
+// stuckStreams is a jetstream context on conn that answers no read of a stream: it reports the
+// read's context on started and returns its error once that context ends.
 type stuckStreams struct {
 	jetstream.JetStream
-	conn  *nats.Conn
-	ended error
+	conn    *nats.Conn
+	started chan context.Context
 }
 
-func newStuckStreams(conn *nats.Conn) *stuckStreams { return &stuckStreams{conn: conn} }
+func newStuckStreams(conn *nats.Conn) *stuckStreams {
+	return &stuckStreams{conn: conn, started: make(chan context.Context, 1)}
+}
 
 func (s *stuckStreams) Conn() *nats.Conn { return s.conn }
 
 func (s *stuckStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, error) {
+	s.started <- ctx
 	<-ctx.Done()
-	s.ended = ctx.Err()
-	return nil, s.ended
+	return nil, ctx.Err()
 }
 
 // namedBucket is a legacy bucket handle that names its bucket and does nothing else.
