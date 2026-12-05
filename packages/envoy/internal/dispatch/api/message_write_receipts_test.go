@@ -213,12 +213,129 @@ func TestWriteReceiptRacesReplyAndExpiryWithoutReplacingTheStoredReply(t *testin
 }
 
 func TestWriteReceiptRecoveryCannotSpendAPreviouslyHandledButUnacceptedFrame(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	response := bearerRequest(t, world.handler, http.MethodPost,
 		fmt.Sprintf("/api/v1/messages/%s/deliveries/1/recover", world.message.ID),
 		map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
-	if response.Code != http.StatusConflict || world.read(t).AcceptedAt != nil {
-		t.Fatalf("unaccepted recovery = %d %s", response.Code, response.Body.String())
+	if response.Code != http.StatusConflict || responseCode(t, response) != "RECOVER_NO_ACCEPTANCE" {
+		t.Fatalf("unaccepted recovery = %d %s, want 409 RECOVER_NO_ACCEPTANCE", response.Code, response.Body.String())
+	}
+	assertNothingAccepted(t, world.database, world.message.ID, 1, 0)
+	if got := world.read(t); got.WriteReceipt != nil || got.WrittenAt != nil {
+		t.Fatalf("unaccepted recovery wrote receipt evidence: %+v", got)
+	}
+	var hasDeadline bool
+	if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at is not null
+		from message_deliveries where message_id = $1 and attempt = 1`, world.message.ID).Scan(&hasDeadline); err != nil {
+		t.Fatal(err)
+	}
+	if hasDeadline {
+		t.Fatal("unaccepted recovery created a receipt deadline")
+	}
+
+	accepted := world.accept(t, "required")
+	if accepted.AcceptedAt == nil || deref(accepted.AcceptedAs) != acceptedAsUserTurn ||
+		deref(accepted.WriteReceipt) != model.WriteReceiptPending || accepted.Answered {
+		t.Fatalf("fresh accept after no acceptance = %+v", accepted)
+	}
+	var due time.Time
+	if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at
+		from message_deliveries where message_id = $1 and attempt = 1`, world.message.ID).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"required", "recover", "required", "recover"} {
+		got := world.accept(t, mode)
+		if got.AcceptedAt == nil || !got.AcceptedAt.Equal(*accepted.AcceptedAt) ||
+			got.Attempt != accepted.Attempt || got.SessionID != accepted.SessionID ||
+			got.Body != accepted.Body || deref(got.AcceptedAs) != acceptedAsUserTurn ||
+			deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil || got.Answered {
+			t.Fatalf("idempotent %s after no acceptance = %+v, first %+v", mode, got, accepted)
+		}
+	}
+	var nextDue time.Time
+	if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at
+		from message_deliveries where message_id = $1 and attempt = 1`, world.message.ID).Scan(&nextDue); err != nil {
+		t.Fatal(err)
+	}
+	if !nextDue.Equal(due) || len(acceptedEvents(t, world.database, world.message.ID)) != 1 {
+		t.Fatalf("repeated accept or recovery changed the reservation: first deadline %v, now %v", due, nextDue)
+	}
+}
+
+func TestWriteReceiptRecoveryDistinguishesAnotherAcceptedAttempt(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	accepted := world.accept(t, "required")
+	retried := retryDelivery(t, world.handler, world.message.ID, "steer", "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retry: %d %s", retried.Code, retried.Body.String())
+	}
+	for _, endpoint := range []string{"recover", "accept?write_receipt=required"} {
+		response := bearerRequest(t, world.handler, http.MethodPost,
+			fmt.Sprintf("/api/v1/messages/%s/deliveries/2/%s", world.message.ID, endpoint),
+			map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
+		if response.Code != http.StatusConflict || responseCode(t, response) != "ACCEPT_ALREADY_ACCEPTED" {
+			t.Fatalf("%s with another accepted attempt = %d %s, want 409 ACCEPT_ALREADY_ACCEPTED", endpoint, response.Code, response.Body.String())
+		}
+		assertNothingAccepted(t, world.database, world.message.ID, 2, 1)
+	}
+	if _, err := world.database.Pool.Exec(t.Context(), `update message_deliveries
+		set created_at = now() - interval '2 minutes' where message_id = $1 and attempt = 1`, world.message.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"required", "recover"} {
+		got := world.accept(t, mode)
+		if got.AcceptedAt == nil || !got.AcceptedAt.Equal(*accepted.AcceptedAt) || got.Attempt != 1 {
+			t.Fatalf("%s lost the same session's older acceptance: %+v", mode, got)
+		}
+	}
+	if len(acceptedEvents(t, world.database, world.message.ID)) != 1 {
+		t.Fatal("a repeated accept or recovery appended another acceptance")
+	}
+}
+
+func TestWriteReceiptRecoveryKeepsEligibilityRefusalPrecedence(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, session, attempt, prepare, code string
+		status                                int
+	}{
+		{
+			name: "missing attempt", session: "s1", attempt: "2",
+			status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
+		},
+		{
+			name: "another session before mode", session: "s2", attempt: "1",
+			prepare: `update message_deliveries set delivery = 'btw' where message_id = $1`,
+			status:  http.StatusForbidden, code: "ACCEPT_FORBIDDEN",
+		},
+		{
+			name: "indirect message before no acceptance", session: "s1", attempt: "1",
+			prepare: `update messages set target = 'session:s2' where id = $1`,
+			status:  http.StatusConflict, code: "ACCEPT_NOT_DIRECT",
+		},
+		{
+			name: "other mode before no acceptance", session: "s1", attempt: "1",
+			prepare: `update message_deliveries set delivery = 'btw' where message_id = $1`,
+			status:  http.StatusConflict, code: "ACCEPT_NOT_ASIDE_OR_STEER",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			if test.prepare != "" {
+				if _, err := world.database.Pool.Exec(t.Context(), test.prepare, world.message.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response := bearerRequest(t, world.handler, http.MethodPost,
+				fmt.Sprintf("/api/v1/messages/%s/deliveries/%s/recover", world.message.ID, test.attempt),
+				map[string]any{"actor": map[string]any{"kind": "session", "id": test.session}})
+			if response.Code != test.status || responseCode(t, response) != test.code {
+				t.Fatalf("recover = %d %s, want %d %s", response.Code, response.Body.String(), test.status, test.code)
+			}
+			assertNothingAccepted(t, world.database, world.message.ID, 1, 0)
+		})
 	}
 }
 

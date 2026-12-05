@@ -200,7 +200,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // recoverDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/recover: it reads only the
 // calling session's existing acceptance, even after freshness expires, and never accepts a new
 // attempt. It answers 200 the attempt, stored body and settled flag, or the accept's refusal;
-// 409 ACCEPT_ALREADY_ACCEPTED means this attempt has no acceptance to recover.
+// 409 RECOVER_NO_ACCEPTANCE means this session has no acceptance of this attempt to recover.
 func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		writeError(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token")
@@ -324,7 +324,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 			fmt.Sprintf("attempt %d of this message was already accepted", *taken))
 		return
 	case mode == recoverAcceptedDelivery:
-		writeError(w, r, apicode.AcceptAlreadyAccepted, "this session has no accepted reservation to recover")
+		writeError(w, r, apicode.RecoverNoAcceptance, "this session has no acceptance of this attempt to recover")
 		return
 	case !latest:
 		writeError(w, r, apicode.AcceptSuperseded,

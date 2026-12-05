@@ -2289,6 +2289,9 @@ Legacy accepts omit receipt metadata and receive no new expiry.
 A repeated `required` accept returns the same session's existing reservation without upgrading a legacy acceptance.
 `POST /api/v1/messages/{id}/deliveries/{attempt}/recover` returns only an acceptance that already belongs to the same session.
 It cannot accept a previously handled but unaccepted frame, and an older server returns 404 without writing anything.
+It answers `409 RECOVER_NO_ACCEPTANCE` when this session has no stored acceptance of this attempt, and `409 ACCEPT_ALREADY_ACCEPTED` when another attempt of the message was accepted.
+After no acceptance, the host waits only while its accept request for that attempt is still open; otherwise it makes one ordinary accept and follows that answer.
+Repeating a `required` accept of the same session's accepted attempt is idempotent, including when an earlier accept commits late.
 `POST /api/v1/messages/{id}/deliveries/{attempt}/written` records a positive native write and returns `write_receipt=written` with `written_at`.
 Both new routes use the same actor body as accept; the accept query accepts only `required`, not `recover` or `written`.
 Each answer returns optional `answered=true` when a stored reply, host failure or explicit withdrawal already settled the attempt.
