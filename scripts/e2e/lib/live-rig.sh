@@ -307,8 +307,11 @@ live_rig_proof() {
   note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
   # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
   # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
-  # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
-  (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
+  # names another tree's workspace, so each go command of a pinned tree finds that tree's own. The
+  # install is this checkout's .github/scripts/install-frozen-bun.sh, which the pinned commit may
+  # predate: two attempts at most, each bounded at 90 s, so a stalled attempt is cut and tried again.
+  (cd "$work/listener-src" &&
+    "$root/.github/scripts/install-frozen-bun.sh" 90 --ignore-scripts --filter './' --filter './packages/contracts') \
     >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
   (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
     fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"

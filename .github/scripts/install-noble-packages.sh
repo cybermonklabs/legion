@@ -13,7 +13,7 @@
 # Each zsh package's fetch is capped at 22 s, as #6900 capped it: claude-envoy's 12-minute budget
 # gives its zsh step 60 s (INFRA-7846's decision D1). Each tmux package's fetch takes
 # ci_tools_curl's whole ladder (120 s of new attempts, 10 s per attempt). The steps that use the
-# two actions take limits sized from those bounds (`.github/scripts/step-limits.py#install-noble-packages.sh`).
+# two actions take limits sized from those bounds (`.github/scripts/step-limits.py#BOUNDS`).
 #
 # Each pin is its package's SHA256 in Ubuntu's noble index (dists/noble/main/binary-<arch>/Packages.gz),
 # which dists/noble/InRelease signs: check that signature and that index's digest before a pin

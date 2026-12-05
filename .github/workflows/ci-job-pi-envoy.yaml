@@ -63,7 +63,8 @@ jobs:
       - name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for pi-envoy
         run: bun run build
         working-directory: packages/contracts

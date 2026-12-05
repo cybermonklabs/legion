@@ -11,7 +11,7 @@
 # other pull: manifest unknown, not found (a missing repository too), denied, unauthorized, or a
 # manifest or layer whose bytes do not match its digest (Docker's own words, captured in
 # testdata/setup-fetch/). The steps that use the action take limits sized from those waits and
-# their own longest pull (`.github/scripts/step-limits.py#pull-test-images.sh`).
+# their own longest pull (`.github/scripts/step-limits.py#BOUNDS`).
 #
 # Run from the repository root: CONSTS=<lines> IMAGES=<lines> .github/scripts/pull-test-images.sh
 # CI runs it through .github/actions/pull-test-images.

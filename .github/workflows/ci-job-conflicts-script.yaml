@@ -34,7 +34,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the conflict measurement script
         run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts
