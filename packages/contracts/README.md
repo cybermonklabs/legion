@@ -51,6 +51,8 @@ Accepted user-turn deliveries can carry optional `write_receipt` and `written_at
 `written` records a positive native write receipt.
 `unconfirmed` records that the session became gone without that receipt or a stored reply.
 It permits resend but does not cancel an original message that a resumed session may still receive.
+`write_receipt_expired_at` records when Dispatch itself failed the attempt that way.
+A later host failure, stored reply or positive receipt clears it, so a failed attempt without it is the host's own outcome.
 Legacy deliveries omit these fields and are not newly expired.
 Message-delivery events carry the same optional receipt fields.
 Receipt evidence is independent of outcome: a later reply, host failure or withdrawal changes `reply_id`, `state`, `error` or `withdrawn_at` without resetting that evidence to pending.

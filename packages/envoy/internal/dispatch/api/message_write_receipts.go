@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,8 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// unconfirmedWriteError is the text a person reads on an attempt Dispatch expired. No reader
+// decides anything by it: write_receipt_expired_at is the fact of that expiry.
 const unconfirmedWriteError = "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes."
 const writeReceiptMinGap = 100 * time.Millisecond
 const writeReceiptLookupBound = 10 * time.Second
@@ -26,16 +29,19 @@ const writeReceiptLookupWorkers = 4
 
 // Receipt evidence is independent of the outcome. completeMessageDelivery keeps a listener
 // failure recoverable once the host accepted the Send; acceptance proves receipt, not a write.
-// Only Dispatch's own missing-write failure may be corrected by a late receipt; a stored reply,
-// host failure or withdrawal stays settled.
+// Only Dispatch's own missing-write failure may be corrected by a late receipt: a failed attempt
+// is settled unless write_receipt_expired_at records that expiry, which reconcileWriteReceipt
+// alone sets and a later host failure, stored reply or positive receipt clears. A stored reply,
+// host failure or withdrawal stays settled. The partial index message_write_receipts_due
+// (migration 20261205040649) states the same predicate, so it keeps matching the worker's reads.
 const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
-	(state = 'failed' and error is distinct from '` + unconfirmedWriteError + `'))`
+	(state = 'failed' and write_receipt_expired_at is null))`
 
 const pendingWriteReceiptSQL = `write_receipt = 'pending' and not ` + messageDeliverySettledSQL
 
 func messageDeliverySettled(attempt model.MessageDelivery) bool {
 	return attempt.WithdrawnAt != nil || attempt.ReplyID != nil ||
-		attempt.State == model.DeliveryStateFailed && deref(attempt.Error) != unconfirmedWriteError
+		attempt.State == model.DeliveryStateFailed && attempt.WriteReceiptExpiredAt == nil
 }
 
 func (s *server) writeReceiptHorizon() time.Duration {
@@ -49,12 +55,18 @@ func (s *server) writeReceiptRetry() time.Duration {
 	return max(writeReceiptMinGap, min(time.Minute, s.writeReceiptHorizon()/10))
 }
 
-// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. Only the
-// accepting session may confirm its native transcript write (403 ACCEPT_FORBIDDEN); a missing
-// message or attempt is 404 MESSAGE_NOT_FOUND. It answers 200 the attempt and stored body,
-// idempotently. Receipt evidence never replaces a reply, host failure or withdrawal, and a
-// pending attempt's state remains the delivery sender's to settle.
+// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. A caller with no
+// Authorization header is refused before its body is read (403 ACCEPT_FORBIDDEN), as accept and
+// recover refuse one. Only the accepting session may confirm its native transcript write (403
+// ACCEPT_FORBIDDEN); a missing message or attempt is 404 MESSAGE_NOT_FOUND. It answers 200 the
+// attempt and stored body, idempotently. Receipt evidence never replaces a reply, host failure or
+// withdrawal, and a pending attempt's state remains the delivery sender's to settle. A receipt
+// that corrects Dispatch's own expiry moves the attempt to sent and clears that expiry.
 func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		writeError(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token")
+		return
+	}
 	var input actorInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -113,6 +125,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	updated := attempt
 	updated.WriteReceipt = new(model.WriteReceiptWritten)
 	updated.WrittenAt = new(writtenAt)
+	updated.WriteReceiptExpiredAt = nil
 	if reached {
 		updated.State, updated.Error = model.DeliveryStateSent, nil
 	}
@@ -122,7 +135,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", `update message_deliveries set written_at = $6, write_receipt = $3,
-			state = $4, error = $5, write_receipt_due_at = null
+			state = $4, error = $5, write_receipt_due_at = null, write_receipt_expired_at = null
 			where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
 			message.ID, number, model.WriteReceiptWritten, updated.State, updated.Error, updated.WrittenAt,
 		).QueryRow(func(row pgx.Row) error {
@@ -288,7 +301,8 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 		return tx.Commit(ctx)
 	}
 	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
-		set write_receipt = 'unconfirmed', write_receipt_due_at = null, state = 'failed', error = $3
+		set write_receipt = 'unconfirmed', write_receipt_due_at = null, write_receipt_expired_at = now(),
+			state = 'failed', error = $3
 		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
 		row.message, row.attempt, unconfirmedWriteError))
 	if err != nil {

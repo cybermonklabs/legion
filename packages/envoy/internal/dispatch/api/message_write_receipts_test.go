@@ -100,6 +100,7 @@ func (world *writeReceiptWorld) read(t *testing.T) model.MessageDelivery {
 }
 
 func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.server.deps.DeliveryGoneHorizon = 20 * time.Millisecond
 	accepted := world.accept(t, "required")
@@ -116,19 +117,28 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
 	})
 	cancel()
 	testwait.Receive(t, "the receipt worker to stop", stopped)
-	if got := world.read(t); got.State != "failed" || deref(got.Error) != unconfirmedWriteError || got.ReplyID != nil {
+	if got := world.read(t); got.State != "failed" || deref(got.Error) != unconfirmedWriteError || got.ReplyID != nil ||
+		got.WriteReceiptExpiredAt == nil {
 		t.Fatalf("outcome = %+v", got)
 	}
 	read := bearerRequest(t, world.handler, http.MethodGet, "/api/v1/messages/"+world.message.ID+"?session=s1", nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("consumer read: %d %s", read.Code, read.Body.String())
 	}
-	if got := decodeBody[messageRead](t, read).Message.Deliveries[0]; deref(got.WriteReceipt) != "unconfirmed" || got.State != "failed" {
+	if got := decodeBody[messageRead](t, read).Message.Deliveries[0]; deref(got.WriteReceipt) != "unconfirmed" || got.State != "failed" ||
+		got.WriteReceiptExpiredAt == nil {
 		t.Fatalf("consumer outcome = %+v", got)
+	}
+	// The conversation a person reads carries the same expiry fact on the attempt.
+	conversation := decodeBody[[]messageRead](t, dispatchRequest(t, world.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	index := slices.IndexFunc(conversation, func(entry messageRead) bool { return entry.Message.ID == world.message.ID })
+	if index < 0 || len(conversation[index].Message.Deliveries) != 1 || conversation[index].Message.Deliveries[0].WriteReceiptExpiredAt == nil {
+		t.Fatalf("conversation read of the expired Send = %+v", conversation)
 	}
 }
 
 func TestWriteReceiptKeepsALongLiveOrUnresponsiveTurnAndAnUnansweredLookup(t *testing.T) {
+	t.Parallel()
 	for _, state := range []int32{1, 2, 3} {
 		t.Run(fmt.Sprint(state), func(t *testing.T) {
 			world := newWriteReceiptWorld(t)
@@ -147,19 +157,26 @@ func TestWriteReceiptKeepsALongLiveOrUnresponsiveTurnAndAnUnansweredLookup(t *te
 }
 
 func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	row := world.due(t)
 	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	if got := world.read(t); deref(got.WriteReceipt) != "unconfirmed" {
+	if got := world.read(t); deref(got.WriteReceipt) != "unconfirmed" || got.WriteReceiptExpiredAt == nil {
 		t.Fatalf("before resume = %+v", got)
 	}
-	world.accept(t, "recover")
+	if recovered := world.accept(t, "recover"); recovered.Answered || recovered.WriteReceiptExpiredAt == nil {
+		t.Fatalf("recovery of Dispatch's own expiry = %+v, want it unsettled with its expiry fact", recovered)
+	}
 	written := world.accept(t, "written")
-	if deref(written.WriteReceipt) != "written" || written.WrittenAt == nil || written.State != "sent" || written.Error != nil {
+	if deref(written.WriteReceipt) != "written" || written.WrittenAt == nil || written.State != "sent" || written.Error != nil ||
+		written.WriteReceiptExpiredAt != nil || written.Answered {
 		t.Fatalf("late native write = %+v", written)
+	}
+	if got := world.read(t); got.State != "sent" || got.WriteReceiptExpiredAt != nil {
+		t.Fatalf("late native write left the expiry stored: %+v", got)
 	}
 	again := world.accept(t, "written")
 	if !again.WrittenAt.Equal(*written.WrittenAt) {
@@ -168,12 +185,13 @@ func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.
 	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	if got := world.read(t); deref(got.WriteReceipt) != "written" || got.State != "sent" {
+	if got := world.read(t); deref(got.WriteReceipt) != "written" || got.State != "sent" || got.WriteReceiptExpiredAt != nil {
 		t.Fatalf("stale expiry overwrote native evidence: %+v", got)
 	}
 }
 
 func TestWriteReceiptLegacyAcceptNeverBecomesNewlyMissing(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "")
 	world.listener.Store(0)
@@ -191,6 +209,7 @@ func TestWriteReceiptLegacyAcceptNeverBecomesNewlyMissing(t *testing.T) {
 }
 
 func TestWriteReceiptRacesReplyAndExpiryWithoutReplacingTheStoredReply(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	row := world.due(t)
@@ -340,6 +359,7 @@ func TestWriteReceiptRecoveryKeepsEligibilityRefusalPrecedence(t *testing.T) {
 }
 
 func TestWriteReceiptAStoredErrorReplyIsNotAnExpiryAndSurvivesNativeEvidence(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	row := world.due(t)
@@ -359,6 +379,7 @@ func TestWriteReceiptAStoredErrorReplyIsNotAnExpiryAndSurvivesNativeEvidence(t *
 }
 
 func TestWriteReceiptRecoveryKeepsAStoredReplyOrHostErrorAuthoritative(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []map[string]any{{"body": "The session's durable refusal."}, {"error": "The host refused this input."}} {
 		t.Run(fmt.Sprint(outcome), func(t *testing.T) {
 			world := newWriteReceiptWorld(t)
@@ -805,7 +826,8 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 					if got.State != "sent" || deref(got.WriteReceipt) != "pending" || !deadline.Equal(row.due) {
 						t.Fatalf("canceled lookup reconciled a deadline: %+v, due %v, want %v", got, deadline, row.due)
 					}
-				} else if got.State != "failed" || deref(got.WriteReceipt) != "unconfirmed" || deref(got.Error) != unconfirmedWriteError {
+				} else if got.State != "failed" || deref(got.WriteReceipt) != "unconfirmed" || deref(got.Error) != unconfirmedWriteError ||
+					got.WriteReceiptExpiredAt == nil {
 					t.Fatalf("gone lookup lost its due outcome: %+v", got)
 				}
 			}
@@ -826,6 +848,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 }
 
 func TestWriteReceiptAlreadyAnsweredAcceptanceCreatesNoDeadline(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	if response := replyTo(t, world.handler, world.message.ID, "Already answered."); response.Code != http.StatusCreated {
 		t.Fatalf("store reply: %d %s", response.Code, response.Body.String())
@@ -848,6 +871,7 @@ func TestWriteReceiptAlreadyAnsweredAcceptanceCreatesNoDeadline(t *testing.T) {
 }
 
 func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	if response := replyTo(t, world.handler, world.message.ID, "Stored before the new build returned."); response.Code != http.StatusCreated {
@@ -889,7 +913,8 @@ func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *tes
 			t.Fatalf("obsolete deadline schedules another pass: next %v, error %v", next, err)
 		}
 	}
-	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || deref(got.Error) != unconfirmedWriteError {
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || deref(got.Error) != unconfirmedWriteError ||
+		got.WriteReceiptExpiredAt == nil {
 		t.Fatalf("newly due Send was starved: %+v", got)
 	}
 	var refusals int
@@ -903,6 +928,7 @@ func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *tes
 }
 
 func TestWriteReceiptLockedReconciliationCancelsOnlyItsObsoleteDeadline(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"reply", "host error", "written", "withdrawn", "new deadline"} {
 		t.Run(outcome, func(t *testing.T) {
 			world := newWriteReceiptWorld(t)
@@ -942,7 +968,7 @@ func TestWriteReceiptLockedReconciliationCancelsOnlyItsObsoleteDeadline(t *testi
 			if after.State != before.State || deref(after.Error) != deref(before.Error) ||
 				deref(after.ReplyID) != deref(before.ReplyID) || deref(after.WriteReceipt) != deref(before.WriteReceipt) ||
 				(after.WithdrawnAt == nil) != (before.WithdrawnAt == nil) ||
-				(after.WrittenAt == nil) != (before.WrittenAt == nil) {
+				(after.WrittenAt == nil) != (before.WrittenAt == nil) || after.WriteReceiptExpiredAt != nil {
 				t.Fatalf("obsolete reconciliation replaced %s: before %+v, after %+v", outcome, before, after)
 			}
 			var remaining *time.Time
@@ -962,6 +988,7 @@ func TestWriteReceiptLockedReconciliationCancelsOnlyItsObsoleteDeadline(t *testi
 }
 
 func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateSession(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"sent", "duplicate", "expired", "listener failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			world := &writeReceiptWorld{}
@@ -1076,6 +1103,7 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 }
 
 func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"body", "error"} {
 		t.Run(kind, func(t *testing.T) {
 			world := newWriteReceiptWorld(t)
@@ -1094,10 +1122,13 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
 			if response.Code != wantStatus {
 				t.Fatalf("store %s: %d %s", kind, response.Code, response.Body.String())
 			}
-			if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || got.WrittenAt != nil {
-				t.Fatalf("%s rewrote independent expiry evidence: %+v", kind, got)
+			// The receipt evidence stays unconfirmed, and the outcome is now the session's own: the
+			// expiry fact is gone, so recovery reads the attempt settled.
+			if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || got.WrittenAt != nil ||
+				got.WriteReceiptExpiredAt != nil {
+				t.Fatalf("%s rewrote independent expiry evidence or kept Dispatch's expiry: %+v", kind, got)
 			}
-			if recovered := world.accept(t, "recover"); !recovered.Answered {
+			if recovered := world.accept(t, "recover"); !recovered.Answered || recovered.WriteReceiptExpiredAt != nil {
 				t.Fatalf("stored %s authorized another host turn: %+v", kind, recovered)
 			}
 			written := world.accept(t, "written")
@@ -1115,7 +1146,123 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
 	}
 }
 
+// TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt: Dispatch's expiry is
+// its own outcome and a host error stored after it is the session's. The error clears the expiry
+// fact, so recovery reads the attempt settled, neither the deadline worker nor a stale locked
+// reconciliation fails it again, and a read at a cut between the two still shows the expiry the
+// receipt of that time recorded.
+func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+		t.Fatal(err)
+	}
+	if expired := world.accept(t, "recover"); expired.Answered || expired.WriteReceiptExpiredAt == nil ||
+		deref(expired.WriteReceipt) != model.WriteReceiptUnconfirmed {
+		t.Fatalf("recovery of Dispatch's own expiry = %+v, want it unsettled with its expiry fact", expired)
+	}
+	between := databaseClock(t, world.database)
+	awaitDatabasePast(t, world.database, between)
+	const hostError = "The host refused this input."
+	response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": hostError,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("host error: %d %s", response.Code, response.Body.String())
+	}
+	if got := decodeBody[model.MessageDelivery](t, response); got.State != model.DeliveryStateFailed ||
+		deref(got.Error) != hostError || got.WriteReceiptExpiredAt != nil {
+		t.Fatalf("host error after the expiry = %+v, want the host's failure without the expiry fact", got)
+	}
+	if recovered := world.accept(t, "recover"); !recovered.Answered || recovered.WriteReceiptExpiredAt != nil {
+		t.Fatalf("recovery after the host error = %+v, want the attempt settled", recovered)
+	}
+	// A deadline left on the row, as a build that knew none leaves it, brings it back neither to
+	// the worker's pass nor to a reconciliation that locked it before the host error landed.
+	stale := world.due(t)
+	world.listener.Store(0)
+	if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
+		t.Fatalf("the deadline worker still has work for the host's failure: next %v, error %v", next, err)
+	}
+	if err := world.server.reconcileWriteReceipt(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := world.read(t); got.State != model.DeliveryStateFailed || deref(got.Error) != hostError ||
+		got.WriteReceiptExpiredAt != nil || deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed {
+		t.Fatalf("the deadline work replaced the host's failure: %+v", got)
+	}
+	after := databaseClock(t, world.database)
+	for _, read := range []struct {
+		cut     time.Time
+		expired bool
+	}{{between, true}, {after, false}} {
+		got := readWithdrawnMessage(t, world.handler, world.message.ID+"?as_of="+read.cut.UTC().Format(time.RFC3339Nano)).Deliveries
+		if len(got) != 1 || (got[0].WriteReceiptExpiredAt != nil) != read.expired {
+			t.Fatalf("delivery at %v = %+v, want the expiry fact %t", read.cut, got, read.expired)
+		}
+	}
+}
+
+// TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText: whether a failed attempt is settled
+// is the expiry fact and never its text. A host failure worded as the expiry's notice is the
+// session's own settled outcome, which recovery, the deadline worker and a late receipt all
+// leave alone; an expiry whose notice reads otherwise, as one stored under an earlier wording
+// does, is still Dispatch's, which recovery leaves open and a late receipt corrects.
+func TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText(t *testing.T) {
+	t.Parallel()
+	t.Run("a host failure in the expiry's words", func(t *testing.T) {
+		t.Parallel()
+		world := newWriteReceiptWorld(t)
+		world.accept(t, "required")
+		response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": unconfirmedWriteError,
+		})
+		if response.Code != http.StatusOK {
+			t.Fatalf("host error: %d %s", response.Code, response.Body.String())
+		}
+		if recovered := world.accept(t, "recover"); !recovered.Answered || recovered.WriteReceiptExpiredAt != nil {
+			t.Fatalf("recovery of the host's failure = %+v, want it settled", recovered)
+		}
+		// The receipt is still pending, so only settledness keeps the worker off the row.
+		world.due(t)
+		world.listener.Store(0)
+		if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
+			t.Fatalf("the deadline worker took the host's failure for an expiry: next %v, error %v", next, err)
+		}
+		if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.WriteReceiptExpiredAt != nil {
+			t.Fatalf("the deadline worker expired the host's failure: %+v", got)
+		}
+		written := world.accept(t, "written")
+		if !written.Answered || written.State != model.DeliveryStateFailed || deref(written.Error) != unconfirmedWriteError ||
+			deref(written.WriteReceipt) != model.WriteReceiptWritten {
+			t.Fatalf("a late receipt replaced the host's failure: %+v", written)
+		}
+	})
+	t.Run("an expiry in other words", func(t *testing.T) {
+		t.Parallel()
+		world := newWriteReceiptWorld(t)
+		world.accept(t, "required")
+		if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.database.Pool.Exec(t.Context(), `update message_deliveries
+			set error = 'An earlier wording of the expiry notice.' where message_id = $1`, world.message.ID); err != nil {
+			t.Fatal(err)
+		}
+		if recovered := world.accept(t, "recover"); recovered.Answered || recovered.WriteReceiptExpiredAt == nil {
+			t.Fatalf("recovery of the reworded expiry = %+v, want it unsettled", recovered)
+		}
+		written := world.accept(t, "written")
+		if written.Answered || written.State != model.DeliveryStateSent || written.Error != nil ||
+			written.WriteReceiptExpiredAt != nil || deref(written.WriteReceipt) != model.WriteReceiptWritten {
+			t.Fatalf("a late receipt of the reworded expiry = %+v, want it sent without the expiry", written)
+		}
+	})
+}
+
 func TestWriteReceiptObsoleteAcceptModesCannotSpendANewReservation(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	for _, mode := range []string{"recover", "written", "unknown"} {
 		response := bearerRequest(t, world.handler, http.MethodPost,
@@ -1134,6 +1281,7 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 	request := func(id string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("{}"))
 		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer agent-token")
 		r.SetPathValue("id", id)
 		r.SetPathValue("attempt", "1")
 		return r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
@@ -1158,6 +1306,48 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 	}
 	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil {
 		t.Fatalf("an unavailable confirmation changed the reservation: %+v", got)
+	}
+}
+
+// TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead holds /written to
+// the refusal accept and recover make: a caller with no Authorization header, a person's browser
+// among them, is 403 ACCEPT_FORBIDDEN before the route reads the message or the attempt, so a
+// message that does not exist is not what refuses it and a database that cannot answer is never
+// asked.
+func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	browser := dispatchRequest(t, world.handler, http.MethodPost,
+		"/api/v1/messages/11111111-1111-4111-8111-111111111111/deliveries/1/written",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}, "alice")
+	if browser.Code != http.StatusForbidden || responseCode(t, browser) != "ACCEPT_FORBIDDEN" {
+		t.Fatalf("a browser's native confirmation of a missing message = %d %s, want 403 ACCEPT_FORBIDDEN before the read",
+			browser.Code, browser.Body.String())
+	}
+	for _, authorization := range []string{"", " \t "} {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"actor":{"kind":"session","id":"s1"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+		r.SetPathValue("id", world.message.ID)
+		r.SetPathValue("attempt", "1")
+		// The session the body names is resolved and the database is out of reach, so a route that
+		// read before it refused would answer 5xx.
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
+			actor: model.Actor{Kind: "session", ID: "s1"},
+		}))
+		cancel()
+		direct := httptest.NewRecorder()
+		world.server.writtenDelivery(direct, r.WithContext(ctx))
+		if direct.Code != http.StatusForbidden || responseCode(t, direct) != "ACCEPT_FORBIDDEN" {
+			t.Fatalf("native confirmation with Authorization %q = %d %s, want 403 ACCEPT_FORBIDDEN before any read",
+				authorization, direct.Code, direct.Body.String())
+		}
+	}
+	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil {
+		t.Fatalf("a caller without a bearer changed the reservation: %+v", got)
 	}
 }
 
@@ -1215,7 +1405,8 @@ func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutco
 					if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
 						t.Fatalf("reconcile the listener failure: next %v, error %v", next, err)
 					}
-					if expired := world.read(t); deref(expired.WriteReceipt) != model.WriteReceiptUnconfirmed || deref(expired.Error) != unconfirmedWriteError {
+					if expired := world.read(t); deref(expired.WriteReceipt) != model.WriteReceiptUnconfirmed ||
+						deref(expired.Error) != unconfirmedWriteError || expired.WriteReceiptExpiredAt == nil {
 						t.Fatalf("the failed listener answer lost its receipt deadline: %+v", expired)
 					}
 				}

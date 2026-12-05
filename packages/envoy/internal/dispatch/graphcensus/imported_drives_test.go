@@ -266,16 +266,18 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 // this order over one database, each needing what the ones before it wrote: an issue with its
 // spec, an upload and an edit of a document, a comment on the issue and one anchored to the
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
-// send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
-// spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
+// send was refused, a targeted message's delivery, a late native write receipt of a direct Send
+// Dispatch expired, an ask a session opens, a follow of it, the spec's approval request renewed
+// on a retry and handed back, a settlement opening an ask a session wrote as a block, and the tick
+// indexing a version a build without the block index wrote. The comment path's drives name the
+// sites the path runs in turn (comment): the path itself, which writes the comment's node before
+// its row (queueCommentRow) and its tuples under its event (queueCommentCreated), and who wrote it.
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
 	ctx := context.Background()
+	// written is the direct Send whose expired attempt the late receipt's drive confirms.
+	var written string
 	comment := func(name string, sites ...string) []string {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
@@ -437,6 +439,32 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
+	}, {
+		// A direct Send to the message's session, whose attempt is left as Dispatch's own expiry
+		// leaves it (reconcileWriteReceipt), pinned to a session no write recorded: the late native
+		// write receipt moves it to sent and records that session's node under its receipt.
+		Name: "api/message_write_receipts.go#writtenDelivery", Database: r.database,
+		Sites: []string{"api/message_write_receipts.go#writtenDelivery", "graphstore/people.go#QueueSessionRecorded"},
+		Ready: func(t *testing.T) {
+			written = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/agents/"+messageSession+"/messages", map[string]any{
+				"body": "Was this written?", "delivery": "steer",
+			}, "alice", http.StatusCreated)).ID
+			r.settledAttempts(t, "message", written, model.DeliveryStateSent)
+			if _, err := r.database.Pool.Exec(ctx, `
+				update message_deliveries
+				set session_id = 'ses_written', accepted_at = now(), accepted_as = 'user_turn', state = 'failed',
+					error = 'Not delivered: the session ended without confirming a transcript write.',
+					write_receipt = 'unconfirmed', write_receipt_expired_at = now()
+				where message_id = $1::uuid and attempt = 1
+			`, written); err != nil {
+				t.Fatalf("leave the Send's attempt expired: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/messages/"+written+"/deliveries/1/written",
+				map[string]any{"actor": sessionActor("ses_written")}, "", http.StatusOK)
+		},
+		Counts: sessionNodeCounted,
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).

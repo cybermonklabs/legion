@@ -64,6 +64,11 @@ export const messageDeliveryFields = {
    *  A later reply, host failure or withdrawal changes its own outcome fields, not this evidence. */
   write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullable().optional(),
   written_at: z.string().nullable().optional(),
+  /** When Dispatch itself failed this attempt because its session was gone with neither a native
+   *  write receipt nor a stored reply. A host failure, stored reply or native write receipt stored
+   *  later clears it, so a failed attempt without it is the host's own outcome. Absent when no
+   *  expiry stands, and from older servers. */
+  write_receipt_expired_at: z.string().nullable().optional(),
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
@@ -179,6 +184,7 @@ export const messageDeliveryEventPayloadFields = {
   error: z.string().optional(),
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -202,6 +208,7 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   error: messageDeliveryEventPayloadFields.error,
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
 });
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.

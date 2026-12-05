@@ -4272,6 +4272,11 @@ type MessageDelivery struct {
 	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
 	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
 	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is when Dispatch itself failed the attempt because its session was
+	// gone with neither a native write receipt nor a stored reply. A host failure, a stored reply
+	// or a positive receipt stored later clears it, so a failed attempt without it is the host's
+	// own outcome. Absent when no expiry stands.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
@@ -4389,6 +4394,9 @@ type MessageDeliveryEventPayload struct {
 	Error        string     `json:"error,omitempty"`
 	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
 	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
+	// that appended this receipt left it.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the

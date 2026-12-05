@@ -2293,6 +2293,7 @@ It answers `409 RECOVER_NO_ACCEPTANCE` when this session has no stored acceptanc
 After no acceptance, the host waits only while its accept request for that attempt is still open; otherwise it makes one ordinary accept and follows that answer.
 Repeating a `required` accept of the same session's accepted attempt is idempotent, including when an earlier accept commits late.
 `POST /api/v1/messages/{id}/deliveries/{attempt}/written` records a positive native write and returns `write_receipt=written` with `written_at`.
+A caller with no `Authorization` header gets `403 ACCEPT_FORBIDDEN` before Dispatch reads the body, as accept and recover refuse one.
 Both new routes use the same actor body as accept; the accept query accepts only `required`, not `recover` or `written`.
 Each answer returns optional `answered=true` when a stored reply, host failure or explicit withdrawal already settled the attempt.
 The host suppresses another native handoff for that durable outcome.
@@ -2309,10 +2310,12 @@ Another check is due after `max(100ms, min(1m, gone_horizon / 10))`.
 Passes start at least 100ms apart.
 Listener or database outages delay confirmation rather than manufacture a gone session.
 
-Once the session is gone, the attempt becomes failed with `write_receipt=unconfirmed`.
+Once the session is gone, the attempt becomes failed with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded that expiry.
 This is not a session-authored command refusal.
 The person can resend, but the original message can still arrive if its session resumes.
 A late native receipt changes that unconfirmed attempt to written and sent.
+A later host failure, stored reply or native receipt clears `write_receipt_expired_at`, so a failed attempt without it is the host's own outcome, which settles the attempt.
+Settledness and the deadline worker's due index read that field, never the error text, which is only what the person reads.
 The host reconciles its own transcript before suppressing a replay or writing another turn.
 A stored reply always wins over expiry or a repeated reply.
 

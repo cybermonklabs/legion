@@ -13,6 +13,7 @@ import (
 )
 
 func TestWriteReceiptRecoveryDistinguishesMissingMessageFromUnavailableRead(t *testing.T) {
+	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	actor := model.Actor{Kind: "session", ID: "s1"}
 	request := func(id string) *http.Request {
@@ -40,6 +41,7 @@ func TestWriteReceiptRecoveryDistinguishesMissingMessageFromUnavailableRead(t *t
 }
 
 func TestWriteReceiptListenerFailureDoesNotBecomeAHostRefusal(t *testing.T) {
+	t.Parallel()
 	received := make(chan string, 1)
 	release := make(chan struct{})
 	releaseSend := sync.OnceFunc(func() { close(release) })

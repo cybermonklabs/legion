@@ -546,6 +546,10 @@ var indexPasses = map[string]string{
 	// A delivery attempt's settle states the session it reached (graphstore.QueueReached).
 	"api/comment_delivery.go#completeCommentDelivery": "the delivery attempt the sender settles",
 	"api/message_delivery.go#completeMessageDelivery": "the delivery attempt the sender settles",
+	// A late native write receipt that moves an attempt Dispatch expired to sent states the
+	// session the attempt reached (graphstore.QueueSessionRecorded) under the receipt it appends.
+	// It reads the attempt row it locked and no row of either side.
+	"api/message_write_receipts.go#writtenDelivery": "the attempt the receipt moves to sent and the receipt it appended",
 	// An answer that flips a stored attempt to sent records the session it reached and, where
 	// that flip is what makes the attempt a delivery, the delivered_to tuple, under the answer's
 	// own event. It reads the attempt row the answer flipped and no row of either side.

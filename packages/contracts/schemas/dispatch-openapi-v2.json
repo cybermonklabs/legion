@@ -23249,6 +23249,10 @@
             ],
             "type": "string"
           },
+          "write_receipt_expired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "written_at": {
             "format": "date-time",
             "type": "string"
@@ -36753,6 +36757,10 @@
               "written",
               "unconfirmed"
             ],
+            "type": "string"
+          },
+          "write_receipt_expired_at": {
+            "format": "date-time",
             "type": "string"
           },
           "written_at": {

@@ -818,7 +818,7 @@ func messageDeliveryReceipt(
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt,
+			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
 		})
 }
 
@@ -1417,10 +1417,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	case input.Error != nil && messageDeliverySettled(attempt):
 		response = attempt
 	case input.Error != nil:
-		// A host refusal settles the outcome even if native-write evidence arrived first.
-		// Keep written_at as independent evidence and leave legacy receipt metadata null.
+		// A host refusal settles the outcome even if native-write evidence arrived first, and it
+		// replaces Dispatch's own expiry, whose fact it clears. Keep written_at as independent
+		// evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null
+			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
+				write_receipt_expired_at = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, *input.Error,
@@ -1457,7 +1459,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// session's node alone and no delivered_to (queueAnsweredDelivery).
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
+					write_receipt_expired_at = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
@@ -1632,7 +1635,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, withdrawn_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1642,7 +1645,8 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt, &delivery.WithdrawnAt,
+		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
+		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
