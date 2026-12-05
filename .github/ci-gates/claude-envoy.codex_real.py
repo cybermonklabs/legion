@@ -45,4 +45,6 @@ GATE = gate("codex_real", "claude-envoy", step=CODEX_REAL_STEP, reads=reads(
 ] + envoy_client_dep(f"{CODEX_BUILD}, whose bundles import @legion/envoy-client/* "
                      "(`packages/claude-envoy/src/envoy-channel-server.ts#@legion/envoy-client/transport`)")
   + install_codex("claude-envoy", "whose native binary `packages/claude-envoy/tests/codex-real.test.ts#codex` names")
-  + bun_job("claude-envoy") + bun_test_run("claude-envoy", CODEX_REAL_STEP))
+  + bun_job("claude-envoy", install_step="Run bun install --frozen-lockfile")
+  + reads((".github/scripts/install-frozen-bun.sh", at("claude-envoy", "Run bun install --frozen-lockfile")))
+  + bun_test_run("claude-envoy", CODEX_REAL_STEP))
