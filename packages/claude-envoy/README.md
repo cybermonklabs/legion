@@ -349,6 +349,8 @@ and does not register.
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
+  Failed standby starts retry after one second, doubling the delay up to one minute.
+  Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
   registration has been removed by a successful, client-instance-guarded DELETE. Failed or
@@ -382,6 +384,8 @@ and does not register.
   network. The manifest pre-approves that one tool, since Codex asks before every call of a
   plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
+
+### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
 stand-in model; it skips without one, and nothing in CI installs Codex.
@@ -452,18 +456,31 @@ Cleanup also stops the test-owned native updater from its PID record; native dae
 This handles a native Codex shutdown hang reproduced without Envoy installed.
 It does not change Envoy's product shutdown or the conversation assertions and bounds.
 
+### Published Codex smoke
+
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
-The smoke accepts three environment inputs:
+The smoke accepts five environment inputs:
 
 - `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
+- `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.
+- `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
 
 The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
+
+The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+Installing a specific plugin release also requires `npm` and `tar`.
+On exit, it stops its tmux server and runs native daemon stop.
+It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
+Only that verified updater receives SIGTERM, followed by SIGKILL if it remains alive after five seconds.
+Both waits are bounded to five seconds. An exited updater, including a zombie, needs no signal.
+If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home.
+Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash
 CODEX_SMOKE_VERSION=0.172.0 \

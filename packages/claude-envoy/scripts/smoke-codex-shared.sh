@@ -14,16 +14,96 @@ for tool in codex dispatch jq tmux; do
 done
 [[ "$(codex --version)" == "codex-cli $version" ]] || unknown "Use Codex CLI $version"
 [[ -t 0 ]] || unknown "Run from an interactive terminal"
+[[ "$(uname -s)" == Linux && -r /proc/self/stat && -r /proc/self/cmdline && -r /proc/self/environ ]] ||
+  unknown "Linux with readable /proc process files is required for updater cleanup"
 
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"
 mkdir -p "$CODEX_HOME" "$work"/{first,second,overview}
 socket="envoy-smoke-${work##*.}"
 mux() { tmux -f /dev/null -L "$socket" "$@"; }
+# Return 1 for an exited process, including zombies, and 2 when its identity cannot be read.
+updater_start() {
+  local pid="$1" stat
+  local -a fields
+  if ! IFS= read -r stat 2>/dev/null <"/proc/$pid/stat"; then
+    [[ ! -d "/proc/$pid" ]] && return 1
+    printf 'FAIL cleanup could not read updater PID %s start time\n' "$pid" >&2
+    return 2
+  fi
+  read -r -a fields <<<"${stat##*) }"
+  [[ "${fields[0]:-}" == Z || "${fields[0]:-}" == X ]] && return 1
+  if [[ ! "${fields[19]:-}" =~ ^[0-9]+$ ]]; then
+    printf 'FAIL cleanup could not identify updater PID %s\n' "$pid" >&2
+    return 2
+  fi
+  printf '%s\n' "${fields[19]}"
+}
+
+stop_updater() {
+  local record="$CODEX_HOME/app-server-daemon/daemon-updater.pid"
+  local pid started current status signal verified deadline
+  if ! pid="$(jq -ers 'select(length == 1) | .[0].pid | select(type == "number") |
+    select(. > 1 and . <= 2147483647 and . == floor)' "$record" 2>/dev/null)"; then
+    [[ ! -e "$record" ]] && return 0
+    printf 'FAIL cleanup could not read updater PID record %s\n' "$record" >&2
+    return 1
+  fi
+  started="$(updater_start "$pid")" || {
+    status=$?
+    (( status == 1 )) && return 0
+    return 1
+  }
+  for signal in TERM KILL; do
+    verified=0
+    if jq -en --arg home "$CODEX_HOME" \
+      --rawfile command "/proc/$pid/cmdline" --rawfile environment "/proc/$pid/environ" '
+        ($command | split("\u0000")) as $argv |
+        ($argv[0] | split("/") | last) == "codex" and
+        $argv[1:4] == ["app-server", "daemon", "pid-update-loop"] and
+        ($environment | split("\u0000") | map(select(startswith("CODEX_HOME=")))) ==
+          ["CODEX_HOME=" + $home]' >/dev/null 2>&1; then
+      verified=1
+    fi
+    # Recheck after reading argv and the environment, before either exact-PID signal.
+    current="$(updater_start "$pid")" || {
+      status=$?
+      (( status == 1 )) && return 0
+      return 1
+    }
+    [[ "$current" == "$started" ]] || return 0
+    if (( ! verified )); then
+      printf 'FAIL cleanup refused unverified native updater PID %s for %s\n' "$pid" "$CODEX_HOME" >&2
+      return 1
+    fi
+    kill -s "$signal" -- "$pid" 2>/dev/null || true
+    deadline=$((SECONDS + 5))
+    while :; do
+      current="$(updater_start "$pid")" || {
+        status=$?
+        (( status == 1 )) && return 0
+        return 1
+      }
+      [[ "$current" == "$started" ]] || return 0
+      (( SECONDS < deadline )) || break
+      sleep 0.1
+    done
+  done
+  printf 'FAIL cleanup native updater PID %s did not exit after SIGKILL\n' "$pid" >&2
+  return 1
+}
+
 cleanup() {
+  local status=$?
   mux kill-server 2>/dev/null || true
   codex app-server daemon stop >/dev/null 2>&1 || true
-  rm -rf -- "$work"
+  if stop_updater; then
+    rm -rf -- "$work"
+  else
+    printf 'FAIL cleanup kept temporary Codex home at %s\n' "$CODEX_HOME" >&2
+    (( status != 0 )) || status=1
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 2' INT TERM

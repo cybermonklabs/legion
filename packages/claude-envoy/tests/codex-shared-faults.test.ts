@@ -1,4 +1,4 @@
-// The Codex plugin under Codex's shared app server: what its review found it must refuse.
+// Shared Codex app-server fault handling, thread isolation, cleanup and retry bounds.
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
