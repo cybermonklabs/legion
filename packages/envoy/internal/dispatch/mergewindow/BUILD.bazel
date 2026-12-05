@@ -31,6 +31,7 @@ go_test(
     name = "mergewindow_test",
     srcs = [
         "budget_repair_test.go",
+        "cold_passes_test.go",
         "conflict_test.go",
         "display_repair_test.go",
         "evaluator_requests_test.go",

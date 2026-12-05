@@ -6,6 +6,8 @@ go_library(
         "client.go",
         "gitrepo.go",
         "method.go",
+        "packs.go",
+        "stats.go",
         "worker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
@@ -16,8 +18,13 @@ go_test(
     name = "conflicts_test",
     srcs = [
         "export_test.go",
+        "maintain_test.go",
+        "method_test.go",
         "worker_test.go",
     ],
     embed = [":conflicts"],
-    deps = ["//packages/envoy/internal/dispatch/mergewindow/mergewindowtest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/testwait",
+    ],
 )
