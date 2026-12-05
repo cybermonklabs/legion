@@ -247,7 +247,8 @@ test("V2: the tree wins, otherwise main-thread Markdown keeps only typed block i
   const parseWorker = installFakeParseWorker();
   try {
     const props = {
-      thread: { blockId: "intro", markId: "gone", children: <p>Thread words</p> },
+      thread: { markId: "gone", children: <p>Thread words</p> },
+      threadAnchor: { blockId: "intro" },
       threadPlacement: { kind: "placed" as const, id: "intro" },
     };
     const view = renderDisplay({
@@ -512,7 +513,8 @@ test("V11: the rail follows the block's top, filters the margin and centres and 
       ),
       blocks: [blockEntry("second", 7, 14, 2)],
     },
-    thread: { blockId: "first", markId: "gone", children: <Replies /> },
+    thread: { markId: "gone", children: <Replies /> },
+    threadAnchor: { blockId: "first" },
     threadPlacement: { kind: "placed", id: "first" },
   });
   try {
@@ -865,7 +867,8 @@ test("V16: the selected mark is active and other served marks keep their states"
   ];
   renderDisplay({
     text: { markdown: "Served marks", tree: tree(paragraph("p", ...runs)) },
-    thread: { blockId: "p", markId: "chosen", children: "Thread" },
+    thread: { markId: "chosen", children: "Thread" },
+    threadAnchor: { blockId: "p" },
     threadPlacement: { kind: "placed", id: "p" },
   });
   const article = await drawnDocument();
@@ -1038,7 +1041,8 @@ function capturedProps(row: CapturedRead, i = 0, markdown = ""): Partial<Documen
   if (placement.kind !== "placed") throw new Error(`Could not place ${anchor.mark_id}`);
   return {
     text: { markdown, tree: row.markdown_tree },
-    thread: { blockId: anchor.block_id, children: <p>Thread quote</p>, markId: anchor.mark_id },
+    thread: { children: <p>Thread quote</p>, markId: anchor.mark_id },
+    threadAnchor: { blockId: anchor.block_id },
     threadPlacement: placement,
   };
 }
@@ -1146,14 +1150,16 @@ test("D8: the older tree draws a typed anchor without inventing IDs or marks", a
   if (plain === undefined || typed === undefined) throw new Error("Missing old server captures");
   const view = renderDisplay({
     text: { markdown: plain.markdown, tree: plain.latest },
-    thread: { blockId: "lost", children: <p>Thread quote</p>, markId: "gone" },
+    thread: { children: <p>Thread quote</p>, markId: "gone" },
+    threadAnchor: { blockId: "lost" },
     threadPlacement: { kind: "placed", id: "lost" },
   });
   const doc = await drawnDocument();
   expect(doc.querySelector("[data-block-id], [data-id], [data-dispatch-thread-slot]")).toBeNull();
   view.rerender({
     text: { markdown: typed.markdown, tree: typed.latest },
-    thread: { blockId: "inside-q2", children: <p>Thread quote</p>, markId: "gone" },
+    thread: { children: <p>Thread quote</p>, markId: "gone" },
+    threadAnchor: { blockId: "inside-q2" },
     threadPlacement: { kind: "placed", id: "q2" },
   });
   await drawnDocument();

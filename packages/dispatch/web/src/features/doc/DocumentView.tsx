@@ -78,14 +78,19 @@ export interface DocumentViewProps {
   readOnly: boolean;
   rowResolution: boolean;
   onAskAnswered?: (askId: string) => void;
+  /** The thread drawn in its anchor's slot. The host hands its own object through unchanged, so
+   *  the composer census follows `children` from the host to this slot. */
   thread?: {
+    markId: string | null;
+    children: ReactNode;
+  };
+  /** Where `thread` is anchored, read only with a thread. */
+  threadAnchor?: {
     /** The anchor's own block, which names the thread's slot; `threadPlacement` says where the
      *  thread is drawn. */
     blockId: string;
     /** The Inbox row, so changing its placement does not remount the thread. */
     item?: string;
-    markId: string | null;
-    children: ReactNode;
   };
   threadPlacement?: ThreadPlacement;
   highlight?: Highlight;
@@ -428,6 +433,7 @@ function DrawnDocument({
   rowResolution,
   onAskAnswered,
   thread,
+  threadAnchor,
   threadPlacement,
   highlight,
   changeBaseline,
@@ -442,9 +448,10 @@ function DrawnDocument({
   // A decision pane passes its own placement too, but only a thread takes the anchor's wrapper.
   const threadBlockId =
     thread === undefined || threadPlacement?.kind !== "placed" ? undefined : threadPlacement.id;
-  const anchorBlockId = thread?.blockId;
+  const anchorBlockId = thread === undefined ? undefined : threadAnchor?.blockId;
   const threadMarkId = thread?.markId;
-  const threadItem = thread?.item ?? threadMarkId ?? anchorBlockId;
+  const threadItem =
+    thread === undefined ? undefined : (threadAnchor?.item ?? threadMarkId ?? anchorBlockId);
   const threadSlot = useMemo(() => {
     if (threadItem === undefined) return undefined;
     const slot = document.createElement("div");

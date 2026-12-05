@@ -510,7 +510,8 @@ export function DocumentPane({
         servedAsk={servedAsk}
         surface="document-pane-body"
         text={{ markdown: text.markdown, tree, blocks: text.blocks }}
-        thread={anchoredThread === undefined ? undefined : { ...anchoredThread, blockId, item }}
+        thread={anchoredThread}
+        threadAnchor={{ blockId, item }}
         threadPlacement={placement}
       />
     );
