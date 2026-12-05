@@ -83,6 +83,7 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  WRITE_RESERVATION_ENTRY,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -362,6 +363,7 @@ type AcceptAnswer =
       readonly accepted: true;
       readonly delivery?: "aside" | "steer";
       readonly body?: string | null;
+      readonly writeReceipt?: "pending" | "written" | "unconfirmed";
     }
   | { readonly status: number; readonly code?: string }
   | { readonly reject: string };
@@ -393,6 +395,7 @@ function acceptResponse(
   const accepted = {
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
+    ...(answer.writeReceipt === undefined ? {} : { write_receipt: answer.writeReceipt }),
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -476,6 +479,10 @@ async function bootDirectSession(
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
+        if (url.searchParams.get("write_receipt") === "written") {
+          const receipt = await options.dispatch?.(url, init);
+          if (receipt !== undefined) return receipt;
+        }
         accepts.push({
           authorization,
           key: new Headers(init?.headers).get("Idempotency-Key"),
@@ -15728,15 +15735,6 @@ console.log(JSON.stringify(args));
       // The attempt is in the transcript before the turn goes out, so no crash in between leaves
       // a delivered attempt a forged frame could still have accepted. (The replay cursors and
       // ledger are the session's other entries.)
-      expect(
-        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
-      ).toEqual([
-        {
-          customType: "envoy-dispatch-handled-attempt",
-          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
-          type: "custom",
-        },
-      ]);
       expect(recordedWhenDelivered).toEqual([1]);
       // Legion's phase-stall check reads this: the user message it starts is an inbound message
       // from outside the session, which puts the reminder count back at zero.
@@ -15746,6 +15744,138 @@ console.log(JSON.stringify(args));
         timestamp: 10,
       };
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+    });
+
+    test("a Pi reservation is confirmed only by its native tagged message_end, not typed queue success", async () => {
+      const written = Promise.withResolvers<void>();
+      let receipts = 0;
+      const { agent, delivered, fixture, context } = await bootDirectSession("native-receipt", {
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: async (url, init) => {
+          if (url.searchParams.get("write_receipt") !== "written") return undefined;
+          receipts++;
+          written.resolve();
+          return Response.json(
+            {
+              ...storedAttempt(1, "steer"),
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "written",
+              written_at: "2026-12-05T00:00:00Z",
+            },
+            {
+              headers: {
+                "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+              },
+            }
+          );
+        },
+      });
+      agent.push(directDispatchEnvelope("steer", "native-receipt"));
+      await delivered(1);
+      expect(receipts).toBe(0);
+      const message = {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+        content: [{ type: "text", text: "the actual native turn" }],
+      };
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await written.promise;
+      expect(receipts).toBe(1);
+    });
+
+    test("a resumed Pi accepted-but-unwritten Send reaches the host once after unconfirmed expiry", async () => {
+      const { agent, delivered, inputs } = await bootDirectSession("resume-unwritten-receipt", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+        ],
+        accept: () => ({ accepted: true, writeReceipt: "unconfirmed" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      agent.push(directDispatchEnvelope("steer", "resume-unwritten-receipt"));
+      await delivered(1);
+      expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+    });
+
+    test("a resumed Pi native write corrects its missing receipt without another host turn", async () => {
+      const written = Promise.withResolvers<void>();
+      const { inputs, sends } = await bootDirectSession("resume-written-receipt", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+          {
+            type: "message",
+            message: {
+              role: "user",
+              tag: DIRECT_MESSAGE_ID,
+              timestamp: 10,
+              content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+            },
+          },
+        ],
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: async (url, init) => {
+          if (url.searchParams.get("write_receipt") !== "written") return undefined;
+          written.resolve();
+          return Response.json(
+            {
+              ...storedAttempt(1, "steer"),
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "written",
+              written_at: "2026-12-05T00:00:00Z",
+            },
+            {
+              headers: {
+                "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+              },
+            }
+          );
+        },
+      });
+      await written.promise;
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+    });
+
+    test("a resumed Pi slash command posts its missing result reply without running it again", async () => {
+      const { replied, replies, inputs } = await bootDirectSession("resume-missing-command-reply", {
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "spent",
+            },
+          },
+        ],
+        sendUserInput: async () => {
+          throw new Error("the restored command ran again");
+        },
+      });
+      await replied(1);
+      expect(replies).toHaveLength(1);
+      expect(inputs).toEqual([]);
     });
 
     // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's

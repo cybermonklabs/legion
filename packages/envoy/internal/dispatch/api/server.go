@@ -187,6 +187,8 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is the listener's authoritative gone horizon. Zero uses its default.
+	DeliveryGoneHorizon time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -416,7 +418,8 @@ type DepsInput struct {
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter    time.Duration
+	DeliveryGoneHorizon time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -546,6 +549,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
+		DeliveryGoneHorizon:    input.DeliveryGoneHorizon,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -982,6 +986,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		ArmExit:           s.natsExit.arm,
 		ResumeDeliveries:  s.resumeOwedDeliveries,
 		EventHead:         s.eventFeedHead,
+		RunWriteReceipts:  s.runWriteReceipts,
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
 	}
@@ -1002,6 +1007,8 @@ type Background struct {
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
+	// RunWriteReceipts reconciles accepted deliveries independently of the send sweep.
+	RunWriteReceipts func(context.Context, <-chan struct{})
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so

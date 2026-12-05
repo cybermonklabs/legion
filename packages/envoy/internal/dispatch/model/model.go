@@ -4253,6 +4253,10 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
+	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
+	WriteReceipt *string    `json:"write_receipt,omitempty"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null
@@ -4364,8 +4368,10 @@ type MessageDeliveryEventPayload struct {
 	State string `json:"state"`
 	// Duplicate reports that the stream already held this message, so the recipient gained
 	// nothing from this attempt. Absent means false.
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Duplicate    bool       `json:"duplicate,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the

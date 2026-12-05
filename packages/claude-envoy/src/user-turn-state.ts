@@ -40,7 +40,7 @@ const HANDLED_ATTEMPTS_MAX = 1_000
 const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
-const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
+const CommandReceiptSchema = z.enum(["queued", "started", "interrupted", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
 /**
@@ -51,6 +51,9 @@ export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  interrupted: z.array(z.string()).optional(),
+  receipts: z.array(z.string()).optional(),
+  host_queued: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -93,6 +96,11 @@ export interface UserTurnState {
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
    *  a queued one and the file records that fact. A replay can retry the same first reply. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  canRecover(key: string): boolean
+  receiptMode(key: string, supported: boolean): Promise<void>
+  hostQueued(key: string): boolean
+  queuedAtHost(key: string): Promise<void>
+  unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
@@ -101,7 +109,22 @@ export interface UserTurnState {
 
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const commands = new Map<string, CommandReceipt>(
+    restored.commands
+      .slice(-HANDLED_ATTEMPTS_MAX)
+      .map(
+        ([key, receipt]) =>
+          [
+            key,
+            receipt === "started" || restored.interrupted?.includes(key)
+              ? ("interrupted" as const)
+              : receipt,
+          ] as const,
+      ),
+  )
+  const recoveryKeys = new Set(restored.commands.map(([key]) => key))
+  const receipts = new Set(restored.receipts ?? [])
+  const hostQueued = new Set(restored.host_queued ?? [])
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
@@ -109,7 +132,19 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const snapshot = (): string => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
-      commands: [...commands],
+      ...(receipts.size === 0 ? {} : { receipts: [...receipts] }),
+      ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      commands: [...commands].map(([key, receipt]) => [
+        key,
+        receipt === "interrupted" ? "queued" : receipt,
+      ]),
+      ...([...commands.values()].includes("interrupted")
+        ? {
+            interrupted: [...commands]
+              .filter(([, receipt]) => receipt === "interrupted")
+              .map(([key]) => key),
+          }
+        : {}),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     return `${JSON.stringify(state)}\n`
@@ -126,6 +161,17 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     handled: (key) => handled.has(key),
     handle(key) {
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      rememberBounded(receipts, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    canRecover: (key) => receipts.has(key),
+    receiptMode(key, supported) {
+      if (supported || !receipts.delete(key)) return Promise.resolve()
+      return write()
+    },
+    hostQueued: (key) => hostQueued.has(key),
+    queuedAtHost(key) {
+      rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
       return write()
     },
     command: (key) => commands.get(key),
@@ -154,7 +200,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       const refusal = (async () => {
         const status = commands.get(key)
         if (status === "started" || status === "answered") return true
-        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+        rememberBoundedEntry(
+          commands,
+          key,
+          status === "interrupted" ? status : "queued",
+          HANDLED_ATTEMPTS_MAX,
+        )
         // The previous queue write may have failed after recording the receipt in memory.
         await write()
         if (!(await reply())) return false
@@ -171,6 +222,11 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return refusal
     },
     messageOf: (row) => rows.get(row),
+    unansweredCommands: () =>
+      [...commands].filter(
+        ([key, status]) =>
+          recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
+      ),
     delivered(row, messageId) {
       // The router records the same pair twice by design - the append event the session reported
       // and the call that delivered it, whichever wins - and the second call has nothing to add.

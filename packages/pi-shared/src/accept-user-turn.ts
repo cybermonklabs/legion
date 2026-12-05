@@ -58,6 +58,11 @@ export type UserTurnRefusal =
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
   readonly turn: AcceptedUserTurn;
+  /** Confirms a native transcript write. Never call this for a queue or a handled marker. */
+  readonly written?: () => Promise<void>;
+  readonly alreadyWritten?: boolean;
+  /** A stored reply or host refusal is authoritative; it is not another turn to inject. */
+  readonly answered?: boolean;
 }
 
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
@@ -81,6 +86,12 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
+  /** A host with native idempotent writes may reconcile a previously handled reservation. */
+  readonly recoverHandled?: boolean;
+  /** Checks actual native rows, not the pre-accept handled marker. */
+  readonly wasWritten?: (delivery: DispatchDelivery) => boolean;
+  /** Records whether this server supports receipts, without upgrading legacy accepts. */
+  readonly receiptMode?: (key: string, supported: boolean) => void | Promise<void>;
 }
 
 /**
@@ -137,11 +148,12 @@ export async function acceptUserTurn(
   if (!isUserTurnCandidate(rendered)) return undefined;
   const { delivery } = rendered;
   const key = handledAttemptKey(delivery.id, delivery.attempt);
-  if (options.handled(key)) {
+  const alreadyHandled = options.handled(key);
+  if (alreadyHandled && options.recoverHandled !== true) {
     options.warn({ delivery, reason: "handled" });
     return undefined;
   }
-  await options.handle(key, delivery);
+  if (!alreadyHandled) await options.handle(key, delivery);
   try {
     options.checkRecipient();
     const dispatch = await options.dispatch();
@@ -151,14 +163,39 @@ export async function acceptUserTurn(
       delivery.id,
       delivery.attempt,
       { actor: { id: options.actorId, kind: "session" } },
-      options.checkRecipient
+      options.checkRecipient,
+      alreadyHandled ? "recover" : "required"
     );
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
       return undefined;
     }
-    return { delivery, turn };
+    await options.receiptMode?.(key, accepted.write_receipt != null);
+    return {
+      delivery,
+      ...(accepted.answered === true || accepted.reply_id != null ? { answered: true } : {}),
+      ...(accepted.write_receipt === "written" || options.wasWritten?.(delivery) === true
+        ? { alreadyWritten: true }
+        : {}),
+      turn,
+      ...(accepted.write_receipt === "pending" || accepted.write_receipt === "unconfirmed"
+        ? {
+            written: async () => {
+              const client = await options.dispatch();
+              if (client === undefined)
+                throw new Error("Dispatch is not configured for the write receipt");
+              await client.acceptMessageDelivery(
+                delivery.id,
+                delivery.attempt,
+                { actor: { id: options.actorId, kind: "session" } },
+                undefined,
+                "written"
+              );
+            },
+          }
+        : {}),
+    };
   } catch (error) {
     options.warn(
       error instanceof DispatchWriteLandedError

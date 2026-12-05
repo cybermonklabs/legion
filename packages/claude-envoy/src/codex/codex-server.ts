@@ -658,10 +658,11 @@ export async function runCodexEnvoyServer(): Promise<void> {
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
-            expect: (text, messageId) => stream?.expect(text, messageId),
+            expect: (text, messageId, written) => stream?.expect(text, messageId, written),
             reply,
             sessionId: () => id.id,
             state,
+            wasWritten: (messageId) => stream?.hasWritten(messageId, state.messageOf) === true,
             warn,
           }),
         reopen,

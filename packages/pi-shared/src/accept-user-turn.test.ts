@@ -267,3 +267,87 @@ test("a session with no Dispatch records the attempt and keeps the card without 
   expect(session.order).toEqual([`handle:${MESSAGE}#1`]);
   expect(session.refusals).toEqual([]);
 });
+
+test("a reservation is not a native write and only the host's positive receipt confirms it", async () => {
+  const calls: (string | undefined)[] = [];
+  const session = host();
+  const client = {
+    acceptMessageDelivery: async (
+      _id: string,
+      _attempt: number,
+      _actor: unknown,
+      _check: unknown,
+      receipt?: string
+    ) => {
+      calls.push(receipt);
+      return {
+        body: "stored text",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: receipt === "written" ? "written" : "pending",
+        written_at: receipt === "written" ? "2026-12-05T00:00:00Z" : undefined,
+      };
+    },
+  } as unknown as DispatchClient;
+  const accepted = await acceptUserTurn({
+    ...session,
+    dispatch: async () => client,
+    rendered: renderInbound(personSends("untrusted frame text"), SESSION, DIRECT),
+  });
+  expect(calls).toEqual(["required"]);
+  expect(accepted?.turn.body).toBe("stored text");
+  await accepted?.written?.();
+  expect(calls).toEqual(["required", "written"]);
+});
+
+test("a handled reservation recovers only an existing accept and checks native rows separately", async () => {
+  const calls: (string | undefined)[] = [];
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const client = {
+    acceptMessageDelivery: async (
+      _id: string,
+      _attempt: number,
+      _actor: unknown,
+      _check: unknown,
+      receipt?: string
+    ) => {
+      calls.push(receipt);
+      return { body: "stored", delivery: "steer", message_id: MESSAGE, write_receipt: "pending" };
+    },
+  } as unknown as DispatchClient;
+  const accepted = await acceptUserTurn({
+    ...session,
+    dispatch: async () => client,
+    recoverHandled: true,
+    wasWritten: () => false,
+    rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+  });
+  expect(calls).toEqual(["recover"]);
+  expect(accepted?.alreadyWritten).toBeUndefined();
+  expect(session.entries).toEqual([]);
+});
+
+test("a positive server receipt or stored reply prevents another native handoff", async () => {
+  for (const outcome of [
+    { write_receipt: "written", written_at: "2026-12-05T00:00:00Z" },
+    { write_receipt: "pending", answered: true },
+    { write_receipt: "pending", reply_id: "stored-refusal" },
+  ]) {
+    const session = host();
+    const client = {
+      acceptMessageDelivery: async () => ({
+        body: "stored",
+        delivery: "steer",
+        message_id: MESSAGE,
+        ...outcome,
+      }),
+    } as unknown as DispatchClient;
+    const accepted = await acceptUserTurn({
+      ...session,
+      dispatch: async () => client,
+      wasWritten: () => false,
+      rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
+    });
+    expect(accepted?.alreadyWritten === true || accepted?.answered === true).toBe(true);
+  }
+});

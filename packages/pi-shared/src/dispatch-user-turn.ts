@@ -39,6 +39,10 @@ export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REAS
 export const MOVED_COMMAND_REFUSAL =
   "The message was not sent: this session closed before the command ran.";
 
+/** A process stopped after handoff but before storing the command's result. */
+export const INTERRUPTED_COMMAND_REPLY =
+  "The session ended before it confirmed this command's result. The result is unknown. The command was not run again.";
+
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and
@@ -47,6 +51,37 @@ export const MOVED_COMMAND_REFUSAL =
  * restart or a switch to another branch of the tree.
  */
 export const HANDLED_ATTEMPT_ENTRY = "envoy-dispatch-handled-attempt";
+export const WRITE_RESERVATION_ENTRY = "envoy-dispatch-write-reservation";
+
+/** New plugins record a requested receipt before accepting. A legacy answer cancels that intent. */
+export function requestedWriteReceipts(entries: readonly unknown[]): Set<string> {
+  const requested = new Set<string>();
+  for (const entry of entries) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("type" in entry) ||
+      entry.type !== "custom"
+    )
+      continue;
+    if (!("customType" in entry) || entry.customType !== WRITE_RESERVATION_ENTRY) continue;
+    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
+    const data = entry.data;
+    if (
+      !("message_id" in data) ||
+      typeof data.message_id !== "string" ||
+      !("attempt" in data) ||
+      typeof data.attempt !== "number" ||
+      !("requested" in data) ||
+      typeof data.requested !== "boolean"
+    )
+      continue;
+    const key = handledAttemptKey(data.message_id, data.attempt);
+    if (data.requested) requested.add(key);
+    else requested.delete(key);
+  }
+  return requested;
+}
 
 /** One attempt's key in the set of handled attempts: a message id and an attempt number. */
 export function handledAttemptKey(messageId: string, attempt: number): string {
@@ -83,6 +118,29 @@ export function handledAttempts(entries: readonly unknown[]): Set<string> {
  *  message the session took as its typed turn, which the host tags with that message's id. */
 export function handledMessages(entries: readonly unknown[]): Set<string> {
   return new Set(handledRecords(entries).map(({ messageId }) => messageId));
+}
+
+/** Attempts whose native messages carry their exact Dispatch tag. A handled marker alone
+ *  proves no write. Restores use this to repeat a positive receipt lost before process death. */
+export function writtenUserTurnAttempts(
+  entries: readonly unknown[]
+): { readonly messageId: string; readonly attempt: number }[] {
+  const written = new Set<string>();
+  for (const entry of entries) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("type" in entry) ||
+      entry.type !== "message"
+    )
+      continue;
+    if (!("message" in entry) || typeof entry.message !== "object" || entry.message === null)
+      continue;
+    const message = entry.message;
+    if (!("role" in message) || (message.role !== "user" && message.role !== "custom")) continue;
+    if ("tag" in message && typeof message.tag === "string") written.add(message.tag);
+  }
+  return handledRecords(entries).filter(({ messageId }) => written.has(messageId));
 }
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it

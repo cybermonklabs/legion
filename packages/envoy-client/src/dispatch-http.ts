@@ -3055,14 +3055,18 @@ export class DispatchClient {
     id: string,
     attempt: number,
     input: { readonly actor: Actor },
-    beforeFirstSend?: () => void
+    beforeFirstSend?: () => void,
+    writeReceipt?: "required" | "recover" | "written"
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       input,
-      { beforeFirstSend }
+      {
+        beforeFirstSend,
+        query: writeReceipt === undefined ? undefined : { write_receipt: writeReceipt },
+      }
     );
   }
 

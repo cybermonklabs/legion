@@ -27,7 +27,8 @@ export interface CodexAgentStream {
   delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string): void
+  expect(text: string, dispatchMessageId: string, written?: (row: string) => Promise<void>): void
+  hasWritten(messageId: string, messageOf: (row: string) => string | undefined): boolean
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -80,8 +81,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   /** The last timestamp handed to a message: each gets one strictly past it, since the publisher
    *  keys an assistant message by its timestamp. */
   let allocated = 0
-  const expected: { key: string; dispatchMessageId: string }[] = []
+  const expected: {
+    key: string
+    dispatchMessageId: string
+    written?: (row: string) => Promise<void>
+  }[] = []
   const toolNames = new Map<string, string>()
+  const nativeRows = new Set<string>()
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
@@ -91,11 +97,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const record = (message: Record<string, unknown>, dispatchMessageId?: string): void => {
     publisher.record(framesSubject(), message, false, dispatchMessageId)
   }
-  const tagFor = (text: string): string | undefined => {
+  const tagFor = (text: string, row: string): string | undefined => {
     const key = comparableLines(text).join("\n")
     const index = expected.findIndex((entry) => entry.key === key)
     if (index < 0) return undefined
     const [entry] = expected.splice(index, 1)
+    void entry
+      ?.written?.(row)
+      .catch((error: unknown) => warn(`could not confirm a Codex native write: ${String(error)}`))
     return entry?.dispatchMessageId
   }
 
@@ -133,7 +142,25 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event) {
       if (control.stopped) return
+      if (event.kind === "user" || event.kind === "hook-context") nativeRows.add(event.id)
       switch (event.kind) {
+        case "hook-context":
+          for (const entry of [...expected]) {
+            if (
+              !event.text.includes(
+                `A person wrote to you from Dispatch (message ${entry.dispatchMessageId}):\n`,
+              )
+            )
+              continue
+            const index = expected.indexOf(entry)
+            if (index >= 0) expected.splice(index, 1)
+            void entry
+              .written?.(event.id)
+              .catch((error: unknown) =>
+                warn(`could not confirm a Codex native write: ${String(error)}`),
+              )
+          }
+          return
         case "settings":
           if (event.model !== model) {
             model = event.model
@@ -148,7 +175,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
               tag: event.id,
               timestamp: at(event.at),
             },
-            tagFor(event.text),
+            tagFor(event.text, event.id),
           )
           return
         case "assistant":
@@ -200,22 +227,35 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       // tag kept for that row is dropped rather than left for a later message with the same words.
       if (dispatchMessageId !== undefined) {
         const index = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
-        if (index >= 0) expected.splice(index, 1)
+        if (index >= 0 && expected[index]?.written === undefined) expected.splice(index, 1)
       }
       record(
         { content: [{ text, type: "text" }], role: "user", timestamp: at(now()) },
         dispatchMessageId,
       )
     },
-    expect(text, dispatchMessageId) {
-      expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
-      while (expected.length > EXPECTED_MAX) expected.shift()
+    expect(text, dispatchMessageId, written) {
+      expected.push({
+        dispatchMessageId,
+        key: comparableLines(text).join("\n"),
+        ...(written === undefined ? {} : { written }),
+      })
+      while (expected.length > EXPECTED_MAX) {
+        const removable = expected.findIndex((entry) => entry.written === undefined)
+        if (removable < 0) break
+        expected.splice(removable, 1)
+      }
+    },
+    hasWritten(messageId, messageOf) {
+      for (const row of nativeRows) if (messageOf(row) === messageId) return true
+      return false
     },
     rebind(next) {
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
       expected.length = 0
+      nativeRows.clear()
       toolNames.clear()
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

@@ -1026,3 +1026,34 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
     await rm(session.directory, { recursive: true, force: true })
   }
 })
+
+test("a confirmed native write prevents another Claude handoff without local replay state", async () => {
+  for (const inPane of [false, true]) {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    let inboxWrites = 0
+    const session = await harness({
+      link: mod.link,
+      accept: () => ({
+        ...accepted("already written"),
+        write_receipt: "written",
+        written_at: "2026-12-05T00:00:00Z",
+      }),
+      ...(inPane
+        ? {
+            inbox: async () => {
+              inboxWrites++
+            },
+          }
+        : {}),
+    })
+    try {
+      expect(
+        await session.router.route(renderInbound(personSends("replayed frame"), SESSION, DIRECT)),
+      ).toBe(true)
+      expect(mod.madeOf("session.message")).toEqual([])
+      expect(inboxWrites).toBe(0)
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})

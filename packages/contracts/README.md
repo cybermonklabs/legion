@@ -40,8 +40,19 @@ Change the source and regenerate; never edit these by hand.
   `bun run gen:api` after a pull or a branch switch that changes a document. Only type checks read
   the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with
   `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
+
 - `scripts/adopt-api-layout.sh` takes the modules out of a merge of main into a branch made while
   they were committed, with git or jj.
+
+## Delivery receipts
+
+Accepted user-turn deliveries can carry optional `write_receipt` and `written_at` fields.
+`pending` means acceptance reserved the attempt without confirming a native transcript write.
+`written` records a positive native write receipt.
+`unconfirmed` means the session became gone without that receipt or a stored reply.
+It permits resend but does not cancel an original message that a resumed session may still receive.
+Legacy deliveries omit these fields and are not newly expired.
+Message-delivery events carry the same optional receipt fields.
 
 ## GitHub Topic Hierarchy
 

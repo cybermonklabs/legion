@@ -1228,6 +1228,7 @@ func main() {
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
+	writeReceiptsWake := listenerHub.Wake(api.EventsChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -1751,6 +1752,7 @@ func main() {
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go background.RunWriteReceipts(ctx, writeReceiptsWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The consumer recomputes an issue when one of its five inputs moves - the
@@ -2757,6 +2759,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.DeliveryGoneHorizon = boot.RoleHolderWindows.Horizon
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow

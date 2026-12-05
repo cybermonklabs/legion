@@ -95,6 +95,7 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -266,6 +267,8 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
+  /** Exact native turn identity when a card replays a person's accepted Send. */
+  readonly dispatchMessageId?: string
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
@@ -752,6 +755,7 @@ export function createChannelDelivery(input: {
    *  it has one, which is what the Legion bridge answers the line by. */
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
     content,
+    ...(isUserTurnCandidate(rendered) ? { dispatchMessageId: rendered.delivery.id } : {}),
     ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
   })
 
@@ -786,10 +790,21 @@ export function createChannelDelivery(input: {
     key: string,
     target: DispatchDelivery,
     recipient: string,
+    refusal?: string,
   ): Promise<RelaySettlement> => {
     try {
       const posted = await state.settleCommand(key, () =>
-        movedReply(target, { body: MOVED_COMMAND_REFUSAL }, recipient),
+        movedReply(
+          target,
+          {
+            body:
+              refusal ??
+              (state.command(key) === "interrupted"
+                ? INTERRUPTED_COMMAND_REPLY
+                : MOVED_COMMAND_REFUSAL),
+          },
+          recipient,
+        ),
       )
       return posted ? "done" : "nak"
     } catch (error) {
@@ -876,7 +891,13 @@ export function createChannelDelivery(input: {
                 // that command will have started; on closure, both frames share the refusal.
                 let settlement: Promise<RelaySettlement> | undefined
                 const settle = (): Promise<RelaySettlement> =>
-                  (settlement ??= settleReturnedCommand(state, key, target, recipient))
+                  (settlement ??= settleReturnedCommand(
+                    state,
+                    key,
+                    target,
+                    recipient,
+                    routing.router.commandRefusal,
+                  ))
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
@@ -896,9 +917,15 @@ export function createChannelDelivery(input: {
                 const write = await turn
                 if (write?.acceptedKind === "command") {
                   // The refusal's state write follows the queued write, even if that write failed.
-                  return settleReturnedCommand(state, key, target, recipient)
+                  return settleReturnedCommand(
+                    state,
+                    key,
+                    target,
+                    recipient,
+                    routing.router.commandRefusal,
+                  )
                 }
-                if (write?.acceptedKind === "plain") {
+                if (write?.acceptedKind === "plain" && !write.unconfirmedWrite) {
                   await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
                 }
                 return "nak"
@@ -1275,6 +1302,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (restored === undefined) return
     const state = userTurnState(file, restored)
     routing = { router: options.router(state, reply), state }
+    void routing.router.recover?.()
   }
 
   interface RelayHandoff {
@@ -2295,6 +2323,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
+    void routing?.router.recover?.()
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true

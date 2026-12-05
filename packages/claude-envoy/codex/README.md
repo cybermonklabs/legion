@@ -15,6 +15,22 @@ that joins a running one, and on Codex 0.170.0 every terminal session), and ther
 registers no session with Envoy: such a session gets no Envoy messages and does not show on the
 Agents page, though its `dispatch` tool and its Dispatch hooks still work.
 
+A Dispatch acceptance reserves the Send but does not prove a native write.
+The plugin confirms a native `UserMessage`, or a native `hooks.additional_context` row for an inbox message.
+Neither `codex queue` success nor the plugin's hook-taking file is a write receipt.
+A known durable queue handoff is kept separately and is not enqueued a second time after restart.
+A resumed slash command retries a missing refusal reply without running the command.
+Dispatch keeps a reply that already committed.
+
+Codex 0.154.0 has an unresolved native boundary.
+Its CLI creates a new client message id on every queue invocation.
+Its queue deletes an item after `start_turn_if_idle` reports `Started`, before rollout persistence is guaranteed.
+A process can therefore stop after native queue commit but before the plugin records that handoff.
+Repeating the CLI in that window can duplicate the durable item.
+The plugin cannot prove exact-once recovery for that window from queue absence and transcript absence.
+No native write receipt is inferred from either absence.
+This limitation is separate from the covered accept-before-handoff and missing slash-refusal windows.
+
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins

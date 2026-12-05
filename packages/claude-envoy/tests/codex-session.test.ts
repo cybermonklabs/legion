@@ -732,3 +732,127 @@ describe("the Codex thread a tool call comes from", () => {
     expect(callingThread({ threadId: "" })).toBeUndefined()
   })
 })
+
+test("Codex queue and hook-taking do not confirm a native write; its native hook row does", async () => {
+  const { connection } = fakeConnection()
+  const stream = startCodexAgentStream({ connection, sessionId: "receipt-session" })
+  try {
+    const written: string[] = []
+    stream.expect("stored words", MESSAGE, async (row) => {
+      written.push(row)
+    })
+    stream.delivered("stored words", MESSAGE)
+    expect(written).toEqual([])
+    stream.event({
+      kind: "hook-context",
+      id: "native-context",
+      at: 1,
+      text: `Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch (message ${MESSAGE}):\nstored words`,
+    })
+    expect(written).toEqual(["native-context"])
+  } finally {
+    stream.stop()
+  }
+})
+
+test("a resumed Codex reservation waits for a known durable queue item instead of enqueueing it twice", async () => {
+  const stateFile = userTurnStateFile(directory, "queued-recovery")
+  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  await state.handle(`${MESSAGE}#1`)
+  await state.queuedAtHost(`${MESSAGE}#1`)
+  const resumed = userTurnState(stateFile, await readUserTurnState(stateFile))
+  const calls: (string | undefined)[] = []
+  let queued = 0
+  let native: ((row: string) => Promise<void>) | undefined
+  const client = {
+    acceptMessageDelivery: async (
+      _id: string,
+      _attempt: number,
+      _actor: unknown,
+      _check: unknown,
+      receipt?: string,
+    ) => {
+      calls.push(receipt)
+      return {
+        body: "stored words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: receipt === "written" ? "written" : "pending",
+      }
+    },
+  } as unknown as DispatchClient
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state: resumed,
+    dispatch: async () => client,
+    deliver: async () => {
+      queued++
+    },
+    expect: (_text, _id, written) => {
+      native = written
+    },
+    reply: async () => {
+      throw new Error("plain Send has no reply")
+    },
+    ask: async () => {
+      throw new Error("plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const prepared = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  await prepared?.handoff()
+  expect(queued).toBe(0)
+  expect(calls).toEqual(["recover"])
+  await native?.("actual-native-row")
+  expect(calls).toEqual(["recover", "written"])
+  expect(resumed.messageOf("actual-native-row")).toBe(MESSAGE)
+})
+
+test("a resumed Codex accepted-but-unwritten Send is handed over once even after unconfirmed expiry", async () => {
+  const stateFile = userTurnStateFile(directory, "unwritten-recovery")
+  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  await state.handle(`${MESSAGE}#1`)
+  const resumed = userTurnState(stateFile, await readUserTurnState(stateFile))
+  let queued = 0
+  const client = {
+    acceptMessageDelivery: async () => ({
+      body: "stored words",
+      delivery: "steer",
+      message_id: MESSAGE,
+      write_receipt: "unconfirmed",
+    }),
+  } as unknown as DispatchClient
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state: resumed,
+    dispatch: async () => client,
+    deliver: async () => {
+      queued++
+    },
+    expect: () => undefined,
+    reply: async () => {
+      throw new Error("plain Send has no reply")
+    },
+    ask: async () => {
+      throw new Error("plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const first = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  await first?.handoff()
+  const replay = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  await replay?.handoff()
+  expect(queued).toBe(1)
+})

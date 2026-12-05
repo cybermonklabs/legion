@@ -396,6 +396,10 @@ export const WRITE_ROWS = {
     message_id: z.string(),
     body: z.string(),
     delivery: z.string(),
+    write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullish(),
+    written_at: z.string().nullish(),
+    answered: z.boolean().optional(),
+    reply_id: z.string().nullish(),
   }),
   docEdit: z.looseObject({
     applied: z.number().int(),

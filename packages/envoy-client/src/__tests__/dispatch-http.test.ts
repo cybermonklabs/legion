@@ -3528,3 +3528,33 @@ describe("a path value that is empty", () => {
     expect(asked).toEqual([]);
   });
 });
+
+test("write receipts keep the deployed accept body and distinguish reservation, recovery and native write", async () => {
+  const answer = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    write_receipt: "pending",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(answer),
+    jsonResponse(answer),
+    jsonResponse({ ...answer, write_receipt: "written", written_at: "2026-12-05T00:00:00Z" }),
+    jsonResponse({ message_id: "legacy", body: "stored", delivery: "steer" }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  await client.acceptMessageDelivery("message", 1, { actor }, undefined, "required");
+  await client.acceptMessageDelivery("message", 1, { actor }, undefined, "recover");
+  const written = await client.acceptMessageDelivery("message", 1, { actor }, undefined, "written");
+  const legacy = await client.acceptMessageDelivery("legacy", 1, { actor });
+  expect(requests.map(({ url }) => new URL(url).searchParams.get("write_receipt"))).toEqual([
+    "required",
+    "recover",
+    "written",
+    null,
+  ]);
+  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }, { actor }]);
+  expect(written.write_receipt).toBe("written");
+  expect(written.written_at).toBe("2026-12-05T00:00:00Z");
+  expect(legacy.write_receipt).toBeUndefined();
+});

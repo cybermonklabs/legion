@@ -122,6 +122,8 @@ const acceptDirect = `coalesce((
 type acceptedDelivery struct {
 	model.MessageDelivery
 	Body string `json:"body"`
+	// Answered is a stored reply or a receipt-aware host error. Recovery must not inject it again.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
@@ -155,6 +157,10 @@ type acceptedDelivery struct {
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
+		return
+	}
+	if r.URL.Query().Get("write_receipt") == "written" {
+		s.writtenDelivery(w, r)
 		return
 	}
 	var input actorInput
@@ -252,9 +258,27 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptNotAsideOrSteer,
 			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, delivery))
 		return
+	case taken != nil && *taken == number && (r.URL.Query().Get("write_receipt") == "required" || r.URL.Query().Get("write_receipt") == "recover"):
+		// A resumed host reconciles the native transcript before handing this turn over again.
+		// Do not upgrade a legacy acceptance: its host may already have written without receipts.
+		var answered bool
+		accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
+			select `+messageDeliveryColumns+`, reply_id is not null or coalesce(
+				write_receipt = 'pending' and write_receipt_due_at is null and state = 'failed', false)
+			from message_deliveries where message_id = $1 and attempt = $2
+		`, message.ID, number), &answered)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body, Answered: answered})
+		return
 	case taken != nil:
 		writeError(w, r, apicode.AcceptAlreadyAccepted,
 			fmt.Sprintf("attempt %d of this message was already accepted", *taken))
+		return
+	case r.URL.Query().Get("write_receipt") == "recover":
+		writeError(w, r, apicode.AcceptAlreadyAccepted, "this session has no accepted reservation to recover")
 		return
 	case !latest:
 		writeError(w, r, apicode.AcceptSuperseded,
@@ -282,10 +306,13 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set accepted_at = now(), accepted_as = $3
+		update message_deliveries set accepted_at = now(), accepted_as = $3,
+			write_receipt = case when $4 then 'pending' end,
+			write_receipt_due_at = case when $4 then now() + $5::bigint * interval '1 microsecond' end
 		where message_id = $1 and attempt = $2
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn,
+		message.ID, number, acceptedAsUserTurn, r.URL.Query().Get("write_receipt") == "required",
+		s.writeReceiptHorizon().Microseconds(),
 	))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -301,7 +328,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	s.publish(ctx, appended)
-	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body, Answered: accepted.ReplyID != nil})
 }
 
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under
@@ -742,6 +769,7 @@ func messageDeliveryReceipt(
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
+			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt,
 		})
 }
 
@@ -1333,11 +1361,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			events = append(events, *posted)
 			status = http.StatusCreated
 		}
-	case input.Error != nil && attempt.State == "failed":
+	case input.Error != nil && attempt.State == "failed" && deref(attempt.WriteReceipt) != "unconfirmed":
 		response = attempt
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
+				write_receipt = case when write_receipt = 'unconfirmed' then 'pending' else write_receipt end
+			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, *input.Error,
 		))
@@ -1373,7 +1403,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// session's node alone and no delivered_to (queueAnsweredDelivery).
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
+					write_receipt = case when write_receipt = 'unconfirmed' then 'pending' else write_receipt end
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
@@ -1548,7 +1579,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1558,7 +1589,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs,
+		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

@@ -115,3 +115,50 @@ test("a record nothing has touched for a month is swept, and a current one is ke
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("a restarted started command retries its missing reply without running the command again", async () => {
+  const file = userTurnStateFile(commandState(), "interrupted-command")
+  const key = "message#1"
+  const running = userTurnState(file, await readUserTurnState(file))
+  await running.handle(key)
+  await running.queueCommand(key)
+  let handoffs = 0
+  await running.startCommand(
+    key,
+    () => undefined,
+    () => {
+      handoffs++
+    },
+  )
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
+  expect(await resumed.settleCommand(key, async () => false)).toBe(false)
+  // The on-disk enum stays readable by older plugins. Extra recovery metadata is optional.
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+  const again = userTurnState(file, await readUserTurnState(file))
+  expect(again.unansweredCommands()).toEqual([[key, "interrupted"]])
+  let replies = 0
+  expect(
+    await again.settleCommand(key, async () => {
+      replies++
+      return true
+    }),
+  ).toBe(true)
+  const answered = userTurnState(file, await readUserTurnState(file))
+  expect(answered.unansweredCommands()).toEqual([])
+  expect(replies).toBe(1)
+  expect(handoffs).toBe(1)
+})
+
+test("a known durable Codex queue item remains distinct from a native write after restart", async () => {
+  const file = userTurnStateFile(commandState(), "native-queue")
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle("message#1")
+  await state.queuedAtHost("message#1")
+  const resumed = userTurnState(file, await readUserTurnState(file))
+  expect(resumed.hostQueued("message#1")).toBe(true)
+  expect(resumed.messageOf("message")).toBeUndefined()
+  expect(resumed.canRecover("message#1")).toBe(true)
+  await resumed.receiptMode("message#1", false)
+  expect(userTurnState(file, await readUserTurnState(file)).canRecover("message#1")).toBe(false)
+})

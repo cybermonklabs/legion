@@ -3,7 +3,13 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { acceptLanded, answerBtw, replyWarning, type UserTurnRouter } from "../user-turn-router"
+import {
+  acceptLanded,
+  answerBtw,
+  recoverCommandReplies,
+  replyWarning,
+  type UserTurnRouter,
+} from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
 
@@ -39,8 +45,13 @@ export interface CodexUserTurnOptions {
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
   /** Tells the live view the user message a person's message is about to become. */
-  readonly expect: (text: string, dispatchMessageId: string) => void
+  readonly expect: (
+    text: string,
+    dispatchMessageId: string,
+    written?: (row: string) => Promise<void>,
+  ) => void
   readonly warn: (text: string) => void
+  readonly wasWritten?: (messageId: string) => boolean
 }
 
 const ACCEPT_TIMEOUT_MS = 10_000
@@ -52,6 +63,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
 
   return {
+    recover: () => recoverCommandReplies(options, CODEX_COMMAND_REFUSAL),
+    commandRefusal: CODEX_COMMAND_REFUSAL,
     async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
@@ -68,6 +81,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
+        recoverHandled:
+          rendered.delivery !== undefined &&
+          state.canRecover(`${rendered.delivery.id}#${rendered.delivery.attempt}`),
+        wasWritten: (delivery) => options.wasWritten?.(delivery.id) === true,
+        receiptMode: state.receiptMode,
         rendered,
         warn: (refusal) => {
           if (refusal.reason === "landed") {
@@ -81,6 +99,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       })
       if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
+      if (accepted.answered === true) return { handoff: startHandoff }
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",
@@ -96,16 +115,29 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       }
       return {
         acceptedKind: "plain",
-        handoff: () => {
+        ...(accepted.written === undefined ? {} : { unconfirmedWrite: true }),
+        handoff: async () => {
           startHandoff()
-          options.expect(turn.body, turn.messageId)
-          return options.deliver({
+          const key = `${delivery.id}#${delivery.attempt}`
+          if (accepted.alreadyWritten === true) {
+            await accepted.written?.()
+            return
+          }
+          options.expect(turn.body, turn.messageId, async (row) => {
+            await state.delivered(row, turn.messageId)
+            await accepted.written?.()
+          })
+          // A successful native queue handoff is durable, but is not a transcript write.
+          // Resume waits for native evidence rather than enqueueing this durable item twice.
+          if (state.hostQueued(key)) return
+          await options.deliver({
             content: turn.body,
             dispatchMessageId: turn.messageId,
             ...(rendered.envelope?.event_id === undefined
               ? {}
               : { eventId: rendered.envelope.event_id }),
           })
+          await state.queuedAtHost(key)
         },
       }
     },

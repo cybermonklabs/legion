@@ -264,9 +264,20 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
-If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
-from the original session. The message can still appear as a card when that session resumes,
-without a second accept.
+Acceptance reserves the attempt but does not prove that Pi wrote it.
+New plugins request optional write receipts.
+Only the native tagged `message_end`, or that exact tagged row read during restore, confirms a write.
+The pre-accept handled marker and a successful typed-input queue call do not confirm one.
+
+Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
+It never expires a live or unresponsive session during a long model step.
+A failed listener lookup is not proof that the session is gone.
+Once the session is gone, the attempt becomes `write_receipt=unconfirmed` with a failed delivery.
+The person can send the message again.
+The original message may still arrive if its session resumes.
+Pi recovers accepted-but-unwritten reservations on resume, before or after this deadline.
+A late native write receipt corrects the outcome without another host turn.
+Legacy accepts without receipt metadata keep their previous behavior and receive no new expiry.
 
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
@@ -285,6 +296,10 @@ command again on return. The Dispatch reply says the result is unknown. If Dispa
 stored a reply, that reply stands. A reply still in flight across a session switch can finish
 before Pi settles the returned frame. The agent does not receive the raw line of a command
 Pi handles as a command on return.
+
+A restart also retries a missing slash-command reply without running the slash command again.
+It reports an unknown result when the process stopped after handoff.
+Dispatch returns an existing stored reply instead of posting a second one.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page

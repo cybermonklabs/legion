@@ -32,6 +32,8 @@ import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
   handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
+  MOVED_COMMAND_REFUSAL,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
@@ -180,6 +182,7 @@ export function answerBtw(
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
+  readonly written?: () => Promise<void>
 }
 
 export interface UserTurnRouterOptions {
@@ -225,9 +228,15 @@ export interface UserTurnRouterOptions {
 
 export type PreparedUserTurn =
   | { readonly acceptedKind: "command"; readonly handoff: () => void }
-  | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
+  | {
+      readonly acceptedKind?: "plain"
+      readonly unconfirmedWrite?: boolean
+      readonly handoff: () => void | Promise<void>
+    }
 
 export interface UserTurnRouter {
+  recover?(): Promise<void>
+  readonly commandRefusal?: string
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
    * `handoff` runs in delivery order and throws if the host cannot take the frame.
@@ -294,8 +303,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Expects the row a message is about to become, so the row is recorded as that message as soon
    *  as the session reports it - which it may do before the call that delivered it answers. */
-  const expectRow = (body: string, messageId: string): void => {
-    awaited.push({ body, messageId })
+  const expectRow = (body: string, messageId: string, written?: () => Promise<void>): void => {
+    awaited.push({ body, messageId, ...(written === undefined ? {} : { written }) })
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
   }
 
@@ -318,6 +327,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handle: state.handle,
       handled: state.handled,
       rendered,
+      recoverHandled:
+        rendered.delivery !== undefined &&
+        state.canRecover(handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)),
+      receiptMode: state.receiptMode,
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -353,6 +366,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     turn: AcceptedUserTurn,
     eventId: string | undefined,
     startHandoff: () => void,
+    written?: () => Promise<void>,
   ): Promise<void> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -365,7 +379,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const blocks = claudeContentBlocks(pictures.content)
     // Expected before the message is handed over: the session reports the row as an event of its
     // own, which can reach this process before the call that delivered it answers.
-    expectRow(turn.body, turn.messageId)
+    expectRow(turn.body, turn.messageId, written)
     if (!inPane) {
       const row = await session.deliver({
         content: blocks,
@@ -381,13 +395,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
         },
       })
-      if (row !== undefined) record(row, turn.messageId)
+      if (row !== undefined) {
+        record(row, turn.messageId)
+        await written?.()
+      }
     } else {
       await options.inbox({
         content: turn.body,
         eventId: turn.messageId,
         ...(blocks.length > 1 ? { blocks } : {}),
       })
+      await written?.()
     }
     for (const address of pictures.shown) shownPictures.add(address)
   }
@@ -528,6 +546,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
+    recover: () => recoverCommandReplies(options),
     async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
@@ -541,6 +560,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const accept = await accepted(rendered, checkRecipient)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
+      if (accept.answered === true || accept.alreadyWritten === true)
+        return { handoff: startHandoff }
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
         return {
@@ -554,7 +575,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       return {
         acceptedKind: "plain",
-        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff),
+        ...(accept.written === undefined ? {} : { unconfirmedWrite: true }),
+        handoff: () =>
+          inject(delivery, turn, rendered.envelope?.event_id, startHandoff, accept.written),
       }
     },
     observe(event) {
@@ -588,6 +611,38 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (row === undefined) return
       awaited.splice(index, 1)
       record(event.uuid, row.messageId)
+      void row
+        .written?.()
+        .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
     },
+  }
+}
+
+/** A restart retries missing command replies, never the command itself. Stored replies win. */
+export async function recoverCommandReplies(
+  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "sessionId" | "warn">,
+  refusal?: string,
+): Promise<void> {
+  for (const [key, status] of options.state.unansweredCommands()) {
+    const split = key.lastIndexOf("#")
+    const id = key.slice(0, split)
+    const attempt = Number(key.slice(split + 1))
+    if (split < 1 || !Number.isSafeInteger(attempt) || attempt < 1) continue
+    try {
+      await options.state.settleCommand(key, async () => {
+        const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        if (dispatch === undefined) return false
+        await dispatch.deliveryReply("message", id, {
+          actor: { kind: "session", id: options.sessionId() },
+          attempt,
+          body:
+            refusal ??
+            (status === "interrupted" ? INTERRUPTED_COMMAND_REPLY : MOVED_COMMAND_REFUSAL),
+        })
+        return true
+      })
+    } catch (error) {
+      options.warn(`could not recover a command reply: ${messageFor(error)}`)
+    }
   }
 }

@@ -2277,6 +2277,54 @@ The file store and the embedder also bind only from the release after their rule
 a build before the rule writes no embedder identity and no `file_store`, or no `server_processes` row at all, and drops the vectors of every identity but its own.
 So turn on the file store, or change the embedder, no sooner than the release after the first one that carries the rule, and only after every process of the earlier release is gone.
 
+## Accepted user-turn recovery
+
+An accept reserves a person's Send or Aside but does not prove that its host wrote a transcript row.
+New plugins opt in with `POST /api/v1/messages/{id}/deliveries/{attempt}/accept?write_receipt=required`.
+The JSON body remains `{actor: {kind: "session", id: "<session>"}}`.
+The attempt then carries optional `write_receipt=pending` and a persisted deadline.
+Legacy accepts omit receipt metadata and receive no new expiry.
+`write_receipt=recover` returns only an acceptance that already belongs to the same session.
+It cannot accept a previously handled but unaccepted frame.
+`write_receipt=written` records a positive native write and returns `write_receipt=written` with `written_at`.
+The accept response returns optional `answered=true` when a stored reply or host error already settled the attempt.
+The host suppresses another native handoff for that durable outcome.
+A stored reply remains authoritative.
+
+The first reconciliation is due at `accepted_at + ENVOY_SESSION_GONE_HORIZON`.
+The default is one hour, taken from the listener's existing authoritative gone horizon.
+This is the first check, not permission to fail a session that remains live.
+The independent `RunWoken` worker asks the authoritative listener before opening a transaction.
+It preserves live and unresponsive sessions, including arbitrarily long model steps.
+A failed lookup leaves the result unknown.
+The lookup has a ten-second bound.
+Another check is due after `max(100ms, min(1m, gone_horizon / 10))`.
+Passes start at least 100ms apart.
+Listener or database outages delay confirmation rather than manufacture a gone session.
+
+Once the session is gone, the attempt becomes failed with `write_receipt=unconfirmed`.
+This is not a session-authored command refusal.
+The person can resend, but the original message can still arrive if its session resumes.
+A late native receipt changes that unconfirmed attempt to written and sent.
+The host reconciles its own transcript before suppressing a replay or writing another turn.
+A stored reply always wins over expiry or a repeated reply.
+
+Deadlines survive Dispatch process death.
+Each process registers its own `pglisten.Hub` wake on `api.EventsChannel`, before starting the hub.
+The worker runs once at startup, then on event wakes and the earliest persisted deadline.
+Receipt, reply and expiry transitions serialize on the attempt row.
+The worker has no lease connection and does not wait behind delivery maintenance or its send calls.
+
+For an isolated probe, set the same `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` on both listeners and Dispatch.
+For example, use `10s` and `30s`, with `ENVOY_SESSION_REAP_INTERVAL=1s` on both listeners.
+These values change no production default.
+The first probe check is then due 30 seconds after acceptance, with three seconds between later checks.
+
+`TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal` runs the real Codex `prepare` slash branch in a Bun child.
+It holds the real refusal HTTP request before Dispatch receives it, kills the child, and observes Dispatch's independent expiry.
+It then restores the child's state and checks that the missing refusal is stored once without rerunning the command.
+Its process driver is `packages/claude-envoy/tests/codex-slash-process-death.ts`.
+
 ## Background loops
 
 Dispatch's background loops come in three shapes, so that a database nobody writes costs them nothing except where GitHub gives them no change to wake on.

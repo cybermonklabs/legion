@@ -22,6 +22,12 @@ export type CodexTranscriptEvent =
       readonly at: number
     }
   | { readonly kind: "user"; readonly id: string; readonly text: string; readonly at: number }
+  | {
+      readonly kind: "hook-context"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
   | { readonly kind: "reasoning"; readonly id: string; readonly text: string; readonly at: number }
   | {
@@ -115,6 +121,20 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       return [{ at, effort, kind: "settings", model }]
     }
     case "response_item": {
+      if (kind === "message" && payload["role"] === "developer") {
+        const metadata = record(payload["internal_chat_message_metadata_passthrough"])
+        const kinds = metadata?.["content_item_kinds"]
+        if (Array.isArray(kinds) && kinds.includes("hooks.additional_context")) {
+          return [
+            {
+              at,
+              kind: "hook-context",
+              id: text(payload["id"]) ?? `hook-${at}`,
+              text: contentText(payload["content"]),
+            },
+          ]
+        }
+      }
       if (kind === "message" && payload["role"] === "assistant") {
         const id = text(payload["id"]) ?? `assistant-${at}`
         return [{ at, id, kind: "assistant", text: contentText(payload["content"]) }]

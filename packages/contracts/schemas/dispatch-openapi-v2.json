@@ -23060,6 +23060,9 @@
               "string"
             ]
           },
+          "answered": {
+            "type": "boolean"
+          },
           "attempt": {
             "type": "integer"
           },
@@ -23111,6 +23114,13 @@
             "type": "string"
           },
           "state": {
+            "type": "string"
+          },
+          "write_receipt": {
+            "type": "string"
+          },
+          "written_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -36557,6 +36567,13 @@
             "type": "string"
           },
           "state": {
+            "type": "string"
+          },
+          "write_receipt": {
+            "type": "string"
+          },
+          "written_at": {
+            "format": "date-time",
             "type": "string"
           }
         },

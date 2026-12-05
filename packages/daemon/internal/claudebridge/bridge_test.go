@@ -241,6 +241,7 @@ func fakeClaude() int {
 		fmt.Fprintf(record, "in %s", line)
 		var msg struct {
 			Message json.RawMessage `json:"message"`
+			UUID    string          `json:"uuid"`
 		}
 		var user struct {
 			Content []struct {
@@ -270,8 +271,12 @@ func fakeClaude() int {
 		if body == "die" {
 			return 0
 		}
+		uuid := msg.UUID
+		if uuid == "" {
+			uuid = "u"
+		}
 		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": "u", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+			"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})

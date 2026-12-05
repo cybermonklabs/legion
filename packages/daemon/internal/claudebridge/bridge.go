@@ -73,6 +73,7 @@ type event struct {
 // the whole of it; the bridge reads none of it (writeUser).
 type delivery struct {
 	id      string
+	uuid    string
 	content string
 	blocks  []json.RawMessage
 	answer  chan<- error
@@ -88,6 +89,7 @@ type bridge struct {
 	toShim, toClaude *output
 	frames           *shimwire.Writer
 	encoded          lineCopy
+	native           map[string]struct{}
 
 	// seeding is the fresh session's `/rename`, sent before anything else and answered by a
 	// result that is no turn of the daemon's; held are the prompts that arrived during it, handled
@@ -240,7 +242,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	if cfg.Seed {
 		b.seeding = true
-		b.writeUser("/rename "+cfg.Title, nil)
+		b.writeUser("/rename "+cfg.Title, nil, "")
 	}
 
 	// Claude Code is done once it has exited and its stdout has been read to its end, or
@@ -459,6 +461,32 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // the turn the bridge starts when that one ends. It is answered once Claude Code has taken it
 // (echoed).
 func (b *bridge) deliver(d delivery) {
+	if d.uuid != "" {
+		if b.native == nil {
+			written, err := b.cfg.nativeWrites()
+			if err != nil {
+				d.answer <- fmt.Errorf("cannot reconcile this delivery with the native transcript: %w", err)
+				return
+			}
+			b.native = written
+		}
+		if _, written := b.native[d.uuid]; written {
+			d.answer <- nil
+			return
+		}
+		for _, pending := range b.queue {
+			if pending.uuid == d.uuid {
+				d.answer <- errors.New("this native turn is already waiting for Claude Code")
+				return
+			}
+		}
+		for _, pending := range b.taking {
+			if pending.uuid == d.uuid {
+				d.answer <- errors.New("this native turn is awaiting Claude Code's write acknowledgement")
+				return
+			}
+		}
+	}
 	b.queue = append(b.queue, d)
 	if b.inRun || b.seeding {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
@@ -474,11 +502,10 @@ func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
-	if b.inRun {
-		b.step(d.content, d.blocks)
-		return
+	if !b.inRun {
+		b.beginRun("")
 	}
-	b.startRun(d.content, d.blocks, "")
+	b.step(d.content, d.blocks, d.uuid)
 }
 
 // beginRun marks a turn running and tells the daemon it began. prompt is the request id of the
@@ -496,13 +523,13 @@ func (b *bridge) beginRun(prompt string) {
 // daemon's did.
 func (b *bridge) startRun(message string, blocks []json.RawMessage, prompt string) {
 	b.beginRun(prompt)
-	b.step(message, blocks)
+	b.step(message, blocks, "")
 }
 
 // step sends one user message of the turn running.
-func (b *bridge) step(message string, blocks []json.RawMessage) {
+func (b *bridge) step(message string, blocks []json.RawMessage, uuid string) {
 	b.stepping = true
-	b.writeUser(message, blocks)
+	b.writeUser(message, blocks, uuid)
 }
 
 // fromClaude acts on one stream-json line of Claude Code's.
@@ -512,6 +539,7 @@ func (b *bridge) fromClaude(line []byte) {
 		Subtype  string          `json:"subtype"`
 		Message  json.RawMessage `json:"message"`
 		IsReplay bool            `json:"isReplay"`
+		UUID     string          `json:"uuid"`
 		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
 		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
 		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
@@ -546,7 +574,7 @@ func (b *bridge) fromClaude(line []byte) {
 		// A user message Claude Code took from stdin comes back marked isReplay; the others are
 		// its own, which the bridge does not read: tool results.
 		if head.IsReplay {
-			b.echoed(head.Message)
+			b.echoed(head.Message, head.UUID)
 		}
 	case "system":
 		if head.Subtype == "init" {
@@ -733,7 +761,7 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // echoed answers the delivery Claude Code has just taken: the oldest one sent, not yet answered,
 // whose text is the re-emitted user message's. The bridge's own user messages (the daemon's prompt,
 // the seed) are no delivery sent, so their echoes answer none.
-func (b *bridge) echoed(message json.RawMessage) {
+func (b *bridge) echoed(message json.RawMessage, uuid string) {
 	var texts []string
 	for _, block := range blocksOf(message) {
 		if block.Type == "text" {
@@ -742,7 +770,10 @@ func (b *bridge) echoed(message json.RawMessage) {
 	}
 	text := strings.Join(texts, "\n")
 	for i, d := range b.taking {
-		if d.content == text {
+		if d.uuid != "" && d.uuid == uuid || d.uuid == "" && d.content == text {
+			if d.uuid != "" && b.native != nil {
+				b.native[d.uuid] = struct{}{}
+			}
 			d.answer <- nil
 			b.taking = slices.Delete(b.taking, i, i+1)
 			return
@@ -886,12 +917,16 @@ func (b *bridge) result(res resultLine) {
 // before its turn had run — and a person's `/compact` runs for 6 to 29 s (measured in this
 // issue), long enough for a delivery or the daemon's prompt to arrive inside the block. A block
 // is closed by its own `completed` row (commandLifecycle).
-func (b *bridge) writeUser(text string, blocks []json.RawMessage) {
+func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
 	content := any([]map[string]string{{"type": "text", "text": text}})
 	if len(blocks) > 0 {
 		content = blocks
 	}
-	b.writeClaude(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+	frame := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
+	if uuid != "" {
+		frame["uuid"] = uuid
+	}
+	b.writeClaude(frame)
 }
 
 // writeClaude queues v for Claude Code as one stream-json line.
