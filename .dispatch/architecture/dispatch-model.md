@@ -21,3 +21,9 @@ It reads `write_suggestions`, not `related_checks`.
 
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
+
+`model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
+The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
+HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.
+The withdrawal does not overwrite the delivery state or acceptance fields.
+`model.MessageWithdrawnEventPayload` carries the message ID, attempt, session ID, original target and stopped turn ID, but no message text.
