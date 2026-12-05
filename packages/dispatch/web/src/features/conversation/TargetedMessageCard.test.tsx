@@ -158,6 +158,7 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
         withdrawn_at: "2026-10-12T01:00:06Z",
       },
     ],
+    "planner",
     "planner"
   );
   const view = render(card({ attempts }));
