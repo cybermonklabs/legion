@@ -27,8 +27,8 @@ name: Dispatch browser nightly
 #
 # A dispatch of a ref other than main (`gh workflow run dispatch-browser-nightly.yaml --ref
 # <branch>`) runs every job but the full lane, re-record among them. A branch gets the full lane
-# from ci.yaml's `dispatch-browser` request (dispatch://INFRA-7797's R2), whose command main-only's
-# warning names.
+# from a request of `.github/workflows/ci.yaml#dispatch-browser` job (dispatch://INFRA-7797's
+# R2), whose command main-only's warning names.
 
 on:
   schedule:
