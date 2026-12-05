@@ -424,7 +424,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
+	begun := record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
