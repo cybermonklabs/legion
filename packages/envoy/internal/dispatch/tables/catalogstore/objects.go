@@ -5,7 +5,6 @@ import (
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
-	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 type relationMutation struct {
@@ -13,8 +12,17 @@ type relationMutation struct {
 	name string
 }
 
-type objectTargetRow struct {
-	Kind, Schema, Name, TableSchema, TableName string
+// catalogObject is an index or a sequence with the table it belongs to. A free sequence has none.
+type catalogObject struct {
+	Schema, Name, TableSchema, TableName string
+}
+
+func (o catalogObject) name() string {
+	return sqltree.RelationName(&pg.RangeVar{Schemaname: o.Schema, Relname: o.Name})
+}
+
+func (o catalogObject) table() string {
+	return sqltree.RelationName(&pg.RangeVar{Schemaname: o.TableSchema, Relname: o.TableName})
 }
 
 // A mutation belongs either to a table or to a free sequence listed in an owner file.
@@ -22,61 +30,30 @@ type objectTarget struct{ table, sequence string }
 
 func readObjectTargets(ctx context.Context, db DB) (map[relationMutation]objectTarget, error) {
 	rows, err := db.Query(ctx, `
-		select 'index', n.nspname, obj.relname, tn.nspname, t.relname
+		select n.nspname, obj.relname, tn.nspname, t.relname
 		from pg_catalog.pg_index i
 		join pg_catalog.pg_class obj on obj.oid = i.indexrelid
 		join pg_catalog.pg_namespace n on n.oid = obj.relnamespace
 		join pg_catalog.pg_class t on t.oid = i.indrelid
-		join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace
-		union all
-		select 'sequence', n.nspname, obj.relname, coalesce(tn.nspname, ''), coalesce(t.relname, '')
-		from pg_catalog.pg_class obj
-		join pg_catalog.pg_namespace n on n.oid = obj.relnamespace
-		left join pg_catalog.pg_depend d on `+ownedSequenceColumn+`
-		left join pg_catalog.pg_class t on t.oid = d.refobjid
-		left join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace
-		where obj.relkind = 'S' and (t.oid is not null or n.nspname = 'public')`)
-	entries, err := collect[objectTargetRow](rows, err, "index and sequence owners")
+		join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace`)
+	indexes, err := collect[catalogObject](rows, err, "index owners")
 	if err != nil {
 		return nil, err
 	}
-	targets := make(map[relationMutation]objectTarget, len(entries))
-	for _, entry := range entries {
-		kind := pg.ObjectType_OBJECT_INDEX
-		if entry.Kind == "sequence" {
-			kind = pg.ObjectType_OBJECT_SEQUENCE
+	sequences, err := readSequences(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[relationMutation]objectTarget, len(indexes)+len(sequences))
+	for _, index := range indexes {
+		targets[relationMutation{pg.ObjectType_OBJECT_INDEX, index.name()}] = objectTarget{table: index.table()}
+	}
+	for _, sequence := range sequences {
+		target := objectTarget{table: sequence.table()}
+		if sequence.TableName == "" {
+			target.sequence = sequence.Name
 		}
-		name := sqltree.RelationName(&pg.RangeVar{Schemaname: entry.Schema, Relname: entry.Name})
-		target := objectTarget{table: sqltree.RelationName(&pg.RangeVar{Schemaname: entry.TableSchema, Relname: entry.TableName})}
-		if kind == pg.ObjectType_OBJECT_SEQUENCE && entry.TableName == "" {
-			target.sequence = entry.Name
-		}
-		targets[relationMutation{kind, name}] = target
+		targets[relationMutation{pg.ObjectType_OBJECT_SEQUENCE, sequence.name()}] = target
 	}
 	return targets, nil
-}
-
-// RelationArgument reads a static regclass name, not a computed string or OID.
-func RelationArgument(fn *pg.FuncCall) *pg.RangeVar {
-	if len(fn.Args) == 0 {
-		return nil
-	}
-	arg := fn.Args[0]
-	if cast := arg.GetTypeCast(); cast != nil {
-		arg = cast.Arg
-	}
-	value := arg.GetAConst().GetSval()
-	if value == nil {
-		return nil
-	}
-	// Both indexes and sequences use this qualified relation-name grammar.
-	parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
-	if err != nil || len(parsed.Stmts) != 1 {
-		return nil
-	}
-	seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
-	if seq == nil || len(seq.Options) != 1 || seq.Options[0].GetDefElem().GetDefname() != "restart" {
-		return nil
-	}
-	return seq.Sequence
 }

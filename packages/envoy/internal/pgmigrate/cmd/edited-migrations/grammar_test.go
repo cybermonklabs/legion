@@ -94,7 +94,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 				subtypes[n.Subtype] = true
 			case *pg.FuncCall:
 				name, _ := sqltree.CallName(n)
-				kind, _, builtin := sqltree.ResolveFunction(name, functions, sqltree.LookupBuiltin, true)
+				kind, _, builtin := sqltree.ResolveFunction(name, functions, sqltree.LookupBuiltin)
 				calls[name] = true
 				if kind == sqltree.CallBuiltin && builtin.Volatility == sqltree.Volatile {
 					volatile[builtin.FunctionName] = true

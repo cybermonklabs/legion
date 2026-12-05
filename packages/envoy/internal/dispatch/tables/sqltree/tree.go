@@ -150,22 +150,22 @@ const (
 	CallBuiltin
 )
 
-// ResolveCall looks up a public or unqualified name in the owner functions' write
-// map before consulting the builtin inventory. A recorded function may write no tables.
+// ResolveCall resolves the function's name against the owner functions' write map
+// and the builtin inventory (ResolveFunction). A recorded function may write no tables.
 func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, []string, CallKind, Builtin) {
 	name, ok := CallName(fn)
 	if !ok {
 		return name, nil, CallUnreadable, Builtin{}
 	}
-	kind, writes, builtin := ResolveFunction(name, functions, LookupBuiltin, false)
+	kind, writes, builtin := ResolveFunction(name, functions, LookupBuiltin)
 	return name, writes, kind, builtin
 }
 
 // ResolveFunction resolves a name against the caller's public functions and
-// builtins. The migration and catalog readers give relation-changing builtin
-// rules precedence; the Go SQL analyzer keeps the public function precedence.
-func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool), objectRules bool) (CallKind, T, Builtin) {
-	if name.MayBePublic() && (!objectRules || ObjectCall(name) == pg.ObjectType_OBJECT_TYPE_UNDEFINED) {
+// builtins. A builtin with an index or sequence target (ObjectCall) precedes a
+// public function of its name, as PostgreSQL searches pg_catalog before public.
+func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool)) (CallKind, T, Builtin) {
+	if name.MayBePublic() && ObjectCall(name) == pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		if recorded, ok := public[name.Name]; ok {
 			return CallRecorded, recorded, Builtin{}
 		}

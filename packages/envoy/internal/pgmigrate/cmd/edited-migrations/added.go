@@ -46,8 +46,10 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 	readHistory := sync.OnceValues(func() (objectHistories, error) {
 		return readObjectHistories(baseHistory, headHistory, migrations)
 	})
-	var pendingAdmitted []pgmigrate.Migration
-	var admittedHistoryErr error
+	// Routine definitions carry over from each accepted or admitted file to the later files, and
+	// relation bindings do not. A file's routines reach the history once a later file is judged.
+	var carried []pgmigrate.Migration
+	var carryErr error
 	for _, migration := range migrations {
 		file := path.Join(dir, migration.Name)
 		var tags []string
@@ -57,34 +59,28 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 		} else {
 			var objects objectHistories
 			objects, err = readHistory()
-			if err == nil && admittedHistoryErr == nil {
-				for _, prior := range pendingAdmitted {
-					if admittedHistoryErr = readAddedRoutines(prior, objects); admittedHistoryErr != nil {
+			if err == nil && carryErr == nil {
+				for _, prior := range carried {
+					if carryErr = readAddedRoutines(prior, objects); carryErr != nil {
 						break
 					}
 				}
-				pendingAdmitted = pendingAdmitted[:0]
+				carried = carried[:0]
 			}
 			if err == nil {
-				err = admittedHistoryErr
+				err = carryErr
 			}
 			if err == nil {
-				current := objects.clone()
-				tags, err = checkAddedMigration(migration, base, head, functions, current)
-				if err == nil {
-					// Only routine definitions carry over between added files.
-					objects.base.routines = current.base.routines
-					objects.head.routines = current.head.routines
-				}
+				tags, err = checkAddedMigration(migration, base, head, functions, objects.clone())
 			}
 		}
 		if err != nil {
 			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", file, err))
 			continue
 		}
+		carried = append(carried, migration)
 		if admitted[file] {
 			result.admitted = append(result.admitted, file)
-			pendingAdmitted = append(pendingAdmitted, migration)
 		} else {
 			result.paths = append(result.paths, file)
 		}

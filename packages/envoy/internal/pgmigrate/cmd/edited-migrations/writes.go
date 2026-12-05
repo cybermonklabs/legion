@@ -286,10 +286,9 @@ func (w *writeReader) priorTrigger(table, trigger relation) (relation, map[strin
 	return relation{}, records
 }
 
-func (w *writeReader) note(stmt *pg.Node) {
-	w.history.base.apply(stmt)
-	w.history.head.apply(stmt)
-	switch n := stmt.Node.(type) {
+func (w *writeReader) note(stmt *pg.RawStmt, sql string) {
+	applyStatement(stmt, sql, w.history.base, w.history.head)
+	switch n := stmt.Stmt.Node.(type) {
 	case *pg.Node_CreateTrigStmt:
 		trigger := n.CreateTrigStmt
 		w.noteTrigger(relationOf(trigger.Relation), trigger.Trigname, qualifiedName(trigger.Funcname))
@@ -348,10 +347,7 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 				return err
 			}
 			if mode == migrationFile {
-				if name, definition := newRoutine(stmt, sql); definition != nil {
-					w.history.base.putRoutine(name, definition)
-					w.history.head.putRoutine(name, definition)
-				}
+				w.note(stmt, sql)
 			}
 			if err := w.readBody(stmt, sql, storedBody); err != nil {
 				return err
@@ -365,7 +361,7 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 				return err
 			}
 			if mode == migrationFile {
-				w.note(stmt.Stmt)
+				w.note(stmt, sql)
 			}
 		}
 	}
@@ -534,8 +530,7 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	if targetKind := sqltree.ObjectCall(name); targetKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		return w.changeRelationArgument(name.Name, targetKind, fn)
 	}
-	// Relation-changing builtins have already taken precedence over public names.
-	kind, writes, builtin := sqltree.ResolveFunction(name, w.functions, sqltree.LookupBuiltin, false)
+	kind, writes, builtin := sqltree.ResolveFunction(name, w.functions, sqltree.LookupBuiltin)
 	switch kind {
 	case sqltree.CallUnresolved:
 		if name.MayBePublic() && w.createdFunctions[relation{schema: "public", name: name.Name}] {
@@ -566,7 +561,7 @@ func (w *writeReader) checkCalledRoutine(name sqltree.FunctionName, mode sqlMode
 }
 
 func (w *writeReader) changeRelationArgument(action string, kind pg.ObjectType, fn *pg.FuncCall) error {
-	if target := catalogstore.RelationArgument(fn); target != nil {
+	if target := sqltree.RelationArgument(fn); target != nil {
 		return w.objectChange(action+" on", kind, relationOf(target))
 	}
 	return fmt.Errorf("cannot attribute %s %s argument to one owner", action, objectKind(kind))

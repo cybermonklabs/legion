@@ -32,16 +32,12 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 			}
 			count++
 			sql := statementSource(stmt, migration.SQL)
-			// A function declared earlier in the file is visible to the view.
-			// Relation bindings still come from before the migration.
-			withRoutines := history
+			// A function declared earlier in the file is visible to the view, as are the file's
+			// earlier routine renames and drops. Relation bindings still come from before the migration.
+			withRoutines := history.clone()
 			for _, earlier := range parsed.Stmts[:index] {
-				if name, definition := newRoutine(earlier, migration.SQL); definition != nil {
-					if withRoutines == history {
-						withRoutines = history.clone()
-					}
-					withRoutines.putRoutine(name, definition)
-				}
+				routine, definition := newRoutine(earlier, migration.SQL)
+				withRoutines.applyRoutine(earlier.Stmt, routine, definition)
 			}
 			before := objectHistories{withRoutines, withRoutines}
 			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, records, records, functions, before.clone()); err != nil {

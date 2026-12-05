@@ -107,7 +107,7 @@ func (b *body) call(fn *pg.FuncCall) error {
 		if b.objects == nil {
 			b.objects = make(map[sqltree.FunctionName][]*pg.RangeVar)
 		}
-		b.objects[call] = append(b.objects[call], RelationArgument(fn))
+		b.objects[call] = append(b.objects[call], sqltree.RelationArgument(fn))
 	}
 	if call.Name == "pg_notify" && (call.Schema == "" || call.Schema == "pg_catalog") {
 		for i, arg := range fn.Args {

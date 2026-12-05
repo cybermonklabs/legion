@@ -59,16 +59,36 @@ func ReadViews(ctx context.Context, db DB) ([]View, error) {
 	return collect[View](rows, err, "views")
 }
 
+// ReadSequences lists the public sequences.
 func ReadSequences(ctx context.Context, db DB) ([]Sequence, error) {
+	rows, err := readSequences(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	sequences := make([]Sequence, 0, len(rows))
+	for _, row := range rows {
+		if row.Schema == "public" {
+			sequences = append(sequences, Sequence{Name: row.Name, TableOwned: row.TableName != ""})
+		}
+	}
+	return sequences, nil
+}
+
+// readSequences is the one catalog read of sequences. It lists each sequence no extension owns,
+// with the table whose column owns it: every public sequence, and each sequence of another schema
+// that a column owns. A free sequence outside public has no owner file to belong to.
+func readSequences(ctx context.Context, db DB) ([]catalogObject, error) {
 	rows, err := db.Query(ctx, `
-		select obj.relname, exists (
-			select 1 from pg_catalog.pg_depend d where `+ownedSequenceColumn+`
-		)
+		select n.nspname, obj.relname, coalesce(tn.nspname, ''), coalesce(t.relname, '')
 		from pg_catalog.pg_class obj
 		join pg_catalog.pg_namespace n on n.oid = obj.relnamespace
-		where n.nspname = 'public' and obj.relkind = 'S' and not `+extensionMember+`
-		order by obj.relname`)
-	return collect[Sequence](rows, err, "sequences")
+		left join pg_catalog.pg_depend d on `+ownedSequenceColumn+`
+		left join pg_catalog.pg_class t on t.oid = d.refobjid
+		left join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace
+		where obj.relkind = 'S' and (t.oid is not null or n.nspname = 'public')
+		  and not `+extensionMember+`
+		order by n.nspname, obj.relname`)
+	return collect[catalogObject](rows, err, "sequences")
 }
 
 func ReadTypes(ctx context.Context, db DB) ([]Type, error) {

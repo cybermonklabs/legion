@@ -312,6 +312,32 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 			})
 		}
 	})
+	t.Run("extension sequence effects in a scratch schema", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.OpenFrom(t, "function-extension-sequence-fixture", func(dsn string) error {
+			conn, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				return err
+			}
+			defer conn.Close(ctx)
+			// The test role owns this extension, so it can add a sequence to it.
+			_, err = conn.Exec(ctx, `
+				create schema extension_objects;
+				create extension tsm_system_rows schema extension_objects;
+				create sequence extension_sequence;
+				alter extension tsm_system_rows add sequence extension_sequence;
+				create function bump_extension_sequence() returns bigint language sql as
+					$$ select nextval('extension_sequence') $$;`)
+			return err
+		})
+		schema, err := catalogstore.ReadSchema(ctx, db.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An extension's sequence is no free sequence of an owner file, so no owner can be named for it.
+		set := &tables.Set{FunctionOwners: map[string]string{"bump_extension_sequence": "deploys"}}
+		wantError(t, checkFunctionWrites(schema, set, nil), `cannot attribute nextval target "extension_sequence" to a table or free sequence`)
+	})
 }
 
 func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline tables.Baseline) error {

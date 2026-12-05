@@ -120,27 +120,36 @@ func (h *objectHistory) dropRoutines(n *pg.DropStmt) {
 	}
 }
 
+// applyRoutine is the one way a routine definition enters or leaves a history: it records stmt's
+// change to the public functions a call can reach. routine and definition are newRoutine's reading
+// of stmt, made once per statement so that every history the statement reaches shares one read of
+// the function's body.
+func (h *objectHistory) applyRoutine(stmt *pg.Node, routine string, definition *routineDefinition) {
+	if definition != nil {
+		h.putRoutine(routine, definition)
+		return
+	}
+	switch n := stmt.Node.(type) {
+	case *pg.Node_RenameStmt:
+		h.renameRoutine(n.RenameStmt)
+	case *pg.Node_AlterObjectSchemaStmt:
+		h.moveRoutine(n.AlterObjectSchemaStmt)
+	case *pg.Node_DropStmt:
+		h.dropRoutines(n.DropStmt)
+	}
+}
+
+// readAddedRoutines records an added file's routine changes, and none of its relation changes, in
+// both histories.
 func readAddedRoutines(m pgmigrate.Migration, histories objectHistories) error {
 	parsed, err := pgquery.Parse(m.SQL)
 	if err != nil {
 		return fmt.Errorf("read routine definitions in %s: %w", m.Name, err)
 	}
 	for _, stmt := range parsed.Stmts {
-		name, definition := newRoutine(stmt, m.SQL)
-		for _, history := range [2]*objectHistory{histories.base, histories.head} {
-			if definition != nil {
-				history.putRoutine(name, definition)
-				continue
-			}
-			switch n := stmt.Stmt.Node.(type) {
-			case *pg.Node_RenameStmt:
-				history.renameRoutine(n.RenameStmt)
-			case *pg.Node_AlterObjectSchemaStmt:
-				history.moveRoutine(n.AlterObjectSchemaStmt)
-			case *pg.Node_DropStmt:
-				history.dropRoutines(n.DropStmt)
-			}
-		}
+		routine, definition := newRoutine(stmt, m.SQL)
+		histories.base.applyRoutine(stmt.Stmt, routine, definition)
+		histories.head.applyRoutine(stmt.Stmt, routine, definition)
 	}
 	return nil
 }
@@ -174,7 +183,7 @@ func (w migrationJudge) checkRoutineSequences(name sqltree.FunctionName) error {
 				}
 			}
 			for _, call := range references.calls {
-				kind, callees, _ := sqltree.ResolveFunction(call, history.routines, sqltree.LookupBuiltin, true)
+				kind, callees, _ := sqltree.ResolveFunction(call, history.routines, sqltree.LookupBuiltin)
 				switch kind {
 				case sqltree.CallRecorded:
 					queue = append(queue, callees...)

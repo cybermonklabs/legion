@@ -113,11 +113,9 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 			j++
 		}
 	}
-	if after == nil {
-		// Relation bindings are shared until cloned for judging a file.
-		head := *before
-		after = &head
-	}
+	// The head history is a copy of its own even where no version differs: the caller changes
+	// each side's routines apart.
+	fork()
 	return objectHistories{base: before, head: after}, nil
 }
 
@@ -144,20 +142,25 @@ func applyMigration(m pgmigrate.Migration, histories ...*objectHistory) error {
 
 func applyStatements(parsed *pg.ParseResult, sql string, histories ...*objectHistory) {
 	for _, raw := range parsed.Stmts {
-		name, definition := newRoutine(raw, sql)
-		for _, history := range histories {
-			if history == nil {
-				continue
-			}
-			history.apply(raw.Stmt)
-			if definition != nil {
-				history.putRoutine(name, definition)
-			}
+		applyStatement(raw, sql, histories...)
+	}
+}
+
+// applyStatement records one statement of sql in each history. The histories share the definition
+// of a function it creates, so the function's body is read once.
+func applyStatement(raw *pg.RawStmt, sql string, histories ...*objectHistory) {
+	routine, definition := newRoutine(raw, sql)
+	for _, history := range histories {
+		if history != nil {
+			history.apply(raw.Stmt, routine, definition)
 		}
 	}
 }
 
-func (h *objectHistory) apply(stmt *pg.Node) {
+// apply records stmt's relation and routine changes. routine and definition are newRoutine's
+// reading of stmt.
+func (h *objectHistory) apply(stmt *pg.Node, routine string, definition *routineDefinition) {
+	h.applyRoutine(stmt, routine, definition)
 	switch stmt := stmt.Node.(type) {
 	case *pg.Node_IndexStmt:
 		n := stmt.IndexStmt
@@ -238,8 +241,6 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			if binding := h.objects[index]; binding.constraint && binding.table == id {
 				h.moveObject(index, inSchema(from, n.Newname))
 			}
-		default:
-			h.renameRoutine(n)
 		}
 	case *pg.Node_AlterObjectSchemaStmt:
 		n := stmt.AlterObjectSchemaStmt
@@ -255,15 +256,9 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			to := name
 			to.schema = n.Newschema
 			h.moveType(name, to)
-		} else {
-			h.moveRoutine(n)
 		}
 	case *pg.Node_DropStmt:
 		n := stmt.DropStmt
-		if functionObject(n.RemoveType) {
-			h.dropRoutines(n)
-			return
-		}
 		for _, target := range n.Objects {
 			name := objectRelation(target, false)
 			if n.RemoveType == indexObject || n.RemoveType == sequenceObject {

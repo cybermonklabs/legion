@@ -29,6 +29,12 @@ func TestEveryViewSequenceAndTypeHasOneOwner(t *testing.T) {
 				create view plain_view as select id from entries;
 				create materialized view materialized_view as select id from entries;
 				create sequence free_sequence;
+				-- An extension's sequence needs no owner file. The test role owns this extension, so it
+				-- can add a sequence to it.
+				create schema extension_objects;
+				create extension tsm_system_rows schema extension_objects;
+				create sequence extension_sequence;
+				alter extension tsm_system_rows add sequence extension_sequence;
 				create sequence attached_sequence owned by entries.id;
 				create type entry_kind as enum ('first');
 				create type entry_pair as (id bigint, label text);
