@@ -188,6 +188,7 @@ func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
 			repo, head := req.Dir, req.Updates[0].LocalSHA
 			destination := filepath.Join(filepath.Dir(repo), "destination.git")
 			fixture.Run(repo, fixturegit.InitBare(destination, "main")...)
+			noAutoMaintenance(fixture, "git", destination)
 			req.URL = destination
 			var extra []string
 			switch {
@@ -429,6 +430,7 @@ func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing
 				repo := t.TempDir()
 				fixture = fixturegit.Isolated(t, t.TempDir())
 				fixture.Run(repo, "git", "init", "--quiet", "--object-format=sha256", "--initial-branch=main")
+				noAutoMaintenance(fixture, "git", repo)
 				base := commitHeldFile(t, fixture, repo, "README.md", "one\n")
 				head := commitHeldFile(t, fixture, repo, "notes.md", heldLine)
 				if len(head) != 64 {
@@ -480,12 +482,14 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			fixture := fixturegit.Isolated(t, t.TempDir())
 			seed, repo := filepath.Join(root, "seed"), filepath.Join(root, "repo")
 			fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+			noAutoMaintenance(fixture, "git", seed)
 			base := commitHeldFile(t, fixture, seed, "README.md", "one\n")
 			promisor := destinationAt(t, fixture, seed, "main")
 			fixture.Run(promisor, "git", "config", "uploadpack.allowFilter", "true")
 			fixture.Run(promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
 			// The clone and its lazy fetch both use file transport, which the fixture allows.
 			fixture.Run(root, "git", "clone", "--quiet", "--filter=blob:none", "file://"+promisor, repo)
+			noAutoMaintenance(fixture, "git", repo)
 			later := commitHeldFile(t, fixture, seed, "README.md", "one\ntwo\n")
 			const laterRef = "refs/heads/later"
 			fixture.Run(seed, "git", "push", "--quiet", promisor, later+":"+laterRef)
@@ -561,6 +565,7 @@ func destinationAt(t *testing.T, fixture fixturegit.Runner, repo string, refspec
 	t.Helper()
 	bare := filepath.Join(t.TempDir(), "destination.git")
 	fixture.Run(repo, fixturegit.InitBare(bare, "main")...)
+	noAutoMaintenance(fixture, "git", bare)
 	if len(refspecs) > 0 {
 		fixture.Run(repo, append([]string{"git", "push", "--quiet", bare}, refspecs...)...)
 	}

@@ -2,6 +2,7 @@ package legionfacts
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,12 +11,14 @@ import (
 )
 
 // resetStatements are the statements of e2e/seed.ts's reset that matter to the facts consumer: it
-// deletes the rows of the event log, the Legion observations and every table of the facts, the
-// cursors among them, and starts the ids of both logs again at 1. It deletes rather than truncates,
-// and in one transaction.
+// deletes the rows of the event log, the tables triggers on events keep (session_titles and
+// issue_sessions, the (issue, session) pairs a pass reads the sessions of an issue from), the
+// Legion observations and every table of the facts, the cursors among them, and starts the ids of
+// both logs again at 1. It deletes rather than truncates, and in one transaction.
 var resetStatements = []string{
 	`delete from events`,
 	`delete from session_titles`,
+	`delete from issue_sessions`,
 	`delete from legion_observations`,
 	`delete from issue_facts`,
 	`delete from issue_facts_cursor`,
@@ -23,6 +26,87 @@ var resetStatements = []string{
 	`delete from issue_filings`,
 	`alter sequence events_id_seq restart`,
 	`alter sequence legion_observations_id_seq restart`,
+}
+
+// The rows of issue_sessions (migration 20261204124950), and main's group by over events that
+// the table stands for: the first time of each (issue, session) pair a session event names, as
+// legion's sessionWrote reads it. Both in one order, so two answers compare as lists.
+const (
+	storedPairsSQL = `select issue_key, session_id, first_at from issue_sessions order by 1, 2`
+	loggedPairsSQL = `select issue_key, actor->>'id', min(created_at) from events
+		where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
+		group by 1, 2 order by 1, 2`
+)
+
+// sessionPair is one (issue, session) pair and the time of its first event.
+type sessionPair struct {
+	issue, session string
+	at             time.Time
+}
+
+func (p sessionPair) String() string {
+	return "(" + p.issue + ", " + p.session + ", " + p.at.Format(time.RFC3339Nano) + ")"
+}
+
+// pairs is the pairs statement answers (storedPairsSQL or loggedPairsSQL), in its order.
+func (c *consumer) pairs(t *testing.T, statement string) []sessionPair {
+	t.Helper()
+	rows, err := c.database.Pool.Query(t.Context(), statement)
+	if err != nil {
+		t.Fatalf("read the (issue, session) pairs: %v", err)
+	}
+	defer rows.Close()
+	var pairs []sessionPair
+	for rows.Next() {
+		var pair sessionPair
+		if err := rows.Scan(&pair.issue, &pair.session, &pair.at); err != nil {
+			t.Fatalf("read the (issue, session) pairs: %v", err)
+		}
+		pair.at = pair.at.UTC()
+		pairs = append(pairs, pair)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the (issue, session) pairs: %v", err)
+	}
+	return pairs
+}
+
+// requirePairsOfTheLog fails t where issue_sessions holds a pair of old, the pairs it held before
+// the reset, or differs from main's group by over the events the log holds now: a pair a reset
+// left behind is one a pass's read of an issue's sessions (legion.FirstSessionEvents) answers as
+// work no event of the log holds. It answers the pairs the table holds.
+func (c *consumer) requirePairsOfTheLog(t *testing.T, when string, old []sessionPair) []sessionPair {
+	t.Helper()
+	stored := c.pairs(t, storedPairsSQL)
+	for _, pair := range stored {
+		if slices.Contains(old, pair) {
+			t.Errorf("%s issue_sessions holds %v, a pair of an event the reset deleted", when, pair)
+		}
+	}
+	if logged := c.pairs(t, loggedPairsSQL); !slices.Equal(stored, logged) {
+		t.Errorf("%s issue_sessions holds %v, want main's group by over the log's events %v", when, stored, logged)
+	}
+	return stored
+}
+
+// pairsBeforeTheReset is the pairs issue_sessions holds before a reset, which it must stop
+// holding: at least one, since a log with none leaves a reset nothing to forget.
+func (c *consumer) pairsBeforeTheReset(t *testing.T) []sessionPair {
+	t.Helper()
+	old := c.requirePairsOfTheLog(t, "before the reset,", nil)
+	if len(old) == 0 {
+		t.Fatalf("the seeded log names no (issue, session) pair, so a reset leaves issue_sessions nothing to forget")
+	}
+	return old
+}
+
+// requireTheNewLogsPairs requires issue_sessions to hold the pairs of the reset log alone, at
+// least one, once a pass has read the reset log's first event, which a session writes.
+func (c *consumer) requireTheNewLogsPairs(t *testing.T, old []sessionPair) {
+	t.Helper()
+	if stored := c.requirePairsOfTheLog(t, "after the pass that read the new log's first event,", old); len(stored) == 0 {
+		t.Errorf("after the new log's first event, a session's, issue_sessions holds no pair")
+	}
 }
 
 // read is the first half of the pass's one page (readPage), over the horizon the pass reads, as
@@ -91,7 +175,9 @@ func (c *consumer) requireTheResetLogsAreRead(t *testing.T) {
 //
 // The page is read and then written with the reset between, once with cursor rows at both
 // moments, which a reset deletes, and once with none at either, which a reset leaves as it finds
-// them: the positions the page would write are then the only trace of the old logs.
+// them: the positions the page would write are then the only trace of the old logs. The reset
+// deletes issue_sessions too, so after it the table holds no pair of the old log, and once the new
+// log's first event is read it holds that event's pair alone.
 func TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs(t *testing.T) {
 	for _, test := range []struct {
 		name  string
@@ -111,9 +197,11 @@ func TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs(t *t
 			if len(page.computed) == 0 {
 				t.Fatalf("the page computed no project, so its write has nothing for a reset to make untrue")
 			}
+			old := run.pairsBeforeTheReset(t)
 			for _, statement := range resetStatements {
 				run.exec(t, "reset the logs as e2e/seed.ts does: "+statement, statement)
 			}
+			run.requirePairsOfTheLog(t, "after the reset,", old)
 
 			changed, next, err := writePage(t.Context(), run.deps, run.sched, page)
 			if err != nil {
@@ -133,6 +221,7 @@ func TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs(t *t
 			run.pass(t)
 			run.requireNoCursorAboveItsLog(t, "after the pass that follows it,")
 			run.requireTheResetLogsAreRead(t)
+			run.requireTheNewLogsPairs(t, old)
 		})
 	}
 }

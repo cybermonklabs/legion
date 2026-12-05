@@ -166,10 +166,15 @@ type Runtime struct {
 	// gitHubRefresh is how often the gh refresher start runs ticks: Options.GitHubRefreshInterval,
 	// or gitHubRefreshInterval where that is zero.
 	gitHubRefresh time.Duration
-	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher is
-	// handed on the answer to each hello (LauncherResolver), nil for a deployment that turned the
-	// issue pods' guard off.
+	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher whose
+	// hello says that its guard acts again after a give-up is handed on the answer to each hello
+	// (LauncherResolver), nil for a deployment that turned the issue pods' guard off.
 	memoryGuard *shimwire.LauncherMemoryGuard
+	// earlierMemoryGuard is what an issue pod's launcher whose hello does not say so is handed,
+	// which configureProber builds from memoryGuard: nil where memoryGuard is, memoryGuard itself
+	// where the deployment sets the issue pods' act share (Options.IssuePodsActPercentSet), and
+	// else memoryGuard at shimwire.MemoryGuardIssueEarlierActDefault.
+	earlierMemoryGuard *shimwire.LauncherMemoryGuard
 	// controllerMemoryGuard is Options.ControllerMemoryGuard: the memory guard settings the
 	// launcher of the controller's pod is handed on the answer to each hello (LauncherResolver),
 	// nil for a deployment that turned that pod's guard off.
@@ -177,6 +182,8 @@ type Runtime struct {
 	// leakCheck is Options.LeakCheckSetting: the deployment's shared public leak check, whose
 	// install and checker every role is told where it is configured (mainEnvironment).
 	leakCheck leakguard.Setting
+	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
+	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
 	// floor and first floor a pod's record is read against (floorDrift).
 	contracts Contracts
@@ -525,6 +532,16 @@ func configureProber(opts Options) (*Runtime, error) {
 			}
 		}
 	}
+	// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+	// is handed MemoryGuard's settings, at the earlier launchers' act share where the deployment
+	// sets none of its own: such a guard reads nothing after a give-up while the reading stays at
+	// or above the mark, where at the issue pods' default a busy pod rests.
+	earlierMemoryGuard := opts.MemoryGuard
+	if earlierMemoryGuard != nil && !opts.IssuePodsActPercentSet {
+		earlier := *earlierMemoryGuard
+		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
+		earlierMemoryGuard = &earlier
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
@@ -540,8 +557,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
-		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
+		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
+		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
+		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
@@ -762,12 +780,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; and a failed launch's suspension of its Sandbox (suspendFailedLaunch), whose one
-// request is the suspension patch, which waits an overloaded server out for no longer than this:
-// its record of the daemon's end reads the pod store alone, so no read of the pod shares the bound.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }
@@ -1041,6 +1057,9 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 // launcherOf is the launcher that serves slot, named as a role in the pod template.
 func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {
@@ -1149,6 +1168,7 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
 // record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
 // so no patch it sends records the end in other words, or in none.
+// It returns the patched Sandbox, with the generation the controller must acknowledge.
 //
 // A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
 // that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
@@ -1160,7 +1180,7 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // left Running records it under an act of its own, then sends the mode's operation
 // (suspendedMode) among the relabel's operations, in the relabel's one patch (ensureSandbox). The
 // two deletes write theirs (deleteSandbox, deleteFenced).
-func (r *Runtime) suspend(ctx context.Context, s *sandbox) error {
+func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
 	return r.sendSuspended(ctx, s)
 }
@@ -1172,11 +1192,10 @@ var suspendedMode = jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: m
 
 // sendSuspended sends the bare JSON patch of the mode, suspendedMode alone, fenced to the Sandbox
 // read as s (patch): a Sandbox replaced in between is never written. It records nothing: its two
-// callers, suspend and suspendOver, record the daemon's end of the pod before they call it, so
-// each suspension it sends is recorded once.
-func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) error {
-	_, err := r.patch(ctx, s, suspendedMode)
-	return err
+// callers, suspend and suspendOver, record the daemon's end of the pod before they call it. It
+// returns the Sandbox as patched, with the generation the controller must acknowledge.
+func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, error) {
+	return r.patch(ctx, s, suspendedMode)
 }
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
@@ -1269,8 +1288,7 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 // copy on the issue's volume), over the claim's connection. The recorded process must still be the
 // claim's running pod: the connection is its. That is the one rule for a request a role's shim
 // answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy". This release's shim refuses a task's branch, and its daemon sends
-// none (shimwire.AdoptWorkingCopy).
+// "adopt <claim>'s working copy".
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {

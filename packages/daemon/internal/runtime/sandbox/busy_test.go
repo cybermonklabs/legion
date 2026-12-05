@@ -452,7 +452,7 @@ func TestARequestInsideALaunchsWaitEndsWithTheWaitsBudget(t *testing.T) {
 	})
 	time.AfterFunc(boot*7/10, func() { _ = g.kube.Tracker().Delete(podsGVR, testNamespace, name) })
 	start := time.Now()
-	_, err := g.r.awaitPodGone(launching(g.ctx), g.sandbox(name))
+	_, err := g.r.awaitPodGone(launching(g.ctx), g.sandbox(name), false)
 	took := time.Since(start)
 	if err == nil {
 		t.Fatal("awaitPodGone through a read answered overloaded throughout = nil, want it to end with an error")
