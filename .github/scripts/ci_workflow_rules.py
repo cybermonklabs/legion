@@ -187,8 +187,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started`) needs only the attempt half, so each job is asked for one term and never
-# for both.
+# needs only the attempt half, so each job is asked for one term and never for both. None runs
+# on merge_group alone at this head: the cancel is a step of changes.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped

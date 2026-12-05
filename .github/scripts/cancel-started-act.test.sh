@@ -1,22 +1,32 @@
 #!/usr/bin/env bash
-# Tests for cancel-started-act.sh in each of its uses. For ci.yaml's cancel-started job, which
-# runs it over the merge-group runs the queue has replaced: what it does with a run list GitHub
-# refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past
-# leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
-# run 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845. For
-# merge-group-removed.yaml, which runs it with REMOVED_REF when the queue deletes a group's branch:
-# which runs of that branch it force-cancels, and what a refused read or cancel does.
+# Tests for cancel-started-act.sh in each of its uses. For the cancel step of ci.yaml's changes
+# job, which runs it right after the checkout: on a merge_group run the started act, over the
+# merge-group runs the queue has replaced, and what it does with a run list GitHub refuses (it
+# reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past leaves it
+# doing its work, and a list refused at every attempt still fails the step: merge-group run
+# 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845); on a
+# replacement run the replacement act, which force-cancels its own run when its group's branch is
+# gone or names another commit; and on any other run no act. For merge-group-removed.yaml, which
+# runs it with REMOVED_REF when the queue deletes a group's branch: which runs of that branch, its
+# merge-group runs and their replacement runs, it force-cancels, and what a refused read or cancel
+# does. And ci.yaml itself, read with yq off the file CI_YAML names (.github/workflows/ci.yaml
+# when unset): where the cancel step stands in changes, what it holds, and that no other job runs
+# the act.
 #
 # Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the
-# act calls - `runs`, the merge-group run list; `compare`, the comparison of a run's head with
-# main's tip; and `cancel`, a force-cancel - and logs every call, so a case counts the attempts the
-# ladder made and the cancels the act made. A case says per route how many of its calls are
-# refused and with which of gh's own words. The removal act's `git ls-remote` reads a real bare
-# repository served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git, whose refs a
-# case sets, through a `git` that logs each call, and a stand-in `sleep` moves those refs at the
-# act's pause between its two reads, as a case says. GH_RETRY_SECONDS is 0, so the attempts are
-# made without the waits between them, and every case runs under `timeout`, so an act that hung
-# would fail its case instead of hanging the job.
+# act calls - `runs`, the merge-group run list; `dispatches`, the branch's workflow_dispatch run
+# list; `run`, one run read by its id; `compare`, the comparison of a run's head with main's tip;
+# and `cancel`, a force-cancel - and logs every call, so a case counts the attempts the ladder
+# made and the cancels the act made; and it writes the route of each POST to <work>/writes, so a
+# case asserts the one write the act made, or that it made none. A case says per route how many
+# of its calls are refused and with which of gh's own words, and may answer a route's nth call
+# apart. The acts' `git ls-remote` reads a real bare repository served through file:// at
+# $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git, whose refs a case sets, through a `git` that logs
+# each call, and a stand-in `sleep` moves those refs at the removal act's pause between its two
+# reads, as a case says. GH_RETRY_SECONDS is 0, so the attempts are made without the waits between
+# them, and every case runs under `timeout`, so an act that hung would fail its case instead of
+# hanging the job. The harness runs in a job whose runner sets GITHUB_EVENT_NAME and the other
+# variables of its own run, so each case that picks the act by them sets or unsets every one.
 #
 # Run from anywhere: .github/scripts/cancel-started-act.test.sh
 # CI runs it in ci.yaml's test job.
@@ -31,6 +41,11 @@ repo_root=$(cd "$script_dir/../.." && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+# The fixtures captured from GitHub that the cases read: F-i's merge-group run and F-j's
+# workflow_dispatch run, each as the REST API gives it (README.md beside them gives each read).
+fixtures=$script_dir/testdata/ci-ok-replace
+bot='github-actions[bot]'
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -39,17 +54,29 @@ cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 # The stand-in GitHub: it counts each route's calls in <route>.count, refuses the first
 # <route>.refuse of them (or every one, where that file holds \`always\`) with the words in
-# <route>.words, and answers the rest with <route>.body, through the call's --jq filter as gh
-# does. At each force-cancel it writes to <work>/posts whether the act's log, <work>/out, already
-# holds the line \`cancel <run id>\`. As gh 2.106.0 does, it refuses a job log, which holds the
-# runner's colour codes, unless the call passes --allow-escape-sequences; and it puts the
-# answer's status line and rate-limit headers in front of a \`gh api -i\` answer, with
+# <route>.words, and answers the rest with <route>.<n>.body for its nth call where that file is
+# there, and <route>.body otherwise, through the call's --jq filter as gh does; the run route
+# answers a run with run.<run id>.body. It writes the route of each POST to <work>/writes, before
+# any refusal, and at each force-cancel it writes to <work>/posts whether the act's log,
+# <work>/out, already holds the line \`cancel <run id>\`. As gh 2.106.0 does, it refuses a job log,
+# which holds the runner's colour codes, unless the call passes --allow-escape-sequences; and it
+# puts the answer's status line and rate-limit headers in front of a \`gh api -i\` answer, with
 # <work>/budget (10000 when absent) as X-RateLimit-Remaining and <work>/budget-limit (15000 when
 # absent) as X-RateLimit-Limit.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
+case " \$* " in
+  *" --method POST "*)
+    for argument in "\$@"; do
+      case \$argument in
+        repos/*) echo "\$argument" >> "$work/writes" ;;
+      esac
+    done
+    ;;
+esac
 body=''
 case "\$*" in
+  *"event=workflow_dispatch"*) route=dispatches ;;
   *"--event merge_group"*) route=runs ;;
   *"run list"*) route=cancellers ;;
   *"/compare/"*) route=compare ;;
@@ -72,10 +99,18 @@ case "\$*" in
       echo "\$id unlogged" >> "$work/posts"
     fi
     ;;
+  *"/actions/runs/"*)
+    route=run
+    run=\$*
+    run=\${run##*/actions/runs/}
+    run=\${run%% *}
+    [ ! -e "$work/run.\$run.body" ] || body="$work/run.\$run.body"
+    ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 count=\$((\$(cat "$work/\$route.count" 2> /dev/null || echo 0) + 1))
 echo "\$count" > "$work/\$route.count"
+[ -n "\$body" ] || [ ! -e "$work/\$route.\$count.body" ] || body="$work/\$route.\$count.body"
 refuse=\$(cat "$work/\$route.refuse" 2> /dev/null || echo 0)
 if [ "\$refuse" = always ] || [ "\$count" -le "\$refuse" ]; then
   cat "$work/\$route.words" >&2
@@ -168,7 +203,8 @@ chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
 # repository with no branch.
 fresh() {
   rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
-    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
+    "$work/posts" "$work/writes" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit" \
+    "$work/event.json"
   rm -rf "$work/cache"
   git -C "$bare" for-each-ref --format='delete %(refname)' refs/heads | git -C "$bare" update-ref --stdin
 }
@@ -180,13 +216,17 @@ answers() { printf '%s\n' "$2" > "$work/$1.body"; }
 calls() { grep -c -- "$1" "$work/calls" || true; }
 # reads <route>: how many calls that route took.
 reads() { cat "$work/$1.count" 2> /dev/null || echo 0; }
+# writes: the routes of the POSTs the case made, one a line, in the order made.
+writes() { cat "$work/writes" 2> /dev/null || true; }
+# lines <text>: how many lines of the act's log are exactly that text.
+lines() { grep -cx -- "$1" <<<"$out" || true; }
 
 # What `gh run list` prints for the refusal of run 45467602844, job 138706588845, with this
 # repository's name in place of that one's.
 runs_500="failed to get runs: HTTP 500 (https://api.github.com/repos/o/r/actions/workflows/397779729/runs?event=merge_group&exclude_pull_requests=true&per_page=100)"
 
-# The merge-group run list ci.yaml's cancel-started job reads: the asking run, and the group of
-# the same pull request the queue replaced with it, whose branches carry the real shapes
+# The merge-group run list the started act reads: the asking run, and the group of the same pull
+# request the queue replaced with it, whose branches carry the real shapes
 # (`gh-readonly-queue/main/pr-<n>-<parent sha>`).
 main_tip=04cec161128c5a1cdada47ba40626f02b1fdbe38
 main_older=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
@@ -198,15 +238,31 @@ merge_group_runs=$(jq -nc --arg newer "$queue_branch" --arg older "gh-readonly-q
   '[{databaseId: $replaced, headBranch: $older, status: "in_progress", createdAt: "2026-11-24T18:50:00Z"},
     {databaseId: $asking, headBranch: $newer, status: "in_progress", createdAt: "2026-11-24T19:05:00Z"}]')
 
-# run_started: the act, its stdout and stderr together in `out` (the job log holds both) and its
-# exit status in `status`.
+# run_started: the act with HEAD_BRANCH and RUN_ID set, as a person may run it on a merge_group
+# run, its stdout and stderr together in `out` (the job log holds both) and its exit status in
+# `status`.
 run_started() {
   set +e
   out=$(cd "$repo_root" && PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
-    GH_RETRY_SECONDS=0 HEAD_BRANCH="$queue_branch" RUN_ID="$asking_run" \
+    GH_RETRY_SECONDS=0 GITHUB_EVENT_NAME=merge_group HEAD_BRANCH="$queue_branch" RUN_ID="$asking_run" \
     timeout 60 "$script_dir/cancel-started-act.sh" 2>&1)
   status=$?
   set -e
+}
+
+# run_act [<NAME=value>...]: the act as the cancel step of changes runs it, with none of
+# HEAD_BRANCH, RUN_ID and REMOVED_REF, which the step does not set, the runner's variables the case
+# gives and the rest of them unset, and <work>/event.json as the event. Its log, stdout and stderr
+# together, goes to <work>/out; `out` holds it after, and `status` the exit status.
+run_act() {
+  set +e
+  (cd "$repo_root" && env -u HEAD_BRANCH -u RUN_ID -u REMOVED_REF -u DRY_RUN -u GITHUB_EVENT_NAME \
+    -u GITHUB_REF_NAME -u GITHUB_RUN_ID -u GITHUB_SHA PATH="$work/bin:$PATH" GH_TOKEN=t \
+    GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$server" GH_RETRY_SECONDS=0 \
+    GITHUB_EVENT_PATH="$work/event.json" "$@" timeout 60 "$script_dir/cancel-started-act.sh") > "$work/out" 2>&1
+  status=$?
+  set -e
+  out=$(cat "$work/out")
 }
 
 echo "case: the act reads the run list and force-cancels the group the queue replaced"
@@ -239,6 +295,62 @@ check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$sta
 check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
+# The started act as the cancel step of changes runs it: the runner's variables of the asking
+# merge-group run, and no HEAD_BRANCH or RUN_ID.
+asking_env=(GITHUB_EVENT_NAME=merge_group GITHUB_REF_NAME="$queue_branch" GITHUB_RUN_ID="$asking_run" GITHUB_SHA="$main_tip")
+
+echo "case: started act: with no HEAD_BRANCH and RUN_ID it reads the runner's GITHUB_REF_NAME and GITHUB_RUN_ID"
+fresh
+answers runs "$merge_group_runs"
+run_act "${asking_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the one write is the force-cancel of the older group's run" \
+  "$(is "$(writes)" "repos/o/r/actions/runs/$replaced_run/force-cancel")"
+check "the decision found the asking run by its id and dates this run by it" \
+  "$(contains "$out" "^run $replaced_run (.*) is a group of pull request 5331 created at 2026-11-24T18:50:00Z, before this run's 2026-11-24T19:05:00Z")"
+
+echo "case: started act: a merge_group event runs the started act"
+fresh
+answers runs "$merge_group_runs"
+run_act "${asking_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "it reads the merge-group run list once" "$(is "$(reads runs)/$(calls '--event merge_group')" 1/1)"
+check "and force-cancels the replaced group" "$(is "$(calls "runs/$replaced_run/force-cancel")" 1)"
+
+echo "case: started act: it logs cancelled <id> once the force-cancel succeeded"
+fresh
+answers runs "$merge_group_runs"
+run_act "${asking_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the log holds cancelled $replaced_run once" "$(is "$(lines "cancelled $replaced_run")" 1)"
+
+echo "case: started act: a refused force-cancel logs no cancelled line and warns"
+fresh
+answers runs "$merge_group_runs"
+refuses cancel always "gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+run_act "${asking_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "it tried the force-cancel once" "$(is "$(writes)" "repos/o/r/actions/runs/$replaced_run/force-cancel")"
+check "it logs no cancelled line" "$(is "$(lines "cancelled $replaced_run")" 0)"
+check "it warns, naming the run" "$(contains "$out" "^::warning::force-cancel of run $replaced_run failed")"
+
+echo "case: act: a schedule, a push of main and a dispatch with no replaces-run make no call and exit 0"
+# no_act <event name> <ref name> <event>: one run of the step on an event that runs no act, with
+# that event file; the run list would give the started act a group to cancel.
+no_act() {
+  fresh
+  answers runs "$merge_group_runs"
+  printf '%s\n' "$3" > "$work/event.json"
+  run_act GITHUB_EVENT_NAME="$1" GITHUB_REF_NAME="$2" GITHUB_RUN_ID="$asking_run" GITHUB_SHA="$main_tip"
+  check "a $1 run of $2 ($3) exits 0" "$(is "$status" 0)"
+  check "it makes no call" "$(is "$(cat "$work/calls" 2> /dev/null | wc -l | tr -d ' ')" 0)"
+  check "it names the event" "$(contains "$out" "^this run's event is $1: it is no merge_group run")"
+}
+no_act schedule main '{"schedule": "37 16 * * *"}'
+no_act push main '{"ref": "refs/heads/main"}'
+no_act workflow_dispatch feature/a-branch '{"inputs": {"every-job": "false"}}'
+no_act workflow_dispatch feature/a-branch '{"inputs": {"replaces-run": ""}}'
+
 # The removal act: merge-group-removed.yaml runs it with the deleted branch in REMOVED_REF. The
 # branch is pull request 5400's group on main; its runs' heads and main's two tips are commits of
 # the bare repository.
@@ -270,8 +382,6 @@ run_removed() {
   set -e
   out=$(cat "$work/out")
 }
-# lines <text>: how many lines of the act's log are exactly that text.
-lines() { grep -cx -- "$1" <<<"$out" || true; }
 
 echo "case: removed: one unfinished run, branch gone"
 fresh
@@ -319,8 +429,10 @@ run_removed
 cp "$work/out" "$work/act.no-unfinished"
 check "the act ends green" "$(is "$status" 0)"
 check "it names the branch" "$(contains "$out" "^no ci.yaml merge-group run of $removed_ref is still going")"
-check "it reads no refs" "$(is "$(calls 'git ls-remote')" 0)"
-check "and makes no call after the list" "$(is "$(wc -l < "$work/calls" | tr -d ' ')" 1)"
+check "it still reads the refs twice for a replacement GitHub may list late" "$(is "$(calls 'git ls-remote')" 2)"
+check "it lists the merge-group runs once and the dispatch runs three times" \
+  "$(is "$(reads runs)/$(reads dispatches)" 1/3)"
+check "it cancels nothing" "$(is "$(writes)" "")"
 
 echo "case: removed: refs unread"
 fresh
@@ -417,6 +529,240 @@ check "the act ends green" "$(is "$status" 0)"
 check "it says what it would cancel" "$(is "$(lines 'would cancel 45500000100')" 1)"
 check "it logs no cancel line" "$(is "$(lines 'cancel 45500000100')" 0)"
 check "no POST reaches GitHub" "$(is "$(calls force-cancel)" 0)"
+
+# The removal act's lists of the branch's workflow_dispatch runs, among which are the group's
+# replacement runs, each F-j's run as the REST API pages it.
+# dispatch_run <id> <head> <status> <title> <actor>: F-j's run with these stated mutations: its id,
+# its branch (the removed one), its head, its status, its title, and its actor's and triggering
+# actor's login.
+dispatch_run() {
+  jq -c --argjson id "$1" --arg branch "$removed_ref" --arg head "$2" --arg status "$3" \
+    --arg title "$4" --arg actor "$5" \
+    '.workflow_runs[0] | .id = $id | .head_branch = $branch | .head_sha = $head | .status = $status
+     | .display_title = $title | .actor.login = $actor | .triggering_actor.login = $actor' \
+    "$fixtures/dispatch-runs.json"
+}
+# dispatch_page <run>...: the page of the REST API's run list that holds those runs.
+dispatch_page() { printf '%s\n' "$@" | jq -sc '{total_count: length, workflow_runs: .}'; }
+# replaces <run id> <attempt>: the title of a replacement of that run, at the removed group's head,
+# for the work test.
+replaces() { echo "CI replacement: run $1, work test, attempt $2, head $group_head"; }
+# cancel_route <run id>: the route of that run's force-cancel.
+cancel_route() { echo "repos/o/r/actions/runs/$1/force-cancel"; }
+# call_line <text> <n>: the line of the calls log that holds the nth call whose words hold that
+# text, or 0.
+call_line() {
+  awk -v text="$1" -v n="$2" 'index($0, text) && ++seen == n { print NR; found = 1; exit } END { if (!found) print 0 }' \
+    "$work/calls"
+}
+# The removal act's list of the branch's dispatch runs, as the calls log holds it.
+dispatch_list="api --paginate repos/o/r/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$removed_ref&per_page=100 --jq"
+
+echo "case: removal act lists the dispatch runs of the branch with their actor"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+answers dispatches "$(dispatch_page \
+  "$(dispatch_run 45500000500 "$group_head" in_progress "$(replaces 45500000100 1)" "$bot")" \
+  "$(dispatch_run 45500000600 "$group_head" in_progress "$(replaces 45500000100 1)" octocat)")"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it lists ci.yaml's workflow_dispatch runs of the branch, every page, three times" \
+  "$(is "$(grep -cF -- "$dispatch_list" "$work/calls")" 3)"
+check "each list keeps each run's actor" \
+  "$(is "$(grep -F -- "$dispatch_list" "$work/calls" | grep -cF 'actor: {login: (.actor.login')" 3)"
+check "it force-cancels the group's run and the bot's replacement, and not the person's dispatch" \
+  "$(is "$(writes)" "$(cancel_route 45500000100)"$'\n'"$(cancel_route 45500000500)")"
+
+echo "case: removal act lists them when no merge-group run is going"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" completed)"
+answers compare '{"status": "diverged"}'
+answers dispatches "$(dispatch_page "$(dispatch_run 45500000500 "$group_head" in_progress "$(replaces 45500000100 1)" "$bot")")"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it lists the dispatch runs" "$(is "$(reads dispatches)" 3)"
+check "it reads the refs twice, for the replacement" "$(is "$(calls 'git ls-remote')" 2)"
+check "it force-cancels the replacement alone" "$(is "$(writes)" "$(cancel_route 45500000500)")"
+
+echo "case: removal act lists the dispatch runs again after the second read of the refs"
+# The first list holds no dispatch run; the second, and the third, hold a replacement and an
+# ordinary dispatch that GitHub listed late.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+answers dispatches.1 "$(dispatch_page)"
+answers dispatches "$(dispatch_page \
+  "$(dispatch_run 45500000500 "$group_head" in_progress "$(replaces 45500000100 1)" "$bot")" \
+  "$(dispatch_run 45500000700 "$group_head" in_progress CI "$bot")")"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "its second list comes after the second read of the refs" \
+  "$(is "$([ "$(call_line 'git ls-remote' 2)" -gt 0 ] && [ "$(call_line "$dispatch_list" 2)" -gt "$(call_line 'git ls-remote' 2)" ] && echo yes)" yes)"
+check "it force-cancels the group's run and the replacement only that list showed, and not the ordinary dispatch" \
+  "$(is "$(writes)" "$(cancel_route 45500000100)"$'\n'"$(cancel_route 45500000500)")"
+
+echo "case: removal act lists the dispatch runs a third time at its end"
+# The first two lists hold no dispatch run; the third holds a second attempt of a work.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+answers dispatches.1 "$(dispatch_page)"
+answers dispatches.2 "$(dispatch_page)"
+answers dispatches "$(dispatch_page "$(dispatch_run 45500000500 "$group_head" queued "$(replaces 45500000100 2)" "$bot")")"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "its third list comes after the force-cancel of the group's run" \
+  "$(is "$([ "$(call_line 'runs/45500000100/force-cancel' 1)" -gt 0 ] && [ "$(call_line "$dispatch_list" 3)" -gt "$(call_line 'runs/45500000100/force-cancel' 1)" ] && echo yes)" yes)"
+check "it force-cancels the group's run, then the replacement only that list showed" \
+  "$(is "$(writes)" "$(cancel_route 45500000100)"$'\n'"$(cancel_route 45500000500)")"
+check "it says which run only the third list showed" \
+  "$(contains "$out" "^the third list of the workflow_dispatch runs of $removed_ref shows run 45500000500, which the first two did not")"
+# The group's own run can have completed before either list shows its replacement.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" completed)"
+answers compare '{"status": "diverged"}'
+answers dispatches.1 "$(dispatch_page)"
+answers dispatches.2 "$(dispatch_page)"
+answers dispatches "$(dispatch_page "$(dispatch_run 45500000500 "$group_head" queued "$(replaces 45500000100 2)" "$bot")")"
+run_removed
+check "with the merge-group run completed: the act ends green" "$(is "$status" 0)"
+check "it still reads all three dispatch lists" "$(is "$(reads dispatches)" 3)"
+check "it compares the late replacement's head with the base's tip" \
+  "$(is "$(calls "compare/$group_head...$main_first")" 1)"
+check "it force-cancels the late replacement alone" "$(is "$(writes)" "$(cancel_route 45500000500)")"
+
+# The replacement act: the cancel step of changes on a replacement run, a workflow_dispatch of a
+# queue branch whose inputs name replaces-run. The run it replaces is F-i's merge-group run
+# 47251097814 and the replacement is F-j's dispatch run, each under the stated mutations of
+# replacement below; their head is a commit of the bare repository, which the act's read of the
+# queue branch can name.
+replaced_group=47251097814
+repl_branch=$(jq -r .head_branch "$fixtures/run-$replaced_group.json")
+repl_head=$(commit "the group's head, which its replacement tests")
+repl_run=47600000100
+repl_cancel=$(cancel_route "$repl_run")
+repl_env=(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_NAME="$repl_branch" GITHUB_RUN_ID="$repl_run" GITHUB_SHA="$repl_head")
+
+# replacement <actor> [<jq mutation>]: a fresh stand-in for the replacement act, its queue branch
+# gone: the event file of a replacement's dispatch; the replacement's own run, F-j's run with its
+# id, branch, head, title, actor and triggering actor made this run's (stated mutations, the
+# actor's the one given); and the run its title names, F-i's run with its head made the group's
+# head (a stated mutation: the bare repository holds none of F-i's commits) and the mutation given.
+replacement() {
+  fresh
+  set_refs main "$main_first"
+  jq -nc --arg run "$replaced_group" '{inputs: {"replaces-run": $run, job: "test", attempt: "1"}}' > "$work/event.json"
+  jq -c --argjson id "$repl_run" --arg branch "$repl_branch" --arg head "$repl_head" \
+    --arg title "CI replacement: run $replaced_group, work test, attempt 1, head $repl_head" --arg actor "$1" \
+    '.workflow_runs[0] | .id = $id | .head_branch = $branch | .head_sha = $head | .display_title = $title
+     | .actor.login = $actor | .triggering_actor.login = $actor' \
+    "$fixtures/dispatch-runs.json" > "$work/run.$repl_run.body"
+  jq -c --arg head "$repl_head" ".head_sha = \$head | ${2:-.}" "$fixtures/run-$replaced_group.json" \
+    > "$work/run.$replaced_group.body"
+}
+
+echo "case: replacement act: a replacement whose branch is gone force-cancels its own run"
+replacement "$bot"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the one write is the force-cancel of its own run" "$(is "$(writes)" "$repl_cancel")"
+check "it logs cancel and, once GitHub accepted it, cancelled" \
+  "$(is "$(lines "cancel $repl_run")/$(lines "cancelled $repl_run")" 1/1)"
+check "it says the branch is gone" "$(contains "$out" "^refs/heads/$repl_branch is gone, not at this run's head $repl_head")"
+
+echo "case: replacement act: a replacement whose branch names another head force-cancels its own run"
+replacement "$bot"
+set_refs "$repl_branch" "$other_head"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the one write is the force-cancel of its own run" "$(is "$(writes)" "$repl_cancel")"
+check "it names the other head" "$(contains "$out" "^refs/heads/$repl_branch is at $other_head, not at this run's head")"
+
+echo "case: replacement act: a replacement whose branch names its head cancels nothing"
+replacement "$bot"
+set_refs "$repl_branch" "$repl_head"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "it writes nothing" "$(is "$(writes)" "")"
+check "it read the branch once" "$(is "$(calls 'git ls-remote')" 1)"
+check "it says the queue still holds the group" "$(contains "$out" "^refs/heads/$repl_branch names $repl_head, this run's head: the queue still holds the group")"
+# A branch the queue deleted and built again at the group's head names that head too.
+replacement "$bot"
+set_refs "$repl_branch" "$other_head"
+set_refs "$repl_branch" - "$repl_branch" "$repl_head"
+run_act "${repl_env[@]}"
+check "a branch built again at the group's head: the act ends green" "$(is "$status" 0)"
+check "and writes nothing" "$(is "$(writes)" "")"
+
+echo "case: replacement act: a person's dispatch with a replacement's inputs on a deleted queue branch cancels nothing"
+# Its run's actor is a person, a stated mutation of F-j's run; the branch is gone.
+replacement octocat
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "it writes nothing" "$(is "$(writes)" "")"
+check "it reads no ref" "$(is "$(calls 'git ls-remote')" 0)"
+check "it says why" "$(contains "$out" "^run $repl_run was dispatched by octocat, not github-actions")"
+
+echo "case: replacement act: the bot's dispatch force-cancels its own run"
+# The same deleted branch and the same inputs, with the bot as the run's actor.
+replacement "$bot"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the one write is the force-cancel of its own run" "$(is "$(writes)" "$repl_cancel")"
+
+echo "case: replacement act: a dispatch whose named run is no merge-group run of the branch cancels nothing"
+# The run its title names made a pull_request run, then a merge-group run of another branch
+# (stated mutations of F-i's run).
+replacement "$bot" '.event = "pull_request"'
+run_act "${repl_env[@]}"
+check "a pull_request run named: the act ends green" "$(is "$status" 0)"
+check "it writes nothing" "$(is "$(writes)" "")"
+check "it reads no ref" "$(is "$(calls 'git ls-remote')" 0)"
+check "it says why" "$(contains "$out" "^run $repl_run's title names run $replaced_group, a pull_request run of $repl_branch")"
+replacement "$bot" ".head_branch = \"gh-readonly-queue/main/pr-6862-$main_tip\""
+run_act "${repl_env[@]}"
+check "a merge-group run of another branch named: the act ends green" "$(is "$status" 0)"
+check "it writes nothing" "$(is "$(writes)" "")"
+
+echo "case: replacement act: a refused read cancels nothing, warns and exits 0"
+replacement "$bot"
+refuses run always "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/actions/runs/$repl_run)"
+run_act "${repl_env[@]}"
+check "a run read refused at every attempt: the act ends green" "$(is "$status" 0)"
+check "gh-read.sh made its three attempts" "$(is "$(reads run)" 3)"
+check "it writes nothing" "$(is "$(writes)" "")"
+check "it warns" "$(contains "$out" "^::warning::GitHub refused the read of run $repl_run at every attempt gh-read.sh made")"
+replacement "$bot"
+run_act "${repl_env[@]}" GITHUB_SERVER_URL="file://$work/nowhere"
+check "a ref read refused at every attempt: the act ends green" "$(is "$status" 0)"
+check "it read the refs at each of gh-read.sh's three attempts" "$(is "$(calls 'git ls-remote')" 3)"
+check "it writes nothing" "$(is "$(writes)" "")"
+check "it warns" "$(contains "$out" "^::warning::the read of refs/heads/$repl_branch .* failed at every attempt gh-read.sh made")"
+
+echo "case: replacement act: a refused force-cancel after a gone branch warns and exits 0"
+replacement "$bot"
+refuses cancel always "gh: Resource not accessible by integration (HTTP 403)"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "the one write is the force-cancel it tried" "$(is "$(writes)" "$repl_cancel")"
+check "it logs no cancelled line" "$(is "$(lines "cancelled $repl_run")" 0)"
+check "it warns" "$(contains "$out" "^::warning::GitHub refused the force-cancel of run $repl_run")"
+
+echo "case: replacement act: the started act does not run in a replacement run"
+# The run list would give the started act a group to cancel.
+replacement "$bot"
+set_refs "$repl_branch" "$repl_head"
+answers runs "$merge_group_runs"
+run_act "${repl_env[@]}"
+check "the act ends green" "$(is "$status" 0)"
+check "it reads no list of merge-group runs" "$(is "$(reads runs)/$(calls '--event merge_group')" 0/0)"
+check "it writes nothing" "$(is "$(writes)" "")"
 
 # The report: `cancel-started-act.sh report <since>` over the stand-in's two run lists, the bare
 # repository's refs and the canceller's job logs. Its times are relative to now, as GitHub's are
@@ -732,7 +1078,7 @@ run_report "$since"
 check "it exits 2" "$(is "$status" 2)"
 check "the row says NO CAUSE" "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 NO CAUSE\$")"
 
-echo "case: report: cancel by cancel-started"
+echo "case: report: cancel by the started act"
 one_cancel
 job_log "$work/act.no-unfinished" > "$work/logs.body"
 run_report "$since"
@@ -857,4 +1203,49 @@ check "it exits 2" "$(is "$status" 2)"
 check "it counts it as other" "$(contains "$out" '^non-queue deletions: 0 skipped, 1 other$')"
 check "it names the run and its state" "$(contains "$out" '^  run 46000000500 not concluded (queued): feature/c-branch$')"
 
-summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"
+# ci.yaml, read with yq as ci-ok-classes.sh reads it: the file CI_YAML names, the tree's own when
+# it is unset. The cancel step is the one step of changes that runs this script.
+ci_yaml=${CI_YAML:-$repo_root/.github/workflows/ci.yaml}
+ci_json=$(yq -o=json '.' "$ci_yaml")
+ci_defs='def steps: (.jobs.changes.steps // []) | to_entries;
+def cancel: [steps[] | select((.value.run // "") | test("cancel-started-act[.]sh"))] | if length == 1 then .[0] else null end;
+def checkout: [steps[] | select((.value.uses // "") | startswith("actions/checkout@")) | .key] | first;
+def at($name): [steps[] | select(.value.name == $name) | .key] | first;'
+# ci_holds <jq condition>: true when the condition holds of ci.yaml, false when it does not or
+# cannot be read off it.
+ci_holds() { jq -r "$ci_defs if ($1) == true then \"true\" else \"false\" end" <<<"$ci_json" 2> /dev/null || echo false; }
+
+echo "case: ci.yaml: no job is cancel-started"
+check "its jobs hold no cancel-started in $ci_yaml" "$(ci_holds '.jobs | has("cancel-started") | not')"
+
+echo "case: ci.yaml: CI_OK_EXEMPT does not name cancel-started"
+check "CI_OK_EXEMPT is a list without it" \
+  "$(ci_holds '.env.CI_OK_EXEMPT | fromjson | type == "array" and (any(.[]; . == "cancel-started") | not)')"
+
+echo "case: ci.yaml: no job but changes runs the started act"
+check "no step of another job runs cancel-started-act.sh" \
+  "$(ci_holds '[.jobs | to_entries[] | select(.key != "changes") | .value.steps[]? | select((.run // "") | test("cancel-started-act[.]sh"))] | length == 0')"
+check "one step of changes runs it" "$(ci_holds 'cancel != null and cancel.value.run == ".github/scripts/cancel-started-act.sh"')"
+
+echo "case: ci.yaml: the cancel step comes right after the checkout of changes"
+check "its index is the checkout's plus one" "$(ci_holds 'cancel != null and checkout != null and cancel.key == checkout + 1')"
+check "it comes before the Go install, Bun's setup and install, and the filter generation" \
+  "$(ci_holds 'cancel != null and (cancel.key as $cancel | . as $ci | all("Install the Go packages/daemon/go.mod names", "Setup Bun", "Install dependencies", "Compute every filter from what each job reads"; . as $name | ($ci | at($name)) as $at | $at != null and $cancel < $at))')"
+
+echo "case: ci.yaml: the cancel step cannot fail changes"
+check "it continues on error" "$(ci_holds 'cancel != null and cancel.value["continue-on-error"] == true')"
+check "its STEP_TIMEOUT_MINUTES is its timeout-minutes" \
+  "$(ci_holds 'cancel != null and (cancel.value as $step | $step["timeout-minutes"] != null and ($step.env.STEP_TIMEOUT_MINUTES | tostring) == ($step["timeout-minutes"] | tostring))')"
+
+echo "case: ci.yaml: changes may cancel runs"
+check "its permissions hold actions: write" "$(ci_holds '.jobs.changes.permissions.actions == "write"')"
+
+echo "case: ci.yaml: the cancel step names the token in its own env and the checkout keeps no credential"
+check "the job's env names no token" \
+  "$(ci_holds '(.jobs.changes.env // {}) | tostring | test("github[.]token|secrets[.]GITHUB_TOKEN") | not')"
+check "the cancel step's env sets GH_TOKEN to the run's token" \
+  "$(ci_holds 'cancel != null and cancel.value.env.GH_TOKEN == "${{ github.token }}"')"
+check "the checkout sets persist-credentials: false" \
+  "$(ci_holds 'checkout as $at | $at != null and .jobs.changes.steps[$at].with["persist-credentials"] == false')"
+
+summary "cancel-started-act.sh: the started, replacement and removal acts, the report, and the cancel step in ci.yaml"

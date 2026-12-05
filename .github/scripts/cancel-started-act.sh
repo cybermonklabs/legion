@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# The merge queue's two cancel acts, and the proof of the second. Three programs share this file,
+# The merge queue's cancel acts, and the proof of the removal act. Four programs share this file,
 # each in a section of its own below that starts with its entry function's name, and the last
 # lines pick one:
-#   started_act   .github/workflows/ci.yaml's cancel-started job, at the start of every
-#                 merge-group run: force-cancels the groups of the same pull request the queue has
-#                 replaced.
-#   removal_act   .github/workflows/merge-group-removed.yaml, when the queue deletes a group's
-#                 branch (REMOVED_REF set): force-cancels that group's unfinished run. A person runs
-#                 it with DRY_RUN=1 for a dry run, which makes no write.
-#   report        `report <since>`, which a person runs: the proof of the removal act.
-# The two acts hand their run list to .github/scripts/merge-group-cancels.sh, which decides and
-# prints one `cancel <run id>` line per run in the order to act on them, and every GitHub call
-# goes through .github/scripts/gh-read.sh. Both workflows check out with `sparse-checkout:
-# .github`, so this script and the ones it runs are in the checkout when the step runs. The runner
-# sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
+#   started_act      the cancel step of .github/workflows/ci.yaml's changes job, right after its
+#                    checkout, on a merge_group run: force-cancels the groups of the same pull
+#                    request the queue has replaced.
+#   replacement_act  the same step on a replacement run, a workflow_dispatch whose inputs name
+#                    replaces-run: force-cancels this run when its group's branch is gone or names
+#                    another commit.
+#   removal_act      .github/workflows/merge-group-removed.yaml, when the queue deletes a group's
+#                    branch (REMOVED_REF set): force-cancels that group's unfinished run and its
+#                    replacement runs. A person runs it with DRY_RUN=1 for a dry run, which makes
+#                    no write.
+#   report           `report <since>`, which a person runs: the proof of the removal act.
+# On any other run the step runs no act: it says so and exits 0, so a schedule, a push of main and
+# a dispatch that names no replaces-run make no call.
+# The started and the removal acts hand their run lists to .github/scripts/merge-group-cancels.sh,
+# which decides and prints one `cancel <run id>` line per run in the order to act on them, and
+# every GitHub call goes through .github/scripts/gh-read.sh. merge-group-removed.yaml checks out
+# with `sparse-checkout: .github` and the changes job checks out the whole tree, so this script
+# and the ones it runs are in the checkout when the step runs. The runner sets $GITHUB_REPOSITORY,
+# which every `gh` call names, and $GITHUB_SERVER_URL, for every step, and GITHUB_EVENT_NAME,
+# GITHUB_EVENT_PATH, GITHUB_REF_NAME, GITHUB_RUN_ID and GITHUB_SHA, which pick the act and name
+# the run it runs in.
 # Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
 #
 # Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
@@ -30,19 +39,26 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # -------------------------------------------------------------------------------------------------
 # started_act: the merge-group runs the queue has replaced, force-cancelled.
 #
-# It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
-# run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
-# merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
-# line names the notes section that says what this act is for and the rules the job follows. The
-# list goes through gh-read.sh's gh_read, its three-attempt ladder over gh_wait_reset, so one
-# refusal GitHub lifts by itself is read again rather than failing the merge group: merge-group run
-# 45467602844 (pull request #5331's second group) went red whole when the list answered HTTP 500
-# once, in job 138706588845. A list still refused after the three attempts fails the step. Each
-# cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
-# JOB_TIMEOUT_MINUTES and fails by name past it, and a cancel that fails leaves a warning and not a
-# red job: the run it names may have completed between the list and the call.
+# It takes no argument. It reads GH_TOKEN, the run's own token, which the cancel step's own `env:`
+# map sets for `gh`, and HEAD_BRANCH and RUN_ID, the asking run's queue branch and id, which
+# merge-group-cancels.sh reads beside the RUNS this act exports. The step sets neither of those
+# two, so the act takes each that is unset from the runner's GITHUB_REF_NAME or GITHUB_RUN_ID,
+# which hold the same values, and exports it; a person or a test may still set them. The step's
+# `# why:` line names the notes section that says what this act is for and the rules the step
+# follows. The list goes through gh-read.sh's gh_read, its three-attempt ladder over
+# gh_wait_reset, so one refusal GitHub lifts by itself is read again: merge-group run 45467602844
+# (pull request #5331's second group) went red whole when the list answered HTTP 500 once, in job
+# 138706588845. A list still refused after the three attempts fails the step, which
+# `continue-on-error` keeps from failing changes. Each cancel goes through gh_wait_reset alone,
+# which waits out a spent API budget within the step's limit (its STEP_TIMEOUT_MINUTES, 2 minutes)
+# and fails by name past it. Once GitHub accepted a force-cancel the act writes `cancelled <run
+# id>`, as the removal act does, so the newer run's log names each older run it ended; a cancel
+# that fails leaves a warning and not a red step: the run it names may have completed between the
+# list and the call.
 started_act() {
   local acts act id
+  HEAD_BRANCH=${HEAD_BRANCH-${GITHUB_REF_NAME:-}} RUN_ID=${RUN_ID-${GITHUB_RUN_ID:-}}
+  export HEAD_BRANCH RUN_ID
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and
   # this pull request's own groups are among those: gh's default of 20 runs could leave an older
   # group of it out of the list, and so out of the act.
@@ -52,87 +68,177 @@ started_act() {
   acts=$(.github/scripts/merge-group-cancels.sh)
   while read -r act id; do
     [ "$act" = cancel ] || continue
-    gh_wait_reset gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
+    if gh_wait_reset gh api --silent --method POST \
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null; then
+      echo "cancelled $id"
+    else
       echo "::warning::force-cancel of run $id failed; it may have completed already"
+    fi
   done <<<"$acts"
 }
 
 # -------------------------------------------------------------------------------------------------
-# removal_act: the unfinished run of the group whose branch the queue deleted, force-cancelled.
+# replacement_act: this replacement run, force-cancelled when its group has left the queue.
+#
+# A replacement run is a workflow_dispatch of ci.yaml on a merge group's queue branch, at the
+# group's head, that a verdict job of the group's run made to run one work of that run again (WK7,
+# .github/scripts/ci-ok-replace.sh). GitHub can list a run some seconds after it accepted it, so a
+# replacement dispatched just before the queue deleted the branch can be missing from every list
+# the removal act reads; and a failed changes stops nothing, since typecheck and test run when
+# changes did not succeed. So the cancel step runs this act in place of the started act on such a
+# run. It reads GH_TOKEN and the runner's GITHUB_RUN_ID, GITHUB_REF_NAME and GITHUB_SHA, and makes
+# two tests, in this order:
+#   * which run this is, by the removal act's rule of merge-group-cancels.sh for a dispatch run:
+#     its own run (actions/runs/$GITHUB_RUN_ID, a read by id) must have the actor
+#     github-actions[bot] and a replacement title whose head is GITHUB_SHA, and the run that title
+#     names must be a merge_group run of GITHUB_REF_NAME at GITHUB_SHA. Any other run, a person's
+#     dispatch with a replacement's inputs among them, cancels nothing and says why;
+#   * whether the group has left the queue: one `git ls-remote` of refs/heads/$GITHUB_REF_NAME,
+#     as the removal act reads the refs. Gone, or at a commit other than GITHUB_SHA, the act writes
+#     `cancel <run id>`, force-cancels its own run, its always() steps included, and writes
+#     `cancelled <run id>` once GitHub accepted it; at GITHUB_SHA it says the queue still holds
+#     the group and makes no other call. It needs neither the removal act's second read nor its
+#     merged heads: a replacement runs this step at its start, before its verdict can let the
+#     group merge, and a branch built again at the group's head names GITHUB_SHA.
+# A fault cancels nothing, leaves a `::warning::` line and ends the act with 0, so the step
+# never fails changes, which would fail the group (WK12c): a read GitHub still refuses after
+# gh-read.sh's ladder, and a force-cancel GitHub refuses after the branch was read gone. A
+# replacement this act did not end runs on until the removal act's lists or its group's verdict
+# end it.
+
+# replacement_title: the title ci.yaml's run-name gives a replacement run, with the replaced run's
+# id, the work, the attempt and the head, which merge-group-cancels.sh parses alike.
+replacement_title='^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40})$'
+
+# replaces_run: the replaces-run input of this run's event ($GITHUB_EVENT_PATH), or nothing.
+replaces_run() { jq -r '.inputs["replaces-run"] // empty' "${GITHUB_EVENT_PATH:-/dev/null}" 2> /dev/null || true; }
+
+# replacement_warn <the fault>: the warning that ends the replacement act with nothing cancelled.
+replacement_warn() { echo "::warning::$1, so this run cancels nothing and runs on"; }
+
+replacement_act() {
+  local id=$GITHUB_RUN_ID ref=$GITHUB_REF_NAME sha=$GITHUB_SHA self actor title replaced named remote refs tip
+  self=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id") || {
+    replacement_warn "GitHub refused the read of run $id at every attempt gh-read.sh made"
+    return 0
+  }
+  actor=$(jq -r '.actor.login // ""' <<<"$self")
+  title=$(jq -r '.display_title // ""' <<<"$self")
+  if [ "$actor" != 'github-actions[bot]' ]; then
+    echo "run $id was dispatched by ${actor:-no actor}, not github-actions[bot], which a verdict's dispatch runs as: it is no replacement run, so it cancels nothing"
+    return 0
+  fi
+  if ! [[ $title =~ $replacement_title ]] || [ "${BASH_REMATCH[4]}" != "$sha" ]; then
+    echo "run $id is titled '$title', which is no replacement title at this run's head $sha: it cancels nothing"
+    return 0
+  fi
+  replaced=${BASH_REMATCH[1]}
+  named=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$replaced") || {
+    replacement_warn "GitHub refused the read of run $replaced, which run $id's title names, at every attempt gh-read.sh made"
+    return 0
+  }
+  named=$(jq -r '"\(.event) run of \(.head_branch) at \(.head_sha)"' <<<"$named")
+  if [ "$named" != "merge_group run of $ref at $sha" ]; then
+    echo "run $id's title names run $replaced, a $named, and no merge_group run of $ref at $sha: it is no replacement of this group, so it cancels nothing"
+    return 0
+  fi
+  remote=$(remote_url)
+  refs=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$ref") || {
+    replacement_warn "the read of refs/heads/$ref from $remote failed at every attempt gh-read.sh made"
+    return 0
+  }
+  tip=$(awk -v ref="refs/heads/$ref" '$2 == ref { print $1 }' <<<"$refs")
+  if [ "$tip" = "$sha" ]; then
+    echo "refs/heads/$ref names $sha, this run's head: the queue still holds the group, so run $id goes on"
+    return 0
+  fi
+  echo "refs/heads/$ref is ${tip:+at }${tip:-gone}, not at this run's head $sha: the queue no longer holds the group, so run $id tests a tree that will not land: cancel it"
+  echo "cancel $id"
+  if gh_wait_reset gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null; then
+    echo "cancelled $id"
+  else
+    replacement_warn "GitHub refused the force-cancel of run $id"
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------
+# removal_act: the unfinished runs of the group whose branch the queue deleted, force-cancelled.
 #
 # It reads GH_TOKEN, REMOVED_REF, the deleted branch with no refs/heads/, and DRY_RUN. It first
 # asks merge-group-cancels.sh for REMOVED_REF's base branch, which refuses a name that is no queue
-# branch before the act makes any call. It lists that branch's merge-group runs; with none
-# unfinished it says so and makes no other call. Otherwise it reads the branch and its base (`git
-# ls-remote` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) twice, 10 seconds apart, counts an
-# unfinished run merged when the base's tip at the second read contains its head (the compare API
-# answers `identical` or `ahead`), and hands the list, both reads and the merged heads to
-# merge-group-cancels.sh's removal mode. Before each force-cancel it writes `cancel <run id>` on a
-# line of its own, and after GitHub accepted it `cancelled <run id>`, which is how the report tells
-# this act's cancels from other ones; DRY_RUN=1 prints `would cancel <run id>` instead and makes no
-# write. It stops on a read it could not make, cancelling nothing, with an `::error::` line that
-# starts with `UNKNOWN:`: a list or a read GitHub still refuses after gh-read.sh's ladder
-# (`UNKNOWN: read refused: <the read>`, after gh-read.sh's own line when the API budget is spent
-# past the job's limit), or a read of the refs that listed no base branch. A force-cancel answered
-# 409 warns (the run completed between the list and the call); any other refusal, a 403 for a
-# missing scope above all, fails the job naming the run. .github/ci-notes/merge-group-removed.md
-# says why this act runs on the `delete` event.
+# branch before the act makes any call. It lists that branch's merge-group runs and its
+# workflow_dispatch runs, among which are the group's replacement runs (replacement_act says what
+# those are), whether or not a merge-group run of the branch is still going: a replacement can
+# outlive the run it replaces, or GitHub may not have listed it yet. It reads the branch and its
+# base (`git ls-remote` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) twice, 10 seconds apart,
+# lists the dispatch runs again after the second read, and joins the two dispatch lists by id.
+# It counts an unfinished run merged when the base's tip at the
+# second read contains its head (the compare API answers `identical` or `ahead`), and hands the
+# merge-group runs, the joined dispatch runs, both reads and the merged heads to
+# merge-group-cancels.sh's removal mode. After its cancels it lists the dispatch runs a third time,
+# and judges and cancels by the same rule each run that only that list shows. Before each
+# force-cancel it writes `cancel <run id>` on a line of its own, and after GitHub accepted it
+# `cancelled <run id>`, which is how the report tells this act's cancels of merge-group runs from
+# other ones; DRY_RUN=1 prints `would cancel <run id>` instead and makes no write. It stops on a
+# read it could not make, with an `::error::` line that starts with `UNKNOWN:`: a list or a read
+# GitHub still refuses after gh-read.sh's ladder (`UNKNOWN: read refused: <the read>`, after
+# gh-read.sh's own line when the API budget is spent past the job's limit), or a read of the refs
+# that listed no base branch. Such a stop cancels nothing, but in the pass of the third list, whose
+# stop leaves the cancels before it standing. A force-cancel answered 409 warns (the run completed
+# between the list and the call); any other refusal, a 403 for a missing scope above all, fails
+# the job naming the run. .github/ci-notes/merge-group-removed.md says why this act runs on the
+# `delete` event.
 
-# read_refused <the read>: ends the removal act red with nothing cancelled, for a list or a read
-# GitHub still refused after gh-read.sh's ladder.
+# read_refused <the read> [<what stands>]: ends the removal act red, for a list or a read GitHub
+# still refused after gh-read.sh's ladder, saying that no run is cancelled, or what stands instead.
 read_refused() {
-  echo "::error::UNKNOWN: read refused: $1, at every attempt gh-read.sh made, so no run of $REMOVED_REF is cancelled" >&2
+  echo "::error::UNKNOWN: read refused: $1, at every attempt gh-read.sh made, ${2:-so no run of $REMOVED_REF is cancelled}" >&2
   exit 1
 }
 
-removal_act() {
-  local runs heads remote base first second tip head answer acts act id words status=0 refused failed=''
-  local -a merged=()
-  # merge-group-cancels.sh parses the branch name and the ref lines for the act and the decision
-  # alike, and refuses a name that is no queue branch before any call.
-  base=$(.github/scripts/merge-group-cancels.sh base)
-  # The `--limit` is 20: one branch names one group, and the queue builds a group again under the
-  # same name only after it removed the last one.
-  runs=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
-    --branch "$REMOVED_REF" --limit 20 --json databaseId,headBranch,headSha,status,createdAt) ||
-    read_refused "the list of ci.yaml merge-group runs of $REMOVED_REF"
-  heads=$(jq -r '[.[] | select(.status != "completed") | .headSha] | unique | .[]' <<<"$runs")
-  if [ -z "$heads" ]; then
-    echo "no ci.yaml merge-group run of $REMOVED_REF is still going, so nothing is cancelled"
-    return
-  fi
-  remote=$(remote_url)
-  # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
-  # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
-  first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
-    read_refused "the first read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
-  # Two reads, so a branch the queue deletes and makes again within seconds is not read as gone.
-  sleep 10
-  second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
-    read_refused "the second read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
-  tip=$(READ_SECOND=$second .github/scripts/merge-group-cancels.sh tip)
-  # With no base tip there is nothing to compare with: merge-group-cancels.sh says UNKNOWN for it.
-  if [ -n "$tip" ]; then
-    for head in $heads; do
-      answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/compare/$head...$tip" --jq .status) ||
-        read_refused "the comparison of $head with $base's tip $tip"
-      case $answer in
-        identical | ahead) merged+=("$head") ;;
-      esac
-    done
-  fi
-  acts=$(RUNS=$runs READ_FIRST=$first READ_SECOND=$second MERGED="${merged[*]}" \
-    .github/scripts/merge-group-cancels.sh) || status=$?
-  if [ "$status" = 3 ]; then
-    echo "::error::UNKNOWN: a read of the refs listed no refs/heads/$base, so no run of $REMOVED_REF is cancelled" >&2
-    exit 1
-  elif [ "$status" != 0 ]; then
-    exit "$status"
-  fi
+# dispatch_runs: ci.yaml's workflow_dispatch runs of REMOVED_REF, every page, as one JSON array in
+# the shape merge-group-cancels.sh's DISPATCH_RUNS takes. A run GitHub gives with no title or no
+# actor gets an empty one, which no rule reads as a replacement's.
+dispatch_runs() {
+  local listed
+  listed=$(gh_read gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$REMOVED_REF&per_page=100" \
+    --jq '.workflow_runs[] | {id, head_branch, head_sha, status, created_at, display_title: (.display_title // ""), actor: {login: (.actor.login // "")}}') ||
+    return 1
+  jq -sc . <<<"$listed"
+}
+
+# unfinished_heads <merge-group runs> <dispatch runs>: the heads of the runs of either list that
+# have not completed, one a line, each once.
+unfinished_heads() {
+  jq -rn --argjson runs "$1" --argjson dispatches "$2" \
+    '[($runs[] | select(.status != "completed") | .headSha), ($dispatches[] | select(.status != "completed") | .head_sha)] | unique | .[]'
+}
+
+# removal_compare <what stands> <heads, one a line>: adds each head that the base's tip at the
+# second read contains to merged, in removal_act's scope. A comparison GitHub refuses ends the act
+# with read_refused, which says <what stands> when it is given.
+removal_compare() {
+  local head answer
+  for head in $2; do
+    answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/compare/$head...$tip" --jq .status) ||
+      read_refused "the comparison of $head with $base's tip $tip" "$1"
+    case $answer in
+      identical | ahead) merged+=("$head") ;;
+    esac
+  done
+}
+
+# removal_cancel <decision> [<run id>...]: acts on each `cancel <run id>` line of the decision, of
+# those run ids alone when any is given, as the header says; a refusal other than a 409 sets failed
+# in removal_act's scope.
+removal_cancel() {
+  local acts=$1 act id refused words
+  shift
   words=$(mktemp)
   while read -r act id; do
     [ "$act" = cancel ] || continue
+    [ "$#" = 0 ] || [[ " $* " == *" $id "* ]] || continue
     if [ "${DRY_RUN:-}" = 1 ]; then
       echo "would cancel $id"
       continue
@@ -155,6 +261,65 @@ removal_act() {
     fi
   done <<<"$acts"
   rm -f "$words"
+}
+
+removal_act() {
+  local runs dispatches later fresh heads remote base first second tip acts status=0 failed='' stands
+  local -a merged=() ids=()
+  # merge-group-cancels.sh parses the branch name and the ref lines for the act and the decision
+  # alike, and refuses a name that is no queue branch before any call.
+  base=$(.github/scripts/merge-group-cancels.sh base)
+  # The `--limit` is 20: one branch names one group, and the queue builds a group again under the
+  # same name only after it removed the last one.
+  runs=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
+    --branch "$REMOVED_REF" --limit 20 --json databaseId,headBranch,headSha,status,createdAt) ||
+    read_refused "the list of ci.yaml merge-group runs of $REMOVED_REF"
+  dispatches=$(dispatch_runs) || read_refused "the first list of ci.yaml workflow_dispatch runs of $REMOVED_REF"
+  remote=$(remote_url)
+  # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
+  # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
+  first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+    read_refused "the first read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
+  # Two reads, so a branch the queue deletes and makes again within seconds is not read as gone.
+  sleep 10
+  second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+    read_refused "the second read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
+  # The dispatch runs again, at least 10 seconds after their first list; a run's copy in this list
+  # is the newer of its two.
+  later=$(dispatch_runs) || read_refused "the second list of ci.yaml workflow_dispatch runs of $REMOVED_REF"
+  dispatches=$(jq -nc --argjson first "$dispatches" --argjson later "$later" \
+    'reduce ($first[], $later[]) as $run ({}; .[$run.id | tostring] = $run) | [.[]]')
+  heads=$(unfinished_heads "$runs" "$dispatches")
+  if [ -z "$heads" ]; then
+    echo "no ci.yaml merge-group run of $REMOVED_REF is still going, nor any workflow_dispatch run in the first two lists; the third list will check for a run GitHub lists late"
+  fi
+  tip=$(READ_SECOND=$second .github/scripts/merge-group-cancels.sh tip)
+  # With no base tip there is nothing to compare with: merge-group-cancels.sh says UNKNOWN for it.
+  [ -z "$tip" ] || removal_compare '' "$heads"
+  acts=$(RUNS=$runs DISPATCH_RUNS=$dispatches READ_FIRST=$first READ_SECOND=$second MERGED="${merged[*]}" \
+    .github/scripts/merge-group-cancels.sh) || status=$?
+  if [ "$status" = 3 ]; then
+    echo "::error::UNKNOWN: a read of the refs listed no refs/heads/$base, so no run of $REMOVED_REF is cancelled" >&2
+    exit 1
+  elif [ "$status" != 0 ]; then
+    exit "$status"
+  fi
+  removal_cancel "$acts"
+  # The third list, after the cancels, for a replacement GitHub lists later than both lists above.
+  stands="so no run that only the third list shows is cancelled, and the cancels above stand"
+  later=$(dispatch_runs) || read_refused "the third list of ci.yaml workflow_dispatch runs of $REMOVED_REF" "$stands"
+  fresh=$(jq -c --argjson seen "$dispatches" '[.[] | .id as $id | select(all($seen[]; .id != $id))]' <<<"$later")
+  if [ "$fresh" = '[]' ]; then
+    echo "the third list of the workflow_dispatch runs of $REMOVED_REF shows no run the first two did not"
+  else
+    mapfile -t ids < <(jq -r '.[].id' <<<"$fresh")
+    echo "the third list of the workflow_dispatch runs of $REMOVED_REF shows run ${ids[*]}, which the first two did not: the decision below judges those by the same rule, and judges the merge-group runs again, whose cancels are made above"
+    removal_compare "$stands" "$(jq -rn --argjson fresh "$fresh" --arg seen "$heads" \
+      '($seen | split("\n")) as $seen | [$fresh[] | select(.status != "completed") | .head_sha] | unique | map(select(IN($seen[]) | not)) | .[]')"
+    acts=$(RUNS=$runs DISPATCH_RUNS=$fresh READ_FIRST=$first READ_SECOND=$second MERGED="${merged[*]}" \
+      .github/scripts/merge-group-cancels.sh)
+    removal_cancel "$acts" "${ids[@]}"
+  fi
   [ -z "$failed" ] || exit 1
 }
 
@@ -529,12 +694,17 @@ report() {
 }
 
 # -------------------------------------------------------------------------------------------------
-# Which program runs: the report for `report <since>`, else the removal act when REMOVED_REF is
-# set, else the started act.
+# Which program runs: the report for `report <since>`; else the removal act when REMOVED_REF is
+# set; else the replacement act on a workflow_dispatch whose inputs name replaces-run; else the
+# started act on a merge_group run; else none, which says so and makes no call.
 if [ "${1:-}" = report ]; then
   report "${2:-}"
 elif [ -n "${REMOVED_REF:-}" ]; then
   removal_act
-else
+elif [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ -n "$(replaces_run)" ]; then
+  replacement_act
+elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
   started_act
+else
+  echo "this run's event is ${GITHUB_EVENT_NAME:-not set}: it is no merge_group run, and no workflow_dispatch whose inputs name replaces-run, so no act runs and nothing is cancelled"
 fi

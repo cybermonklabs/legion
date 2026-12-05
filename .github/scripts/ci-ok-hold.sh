@@ -46,9 +46,9 @@
 #     entry out on this verdict;
 #   * the group's branch is gone or names another commit: the queue no longer holds this group
 #     (a group in front of it failed or left, and the queue rebuilt the groups behind), so nothing
-#     can be built on it and the verdict decides nothing. cancel-started of the rebuilt group's
-#     run force-cancels this run in most such cases first (merge-group-cancels.sh), which skips
-#     this step and every later one;
+#     can be built on it and the verdict decides nothing. The cancel step of changes in the
+#     rebuilt group's run force-cancels this run in most such cases first (merge-group-cancels.sh),
+#     which skips this step and every later one;
 #   * GitHub refused the read at every attempt gh-read.sh made, or answered no tip for the
 #     queue's branch: the step cannot tell where the group stands, and every refusal of the ci-ok
 #     steps prefers the failing verdict (ci-ok-report.sh's header);

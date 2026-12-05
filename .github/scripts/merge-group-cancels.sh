@@ -5,7 +5,8 @@
 # its lines; this script makes no GitHub call, and reads every fact from its environment, so a
 # test drives it from fixtures with no network. It has two modes, one per act.
 #
-# The started mode, RUN_ID and HEAD_BRANCH set, for ci.yaml's cancel-started job. What there is
+# The started mode, RUN_ID and HEAD_BRANCH set, for the cancel step of ci.yaml's changes job, whose
+# started act sets both from the runner's GITHUB_RUN_ID and GITHUB_REF_NAME. What there is
 # to cancel: the queue builds a newer group for a pull request when it rebuilds after a change
 # below it, and the older group then tests a tree that will not land while its ci.yaml
 # merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
@@ -17,7 +18,9 @@
 # when a gh-readonly-queue branch is deleted. The queue keeps a group's branch at the group's head
 # while the group is in the queue and deletes it when the group leaves, merged or removed (a
 # failing check, a conflict, a person's dequeue). What there is to cancel: a removed group's
-# ci.yaml run tests a tree that will not land, and nothing else ends it.
+# ci.yaml run tests a tree that will not land, and nothing else ends it; and so does each
+# replacement run a verdict of that run dispatched (.github/scripts/ci-ok-replace.sh, WK7), a
+# workflow_dispatch run of ci.yaml on the group's branch that runs one work of the group again.
 #
 # Its inputs, from the step's env. The started mode:
 #   RUN_ID       the asking run's databaseId.
@@ -43,7 +46,14 @@
 #                two outputs of `git ls-remote <remote> refs/heads/<REMOVED_REF> refs/heads/<base>`,
 #                taken seconds apart: `<sha>\t<ref>` lines. Each must be set; an empty one is a read
 #                that listed nothing.
-#   MERGED       optional: the head SHAs of RUNS that <base> contains, space-separated.
+#   MERGED       optional: the head SHAs of RUNS and DISPATCH_RUNS that <base> contains,
+#                space-separated.
+#   DISPATCH_RUNS
+#                optional: a JSON array of ci.yaml's workflow_dispatch runs of REMOVED_REF, each
+#                {"id": <n>, "head_branch": "…", "head_sha": "<sha>", "status": "…",
+#                "created_at": "<RFC3339>", "display_title": "…", "actor": {"login": "…"}}, the
+#                REST API's names, in any order (none when unset). From:
+#                  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$REMOVED_REF&per_page=100"
 #
 # The started mode's act: it cancels every run of RUNS of the same pull request that has not
 # completed and was created before this run (createdAt strictly earlier, the asking run excluded).
@@ -67,14 +77,27 @@
 # refs/heads/<base> read nothing a missing branch can be judged by, so the mode cancels nothing,
 # prints `UNKNOWN: <READ_FIRST or READ_SECOND> listed no refs/heads/<base>` on stderr and exits 3.
 #
+# A run of DISPATCH_RUNS is judged only when it is a replacement run of one of those runs: its
+# head_branch is REMOVED_REF, its actor is github-actions[bot], the account a verdict job's
+# GITHUB_TOKEN dispatches as, its display_title parses as the title ci.yaml's run-name gives a
+# replacement (`CI replacement: run <id>, work <work>, attempt <1 or 2>, head <sha>`), <id> is a
+# run of RUNS whose headBranch is REMOVED_REF, and <sha>, its head_sha and that run's headSha are
+# one commit. It is judged by the rule above, by its own status and head. Its actor, never its
+# triggering_actor: a person's re-run of the bot's dispatch changes the triggering actor alone,
+# and the re-run is still a replacement of the removed group. Every other dispatch run stays: an
+# ordinary dispatch, a suite request whose title names its job and no replaced run, a title that
+# names another run or another head, and a matching title, head and run whose actor is another
+# account, a person who dispatched with a replacement's inputs among them.
+#
 # It prints one line per run to force-cancel on stdout, in the order the caller must act on
 # them: `cancel <run id>`. The reasoning — which run, and why — goes to stderr, so the job log
-# holds the decision beside the act. It exits 0 whenever it could decide, 3 for the removal mode's
-# UNKNOWN read, and 1 on a bad input, which it names.
+# holds the decision beside the act: the runs of RUNS first, then those of DISPATCH_RUNS, each
+# oldest first. It exits 0 whenever it could decide, 3 for the removal mode's UNKNOWN read, and 1
+# on a bad input, which it names.
 #
 # Run from anywhere:
 #   RUN_ID=... HEAD_BRANCH=... RUNS=... .github/scripts/merge-group-cancels.sh
-#   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] .github/scripts/merge-group-cancels.sh
+#   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] [DISPATCH_RUNS=...] .github/scripts/merge-group-cancels.sh
 #   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
 #   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
 # `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
@@ -171,27 +194,44 @@ def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
 | @tsv
 JQ
 
-# The removal mode's rows, in the same shape: the runs of the removed branch, oldest first.
+# The removal mode's rows, in the same shape: the runs of the removed branch, oldest first, then
+# its dispatch runs, oldest first. judge is the one rule for a run of the group, a merge-group run
+# or a replacement run of one, by its status and its head.
 read -r -d '' removal_program <<'JQ' || true
 def at($tip): if $tip == "" then "gone" else "at \($tip)" end;
+def judge($what; $id; $head):
+  if .status == "completed" then
+    ["log", "\($what) has completed: nothing to cancel"]
+  elif any($merged[]; . == $head) then
+    ["log", "\($what) tested \($head), which \($base) contains: the group merged, so its run tested the tree that landed and is not cancelled"]
+  elif $head == $first or $head == $second then
+    ["log", "\($what) tested \($head), and a read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue holds that group, so its run is not cancelled"]
+  else
+    ["log", "\($what) tested \($head) and is \(.status), and neither read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue removed that group, so its run tests a tree that will not land: cancel it"],
+    ["out", "cancel \($id)"]
+  end;
 
 [.[] | select(.headBranch == $removed_ref)] | sort_by(.createdAt, .databaseId) as $runs
-| if ($runs | length) == 0 then
-    ["log", "the run list holds no ci.yaml merge-group run of \($removed_ref), so nothing is cancelled"]
-  else
-    $runs[]
-    | .headSha as $head
-    | if .status == "completed" then
-        ["log", "run \(.databaseId) (\(.headBranch)) has completed: nothing to cancel"]
-      elif any($merged[]; . == $head) then
-        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head), which \($base) contains: the group merged, so its run tested the tree that landed and is not cancelled"]
-      elif $head == $first or $head == $second then
-        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head), and a read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue holds that group, so its run is not cancelled"]
-      else
-        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head) and is \(.status), and neither read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue removed that group, so its run tests a tree that will not land: cancel it"],
-        ["out", "cancel \(.databaseId)"]
-      end
-  end
+| (if ($runs | length) == 0 then
+     ["log", "the run list holds no ci.yaml merge-group run of \($removed_ref), so nothing is cancelled"]
+   else
+     $runs[] | judge("run \(.databaseId) (\(.headBranch))"; .databaseId; .headSha)
+   end),
+  ([$dispatches[] | select(.head_branch == $removed_ref)] | sort_by(.created_at, .id) | .[]
+   | "dispatch run \(.id) (\(.head_branch))" as $what
+   | ([.display_title | capture("^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40})$")][0]) as $title
+   | ([$runs[] | select($title != null and (.databaseId | tostring) == $title.run)][0]) as $named
+   | if $title == null then
+       ["log", "\($what) is titled \(.display_title | tojson), which is no replacement title: it stays"]
+     elif $named == null then
+       ["log", "\($what) is titled as a replacement of run \($title.run), which is no merge-group run of \($removed_ref): it stays"]
+     elif $title.head != .head_sha or .head_sha != $named.headSha then
+       ["log", "\($what) is titled as a replacement of run \($title.run) at \($title.head), but its head is \(.head_sha) and that run's is \($named.headSha), not one commit: it stays"]
+     elif .actor.login != "github-actions[bot]" then
+       ["log", "\($what) is titled as a replacement of run \($title.run), but its actor is \(.actor.login), not github-actions[bot], which a verdict's dispatch runs as: it stays"]
+     else
+       judge("replacement run \(.id) of run \($title.run) (\(.head_branch), work \($title.work), attempt \($title.attempt))"; .id; .head_sha)
+     end)
 | @tsv
 JQ
 
@@ -211,7 +251,7 @@ started() {
 
 # removal: the removal mode, REMOVED_REF set.
 removal() {
-  local input base sha read_name rows
+  local input base sha read_name rows dispatches
   local -a merged=()
   for input in RUN_ID HEAD_BRANCH; do
     [ -z "${!input:-}" ] ||
@@ -227,6 +267,17 @@ removal() {
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "MERGED holds something that is no commit sha: $sha"
   done
   check_runs 'databaseId, headBranch, headSha, status and createdAt' true
+  dispatches=${DISPATCH_RUNS:-[]}
+  jq -e 'type == "array" and all(.[];
+    type == "object"
+    and (.id | type) == "number"
+    and (.head_branch | type) == "string"
+    and (.head_sha | type) == "string"
+    and (.status | type) == "string"
+    and (.created_at | type) == "string"
+    and (.display_title | type) == "string"
+    and (.actor.login | type) == "string")' <<<"$dispatches" >/dev/null 2>&1 ||
+    fail "DISPATCH_RUNS is not a JSON array of runs with id, head_branch, head_sha, status, created_at, display_title and actor.login: $dispatches"
   # A read that lists no base branch read nothing: a branch missing from it is not shown gone.
   for read_name in READ_FIRST READ_SECOND; do
     if [ -z "$(ref_tip "${!read_name}" "refs/heads/$base")" ]; then
@@ -238,7 +289,7 @@ removal() {
     --arg first "$(ref_tip "$READ_FIRST" "refs/heads/$REMOVED_REF")" \
     --arg second "$(ref_tip "$READ_SECOND" "refs/heads/$REMOVED_REF")" \
     --argjson merged "$(jq -nc '$ARGS.positional' --args "${merged[@]}")" \
-    "$removal_program" <<<"$RUNS")
+    --argjson dispatches "$dispatches" "$removal_program" <<<"$RUNS")
   emit "$rows"
 }
 

@@ -7,15 +7,12 @@ In the text moved here, "this workflow" and "here" refer to that workflow.
 
 ## What this workflow ends, and why on the delete event
 
-Main's merge queue builds each group on top of the group below it, and keeps the group's branch,
-`gh-readonly-queue/<base>/pr-<n>-<parent sha>`, at the group's head while the group is in the
-queue; it deletes that branch when the group leaves, merged or removed (a failing check, a
-conflict, a person's dequeue). A removed group's ci.yaml merge-group run tests a tree that will
-not land, and nothing else ends it: it keeps its runners to the end and decides nothing. That
-runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
-That act, `cancel-started`, cancels the older groups of a pull request when a new group of it
-starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
-and a pull request that left the queue builds no new group.
+Main's merge queue builds each group on top of the group below it, and keeps the group's branch, `gh-readonly-queue/<base>/pr-<n>-<parent sha>`, at the group's head while the group is in the queue.
+It deletes that branch when the group leaves, merged or removed (a failing check, a conflict, a person's dequeue).
+A removed group's ci.yaml merge-group run tests a tree that will not land, and so does each replacement run that its verdict dispatched to run one work of the group again.
+Without a cancel they keep their runners to the end and decide nothing.
+That runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
+That act, in the cancel step of `changes`, cancels the older groups of a pull request when a new group of it starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top), and a pull request that left the queue builds no new group.
 
 The workflow this one replaces ran on `pull_request_target` with the activity
 type `dequeued`. GitHub stops starting `pull_request_target` runs under its default Actions
@@ -50,20 +47,36 @@ group:
 - It never posts a conclusion that decides a group: a `delete` run's checks attach to the default
   branch's commit, never to the group's head, and a force-cancel leaves the cancelled run's
   `if: always()` steps skipped, so that run posts no ci-ok.
-- A merged group's run is never cancelled: it tested the tree that landed, and its ci-ok is what
-  let the merge happen. The act counts a run merged when the base's tip contains its head.
+- A merged group's runs, its replacements included, are never cancelled: they tested the tree that landed, and its ci-ok is what let the merge happen.
+  The act counts a run merged when the base's tip contains its head.
+
 - It does not poll: it is one short job per deleted branch.
-- A read GitHub still refuses after gh-read.sh's ladder cancels nothing and ends the job red, with
-  an `::error::` line that starts with `UNKNOWN: read refused:` and names the read.
-- `cancel-started` and its force-cancel stay: they end a pull request's older groups the moment
-  its next group starts, which is sooner than the old group's branch is deleted.
+
+- A read GitHub still refuses after gh-read.sh's ladder ends the job red, with an `::error::` line that starts with `UNKNOWN: read refused:` and names the read.
+  No cancel follows a refused read; cancels made before the third dispatch list stand if that read is refused.
+
+- The cancel step of `changes` and its force-cancel stay: they end a pull request's older groups the moment its next group starts, which is sooner than the old group's branch is deleted.
 
 ## What the job does and what it holds
 
 The job runs .github/scripts/cancel-started-act.sh with REMOVED_REF set to the deleted branch.
-That script's header says what the removal act reads, in which order, and what it cancels;
-.github/scripts/merge-group-cancels.sh's removal mode holds the decision, and its header says
-which run of the branch is cancelled and why.
+That script's header says what the removal act reads, in which order, and what it cancels; .github/scripts/merge-group-cancels.sh's removal mode holds the decision, and its header says which run of the branch is cancelled and why.
+
+The act lists ci.yaml's `workflow_dispatch` runs on the branch with its merge-group runs, even when no merge-group run is still going: a replacement can outlive the run it replaces.
+It lists the dispatch runs again after the second read of the refs, at least 10 seconds after the first list, and joins the lists by run id.
+After its cancels it lists the dispatch runs a third time, and cancels each replacement only that list shows by the same rule.
+These later lists catch runs GitHub lists some seconds after accepting their dispatch.
+A dispatch is a replacement only when its actor is `github-actions[bot]`, its title is `CI replacement: run <id>, work <work>, attempt <1 or 2>, head <sha>`, that id names a merge-group run of the branch, and the title's head, the dispatch's head and that merge-group run's head are the same.
+The act reads the actor, not the triggering actor: a person's re-run of the bot's replacement remains a replacement.
+An ordinary dispatch, a title naming another run, a matching dispatch from another actor, and a run of another branch stay.
+The merged-head and two-ref-read rules above apply to replacements too.
+
+A replacement can be missing from all three lists if GitHub lists it late.
+At its start, the cancel step of its own `changes` reads its own run by id and the merge-group run its title names, then reads its queue branch once.
+If that branch is gone or names another head, it force-cancels its own run, including its `always()` steps.
+If the branch names its head, it runs on.
+A refused read or force-cancel warns and exits 0, so that fault does not fail `changes` and the group (WK12c).
+The removal report below still counts merge-group runs alone; it does not count replacement runs or their self-cancels.
 
 It holds `actions: write`, for the run list and the force-cancel, and `contents: read`, for the
 compare of a run's head with the base's tip. The repository is public, so `contents: read` gives
@@ -85,14 +98,11 @@ A group whose branch is never deleted fires no `delete` event, so this workflow 
 run. On 2026-11-29 at 08:12Z, `git ls-remote` listed 9 queue branches and the queue held 7
 entries, each entry's head equal to one branch's tip. The other 2 branches had outlived their
 groups: `pr-2865-52913999…` (run 42266264122, completed `success`, outside the 14 days measured)
-and `pr-4557-9f1e1d5e…` (run 45463087418, which `cancel-started` cancelled 17 s after the same
-pull request's next group started). So 1 outlived branch in 14 days, against 3,787 merge-group
-runs, and it cost no runner time, because the pull request's next group ended its run.
+and `pr-4557-9f1e1d5e…` (run 45463087418, which the started act cancelled 17 s after the same pull request's next group started).
+So 1 outlived branch in 14 days, against 3,787 merge-group runs, and it cost no runner time, because the pull request's next group ended its run.
 
-This is an accepted limit: such a run is cancelled by `cancel-started` when the same pull
-request's next group starts, or runs to its end, and no second path is built. A branch that
-outlives its group and is deleted later fires a late `delete` event, and its run is cancelled
-then.
+This is an accepted limit: such a run is cancelled by the cancel step of `changes` when the same pull request's next group starts, or runs to its end, and no second path is built.
+A branch that outlives its group and is deleted later fires a late `delete` event, and its run is cancelled then.
 
 ## How to prove it
 
