@@ -391,12 +391,7 @@ describe("the root case the run drives", () => {
     expect(root.source).toContain("whose facts are from slices/draw.json");
     // A record outlives the directory it was made in, so it names no path of this machine.
     expect(root.source).not.toContain(directory);
-    expect(root.issue).toEqual({
-      parent: null,
-      labels: ["legion"],
-      status: "backlog",
-      primaryArtifactId: "artifact-1",
-    });
+    expect(root.issue).toEqual(ROOT_ISSUE);
   });
 
   /**

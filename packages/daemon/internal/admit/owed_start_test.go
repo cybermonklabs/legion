@@ -30,10 +30,16 @@ type midPhaseStart struct {
 // startsOf is every supervise start row issue holds, oldest first.
 func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 	t.Helper()
+	return startsOfForProject(t, pool, testProject, issue)
+}
+
+// startsOfForProject is startsOf under a Dispatch project key of its own.
+func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string) []midPhaseStart {
+	t.Helper()
 	var rows []midPhaseStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
-		due, err := record.NewStore().DueRows(ctx, tx, testProject, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
+		due, err := record.NewStore().DueRows(ctx, tx, project, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
 		if err != nil {
 			t.Fatalf("list what a lane may run for %s: %v", issue, err)
 		}
@@ -140,8 +146,8 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 //
 // Two assertions of the table in internal/workflow (owed_start_test.go) read differently here,
 // and the rule is the re-admission's. The re-admission cleared the work each role's entry named
-// with the rest of the generation (record.ClearTreeGeneration), so the promotion raises the
-// entry and writes the resume task it hands the role as the work of that entry
+// with the rest of the generation (workflow.Engine.ClearTreeGeneration), so the promotion raises
+// the entry and writes the resume task it hands the role as the work of that entry
 // (workflow.StartPromotedWorker): the row names the entry the start carries, and no completion
 // in flight is refused for an entry nothing ever delivered, since every earlier entry is below
 // it. And the claim this start brings back is the suspended one the tree's close left: the
@@ -187,7 +193,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 		role  claim.Role
 		phase phase.Phase
 		// waits says the child's start waits for an admission slot, which the phase it stands
-		// in decides (record.PhaseKeepsSlot, read by workflow.StartOrOwe): the tester's start
+		// in decides (record.SlotRule.PhaseKeepsSlot, read by workflow.StartOrOwe): the tester's start
 		// waits, and the retro implementer's does not, since retro keeps no row for that start
 		// to wait for.
 		waits bool

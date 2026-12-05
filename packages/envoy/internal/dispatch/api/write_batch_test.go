@@ -30,22 +30,15 @@ const (
 	sqlFillsDigest = "update version_renders set record_sha256"
 )
 
-// requireOneWriteBatch finds, among the committed transactions report saw the request run, the
-// route's own: the one whose statements append an event and that is no drain or fill of the
+// requireOneWriteBatch finds, among the committed transactions the request ran (XidTracer.Record),
+// the route's own: the one whose statements append an event and that is no drain or fill of the
 // issue's queries. It requires that everything that transaction ran from its first write on is one
 // pipelined batch carrying every statement of writes, then COMMIT: the server ran the write phase
 // back to back, and the client waited on it once. A drain or a fill the request ran after that
 // commit, which appends an event of its own (the drain's artifact.version of each query whose
-// record moved), is held to the same shape: one batch and its COMMIT. It reads the tracer's
-// statements themselves, not the xid polls, so a write phase too quick for a poll to see is judged
-// all the same.
-func requireOneWriteBatch(t *testing.T, report *storetest.XidReport, writes ...string) {
+// record moved), is held to the same shape: one batch and its COMMIT.
+func requireOneWriteBatch(t *testing.T, transactions []storetest.XidTransaction, writes ...string) {
 	t.Helper()
-	var transactions []storetest.XidTransaction
-	for _, window := range report.Windows {
-		transactions = append(transactions, window.Transaction)
-	}
-	transactions = append(transactions, report.Unsighted...)
 	var route, followers []storetest.XidTransaction
 	for _, transaction := range transactions {
 		switch {
@@ -130,50 +123,53 @@ func statementListing(statements []storetest.XidStatement, first int) string {
 // write moves a query's record - the accept's version of the spec runs the room's pass, which marks
 // the issue's queries owed (docs' markRoomQueries) - drains them in a transaction of its own after
 // its COMMIT (R7), which appends the artifact.version of each query version it writes: such a
-// transaction is no route's own, and it is held to one batch and its COMMIT as well.
+// transaction is no route's own, and it is held to one batch and its COMMIT as well. The tracer
+// only records the requests' statements (XidTracer.Record) and judges no window's time, which
+// claims nothing of the process, so the test runs beside the others; its subtests run in turn,
+// since they share the fixture's one tracer and its one spec.
 func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process.
+	t.Parallel()
 	f := newXidFixture(t, testServerOptions{}, "")
-	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) *storetest.XidReport {
+	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) []storetest.XidTransaction {
 		t.Helper()
 		marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
 		})
 		var response *httptest.ResponseRecorder
-		report := f.tracer.Measure(t, f.database.Pool, func() { response = request(marked) })
+		transactions := f.tracer.Record(t, func() { response = request(marked) })
 		if response.Code != want {
 			t.Fatalf("the measured request answered %d, want %d: %s", response.Code, want, response.Body.String())
 		}
-		return report
+		return transactions
 	}
 
 	t.Run("an anchored comment", func(t *testing.T) {
-		report := measure(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
+		transactions := measure(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
 			return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/comments", map[string]any{
 				"body": "Does dispatch://" + f.issueKey + " still hold once the outbox is sharded?", "anchor": map[string]any{"artifact": "spec", "quote": f.spare[1]},
 				"actor": sessionActor(),
 			})
 		})
-		requireOneWriteBatch(t, report, "insert into doc_updates", "insert into doc_settlements_pending", "insert into comments",
+		requireOneWriteBatch(t, transactions, "insert into doc_updates", "insert into doc_settlements_pending", "insert into comments",
 			"insert into refs", "insert into events", "update refs set source_seq")
 	})
 
 	t.Run("an accepted suggestion", func(t *testing.T) {
 		suggestion := f.suggest(t)
-		report := measure(t, http.StatusOK, func(h http.Handler) *httptest.ResponseRecorder {
+		transactions := measure(t, http.StatusOK, func(h http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, h, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")
 		})
-		requireOneWriteBatch(t, report, "insert into doc_updates", "update comments", "insert into artifact_versions",
+		requireOneWriteBatch(t, transactions, "insert into doc_updates", "update comments", "insert into artifact_versions",
 			"insert into document_indexed_versions", "insert into events", "update block_refs set source_seq")
 	})
 
 	t.Run("a message", func(t *testing.T) {
-		report := measure(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
+		transactions := measure(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
 			return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/messages", map[string]any{
 				"body":  "Status: the spec at dispatch://" + f.issueKey + " has twenty open anchors; replies welcome.",
 				"actor": sessionActor(),
 			})
 		})
-		requireOneWriteBatch(t, report, "insert into messages", "insert into refs", "insert into events", "update refs set source_seq")
+		requireOneWriteBatch(t, transactions, "insert into messages", "insert into refs", "insert into events", "update refs set source_seq")
 	})
 }

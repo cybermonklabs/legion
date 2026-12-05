@@ -208,7 +208,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("before the sweep, run %s holds the frame values %+v, want its own one", gone.ID, ownFrame)
 	}
 
-	if err := sweepGoingRequests(ctx, pool); err != nil {
+	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 
@@ -322,7 +322,8 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(rig.database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
-	literals := []string{fmt.Sprint(hour), fmt.Sprint(goingGoneBatch)}
+	// The third parameter is the sweep's cut, null as production sends it (sweepGoingRequests).
+	literals := []string{fmt.Sprint(hour), fmt.Sprint(goingGoneBatch), "null"}
 	for _, read := range []struct {
 		name, prepared, statement string
 		keyed                     bool
@@ -330,9 +331,9 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 		{"the read of the runs past the hour", "going_runs_past_the_hour", goingRunsPastTheHour, false},
 		{"the read of the runs whose row is gone", "going_rowless_runs", goingRowlessRuns, true},
 	} {
-		custom := planWithoutSeqScans(t, rig.database, read.statement, hour, goingGoneBatch)
+		custom := planWithoutSeqScans(t, rig.database, read.statement, hour, goingGoneBatch, nil)
 		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, read.statement,
-			[]string{"double precision", "bigint"}, literals, "set local enable_seqscan = off")
+			[]string{"double precision", "bigint", "timestamptz"}, literals, "set local enable_seqscan = off")
 		for _, planned := range []struct {
 			name string
 			plan json.RawMessage

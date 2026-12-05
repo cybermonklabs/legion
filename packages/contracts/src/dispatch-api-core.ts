@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
@@ -38,31 +39,14 @@ export const ActorOriginSchema = z
 
 export type ActorOrigin = z.output<typeof ActorOriginSchema>;
 
-/** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
- *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
- *  `person` acts as the credential's own person on every route a person reaches through the
- *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
- *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
- *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
- *  an issue's own priority 0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). A browser
- *  sign-in holds all three. A personal token holds `p0` only where its maker gave it, and may hold
- *  it alone: no mint gives `p0` by default. A credential holding `approve` holds `person` too.
- *  No broker-issued token, shared token or service-account token holds `p0`, and of the
- *  broker-issued tokens only the approve-only token, which no machine holds, holds `approve`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
 
-/** The scope words a personal token can carry, which the agent token list names and `scopes` in
- *  `GET /api/v1/whoami` names for it: the three of `DISPATCH_SCOPES` and `read`. A token that
- *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
- *  beside `person`, never beside `approve` or `p0`. No mint gives `p0` by default. `read` is a
- *  mark on the token and not a scope a credential acts under, so no act records it, and
- *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
- *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
- *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
- *  records it either, and no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
+/** The most characters, counted as Unicode code points, the reason of a request to the secrets
+ *  broker may carry (a machine login's, a Dispatch sign-in's, a secret request's): the broker
+ *  refuses a longer one (`record.MaxReasonRunes`), and a client refuses it before it asks.
+ *  `scripts/gen-go.ts` emits it as `contracts.BrokerRequestReasonMax`. */
+export const BROKER_REQUEST_REASON_MAX = 400;
+
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
 /** The agent that made an act for the person it acts for: the session a broker-issued token
@@ -73,7 +57,7 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
  *  never read back from the token. A person who narrows a token afterwards narrows what it may do
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
- *  make an issue's own priority 0, and no mint gives it by default.
+ *  make work P0, as `DISPATCH_SCOPES` says, and no mint gives it by default.
  *
  *  `session_proven` is `true` only when the credential itself proved `session` (a broker-issued
  *  token's own session); a session a personal token's request named is recorded without it. */
@@ -121,8 +105,6 @@ export const ActorSchema = z.union([
       proven: z.literal(true).optional(),
     })
     .readonly(),
-  /** A server-owned writer, such as the architecture importer
-   *  (`{kind: "system", id: "architecture-importer"}`). */
   z.strictObject({ kind: z.literal("system"), id: z.string() }).readonly(),
 ]);
 
@@ -157,30 +139,6 @@ export const InboundWriterSchema = InboundActorSchema.passthrough();
 export const InboundBySchema = z
   .object({ kind: z.string(), id: z.string().optional() })
   .passthrough();
-
-/** How a verified service token's subject reads wherever an actor is shown.
- *
- *  A Kubernetes subject — exactly `system:serviceaccount:<namespace>:<name>` —
- *  renders `<namespace>/<name>`, because the namespace is the half that
- *  disambiguates: every namespace has a `default` service account, so the name
- *  alone names no one once a second namespace authenticates. Every other
- *  subject renders whole. Truncating a subject whose shape is unknown is the
- *  mistake this rule exists to undo, so the fallback shows all of it.
- *
- *  The persisted actor always carries the full subject; this is presentation. */
-export function serviceSubjectLabel(subject: string): string {
-  const parts = subject.split(":");
-  if (
-    parts.length === 4 &&
-    parts[0] === "system" &&
-    parts[1] === "serviceaccount" &&
-    parts[2] !== "" &&
-    parts[3] !== ""
-  ) {
-    return `${parts[2]}/${parts[3]}`;
-  }
-  return subject;
-}
 
 /** What a credential request's kind is, as the secrets broker names it: a secret an agent asked
  *  its person for, or a machine login a launcher asked to enrol. */
@@ -304,22 +262,15 @@ export const ProjectSchema = z
   })
   .readonly();
 
-/** A row of `GET /api/v1/settings/repo-projects`, the one route that still reads the repository
- *  mapping. Nothing writes the rows now: they stay as the migration of `Project.default_repo`
- *  left them, for the Legion daemons that read the route at boot, and the next release removes
- *  the route. The retained event `settings.repo_project.updated` carries one as `mapping`. */
+/** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
+ *  these events. Dispatch keeps events from earlier builds as history. */
 export const RepoProjectSchema = z
   .strictObject({
     repo: z.string(),
     project: z.string(),
-    /** Whether the row was its project's default repository. The migration copied each default
-     *  to `Project.default_repo`, which is what an issue resolves to now. */
     default: z.boolean(),
-    /** The full `owner/name` this repository is called today, null for one that was never
-     *  renamed. Dispatch reads each pair once at boot: it writes the new name in place of the old
-     *  one in every stored repository field, and compares a repository under the new name.
-     *  Optional here because a client written before the field existed builds this shape
-     *  without it; Dispatch always answers it. */
+    /** The full `owner/name` recorded as the repository's new name, or null if it was never
+     *  renamed. The schema accepts a stored mapping without this field for compatibility. */
     renamed_to: z.string().nullable().optional(),
     created_by: ActorSchema,
     created_at: z.string(),
@@ -384,6 +335,29 @@ export const ArchitectureSourceUpdatedEventPayloadSchema = z
 export type ArchitectureSourceUpdatedEventPayload = z.output<
   typeof ArchitectureSourceUpdatedEventPayloadSchema
 >;
+
+/** One repository whose approved spec a project holds, on the branch The Spec of that repository
+ *  is read from, as the spec-source routes answer it. A source stays on until it is removed, so
+ *  `enabled` is true on every source. */
+export const SpecSourceSchema = z
+  .strictObject({
+    project: z.string(),
+    repo: z.string(),
+    branch: z.string(),
+    enabled: z.boolean(),
+    created_by: ActorSchema,
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .readonly();
+
+/** `settings.spec_source.updated`: a write of one spec source of a project. `deleted` is true
+ *  for the removal, whose `source` is the row as it stood, and false for a save. */
+export const SpecSourceUpdatedEventPayloadSchema = z
+  .strictObject({ source: SpecSourceSchema, deleted: z.boolean() })
+  .readonly();
+
+export type SpecSourceUpdatedEventPayload = z.output<typeof SpecSourceUpdatedEventPayloadSchema>;
 
 /** `architecture.synced`: the importer replaced one source's part of the project's model.
  *  `repo` and `branch` name that source; events retained from before projects had several

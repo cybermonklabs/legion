@@ -307,7 +307,9 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 
 			document := createOwedDocument(t, database, lower, "CORE-1", "", "kept", nestedSpec("kept"), "")
 			settle(t, database, document)
-			drainBlockIndex(t, lower, "seed")
+			if tick := reconcileBlockIndex(t, lower, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
+				t.Fatalf("seed tick = %#v, want the one document indexed and nothing owed", tick)
+			}
 			version := restateAsThePreviousRelease(t, database, lower, document)
 			setBlockRow(t, database, document, true, higherRule)
 			statement.mark(t, database, document, lowerRule)
@@ -455,7 +457,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // digest recorded before.
 //
 // It moved a sixth time, from ff98e8c680479fa8b9b29a1ff1f44c48b723dcfa7eab0f97bcb36decbbfd8226,
-// when a reply came to hang under the comment it answers (migration 20261127120804): the head-rows
+// when a reply came to hang under the comment it answers (migration 20261205010002): the head-rows
 // statement refs.CommentWrite.Queue sends (graphstore.QueueHeads) reads each comment's answers and
 // writes it into item_answers of issue_head_nodes, where it read replies_to_block into
 // item_replies_to_block. It still writes issue_head_nodes alone, so it marks no document, writes no

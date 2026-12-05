@@ -7,21 +7,21 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check c-send-repeat-stored-copy
@@ -135,7 +135,7 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newSenderLimitRigOn(t, client, uri)
 
 	const sender, target = "ses_unread_sender", "ses_unread_target"
@@ -226,10 +226,9 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	client := setupPublishTestClient(t)
 	topic := "notifications.team.stored-copy-" + id.New()
 	message := func(text string) contracts.Envelope {
-		return contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: text}, topic, publishDedupePrefix+uuid.NewString())
+		return contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: text}, topic, bus.PublishDedupePrefix+uuid.NewString())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	first, other := message("the first message"), message("another message")
 	firstAck, err := client.PublishAckWithin(ctx, first)
 	if err != nil {
@@ -240,13 +239,13 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 		t.Fatalf("publish another message: %v", err)
 	}
 
-	held, err := storedCopy(ctx, client, topic, first, firstAck.Sequence)
+	held, _, err := storedCopy(ctx, client, topic, first, firstAck.Sequence)
 	if err != nil || !reflect.DeepEqual(held, first) {
 		t.Fatalf("the copy at the first message's sequence %d = %+v (%v), want the first message %+v", firstAck.Sequence, held, err, first)
 	}
 	refusedOn := func(what, subject string, item contracts.Envelope, from *bus.Client, seq uint64) {
 		t.Helper()
-		held, err := storedCopy(ctx, from, subject, item, seq)
+		held, _, err := storedCopy(ctx, from, subject, item, seq)
 		if !errors.Is(err, errStoredCopyUnread) || held.EventID != "" {
 			t.Fatalf("the copy %s = %+v (%v), want a refusal wrapping errStoredCopyUnread and no envelope", what, held, err)
 		}
@@ -265,7 +264,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 
 	// The sequence guard: the next copy on the subject carries the same dedupe key.
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
-	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, publishDedupePrefix+uuid.NewString())
+	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
 	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
 	if err != nil {
 		t.Fatalf("publish the copy under its message id: %v", err)
@@ -289,7 +288,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the forward on %s: %v", subject, err)
 	}
-	held, err = storedCopy(ctx, client, subject, send, forwardAck.Sequence)
+	held, _, err = storedCopy(ctx, client, subject, send, forwardAck.Sequence)
 	if err != nil || !reflect.DeepEqual(held, forward) {
 		t.Fatalf("the forward stored on %s under the send's key = %+v (%v), want the forward %+v, its role topic kept", subject, held, err, forward)
 	}

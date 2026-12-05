@@ -3,12 +3,8 @@ import { type ReactNode, useMemo, useState } from "react";
 import type { ArchitectureTreeComponent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
-import {
-  pageLineBorder,
-  pageMutedText,
-  pagePaperBg,
-  secondaryButtonCompact,
-} from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
+import { pageLineBorder, pageMutedText, secondaryButtonCompact } from "../../theme/shell-classes";
 
 /** The trigger inside `NoTooltips`: `secondaryButtonCompact`'s shape in the new issue page's
  *  colours, as its other compact secondary controls draw it: the header control's rule and
@@ -99,6 +95,10 @@ export function ComponentPicker({
       // `setOpenState` is what refuses to reopen until the save has landed, and `aria-disabled`
       // is how the reader is told it is busy without focus being taken away.
       ariaDisabled={saving}
+      // Main's look, which draws no chevron, until a piece of INFRA-3135 converts this page.
+      chevron={false}
+      // Main's keys on the trigger, until a piece of INFRA-3135 converts this page.
+      triggerKeys="page"
       disabled={disabled}
       emptyMessage={loading ? "Loading components…" : "No components to attach to."}
       error={error}

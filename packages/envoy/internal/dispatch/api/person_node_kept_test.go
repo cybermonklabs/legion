@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -207,7 +208,7 @@ func (k *personKeptRig) requireRefusal(t *testing.T, what string, response *http
 // requireKept is requireRefusal of R32's 409 ANSWERED_ASK_KEPT.
 func (k *personKeptRig) requireKept(t *testing.T, what string, response *httptest.ResponseRecorder, before map[string]string, names ...string) refusalAnswer {
 	t.Helper()
-	return k.requireRefusal(t, what, response, before, http.StatusConflict, codeAnsweredAskKept, names...)
+	return k.requireRefusal(t, what, response, before, http.StatusConflict, apicode.AnsweredAskKept.V1Name(), names...)
 }
 
 // personKeptIssue is one issue alice wrote whole (personKeptSpec) on an issue Legion does not run,
@@ -510,7 +511,7 @@ func (k *personKeptRig) requireDecisionKept(t *testing.T, caller personKeptCalle
 	what := "agent " + change.what + " of " + block
 	response := k.write(t, caller, path, document, change)
 	if response.Code != http.StatusConflict {
-		t.Fatalf("%s answered %s, want 409 %s: %s the words %q before and %q after: %s", what, personKeptAnswer(response), codeAnsweredAskKept,
+		t.Fatalf("%s answered %s, want 409 %s: %s the words %q before and %q after: %s", what, personKeptAnswer(response), apicode.AnsweredAskKept.V1Name(),
 			cmp.Or(change.detail, "the write changes"), held, personKeptWordsOf(t, documentMarkdown(t, k.handler, document), id), response.Body.String())
 	}
 	k.requireKept(t, what, response, before, strconv.Quote(words), block)
@@ -685,7 +686,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		personKeptHolds(t, "a broker token scoped to alice", k.whoami(t, aliceBroker).Scopes, []string{model.ScopePerson}, model.ScopeApprove)
 		tokens := countRows(t, k.database, `select (select count(*) from agent_tokens) + (select count(*) from agent_read_tokens)`)
 		response := k.send(t, aliceBroker, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "from the broker"}, "")
-		k.requireRefusal(t, "broker token mint", response, nil, http.StatusForbidden, codeScopeRequired, model.ScopeApprove)
+		k.requireRefusal(t, "broker token mint", response, nil, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name(), model.ScopeApprove)
 		if after := countRows(t, k.database, `select (select count(*) from agent_tokens) + (select count(*) from agent_read_tokens)`); after != tokens {
 			t.Fatalf("the broker token's refused mint moved the tokens from %d to %d", tokens, after)
 		}
@@ -774,7 +775,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 			personKeptTook(t, move.what, k.send(t, shared, http.MethodPost, f.edits(), map[string]any{"ops": move.ops}, ""), http.StatusOK)
 			awaitSettled(t, k.database, f.spec.id)
 			if moved := k.entry(t, f, "pd2"); moved.Document == nil || moved.Document.ArtifactID != f.spec.id || moved.Text != words.Text {
-				t.Fatalf("after the %s it reads %s, want it in the spec %s with its words %q", move.what, entryJSON(t, moved), f.spec.id, words.Text)
+				t.Fatalf("after the %s it reads %s, want it in the spec %s with its words %q", move.what, asJSON(t, moved), f.spec.id, words.Text)
 			}
 		}
 		if placed, _ := placementOf(t, k.database, refs.BlockNodeKind, f.node("pd2")); placed.ToID != f.node("s2") {
@@ -838,7 +839,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		linked := slices.ContainsFunc(read.Shaped, func(link model.DecisionLink) bool { return link.To.ID == f.spec.pointed("r1") })
 		if len(read.Readings) != 1 || !linked {
 			t.Fatalf("alice's decision after the agent's reading and shaped reads the readings %s and the links %s, want the reading and r1",
-				entryJSON(t, read.Readings), entryJSON(t, read.Shaped))
+				asJSON(t, read.Readings), asJSON(t, read.Shaped))
 		}
 		if read.Text != words.Text || read.TextSHA256 != words.TextSHA256 {
 			t.Fatalf("the agent's reading and shaped changed alice's decision from %q (%s) to %q (%s)", words.Text, words.TextSHA256, read.Text, read.TextSHA256)
@@ -853,7 +854,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		}
 		if decision := k.treeNode(t, f.key, refs.BlockNodeKind, f.node("pd2")); decision.Decision == nil ||
 			!slices.ContainsFunc(decision.Decision.Links, func(link model.DecisionLink) bool { return link.To.ID == f.spec.pointed("r1") }) {
-			t.Errorf("the tree read answers alice's decision %s with %s, want its shaped link to %s", f.node("pd2"), entryJSON(t, decision.Decision), f.spec.pointed("r1"))
+			t.Errorf("the tree read answers alice's decision %s with %s, want its shaped link to %s", f.node("pd2"), asJSON(t, decision.Decision), f.spec.pointed("r1"))
 		}
 	})
 
@@ -875,7 +876,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		awaitSettled(t, k.database, f.spec.id)
 		if kept := k.entry(t, f, "ad1"); kept.TextSHA256 != agents.TextSHA256 || kept.Kept == nil || kept.Kept.KeptBy != "alice" || kept.WaitingReview {
 			t.Fatalf("the agent's shaped of %s moved its text_sha256 from %s to %s, and its Keep reads %s with waiting_review %t, want alice's Keep standing",
-				f.node("ad1"), agents.TextSHA256, kept.TextSHA256, entryJSON(t, kept.Kept), kept.WaitingReview)
+				f.node("ad1"), agents.TextSHA256, kept.TextSHA256, asJSON(t, kept.Kept), kept.WaitingReview)
 		}
 		requireDecidedByNode(t, k.database, "the agent's decision ad1 alice kept", f.node("ad1"), graphstore.KindSession, decidingSession)
 		personKeptTook(t, "agent change of the words of its decision alice kept", k.send(t, shared, http.MethodPost, f.slugEdits(), map[string]any{
@@ -905,10 +906,10 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		before = k.snapshot(t)
 		k.requireKept(t, "agent state live of "+pd2, k.state(t, shared, f.key, pd2, graphstore.StateLive), before, strconv.Quote(personKeptWords), f.block("pd2"))
 		before = k.snapshot(t)
-		k.requireRefusal(t, "agent state proposed of "+pd2, k.state(t, shared, f.key, pd2, graphstore.StateProposed), before, http.StatusForbidden, codeStateNotPermitted, f.block("pd2"))
+		k.requireRefusal(t, "agent state proposed of "+pd2, k.state(t, shared, f.key, pd2, graphstore.StateProposed), before, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), f.block("pd2"))
 		for _, value := range []string{graphstore.StateSettled, graphstore.StateGone} {
 			before = k.snapshot(t)
-			k.requireRefusal(t, "agent state "+value+" of "+pd2, k.state(t, shared, f.key, pd2, value), before, http.StatusConflict, codeStateNotWritable, f.block("pd2"))
+			k.requireRefusal(t, "agent state "+value+" of "+pd2, k.state(t, shared, f.key, pd2, value), before, http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), f.block("pd2"))
 		}
 		if held := k.stateOf(t, refs.BlockNodeKind, pd2); held != graphstore.StateOvertaken {
 			t.Fatalf("the agent's refused state writes left alice's decision %s, want the overtaken she wrote", held)
@@ -924,7 +925,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		}
 		for _, value := range []string{graphstore.StateOvertaken, graphstore.StateLive, graphstore.StateProposed, graphstore.StateGone} {
 			before = k.snapshot(t)
-			k.requireRefusal(t, "agent state "+value+" of the :::ask block "+q1, k.state(t, shared, f.key, q1, value), before, http.StatusConflict, codeAskHoldsState, f.ask)
+			k.requireRefusal(t, "agent state "+value+" of the :::ask block "+q1, k.state(t, shared, f.key, q1, value), before, http.StatusConflict, apicode.AskHoldsState.V1Name(), f.ask)
 		}
 	})
 
@@ -953,7 +954,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		f := k.freshIssue(t)
 		before := k.snapshot(t)
 		k.requireRefusal(t, "alice's DELETE of "+f.node("q1"), k.send(t, browser, http.MethodDelete, f.nodePath(f.node("q1"), "expected_count=1"), nil, ""), before,
-			http.StatusBadRequest, codeNodeNotDeletable, f.block("q1"))
+			http.StatusBadRequest, apicode.NodeNotDeletable.V1Name(), f.block("q1"))
 	})
 	// Where the agent may not see the decision a DELETE would take, the refusal says that the write
 	// would change a person's decision, and names no node. The store reserves no document block for
@@ -985,7 +986,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 			before := k.snapshot(t)
 			k.requireRefusal(t, "agent PATCH of "+f.askNode(),
 				k.send(t, shared, http.MethodPatch, f.nodePath(f.askNode(), ""), map[string]any{"parent": f.node("s2")}, ""),
-				before, http.StatusBadRequest, codeNodeNotMovable)
+				before, http.StatusBadRequest, apicode.NodeNotMovable.V1Name())
 		})
 		t.Run("of the section that holds alice's decision", func(t *testing.T) {
 			held := k.entry(t, f, "pd1")
@@ -997,7 +998,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 			}
 			if moved := k.entry(t, f, "pd1"); moved.Document == nil || moved.Document.ArtifactID != f.spec.id || moved.Text != held.Text {
 				t.Fatalf("alice's decision after the agent moved its section reads %s, want it in the spec %s with its words %q",
-					entryJSON(t, moved), f.spec.id, held.Text)
+					asJSON(t, moved), f.spec.id, held.Text)
 			}
 		})
 	})
@@ -1027,7 +1028,7 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		}
 		if moved := requireEntry(t, readEntries(t, k.handler, child.Key), "cd1", decision); moved.Document == nil || moved.Document.ArtifactID != spec.id || moved.Text != held.Text {
 			t.Fatalf("alice's decision cd1 after the agent moved the child's node reads %s, want it in the child's spec %s with its words %q",
-				entryJSON(t, moved), spec.id, held.Text)
+				asJSON(t, moved), spec.id, held.Text)
 		}
 	})
 
@@ -1064,11 +1065,11 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		lens := reasoningRig{t: t, handler: k.handler, database: k.database, issue: f.key}.invoke(refs.BlockRef("dispatch://"+f.key+"/spec", "r1"), "trade-off", "alice", nil)
 		node := graphstore.KindLens + "/" + lens.ID
 		before := k.snapshot(t)
-		k.requireRefusal(t, "agent state gone of "+node, k.state(t, shared, f.key, node, graphstore.StateGone), before, http.StatusForbidden, codeStateNotPermitted, node)
+		k.requireRefusal(t, "agent state gone of "+node, k.state(t, shared, f.key, node, graphstore.StateGone), before, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), node)
 		count := k.dryRun(t, browser, f, f.node("r1"))
 		before = k.snapshot(t)
 		k.requireRefusal(t, "agent DELETE of "+f.node("r1")+", which the lens stands on", k.remove(t, shared, f, f.node("r1"), count), before,
-			http.StatusForbidden, codeStateNotPermitted, node)
+			http.StatusForbidden, apicode.StateNotPermitted.V1Name(), node)
 		personKeptTook(t, people[0].name+"'s state gone of "+node, k.state(t, people[0], f.key, node, graphstore.StateGone), http.StatusOK)
 	})
 
@@ -1312,16 +1313,16 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 			}
 		}
 		if converted == nil || converted.Document == nil {
-			t.Fatalf("the Decisions read of %s answers no decision of the section %q in a document; it answers %s", issue.Key, words, entryJSON(t, entries))
+			t.Fatalf("the Decisions read of %s answers no decision of the section %q in a document; it answers %s", issue.Key, words, asJSON(t, entries))
 		}
 		if !slices.ContainsFunc(converted.Shaped, func(link model.DecisionLink) bool { return link.To.ID == spec.pointed("r1") }) {
 			t.Fatalf("the converted decision %s answers the links %s, want the section's to %s: this case proves nothing",
-				converted.Node.ID, entryJSON(t, converted.Shaped), spec.pointed("r1"))
+				converted.Node.ID, asJSON(t, converted.Shaped), spec.pointed("r1"))
 		}
 		if row, value := personKeptStoredKeep(t, database, spec, converted.Document.BlockID); row != converted.TextSHA256 || value != converted.TextSHA256 ||
 			converted.Kept == nil || converted.Kept.KeptBy != "alice" || converted.WaitingReview {
 			t.Errorf("the decisions step kept the converted decision %s, which carries shaped, at the decision_keeps sum %s and the kept_text_sum %s, and the Decisions read answers its text_sha256 %s, its Keep %s and waiting_review %t; want both sums the read's and alice's Keep standing",
-				converted.Node.ID, row, value, converted.TextSHA256, entryJSON(t, converted.Kept), converted.WaitingReview)
+				converted.Node.ID, row, value, converted.TextSHA256, asJSON(t, converted.Kept), converted.WaitingReview)
 		}
 	})
 }

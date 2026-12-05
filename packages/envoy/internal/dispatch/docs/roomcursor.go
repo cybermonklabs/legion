@@ -46,11 +46,20 @@ type roomInstance struct {
 	// layout changes is closed, and its next load reads the new one (documentRoomsMoved). Set once,
 	// where the instance is kept.
 	layout roomLayout
+	// retired is the clients the document's rebuilds retired (doc_retired_clients), which the
+	// room's load read (readRetiredClients), nil for a document no rebuild retired a client of. Set
+	// once, where the instance is kept (keepInstance). A rebuild that would retire more while the
+	// room is open is refused in the cases holdRoomForRebuild names, which also says what it does
+	// not fence: a rebuild that still runs replaced the history the load read, and the room's
+	// catch-up closes it. A browser update carrying any of their structs is refused
+	// (refuseRetiredClients).
+	retired map[crdt.ClientID]struct{}
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
-	// because the document's issue is closed - the room's own append of one, or a settlement's
-	// store write of the room's updates (settlement.endOnRefusedUpdate) - and that refusal alone
-	// closes the room (Service.refuseClosedIssueAppend); every later refusal of this instance
+	// because the document's issue is closed - the room's own append of one, an append of a
+	// commit's parked bytes (storeParked), or a settlement's store write of the room's updates
+	// (settlement.endOnRefusedUpdate) - and that refusal alone closes the room
+	// (Service.refuseClosedIssueAppend); every later refusal of this instance
 	// takes nothing and closes nothing. A settlement that finds the mark taken saves nothing of
 	// this instance (settlement.roomRefusedUpdate). It is kept here rather than on the room's
 	// record because the record outlives the room: a room that loads again is a new instance
@@ -174,14 +183,14 @@ func (load *roomLoad) took(version persistence.Version) {
 // start is the instance this load leaves behind: it stands at the head the load read, with every
 // version took recorded since folded in, in order and only where each follows the one before, as
 // every advance of a cursor is (advanceRoomCursor). The load holds it from here, so a version
-// appended before ygo publishes the loaded room still reaches it. resident and layout are the
-// instance's (roomInstance.resident, roomInstance.layout), set here under the load's lock, so a
-// reader that finds the instance on the load (roomShadow.cursorLocked, roomLoadUnpublished) reads
-// them as well as one that finds it listed (instanceOf).
-func (load *roomLoad) start(resident *residentLoad, layout roomLayout) *roomInstance {
+// appended before ygo publishes the loaded room still reaches it. resident, layout and retired are
+// the instance's (roomInstance.resident, roomInstance.layout, roomInstance.retired), set here under
+// the load's lock, so a reader that finds the instance on the load (roomShadow.cursorLocked,
+// roomLoadUnpublished) reads them as well as one that finds it listed (instanceOf).
+func (load *roomLoad) start(resident *residentLoad, layout roomLayout, retired map[crdt.ClientID]struct{}) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head}, resident: resident, layout: layout}
+	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head}, resident: resident, layout: layout, retired: retired}
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}
@@ -273,15 +282,17 @@ func (s *Service) roomLoadUnpublished(room string, load *roomLoad) bool {
 // goes with the document from here, as the listing does: until then took still reaches this
 // instance through it, which is what ygo's loading window needs it for. counted is the token of
 // the load the instance stands for, which its updates' bytes count against (classifyDrained), and
-// layout is the room's layout as that load read it; the load starts the instance with both
-// (roomLoad.start), so every reader of the instance, listed or found on the load, reads them.
+// layout is the room's layout as that load read it, and retired the clients the document's
+// rebuilds retired, which the load read (readRetiredClients); the load starts the instance with
+// all three (roomLoad.start), so every reader of the instance, listed or found on the load, reads
+// them.
 //
 // It also schedules one catch-up of the instance (roomCatchUps.schedule), which waits for ygo to
 // publish it once this load hook returns (roomCatchUps.takeLoading): a load reads the store with
 // no lock, so another process's append can commit between that read and the moment this room is
 // resident, and its notification can be decided while the room is still loading, when there is no
 // room to catch up. Without this the room would be born behind with nothing left to come for it.
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, layout roomLayout) *roomInstance {
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, layout roomLayout, retired map[crdt.ClientID]struct{}) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		// A room ygo loaded without reading the store through this service's persistence stands
@@ -289,7 +300,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 		value = s.beginRoomLoad(room)
 	}
 	load := value.(*roomLoad)
-	instance := load.start(counted, layout)
+	instance := load.start(counted, layout, retired)
 	listResident(&s.instances, live, instance)
 	// The cleanup holds the service weakly because runtime.AddCleanup keeps a cleanup's closure
 	// alive for as long as the object it is attached to, and the service reaches every resident
@@ -316,7 +327,6 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	return instance
 }
 
-// instanceOf is live's bookkeeping, nil for a document no room load listed.
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
@@ -443,31 +453,24 @@ func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version
 	}
 }
 
-// heldThrough is the durable version the instance holds every update through.
 func (cursor *roomCursor) heldThrough() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through
 }
 
-// held is the cursor as of one moment: through, and a copy of the versions above it.
 func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through, slices.Clone(cursor.above)
 }
 
-// markReplaced records that the gate found the stored history replaced under the instance and
-// admitted a browser's append from it all the same (storedHistoryHolds).
 func (cursor *roomCursor) markReplaced() {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	cursor.replaced = true
 }
 
-// takeReplaced reports whether the instance was found on a replaced history (markReplaced) and no
-// caller has taken that yet: true once, to the append whose close of the instance it asks for
-// (Service.closeRoomOnReplacedHistory). A nil cursor answers false.
 func (cursor *roomCursor) takeReplaced() bool {
 	if cursor == nil {
 		return false
@@ -481,11 +484,6 @@ func (cursor *roomCursor) takeReplaced() bool {
 	return true
 }
 
-// transactionCursor is cursor, a room instance's, as the transaction ctx carries sees it: the
-// flush that transaction keeps for room when it flushed that very instance (Ledger.flushFor), whose
-// heldThrough folds in the versions the transaction has stored of the instance and not yet
-// committed, else cursor itself. Both a transaction's appends (appendingCursor) and its fork read
-// (roomBehindHead) compare this against the head they read under the document's lock.
 func transactionCursor(ctx context.Context, room string, cursor *roomCursor) documentCursor {
 	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == cursor {
 		return flush

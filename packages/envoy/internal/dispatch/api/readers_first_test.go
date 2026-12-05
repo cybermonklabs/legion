@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,49 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// readersFirstVersion is the block schema version of the build that reads decision, reading and
-// ask's shaped and creates none of them: each is read from version 7 and created from version 8
-// (pmdoc/schema/blocks.json), and this build, at version 9, creates them.
-const readersFirstVersion = 7
+// readersFirstVersion is the block schema version of the build that first reads decision, reading
+// and ask's shaped and creates none of them: each is read from version 12 and created from version
+// 14 (pmdoc/schema/blocks.json), and this build creates them.
+const readersFirstVersion = 12
 
-// useReadersFirstSchema makes this build's manifest as of readersFirstVersion (blockSchemaAsOf)
-// the one the process reads and writes by until t ends (pmdoctest.UseBlockSchema): the manifest of
-// the build that reads the three elements before it creates them, and knows nothing a later
-// version adds. The manifest is package-global, so a test that calls it does not call t.Parallel.
+// useReadersFirstSchema makes this build's manifest, at readersFirstVersion, the one the process
+// reads and writes by until t ends (pmdoctest.UseBlockSchema): the manifest of the build that
+// reads the three elements before it creates them, and knows nothing a later version adds. The
+// manifest is the embedded one as of that version (manifestAsOf). It is package-global, so a test
+// that calls useReadersFirstSchema does not call t.Parallel.
 func useReadersFirstSchema(t *testing.T) {
 	t.Helper()
-	pmdoctest.UseBlockSchema(t, blockSchemaAsOf(t, readersFirstVersion))
-}
-
-// blockSchemaAsOf is this build's manifest (pmdoc/schema/blocks.json) as the build of version
-// declared it: at that version, and holding no node, mark, typed block, attribute, enum choice or
-// item kind a later version reads (its since above version), none of which a manifest of version
-// can declare (pmdoc's validateElementVersions). An element it keeps keeps its creatable_since, so
-// one that build reads and does not create yet stays one it does not create.
-func blockSchemaAsOf(t *testing.T, version int) pmdoc.BlockSchema {
-	t.Helper()
 	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
-		t.Fatalf("decode the block schema: %v", err)
+	if err := json.Unmarshal(manifestAsOf(t, readersFirstVersion), &schema); err != nil {
+		t.Fatalf("decode the block schema as of version %d: %v", readersFirstVersion, err)
 	}
-	later := func(since int) bool { return since > version }
-	laterVersions := func(_ string, versions pmdoc.BlockElementVersions) bool { return later(versions.Since) }
-	schema.Version = version
-	schema.Nodes = slices.DeleteFunc(schema.Nodes, func(node pmdoc.BlockSchemaElement) bool { return later(node.Since) })
-	schema.Marks = slices.DeleteFunc(schema.Marks, func(mark pmdoc.BlockSchemaElement) bool { return later(mark.Since) })
-	schema.Types = slices.DeleteFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return later(typ.Since) })
-	for index := range schema.Types {
-		typ := &schema.Types[index]
-		typ.Attributes = slices.DeleteFunc(typ.Attributes, func(attr pmdoc.BlockAttribute) bool { return later(attr.Since) })
-		for attrIndex := range typ.Attributes {
-			attr := &typ.Attributes[attrIndex]
-			attr.Choices = slices.DeleteFunc(attr.Choices, func(choice string) bool { return later(attr.ChoiceVersions[choice].Since) })
-			attr.Items = slices.DeleteFunc(attr.Items, func(item pmdoc.BlockItemKind) bool { return later(attr.ItemVersions[string(item)].Since) })
-			maps.DeleteFunc(attr.ChoiceVersions, laterVersions)
-			maps.DeleteFunc(attr.ItemVersions, laterVersions)
-		}
-	}
-	return schema
+	pmdoctest.UseBlockSchema(t, schema)
 }
 
 // The readers-first rule, held under the manifest of the build that reads the new elements before

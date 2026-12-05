@@ -156,8 +156,6 @@ function headlessMarksView(doc: ProseMirrorNode, metadata: Record<string, Stored
 }
 
 test("the pinned dependency acts on a split insert's own runs", async () => {
-  // Alice's insert "quick brown" with Bob's insert "lazy " between its runs. Rejecting hers
-  // joined her runs into one range and deleted his text too (EveryInc/proof-sdk#83).
   const { schema } = await createHeadlessProof();
   const suggestion = schema.marks.proofSuggestion;
   if (suggestion === undefined) throw new Error("the editor schema has no proofSuggestion mark");
@@ -204,8 +202,6 @@ test("the pinned dependency lets two people's comments and suggestions cover the
     proofAuthored: true,
   });
 
-  // Bob comments on "quick brown", Alice on "brown": Bob's comment keeps "brown", and deleting
-  // Alice's removes hers only.
   const doc = schema.node("doc", null, [
     schema.node("paragraph", null, [schema.text("The quick brown fox")]),
   ]);
@@ -215,7 +211,6 @@ test("the pinned dependency lets two people's comments and suggestions cover the
   expect(markedText(view.state.doc, bob.id)).toBe("quick brown");
   expect(markedText(view.state.doc, alice.id)).toBe("brown");
 
-  // Written to markdown, the nested spans read back as both comments.
   const reparsed = parseMarkdown(serializeMarkdown(view.state.doc));
   expect(markedText(reparsed, bob.id)).toBe("quick brown");
   expect(markedText(reparsed, alice.id)).toBe("brown");
@@ -249,9 +244,10 @@ test("the pinned dependency renders every Mermaid diagram type with its own rend
   );
 });
 
-// The timeout is explicit because the case spawns tsc over the whole upstream closure — two
-// TypeScript programs — and that is the work, not a hang. Bun's 5 s default is under the cost on
-// a two-core runner, where the timeout would read exactly like a stale `upstream/`.
+// The guard is explicit because the case runs a `bun` process that builds two TypeScript programs
+// over the whole upstream closure, with no time limit of its own, and that is the work, not a
+// hang. Under 8 busy loops on 2 CPUs it took 23.3 s (package.json's `"//"` note), about half the
+// package script's `--timeout`, where a timeout would read exactly like a stale `upstream/`.
 test("upstream/ is what the pinned sources emit", async () => {
   const generator =
     await Bun.$`bun ${join(import.meta.dir, "..", "scripts", "upstream-declarations.ts")} --check`

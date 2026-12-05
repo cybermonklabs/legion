@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // roomAuthor wrote every version of the issue room these tests index (writeStoredVersion), and
@@ -69,7 +70,7 @@ func indexRoomWhole(t *testing.T, tx pgx.Tx, tree string, versions Versions, ver
 	if err != nil {
 		t.Fatalf("read the typed facts of the room: %v", err)
 	}
-	if _, won, _, _, err := IndexBlocks(ctx, tx, tree, versions, version.markdown, version.blocks, version.located, version.pointers, "", facts); err != nil || !won {
+	if _, won, _, _, err := IndexBlocks(ctx, tx, tree, versions, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts); err != nil || !won {
 		t.Fatalf("index the room whole: won %t, %v", won, err)
 	}
 }
@@ -119,7 +120,7 @@ func planRoomDeferred(t *testing.T, tx pgx.Tx, tree string, versions Versions, v
 	if err != nil {
 		t.Fatalf("plan the typed-node pass over the room: %v", err)
 	}
-	plan, err := decisions.PlanAuthored(ctx, tx, record, versions, version.markdown, version.blocks, version.located, version.pointers, windowServer, record.At)
+	plan, err := decisions.PlanAuthored(ctx, tx, record, versions, version.markdown, version.blocks, version.located, version.pointers, testOrigins, record.At)
 	if err != nil {
 		t.Fatalf("plan the requirements, checks and plan tasks of the room: %v", err)
 	}
@@ -199,8 +200,11 @@ func TestADeferredRoomPassKeepsTheTiesOfARetiredFragmentsDecision(t *testing.T) 
 	if len(ties) == 0 {
 		t.Fatalf("the room's own pass wrote no tie of the decision d1, so this test proves nothing")
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1::uuid`, verification); err != nil {
-		t.Fatalf("retire the Verification document: %v", err)
+	if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, verification); err != nil {
+		t.Fatalf("record the Verification document's retirement: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, verification); err != nil {
+		t.Fatalf("clear the Verification document's role: %v", err)
 	}
 
 	written := requirementMarkdown("r1") + "\n" + requirementMarkdown("r2")

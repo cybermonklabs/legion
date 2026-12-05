@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -13,7 +14,7 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	project := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	unlinked := r.URL.Query().Get("unlinked") == "true"
@@ -22,9 +23,9 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	// the issue's own (issueArtifactsStatement): the tree is the issue's room and Decisions a view
 	// over decision nodes, neither of them a document.
 	query := `
-		select ` + artifactColumns + `
+		select ` + docs.ArtifactColumns + `
 		from artifacts
-		where project_key = $1 and not is_primary and retired_at is null
+		where project_key = $1 and not is_primary and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)
 		  and not ` + model.IssueTreeSQL("artifacts") + ` and not ` + refs.DecisionsQuerySQL("artifacts")
 	if unlinked {
 		query += ` and issue_key is null`

@@ -46,11 +46,11 @@ func conversationItem(t *testing.T, tx pgx.Tx, table, issueKey, author, body str
 	case "comments":
 		inserted(tx.QueryRow(ctx, `insert into comments (issue_key, author, body, created_at, reply_to) values ($1, $2, $3, $4, nullif($5, '')::uuid) returning id::text`,
 			issueKey, author, body, at, replyTo).Scan(&id))
-		indexItemAsAWriteDoes(t, tx, ItemComment, id, body, itemBlockServer, at)
+		indexItemAsAWriteDoes(t, tx, ItemComment, id, body, testOrigins, at)
 	case "messages":
 		inserted(tx.QueryRow(ctx, `insert into messages (issue_key, author, body, created_at, in_reply_to) values ($1, $2, $3, $4, nullif($5, '')::uuid) returning id::text`,
 			issueKey, author, body, at, replyTo).Scan(&id))
-		indexItemAsAWriteDoes(t, tx, ItemMessage, id, body, itemBlockServer, at)
+		indexItemAsAWriteDoes(t, tx, ItemMessage, id, body, testOrigins, at)
 	}
 	var block string
 	tables := map[string]string{"asks": "ask_blocks where ask_id", "comments": "comment_blocks where comment_id", "messages": "message_blocks where message_id"}
@@ -175,7 +175,7 @@ func TestAConversationNodeIsWhatRTwoSaysItIs(t *testing.T) {
 
 	listed := func(at time.Time) ([]string, map[string]string) {
 		t.Helper()
-		nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", TreeCut{At: at, Dated: true}, "")
+		nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", TreeCut{At: at, Dated: true}, text.Origins{})
 		if err != nil {
 			t.Fatalf("ConversationNodes(CORE-1, %s) = %v", at, err)
 		}

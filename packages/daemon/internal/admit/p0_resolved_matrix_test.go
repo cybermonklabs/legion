@@ -669,7 +669,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		own := ownSlots(issues, slots)
+		own := record.OwnSlots(issues, slots)
 		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, admission.now())
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
@@ -677,13 +677,13 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		found := false
 		for _, entry := range line {
 			if entry.Issue.Key == candidate {
-				lets, found = capLets(entry, record.HoldersOf(issues, own), admission.cap, nil), true
+				lets, found = admission.capLets(entry, record.HoldersOf(issues, own), facts, passGate{}), true
 			}
 		}
 		if !found {
 			t.Fatalf("%s stands in no waiting line, want it waiting for a row", candidate)
 		}
-		canMove = admission.lineCanMove(issues, lineHoldsOf(facts, slots, line, dropped), nil, rows, nil)
+		canMove = admission.lineCanMove(issues, facts, lineHoldsOf(facts, slots, line, dropped), nil, rows, passGate{})
 	})
 	return lets, canMove
 }

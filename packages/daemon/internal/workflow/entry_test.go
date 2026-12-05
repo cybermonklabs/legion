@@ -37,7 +37,7 @@ var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 // number on the start's payload, all in the transition's own transaction. The issue's run cannot
 // do this work: one run holds every phase entry, so the testing phase the tester is given after a
 // failed round and an implementing pass has to be told from the testing phase before it by
-// something the run does not carry (api/handoff.go).
+// something the run does not carry (intake.EntryFence).
 //
 // Entering one phase twice is the case that proves the number is raised rather than set: the
 // implementer is started in implementing, completes, and is started there again, which leaves its
@@ -219,7 +219,7 @@ func TestAProductionChecksLookRaisesNoEntry(t *testing.T) {
 // A re-admitted tree's promotion hands its mid-phase member's role the work of its phase again,
 // so it raises that role's entry and writes the resume task as the work of the new entry. The
 // re-admission cleared the task the earlier entry named with the rest of the generation
-// (record.Store.ClearTreeGeneration), so the record would otherwise name an entry whose work
+// (Engine.ClearTreeGeneration), so the record would otherwise name an entry whose work
 // nothing could send again.
 func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	t.Parallel()
@@ -257,9 +257,9 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 }
 
 // The entry a start raises carries the move that raised it: whether that start was a move back
-// to an earlier phase. One rule reads it, the completion route's entry fence
-// (record.PhaseRow.EntryMovedBack, api/handoff.go), and nothing else of the record can answer
-// it (record.PhaseRow.EntryMovedBack says why no count can).
+// to an earlier phase. One rule reads it, the entry fence (intake.EntryFence), which the
+// completion route judges and the workflow's handoff again (record.PhaseRow.EntryMovedBack), and
+// nothing else of the record can answer it (record.PhaseRow.EntryMovedBack says why no count can).
 //
 // Both readings are written, never only the true one: a row whose standing entry a move back
 // raised is handed a forward move's entry next, and a value left behind would make the fence

@@ -162,7 +162,7 @@ func TestTheTreeReadAndTheCoverageRouteCountTheChecksOfALiveRequirementUnderAnOv
 				for read, answer := range reads {
 					node, _ := answer.node(t, refs.BlockNodeKind, document.address(want.block))
 					if node.Checks == nil || *node.Checks != want.checks {
-						t.Errorf("%s of %s answers %s with checks %s, want %d, the count the coverage route answers", read, key, want.block, entryJSON(t, node.Checks), want.checks)
+						t.Errorf("%s of %s answers %s with checks %s, want %d, the count the coverage route answers", read, key, want.block, asJSON(t, node.Checks), want.checks)
 					}
 				}
 			}

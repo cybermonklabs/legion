@@ -9,7 +9,7 @@
 @@ -353,9 +353,7 @@
  			return recordID, noLongerServed(name)
  		}
- 		slog.Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
+ 		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
 -		if ended := m.endJudgedGrant(ctx, grantID, err); ended != nil {
 -			return recordID, ended
 -		}

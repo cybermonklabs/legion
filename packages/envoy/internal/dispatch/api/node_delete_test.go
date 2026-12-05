@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -165,7 +166,7 @@ func refusedWith(t *testing.T, what string, response *httptest.ResponseRecorder,
 	if response.Code != status || refusal.Code != code {
 		t.Errorf("%s answered %d %s, want %d %s", what, response.Code, response.Body.String(), status, code)
 	}
-	if strings.Contains(response.Body.String(), `"count"`) && code != codeDeleteCountMoved {
+	if strings.Contains(response.Body.String(), `"count"`) && code != apicode.DeleteCountMoved.V1Name() {
 		t.Errorf("%s answered a count beside its refusal: %s", what, response.Body.String())
 	}
 	return refusal.Error
@@ -432,7 +433,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 			childNode, placed.Body.String(), childPlacement.ToKind, childPlacement.ToID, childPlacement.Seq, k)
 	}
 	refusedWith(t, "the repeat of the move of "+childNode+" with the tag of its child_of", patchNodeAs(alice, key, childNode, childTag, map[string]any{"parent": k}),
-		http.StatusPreconditionFailed, codePreconditionFailed)
+		http.StatusPreconditionFailed, apicode.PreconditionFailedIfMatch.V1Name())
 	if after, _ := placementOf(t, database, graphstore.KindIssue, child.Key); after.Seq != childPlacement.Seq {
 		t.Errorf("the refused repeat of the move of %s left it at placement_seq %d, want %d", childNode, after.Seq, childPlacement.Seq)
 	}
@@ -500,9 +501,9 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	}
 	requireUnchanged(t, database, "the dry run of "+r1, before)
 	_, tag := placementOf(t, database, "block", r1)
-	refusedWith(t, "a DELETE of "+r1+" with no If-Match", deleteNodeAs(alice, key, r1, false, 6, ""), http.StatusPreconditionRequired, codePreconditionRequired)
-	refusedWith(t, "a DELETE of "+r1+" with a stale tag", deleteNodeAs(alice, key, r1, false, 6, `"1"`), http.StatusPreconditionFailed, codePreconditionFailed)
-	refusedWith(t, "a DELETE of "+r1+" with no expected_count", deleteNodeAs(alice, key, r1, false, -1, tag), http.StatusBadRequest, codeDeleteInput)
+	refusedWith(t, "a DELETE of "+r1+" with no If-Match", deleteNodeAs(alice, key, r1, false, 6, ""), http.StatusPreconditionRequired, apicode.PreconditionRequired.V1Name())
+	refusedWith(t, "a DELETE of "+r1+" with a stale tag", deleteNodeAs(alice, key, r1, false, 6, `"1"`), http.StatusPreconditionFailed, apicode.PreconditionFailedIfMatch.V1Name())
+	refusedWith(t, "a DELETE of "+r1+" with no expected_count", deleteNodeAs(alice, key, r1, false, -1, tag), http.StatusBadRequest, apicode.DeleteInput.V1Name())
 	requireUnchanged(t, database, "the refused DELETEs of "+r1, before)
 
 	// The delete itself: one version of each document whose text it changes, each with its
@@ -727,7 +728,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	stale := deleteNodeAs(alice, key, r2, false, counted, r2Tag)
 	if stale.Code != http.StatusConflict {
 		t.Errorf("DELETE of %s with a stale expected_count answered %d, not 409: %s", r2, stale.Code, stale.Body.String())
-	} else if moved := decodeBody[deleteCountMoved](t, stale); moved.Code != codeDeleteCountMoved ||
+	} else if moved := decodeBody[deleteCountMoved](t, stale); moved.Code != apicode.DeleteCountMoved.V1Name() ||
 		moved.Count != deletedCount(t, "a fresh dry run of "+r2, dryRun("a fresh dry run of "+r2, alice, r2, -1, "")) || moved.Count == counted {
 		t.Errorf("DELETE of %s with a stale expected_count answered %+v, want DELETE_COUNT_MOVED with the count a fresh dry run answers", r2, moved)
 	}
@@ -772,7 +773,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		case response.Code == http.StatusOK:
 			t.Errorf("%s answered 200, not 409: C3, the check of the result %s, reads %s", what, result.ID, nodeStateOf(t, database, "block", c3))
 		default:
-			if message := refusedWith(t, what, response, http.StatusConflict, codeNodeHoldsResult); !strings.Contains(message, "c3") || !strings.Contains(message, result.ID) {
+			if message := refusedWith(t, what, response, http.StatusConflict, apicode.NodeHoldsResult.V1Name()); !strings.Contains(message, "c3") || !strings.Contains(message, result.ID) {
 				t.Errorf("%s does not name C3 and its result: %s", what, message)
 			}
 		}
@@ -861,7 +862,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 				t.Errorf("%s answered 200, not 409: it took the decision %s, which reads %s", what, d6, nodeStateOf(t, database, "block", d6))
 				continue
 			}
-			if message := refusedWith(t, what, response, http.StatusConflict, codeAnsweredAskKept); !strings.Contains(message, deleteD6Words) || !strings.Contains(message, "d6") {
+			if message := refusedWith(t, what, response, http.StatusConflict, apicode.AnsweredAskKept.V1Name()); !strings.Contains(message, deleteD6Words) || !strings.Contains(message, "d6") {
 				t.Errorf("the refusal of the %s does not quote and name the decision: %s", what, message)
 			}
 		}
@@ -880,7 +881,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		graphstore.KindResult + "/" + result.ID, graphstore.KindIssue + "/" + key, graphstore.KindArtifact + "/" + spec.refKey,
 	} {
 		for index, response := range pair("the deletes of "+address, alice, address, 1, nodeTagOf(t, database, address)) {
-			refusedWith(t, runs[index]+address, response, http.StatusBadRequest, codeNodeNotDeletable)
+			refusedWith(t, runs[index]+address, response, http.StatusBadRequest, apicode.NodeNotDeletable.V1Name())
 		}
 	}
 	requireUnchanged(t, database, "the deletes of nodes the delete never takes", before)
@@ -891,7 +892,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	before = readDeleteCounts(t, database)
 	_, r9Tag := placementOf(t, database, "block", r9)
 	for index, response := range pair("the deletes of "+r9, alice, r9, 1, r9Tag) {
-		if message := refusedWith(t, runs[index]+r9, response, http.StatusConflict, codeContainerWouldEmpty); !strings.Contains(message, "callout") || !strings.Contains(message, `"z"`) {
+		if message := refusedWith(t, runs[index]+r9, response, http.StatusConflict, apicode.ContainerWouldEmpty.V1Name()); !strings.Contains(message, "callout") || !strings.Contains(message, `"z"`) {
 			t.Errorf("the refusal of the %s does not name the callout Z: %s", runs[index]+r9, message)
 		}
 	}
@@ -910,7 +911,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	}
 	_, r5Tag := placementOf(t, database, "block", r5)
 	for index, response := range pair("the first agent's deletes of "+r5, first, r5, 1, r5Tag) {
-		refusedWith(t, "the first agent's "+runs[index]+r5, response, http.StatusForbidden, codeStateNotPermitted)
+		refusedWith(t, "the first agent's "+runs[index]+r5, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name())
 		if strings.Contains(response.Body.String(), hidden.ID) {
 			t.Errorf("the first agent's delete of %s names the hidden lens %s: %s", r5, hidden.ID, response.Body.String())
 		}
@@ -929,7 +930,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 			t.Errorf("%s %s answered %d %s, want 404 NOT_FOUND with the words %q: %s", what, hiddenAddress, response.Code, refusal.Code, notFound, refusal.Error)
 		}
 	}
-	refusedWith(t, "the hidden lens's author's dry run", dryRun("the hidden lens's author's dry run", second, hiddenAddress, -1, ""), http.StatusForbidden, codeStateNotPermitted)
+	refusedWith(t, "the hidden lens's author's dry run", dryRun("the hidden lens's author's dry run", second, hiddenAddress, -1, ""), http.StatusForbidden, apicode.StateNotPermitted.V1Name())
 	requireUnchanged(t, database, "the refused deletes of "+r5+" and of the hidden lens", before)
 
 	// An issue the first agent may not see, its node reserved for alice, who wrote it: the agent's
@@ -960,7 +961,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 				t.Errorf("%s does not answer the words %q: %s", what, notFound, message)
 			}
 			reserved := fmt.Sprintf("alice's delete (dry run %t) of %s under the issue reserved for her", dry, address)
-			refusedWith(t, reserved, send(reserved, alice, address, dry), http.StatusBadRequest, codeNodeNotDeletable)
+			refusedWith(t, reserved, send(reserved, alice, address, dry), http.StatusBadRequest, apicode.NodeNotDeletable.V1Name())
 		}
 	}
 	requireUnchanged(t, database, "the deletes under the issue the first agent may not see", before)
@@ -974,7 +975,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	before = readDeleteCounts(t, database)
 	for index, response := range pair("the agent's deletes of "+answeredAskBlock, first, answeredAskBlock, 1, nodeTagOf(t, database, answeredAskBlock)) {
 		what := "agent " + runs[index] + answeredAskBlock
-		if message := refusedWith(t, what, response, http.StatusConflict, codeAnsweredAskKept); !strings.Contains(message, "Which store holds the ledger?") || !strings.Contains(message, "a5") {
+		if message := refusedWith(t, what, response, http.StatusConflict, apicode.AnsweredAskKept.V1Name()); !strings.Contains(message, "Which store holds the ledger?") || !strings.Contains(message, "a5") {
 			t.Errorf("the refusal of %s does not quote and name the answered ask block: %s", what, message)
 		}
 	}
@@ -990,7 +991,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	} {
 		for index, response := range pair(tc.label+"deletes of "+tc.address, tc.caller, tc.address, 1, nodeTagOf(t, database, tc.address)) {
 			what := tc.label + runs[index] + tc.address
-			if message := refusedWith(t, what, response, http.StatusBadRequest, codeNodeNotDeletable); !strings.Contains(message, "#b-"+tc.blockID) || !strings.Contains(message, graphstore.SupertagAsk) {
+			if message := refusedWith(t, what, response, http.StatusBadRequest, apicode.NodeNotDeletable.V1Name()); !strings.Contains(message, "#b-"+tc.blockID) || !strings.Contains(message, graphstore.SupertagAsk) {
 				t.Errorf("the refusal of %s does not name the ask block and its kind: %s", what, message)
 			}
 		}
@@ -1092,7 +1093,7 @@ func requireTheDeleteRetriesOnceAndIsContended(t *testing.T) {
 	if attempts != 2 {
 		t.Errorf("DELETE stopped after attempt %d, want 2", attempts)
 	}
-	refusedWith(t, "the contended DELETE of "+target, response, http.StatusConflict, parentContended)
+	refusedWith(t, "the contended DELETE of "+target, response, http.StatusConflict, apicode.ParentContended.V1Name())
 	awaitNoSettlementOwed(t, database)
 	if now := readDeleteCounts(t, database); now != afterMoves {
 		t.Errorf("the contended DELETE of %s changed the store after the two moves: %+v, want %+v", target, now, afterMoves)

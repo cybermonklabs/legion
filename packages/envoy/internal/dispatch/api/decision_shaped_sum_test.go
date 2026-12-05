@@ -43,14 +43,14 @@ func TestAShapedWriteKeepsTheDecisionsSum(t *testing.T) {
 		linked = linked || link.To.ID == spec.pointed("r1")
 	}
 	if !linked {
-		t.Fatalf("d1 links %s after the retype, want r1 among them, so this case proves nothing", entryJSON(t, after.Shaped))
+		t.Fatalf("d1 links %s after the retype, want r1 among them, so this case proves nothing", asJSON(t, after.Shaped))
 	}
 	switch {
 	case after.TextSHA256 != before.TextSHA256 || after.Text != before.Text:
 		t.Errorf("writing d1's shaped moved its text_sha256 from %s to %s (its words %q, then %q); kept %s, waiting_review %t",
-			before.TextSHA256, after.TextSHA256, before.Text, after.Text, entryJSON(t, after.Kept), after.WaitingReview)
+			before.TextSHA256, after.TextSHA256, before.Text, after.Text, asJSON(t, after.Kept), after.WaitingReview)
 	case after.Kept == nil || after.Kept.KeptBy != "alice" || after.WaitingReview:
-		t.Errorf("after d1's shaped was written its Keep reads %s and waiting_review %t, want alice's Keep standing", entryJSON(t, after.Kept), after.WaitingReview)
+		t.Errorf("after d1's shaped was written its Keep reads %s and waiting_review %t, want alice's Keep standing", asJSON(t, after.Kept), after.WaitingReview)
 	case after.ChangedVersion != before.ChangedVersion:
 		t.Errorf("writing d1's shaped moved its changed_version from %d to %d, which names the version its words last changed in",
 			before.ChangedVersion, after.ChangedVersion)

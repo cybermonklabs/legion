@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -176,31 +177,31 @@ func TestTheMoveReadsItsFirstRulesInR7sOrder(t *testing.T) {
 		{graphstore.KindMessage + "/" + message.ID, message.ID, graphstore.KindMessage},
 	} {
 		rig.refused(t, "the move of the "+node.kind+" "+node.address+" with an empty body and no If-Match", key, node.address, "",
-			map[string]any{}, "alice", http.StatusBadRequest, codeNodeNotMovable, node.id, node.kind)
+			map[string]any{}, "alice", http.StatusBadRequest, apicode.NodeNotMovable.V1Name(), node.id, node.kind)
 	}
 
 	constraintNode := graphstore.KindConstraint + "/" + constraint.ID
 	rig.refused(t, "the move of the constraint "+constraintNode+" under "+mr1+" with no If-Match", key, constraintNode, "",
-		map[string]any{"parent": mr1}, "alice", http.StatusBadRequest, codeInvalidPointer, constraint.ID, "mr1", "requirement")
+		map[string]any{"parent": mr1}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), constraint.ID, "mr1", "requirement")
 	rig.refused(t, "the move of the constraint "+constraintNode+" under the node of U", key, constraintNode, rig.tag(t, constraintNode),
-		map[string]any{"parent": graphstore.KindArtifact + "/" + u.RefKey}, "alice", http.StatusBadRequest, codeInvalidPointer, constraint.ID)
+		map[string]any{"parent": graphstore.KindArtifact + "/" + u.RefKey}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), constraint.ID)
 
 	tag := rig.tag(t, mr1)
 	for _, body := range []map[string]any{{}, {"parent": ""}, {"after": ""}} {
 		rig.refused(t, fmt.Sprintf("the move of %s with the body %v", mr1, body), key, mr1, tag, body, "alice",
-			http.StatusBadRequest, codeMoveInput)
+			http.StatusBadRequest, apicode.MoveInput.V1Name())
 	}
 	rig.refused(t, "the move of "+mr1+" with no If-Match", key, mr1, "", map[string]any{"parent": mk1}, "alice",
-		http.StatusPreconditionRequired, codePreconditionRequired, "mr1")
+		http.StatusPreconditionRequired, apicode.PreconditionRequired.V1Name(), "mr1")
 	held, _ := placementOf(t, rig.database, "block", mr1)
 	seq := strconv.FormatInt(held.Seq, 10)
 	for _, stale := range []string{`"` + strconv.FormatInt(held.Seq-1, 10) + `"`, `W/"` + seq + `"`, "*"} {
 		rig.refused(t, "the move of "+mr1+" with If-Match "+stale, key, mr1, stale, map[string]any{"parent": mk1}, "alice",
-			http.StatusPreconditionFailed, codePreconditionFailed, seq)
+			http.StatusPreconditionFailed, apicode.PreconditionFailedIfMatch.V1Name(), seq)
 	}
 
 	rig.refused(t, "the agent's move of alice's decision "+md1, key, md1, rig.tag(t, md1),
-		map[string]any{"parent": mk1, "actor": sessionActor()}, "", http.StatusConflict, codeAnsweredAskKept, "md1", "Keep one store for every writer")
+		map[string]any{"parent": mk1, "actor": sessionActor()}, "", http.StatusConflict, apicode.AnsweredAskKept.V1Name(), "md1", "Keep one store for every writer")
 	rig.move(t, key, md1, mk1, nil)
 	if parent := rig.partOf(t, md1); parent != "block/"+mk1 {
 		t.Errorf("alice's move of her decision %s under %s left it under %s", md1, mk1, parent)
@@ -254,14 +255,14 @@ func TestTheMoveRefusesAParentOutsideItsPlaceAndAnAfterOfNoSiblingOfItsBand(t *t
 
 	for _, parent := range []string{mr1, mc1} {
 		rig.refused(t, "the move of "+mr1+" under "+parent, key, mr1, rig.tag(t, mr1), map[string]any{"parent": parent}, "alice",
-			http.StatusBadRequest, codeInvalidPointer, "cycle")
+			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "cycle")
 	}
 	otherCriterion := readDecisionDocument(t, rig.database, other.Key, "spec").address("mx1")
 	rig.refused(t, "the move of "+mr1+" under "+otherCriterion+", a criterion of another tree", key, mr1, rig.tag(t, mr1),
-		map[string]any{"parent": otherCriterion}, "alice", http.StatusBadRequest, codeInvalidPointer, other.Key, "outside the tree of "+key)
+		map[string]any{"parent": otherCriterion}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), other.Key, "outside the tree of "+key)
 	childNode := graphstore.KindIssue + "/" + child.Key
 	rig.refused(t, "the move of "+mr1+" under the node of the child "+child.Key, key, mr1, rig.tag(t, mr1),
-		map[string]any{"parent": childNode}, "alice", http.StatusBadRequest, codeInvalidPointer, "mr1", child.Key)
+		map[string]any{"parent": childNode}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "mr1", child.Key)
 	rig.move(t, key, lensNode, childNode, nil)
 	if _, listed := treeNodes(t, rig.handler, child.Key, "")[lens.ID]; !listed {
 		t.Errorf("the lens %s is not listed by the tree of %s after its move under %s", lens.ID, child.Key, childNode)
@@ -279,10 +280,10 @@ func TestTheMoveRefusesAParentOutsideItsPlaceAndAnAfterOfNoSiblingOfItsBand(t *t
 		{"mk2, a criterion of the spec's band", graphstore.KindIssue + "/" + key, mk2, "band"},
 	} {
 		rig.refused(t, "the move of "+mc1+" under "+after.parent+" after "+after.what, key, mc1, mcTag,
-			map[string]any{"parent": after.parent, "after": after.after}, "alice", http.StatusBadRequest, codeInvalidPointer, "after", after.why)
+			map[string]any{"parent": after.parent, "after": after.after}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "after", after.why)
 	}
 	rig.refused(t, "the move of the lens "+lensNode+" with after null", child.Key, lensNode, rig.tag(t, lensNode),
-		map[string]any{"parent": childNode, "after": nil}, "alice", http.StatusBadRequest, codeInvalidPointer, "after", "holds no rank")
+		map[string]any{"parent": childNode, "after": nil}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "after", "holds no rank")
 }
 
 // moveRemovableSpec is the spec of TestTheMoveKeepsEveryNodeButALensOffADocumentARemovalCouldTake:
@@ -331,26 +332,26 @@ func TestTheMoveKeepsEveryNodeButALensOffADocumentARemovalCouldTake(t *testing.T
 		t.Errorf("L4 %s records the row %q as its artifact_id after its move onto U, want U's row %s", fourth.ID, recorded, u.ID)
 	}
 	rig.refused(t, "the move of L1's finding "+f1.ID+" onto the node of U", key, f1.ID, rig.tag(t, f1.ID),
-		map[string]any{"parent": uNode}, "alice", http.StatusConflict, codeParentDocumentRemovable, first.ID, f1.BlockID, "finding", u.RefKey)
+		map[string]any{"parent": uNode}, "alice", http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(), first.ID, f1.BlockID, "finding", u.RefKey)
 	rig.move(t, key, f1.ID, l4, nil)
 	rig.refused(t, "the move of "+rr9+" under L4", key, rr9, rig.tag(t, rr9), map[string]any{"parent": l4}, "alice",
-		http.StatusConflict, codeParentDocumentRemovable, "rr9", "requirement", u.RefKey)
+		http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(), "rr9", "requirement", u.RefKey)
 	rig.move(t, key, rr9, wNode, nil)
 	created(t, "alice's comment citing U", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments",
 		map[string]any{"body": "This cites dispatch://" + key + "/artifact/" + u.Slug + " and leaves it empty."}, "alice"))
 	rig.refused(t, "the move of "+rr9+" under L4 once a comment cites U", key, rr9, rig.tag(t, rr9), map[string]any{"parent": l4}, "alice",
-		http.StatusConflict, codeParentDocumentRemovable, "rr9", "requirement", u.RefKey)
+		http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(), "rr9", "requirement", u.RefKey)
 
 	rig.move(t, key, f1.ID, f4.ID, nil)
 	rig.refused(t, "the move of "+rr9+" under L1's finding, two levels under L4", key, rr9, rig.tag(t, rr9), map[string]any{"parent": f1.ID}, "alice",
-		http.StatusConflict, codeParentDocumentRemovable, "rr9", u.RefKey)
+		http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(), "rr9", u.RefKey)
 
 	fifth := rig.tradeOffOn(t, key, "rk1", "the fifth lens")
 	l5 := graphstore.KindLens + "/" + fifth.ID
 	rig.move(t, key, rr9, l5, nil)
 	for _, parent := range []string{uNode, l4} {
 		message := rig.refused(t, "the move of L5 "+l5+" under "+parent, key, l5, rig.tag(t, l5), map[string]any{"parent": parent}, "alice",
-			http.StatusConflict, codeParentDocumentRemovable, fifth.ID, "lens", u.RefKey, "its subtree holds a node of a kind that may not stand there")
+			http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(), fifth.ID, "lens", u.RefKey, "its subtree holds a node of a kind that may not stand there")
 		if strings.Contains(message, "rr9") {
 			t.Errorf("the refusal of the move of %s under %s reads %s, want the subtree's node of a kind that may not stand there, unnamed", l5, parent, message)
 		}
@@ -406,7 +407,7 @@ func TestAMoveWhoseSecondReadMeetsAnUnlockedIssueAtEachAttemptIsContended(t *tes
 	if attempts != 2 {
 		t.Errorf("the move of %s stopped after attempt %d, want 2", target, attempts)
 	}
-	refusedWith(t, "the contended move of "+target, response, http.StatusConflict, parentContended)
+	refusedWith(t, "the contended move of "+target, response, http.StatusConflict, apicode.ParentContended.V1Name())
 	rig.quiet(t)
 	if now := readDeleteCounts(t, rig.database); now != afterMoves {
 		t.Errorf("the contended move of %s changed the store after the two moves: %+v, want %+v", target, now, afterMoves)

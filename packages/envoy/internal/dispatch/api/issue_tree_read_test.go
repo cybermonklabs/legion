@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -886,9 +887,9 @@ func requireDecisionAsRead(t *testing.T, what string, handler http.Handler, key,
 	if !bytes.Equal(got, expected) {
 		t.Errorf("%s: the tree read's decision answers\n%s\nwant the decisions read's\n%s", what, got, expected)
 	}
-	if entryJSON(t, held.Decision.Uncertainty) != entryJSON(t, entry.Uncertainty) || entryJSON(t, held.Decision.UncertaintyReason) != entryJSON(t, entry.UncertaintyReason) {
+	if asJSON(t, held.Decision.Uncertainty) != asJSON(t, entry.Uncertainty) || asJSON(t, held.Decision.UncertaintyReason) != asJSON(t, entry.UncertaintyReason) {
 		t.Errorf("%s: the tree read's decision %s answers the uncertainty %s and its reason %s, want the decisions read's entry's %s and %s", what, node,
-			entryJSON(t, held.Decision.Uncertainty), entryJSON(t, held.Decision.UncertaintyReason), entryJSON(t, entry.Uncertainty), entryJSON(t, entry.UncertaintyReason))
+			asJSON(t, held.Decision.Uncertainty), asJSON(t, held.Decision.UncertaintyReason), asJSON(t, entry.Uncertainty), asJSON(t, entry.UncertaintyReason))
 	}
 	return held.Decision.Decision
 }
@@ -1069,7 +1070,7 @@ func TestTheTreeReadNamesTheAncestorAnIssueIsAViewOf(t *testing.T) {
 	requirement := ":::requirement{#cr9}\nThe child's own work.\n:::\n"
 	refusedWith := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		refusal := requireRefusedNaming(t, what, response, http.StatusConflict, codeRequirementBelongsToAncestor, parent.Key)
+		refusal := requireRefusedNaming(t, what, response, http.StatusConflict, apicode.RequirementBelongsToAncestor.V1Name(), parent.Key)
 		if !strings.Contains(refusal.Error, "cr9") {
 			t.Errorf("%s is refused %q, want the requirement it adds named", what, refusal.Error)
 		}
@@ -1538,7 +1539,7 @@ func requireDecisionsViewAsRead(t *testing.T, what string, view treeAnswer, read
 		held := view.nodesNamed(entry.Node.Kind, entry.Node.ID)
 		if len(held) != 1 || held[0].Role != treeRoleQuery {
 			t.Errorf("%s: ?view=decisions answers the entry %s %d times as %s, want it once as the query's; it answers %v",
-				what, entryKey(entry), len(held), entryJSON(t, held), view.addresses())
+				what, entryKey(entry), len(held), asJSON(t, held), view.addresses())
 			continue
 		}
 		node := held[0]
@@ -1548,36 +1549,36 @@ func requireDecisionsViewAsRead(t *testing.T, what string, view treeAnswer, read
 			if len(held) != 1 || held[0].Role != treeRoleQuery || held[0].Parent == nil ||
 				held[0].Parent.Kind != entry.Node.Kind || held[0].Parent.ID != entry.Node.ID {
 				t.Errorf("%s: ?view=decisions answers the reading %s:%s of the entry %s as %s, want it once, the query's, under that entry's node",
-					what, reading.Node.Kind, reading.Node.ID, entryKey(entry), entryJSON(t, held))
+					what, reading.Node.Kind, reading.Node.ID, entryKey(entry), asJSON(t, held))
 			}
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			if entry.Question == nil || node.Text != *entry.Question || node.Ask == nil ||
-				entryJSON(t, node.Ask.Options) != entryJSON(t, entry.Options) || entry.Urgency == nil || node.Ask.Urgency != *entry.Urgency ||
+				asJSON(t, node.Ask.Options) != asJSON(t, entry.Options) || entry.Urgency == nil || node.Ask.Urgency != *entry.Urgency ||
 				entry.Multiple == nil || node.Ask.Multiple != *entry.Multiple {
 				t.Errorf("%s: ?view=decisions answers the ask %s with the text %q and the wording %s, want the decisions read's question %v, options %s, urgency %v and multiple %v",
-					what, entryKey(entry), node.Text, entryJSON(t, node.Ask), entryJSON(t, entry.Question), entryJSON(t, entry.Options),
-					entryJSON(t, entry.Urgency), entryJSON(t, entry.Multiple))
+					what, entryKey(entry), node.Text, asJSON(t, node.Ask), asJSON(t, entry.Question), asJSON(t, entry.Options),
+					asJSON(t, entry.Urgency), asJSON(t, entry.Multiple))
 			}
 		}
 		want, isDecision := decided[entry.Ref]
 		if !isDecision {
 			if node.Decision != nil {
 				t.Errorf("%s: ?view=decisions answers the entry %s, which the decisions read answers as no decision, with the decision %s",
-					what, entryKey(entry), entryJSON(t, node.Decision))
+					what, entryKey(entry), asJSON(t, node.Decision))
 			}
 			continue
 		}
 		if node.Decision == nil {
-			t.Errorf("%s: ?view=decisions answers the entry %s with no decision, want the decisions read's %s", what, entryKey(entry), entryJSON(t, want))
+			t.Errorf("%s: ?view=decisions answers the entry %s with no decision, want the decisions read's %s", what, entryKey(entry), asJSON(t, want))
 			continue
 		}
-		if got, expected := entryJSON(t, node.Decision.Decision), entryJSON(t, asTheTreeReadAnswersIt(entry, want)); got != expected {
+		if got, expected := asJSON(t, node.Decision.Decision), asJSON(t, asTheTreeReadAnswersIt(entry, want)); got != expected {
 			t.Errorf("%s: ?view=decisions answers the entry %s with the decision\n%s\nwant the decisions read's\n%s", what, entryKey(entry), got, expected)
 		}
-		if entryJSON(t, node.Decision.Uncertainty) != entryJSON(t, entry.Uncertainty) || entryJSON(t, node.Decision.UncertaintyReason) != entryJSON(t, entry.UncertaintyReason) {
+		if asJSON(t, node.Decision.Uncertainty) != asJSON(t, entry.Uncertainty) || asJSON(t, node.Decision.UncertaintyReason) != asJSON(t, entry.UncertaintyReason) {
 			t.Errorf("%s: ?view=decisions answers the entry %s with the uncertainty %s and its reason %s, want the entry's %s and %s", what, entryKey(entry),
-				entryJSON(t, node.Decision.Uncertainty), entryJSON(t, node.Decision.UncertaintyReason), entryJSON(t, entry.Uncertainty), entryJSON(t, entry.UncertaintyReason))
+				asJSON(t, node.Decision.Uncertainty), asJSON(t, node.Decision.UncertaintyReason), asJSON(t, entry.Uncertainty), asJSON(t, entry.UncertaintyReason))
 		}
 		got := node.Decision
 		blockID := ""
@@ -1586,10 +1587,10 @@ func requireDecisionsViewAsRead(t *testing.T, what string, view treeAnswer, read
 		}
 		if entry.Node.Kind == refs.BlockNodeKind && (got.BlockID != blockID || got.Kind != entry.Kind) ||
 			got.Text != entry.Text || got.TextSHA256 != entry.TextSHA256 || got.Replaced != entry.Replaced ||
-			entryJSON(t, got.Kept) != entryJSON(t, entry.Kept) || got.WaitingReview != entry.WaitingReview {
+			asJSON(t, got.Kept) != asJSON(t, entry.Kept) || got.WaitingReview != entry.WaitingReview {
 			t.Errorf("%s: ?view=decisions answers the entry %s with block_id %q, kind %q, replaced %t, kept %s and waiting_review %t, want the entry's %q, %q, %t, %s and %t",
-				what, entryKey(entry), got.BlockID, got.Kind, got.Replaced, entryJSON(t, got.Kept), got.WaitingReview,
-				blockID, entry.Kind, entry.Replaced, entryJSON(t, entry.Kept), entry.WaitingReview)
+				what, entryKey(entry), got.BlockID, got.Kind, got.Replaced, asJSON(t, got.Kept), got.WaitingReview,
+				blockID, entry.Kind, entry.Replaced, asJSON(t, entry.Kept), entry.WaitingReview)
 		}
 	}
 	return nodes
@@ -1685,35 +1686,35 @@ func TestTheDecisionsViewAnswersTheDecisionsQuery(t *testing.T) {
 		if node, held := nodes[askNode(open)]; !held || node.Ask == nil || len(node.Ask.Options) != 2 || node.Ask.Options[0].Label != "Inbox" ||
 			node.Ask.Urgency != "high" || !node.Ask.Multiple || node.Decision != nil {
 			t.Errorf("%s: ?view=decisions answers the open question a2 (held %t) as %s, want its two options, urgency high, multiple and no decision",
-				what, held, entryJSON(t, node))
+				what, held, asJSON(t, node))
 		}
 		if node, held := nodes[askNode(answered)]; !held || node.Decision == nil || node.Decision.Kind != "person" {
-			t.Errorf("%s: ?view=decisions answers the answered ask a1 (held %t) as %s, want a person's decision", what, held, entryJSON(t, node))
+			t.Errorf("%s: ?view=decisions answers the answered ask a1 (held %t) as %s, want a person's decision", what, held, asJSON(t, node))
 		}
 		closing := spec.address("g2")
 		askEntry := requireEntry(t, read.Entries, "the answered ask a1", askNode(answered))
 		if !slices.ContainsFunc(askEntry.Readings, func(reading decisionReading) bool { return reading.Node.ID == closing }) {
 			t.Fatalf("%s: the decisions read lists the readings %s under the answered ask a1, want the reading g2 (%s) that closes it",
-				what, entryJSON(t, askEntry.Readings), closing)
+				what, asJSON(t, askEntry.Readings), closing)
 		}
 		if held := view.nodesNamed(refs.BlockNodeKind, closing); len(held) != 1 || held[0].Role != treeRoleQuery || held[0].Supertag != refs.ReadingSupertag ||
 			held[0].Parent == nil || held[0].Parent.Kind != graphstore.KindAsk || held[0].Parent.ID != answered {
 			t.Errorf("%s: ?view=decisions answers the reading g2 that closes the answered ask a1 as %s, want it once, the query's reading, under the ask's node %s",
-				what, entryJSON(t, held), answered)
+				what, asJSON(t, held), answered)
 		}
 		if node, held := nodes[decisionNode("d1")]; !held || node.Decision == nil || node.Decision.Kept == nil || node.Decision.Kept.KeptBy != "alice" ||
 			node.Decision.Kept.KeptAt.IsZero() || node.Decision.WaitingReview {
 			t.Errorf("%s: ?view=decisions answers the kept decision d1 (held %t) as %s, want it kept by alice, with when, and not waiting",
-				what, held, entryJSON(t, node.Decision))
+				what, held, asJSON(t, node.Decision))
 		}
 		if node, held := nodes[decisionNode("d2")]; !held || node.Decision == nil || node.Decision.Kept != nil || node.Decision.WaitingReview {
-			t.Errorf("%s: ?view=decisions answers alice's decision d2 (held %t) as %s, want it unkept and waiting for nobody's review", what, held, entryJSON(t, node.Decision))
+			t.Errorf("%s: ?view=decisions answers alice's decision d2 (held %t) as %s, want it unkept and waiting for nobody's review", what, held, asJSON(t, node.Decision))
 		}
 		if node, held := nodes[decisionNode("d3")]; !held || node.Decision == nil || node.Decision.Kept != nil || !node.Decision.WaitingReview {
-			t.Errorf("%s: ?view=decisions answers the agent's decision d3 (held %t) as %s, want it waiting for review", what, held, entryJSON(t, node.Decision))
+			t.Errorf("%s: ?view=decisions answers the agent's decision d3 (held %t) as %s, want it waiting for review", what, held, asJSON(t, node.Decision))
 		}
 		if held := view.nodesNamed(refs.BlockNodeKind, spec.address("g1")); len(held) != 1 || held[0].Supertag != refs.ReadingSupertag {
-			t.Errorf("%s: ?view=decisions answers the reading g1 as %s, want it once, a reading", what, entryJSON(t, held))
+			t.Errorf("%s: ?view=decisions answers the reading g1 as %s, want it once, a reading", what, asJSON(t, held))
 		}
 		for _, node := range view.Nodes {
 			if node.Role != treeRoleQuery {
@@ -1740,14 +1741,14 @@ func TestTheDecisionsViewAnswersTheDecisionsQuery(t *testing.T) {
 			held := specView.nodesNamed(tie.node.Kind, tie.node.ID)
 			if len(held) != 1 || held[0].Role != treeRoleContext || !specView.holdsTuple(tie.kind, tie.node, requirement) {
 				t.Errorf("%s: ?view=spec answers %s as %s and its shaped tuple to r1 %t, want it once as context, with the tuple; it answers %v",
-					what, tie.name, entryJSON(t, held), specView.holdsTuple(tie.kind, tie.node, requirement), specView.addresses())
+					what, tie.name, asJSON(t, held), specView.holdsTuple(tie.kind, tie.node, requirement), specView.addresses())
 			}
 		}
 		constrained := treeEnd(graphstore.KindConstraint, constraint.ID)
 		if held := specView.nodesNamed(constrained.Kind, constrained.ID); len(held) != 1 || held[0].Role != treeRoleContext ||
 			!specView.holdsTuple(graphstore.TupleConstrainedBy, requirement, constrained) {
 			t.Errorf("%s: ?view=spec answers r1's constraint as %s and r1's constrained_by %t, want it once as context, with the tuple",
-				what, entryJSON(t, held), specView.holdsTuple(graphstore.TupleConstrainedBy, requirement, constrained))
+				what, asJSON(t, held), specView.holdsTuple(graphstore.TupleConstrainedBy, requirement, constrained))
 		}
 		for _, node := range specView.Nodes {
 			if node.Kind == graphstore.KindAsk && node.ID != answered || node.ID == spec.address("d2") || node.ID == spec.address("d3") {
@@ -1780,7 +1781,7 @@ func TestTheDecisionsViewAnswersTheDecisionsQuery(t *testing.T) {
 		}
 		atFirst := decodeBody[model.IssueTreeRead](t, first)
 		if atFirst.View != graphstore.QueryDecisions || atFirst.Version == nil || *atFirst.Version != 1 {
-			t.Errorf("%s: ?view=decisions&v=1 answers the view %q at version %s, want decisions at version 1", what, atFirst.View, entryJSON(t, atFirst.Version))
+			t.Errorf("%s: ?view=decisions&v=1 answers the view %q at version %s, want decisions at version 1", what, atFirst.View, asJSON(t, atFirst.Version))
 		}
 		if held := (treeAnswer{IssueTreeRead: atFirst}).nodesNamed(refs.BlockNodeKind, closing); len(held) != 0 {
 			t.Errorf("%s: ?view=decisions&v=1 answers the reading g2 %s, written after version 1 of the decisions query", what, closing)

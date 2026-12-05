@@ -18,7 +18,9 @@
   - TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow
   - TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed  # 0.8 s
   - TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits  # 1.3 s
+  - TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSender
   - TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed  # 0.3 s
+  - TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer
   - TestABufferedFoldEndsWithItsContext  # 0.4 s
   - TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward  # 0.5 s
   - TestABurstOfBareAnnouncementsCostsOneCatchUp  # 1.4 s
@@ -626,6 +628,7 @@
   - TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail  # 0.5 s
   - TestARoomDocumentHoldingItsOwnAskIsNoCopyOfAnotherDocumentsAsk
   - TestARoomFailingDuringAJoinedWriteFailsTheWrite  # 0.6 s
+  - TestARoomFailureIsLoggedWithItsCause  # 0.1 s
   - TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded  # 1.4 s
   - TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource  # 0.8 s
   - TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout  # 3.0 s
@@ -950,6 +953,7 @@
   - TestABootRunsTheAskPassesPastARowWhoseNodeStandsInAnotherProject
   - TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification  # 0.8 s
   - TestABrowserEditAfterAVersionsCaptureStaysOwed  # 0.7 s
+  - TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone
   - TestACaptureNeverReusesARenderingTheForkHasMovedPast  # 321.8 s
   - TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove
   - TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved
@@ -1022,6 +1026,7 @@
   - TestARemovalHoldStandsOnADocumentConvertedIntoAnIssueRoom
   - TestAReopenCarriesNoApprovalOntoARecordThatMovedWhileTheIssueWasClosed
   - TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing  # 0.9 s
+  - TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot
   - TestAReplaceKeepsTheAnchorOverItsWholeCurrentExtent  # 9.0 s
   - TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp  # 2.3 s
   - TestARestorationOfACopysSourceSettlesTheCopyAgain  # 5.4 s
@@ -1056,12 +1061,15 @@
   - TestASettlementRestoresADecidedAskAnEarlierReleaseReworded  # 1.0 s
   - TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered  # 0.8 s
   - TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain  # 2.5 s
+  - TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock
+  - TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp
   - TestAShareHoldsEveryQueuedUpdateOfAPendingBatch  # 1.1 s
   - TestAShareReturnsTheOtherProcessesInFlightAppend  # 0.9 s
   - TestASnapshotOfARetiredDocumentIsRefusedAndWritesNoVersion
   - TestASocketToARetiredDocumentIsRefused
   - TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain  # 0.5 s
   - TestAStaleWriteCannotAssertAParentANewerEditReplaced  # 26.0 s
+  - TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder
   - TestATargetsChangeReachesStoredPointersAtOnce  # 0.3 s
   - TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork
   - TestATickRunsNoRestoreAfterACatchUpThatFailed
@@ -1167,6 +1175,7 @@
   - TestCutDecisionBlocksEqualsAcrossAnswersAndDiffersOnAParagraph  # 0.0 s
   - TestDocumentOwnerReadsServeARowWithNoProject  # 0.9 s
   - TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched  # 46.5 s
+  - TestEachUpdateTakesItsOwnWritersSuppressionSlot
   - TestEditAskOptionsOfADecisionHoldingTwoListsWaitForTheQuestion  # 0.8 s
   - TestEditAskRefusalOfAnEmptyQuestionNamesAPathThatApplies  # 0.7 s
   - TestEditAskRepairsAnEmptyQuestion  # 1.2 s
@@ -1215,6 +1224,8 @@
   - TestOffsetBlocksCarriesTheAttributesTheRenderFound
   - TestOutsideReviewColdAgentVersionLastHuman  # 0.8 s
   - TestPanickingColdLoadFailsTheRoomAndRecovers  # 0.7 s
+  - TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom
+  - TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue
   - TestPgVersionedConformance  # 0.9 s
   - TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable  # 0.5 s
   - TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing  # 0.7 s
@@ -1227,7 +1238,7 @@
   - TestRenderReuseANilOriginCommitCreditsNoOne  # 64.3 s
   - TestRenderReuseARecoveredReplicaRendersThePublish  # 24.6 s
   - TestRenderReuseAnAnchoredCommentRendersNothingTwice  # 25.3 s
-  - TestRenderReuseGivesTheLogPackageItsOutputBack  # 51.1 s
+  - TestCaptureWarningsGivesTheLogPackageItsOutputBack  # 51.1 s
   - TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit  # 4.7 s
   - TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne  # 0.7 s
   - TestReplaceTextUpdatesLiveDocumentAndSettlesVersion  # 0.7 s

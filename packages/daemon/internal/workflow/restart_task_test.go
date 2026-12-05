@@ -51,8 +51,9 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since the engine's %s",
+			root.Key, held.Phase, held.Hold, engine.now())
 	}
 	return held
 }
@@ -315,8 +316,11 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
 // the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
 // a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took
-// the approved version, which is owed nothing and queues no reconcile. The deployment gates the
-// spec of each root, and no reconcile stands queued before the release, so the count is the
+// the approved version, which is owed nothing and queues no reconcile. The holder each release
+// starts is the implementer, and what it took is its own record: the restart and the retro bring it
+// back to its task, where it keeps the record its first entry wrote and is owed what that record
+// lacks, and the retry, with no record of its own, starts from the issue's. The deployment gates
+// the spec of each root, and no reconcile stands queued before the release, so the count is the
 // release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
@@ -386,7 +390,8 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				// A person approves version 4 of the spec while the root is held: the hold owes it
 				// nothing, so no reconcile stands for it.
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
-				seedTold(t, pool, root.Key, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: tc.took})
+				seedAgentTold(t, pool, root.Key, record.AudienceHolder, claim.Agent(claim.RoleImplementer),
+					map[record.DesignStep]int{record.DesignStepSpec: tc.took})
 				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
 				assertOutboxCount(t, pool, "design_changes", 0)
 

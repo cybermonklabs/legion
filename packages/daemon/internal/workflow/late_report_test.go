@@ -126,15 +126,15 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
-		stopped := record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped {
+		stopped := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
 			t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
 		}
 
 		if result := apply("late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's report of the run the changes request ended, after the stop = %+v, want it taken", result.Refusal)
 		}
-		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped {
+		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
 			t.Fatalf("the taken report moved %s to %s with hold %+v, want it held %+v still", root.Key, held.Phase, held.Hold, stopped)
 		}
 		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
@@ -179,8 +179,8 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 				t.Fatalf("delete %s's rows of %s: %v", root.Key, table, err)
 			}
 		}
-		if held := issueOf(t, pool, engine, root.Key); held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+		if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, false)
 		assertLateReport(t, pool, engine, claim.RoleTester, applyFacts(t, pool, engine)("late", reportOf(claim.RoleTester, tester, "test-1")),
@@ -203,8 +203,8 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		}
 		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 		reviewRequestsChanges(t, pool, engine, root.Key)
-		if held := issueOf(t, pool, engine, root.Key); held.Hold == nil || *held.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task", root.Key, held.Phase, held.Hold)
+		if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
 
@@ -338,8 +338,8 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 			}
-			stopped := record.Hold{From: tc.at, Reason: record.HoldTaskStopped}
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped {
+			stopped := &record.Hold{From: tc.at, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
 				t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
 			}
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != tc.place {

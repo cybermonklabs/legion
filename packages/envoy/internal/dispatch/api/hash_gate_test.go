@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -996,9 +997,9 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		for _, credential := range credentials {
 			for _, target := range []string{"/api/v1/artifacts/" + rig.spec + "/reviews", fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", rig.spec, stale)} {
 				response := credential.request(target)
-				if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != codeScopeRequired {
+				if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.OAuthScopeRequired.V1Name() {
 					t.Errorf("POST %s by %s on the gated spec %s answered %d %s, want 403 %s: an agent's credential reviewed a gated document",
-						target, credential.name, ref, response.Code, response.Body.String(), codeScopeRequired)
+						target, credential.name, ref, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 				}
 			}
 		}

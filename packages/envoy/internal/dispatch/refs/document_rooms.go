@@ -84,13 +84,13 @@ func BlockDocumentOrSQL(alias, fallback string) string {
 }
 
 // retiredDocumentSQL is true while the document the uuid SQL expression document names is retired
-// (artifacts.retired_at), and false for a null document. Over the document of a block of an issue
+// (artifact_retirements), and false for a null document. Over the document of a block of an issue
 // room (graphstore.RoomBlockRowSQL, RoomBlockDocumentSQL), which is null for a block of no room, it
 // is true of a block of a retired document of the room: that document's fragment leaves the room's
 // layout (docs' roomLayoutSQL), and the room's passes keep its blocks as its retirement left them
 // (BlockIndexing.retained).
 func retiredDocumentSQL(document string) string {
-	return `exists (select 1 from artifacts retired where retired.id = ` + document + ` and retired.retired_at is not null)`
+	return `exists (select 1 from artifact_retirements retired where retired.artifact_id = ` + document + `)`
 }
 
 // RoomBlockDocumentSQL is the document whose fragment of the issue room under the tree artifact

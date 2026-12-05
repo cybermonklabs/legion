@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -69,7 +70,7 @@ func TestAMoveReadsTheWholeSubtreeWhateverItsKindsSortBy(t *testing.T) {
 		t.Fatalf("the move of %s under %s left it under %s", paragraph, lensNode, parent)
 	}
 	rig.refused(t, "the move of "+lensNode+", holding the paragraph "+paragraph+", onto the node of U", key, lensNode, rig.tag(t, lensNode),
-		map[string]any{"parent": graphstore.KindArtifact + "/" + u.RefKey}, "alice", http.StatusConflict, codeParentDocumentRemovable,
+		map[string]any{"parent": graphstore.KindArtifact + "/" + u.RefKey}, "alice", http.StatusConflict, apicode.ParentDocumentRemovable.V1Name(),
 		lens.ID, "lens", u.RefKey, "its subtree holds a node of a kind that may not stand there")
 }
 
@@ -81,7 +82,7 @@ func TestAMoveUnderAFindingOfItsOwnSubtreeIsACycle(t *testing.T) {
 	rig := newNodeRouteRulesRig(t, "MVCYCLE")
 	lensNode := graphstore.KindLens + "/" + rig.lens.ID
 	rig.refused(t, "the move of "+lensNode+" under its own finding "+rig.finding.ID, rig.key, lensNode, rig.tag(t, lensNode),
-		map[string]any{"parent": rig.finding.ID}, "alice", http.StatusBadRequest, codeInvalidPointer, "cycle")
+		map[string]any{"parent": rig.finding.ID}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "cycle")
 	if parent := rig.partOf(t, rig.finding.ID); parent != lensNode {
 		t.Errorf("the finding %s stands under %s after the refused move, want %s", rig.finding.ID, parent, lensNode)
 	}
@@ -212,7 +213,7 @@ func TestAMoveBodyFollowedByAClosingBraceIsReadAsTheValueBeforeIt(t *testing.T) 
 		rig.handler.ServeHTTP(response, request)
 		return response
 	}
-	refusedWith(t, "the move of "+mr1+" with the body {}}", send(`{}}`), http.StatusBadRequest, codeMoveInput)
+	refusedWith(t, "the move of "+mr1+" with the body {}}", send(`{}}`), http.StatusBadRequest, apicode.MoveInput.V1Name())
 	if moved := send(`{"parent":` + strconv.Quote(mk1) + `}}`); moved.Code != http.StatusOK {
 		t.Errorf("the move of %s under %s with a stray closing brace answered %d %s, want 200", mr1, mk1, moved.Code, moved.Body.String())
 	}
@@ -254,8 +255,8 @@ func TestTheDeleteNamesAContainerItWouldEmptyInItsOwnWords(t *testing.T) {
 	} {
 		var refusal *apiError
 		if err := containerWouldEmpty(root, takes, fmt.Errorf("delete the blocks of %s: %w", root.named, &emptied)); !errors.As(err, &refusal) ||
-			refusal.status != http.StatusConflict || refusal.code != codeContainerWouldEmpty {
-			t.Fatalf("the delete's answer to %+v is %v, want 409 %s", emptied, err, codeContainerWouldEmpty)
+			refusal.code.V1Status() != http.StatusConflict || refusal.code != apicode.ContainerWouldEmpty {
+			t.Fatalf("the delete's answer to %+v is %v, want 409 %s", emptied, err, apicode.ContainerWouldEmpty.V1Name())
 		}
 		message := refusal.message
 		kind := strings.ReplaceAll(emptied.Type, "_", " ")

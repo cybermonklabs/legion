@@ -29,12 +29,17 @@ var TypeMigrations = []string{
 	// The issue-tree spec's `query` and `query version` supertags, as literal rows written after
 	// the store's backfill.
 	"20261123174750_issue_tree_query_supertags.up.sql",
-	// check's `subject` and `program`, read from block schema version 6; the decision and reading
-	// block types at version 7, creatable from version 8; the bump to version 8 that makes them
-	// creatable; and the issue-tree spec's block schema at version 9; each as literal rows written
-	// after the store's backfill.
+	// check's `subject` and `program`, read from block schema version 6 and created from version 7;
+	// plan_task's `parent` at version 7, its `owner` at 8 and its `merges` at 11; the decision and
+	// reading block types at version 12; plan_role at version 13; the bump to version 14 that makes
+	// the decision group creatable; and the issue-tree spec's block schema at version 15; each as
+	// literal rows written after the store's backfill.
 	"20261125125701_graph_supertags_check_subject.up.sql",
-	"20261125163555_graph_supertags_decision_reading.up.sql",
-	"20261126040700_graph_supertags_version_8.up.sql",
-	"20261126050010_issue_tree_block_schema.up.sql",
+	"20261127114415_graph_supertags_plan_task_parent.up.sql",
+	"20261128205540_graph_supertags_plan_task_owner.up.sql",
+	"20261129030553_graph_supertags_plan_task_merges.up.sql",
+	"20261129151022_graph_supertags_decision_reading.up.sql",
+	"20261201075933_graph_supertags_plan_role.up.sql",
+	"20261201193844_graph_supertags_version_14.up.sql",
+	"20261205010000_issue_tree_block_schema.up.sql",
 }

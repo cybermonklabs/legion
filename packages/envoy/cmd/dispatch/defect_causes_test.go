@@ -331,7 +331,7 @@ func defectsDatabase(t *testing.T) string {
 	}
 	admin := *server
 	admin.Path = "/postgres"
-	return testdb.DatabaseOn(t, admin.String(), "dispatch_defects")
+	return testdb.DatabaseOn(t, admin.String(), "", "dispatch_defects")
 }
 
 // c-defect-causes. The model half of the three defects of the first filing: a Decisions view that

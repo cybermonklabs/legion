@@ -18,8 +18,9 @@ import (
 // checks are run by nobody, so no prevented_by may point at one (spec requirement r-constraint-risk):
 // whichever write commits second must see the other, and the risk must hold no prevented_by to the
 // check once both are done. The pointer route locks only the risk's issue and reads the document's
-// retired_at with no lock, and the retirement reads the check's prevented_by tuples before the
-// append commits, so both commit and the tuple is left standing at a check nobody runs.
+// retirement (artifact_retirements) with no lock, and the retirement reads the check's
+// prevented_by tuples before the append commits, so both commit and the tuple is left standing at
+// a check nobody runs.
 func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

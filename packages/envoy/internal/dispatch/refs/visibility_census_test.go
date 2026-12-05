@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,60 +83,99 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	reads := graphReads(t, ctx, database)
-	if len(reads) == 0 {
+	// The document BlockLinks reads and the conversation ConversationNodes reads are written before
+	// any parallel read runs: those reads share the seeded database, and none of them writes to it.
+	linked := seedBlockLink(t, ctx, database)
+	conversed := seedConversation(t, ctx, database)
+	families := graphReads(ctx, database, linked, conversed)
+	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
+	// other families and beside the parse of the package's source (storeReads). The group
+	// returns once every one of them has, and each hands what it read to the checks after it.
+	var (
+		mu               sync.Mutex
+		recorded         = map[string]bool{}
+		finished         int
+		viewing, without []string
+	)
+	t.Run("reads", func(t *testing.T) {
+		t.Run("source", func(t *testing.T) {
+			t.Parallel()
+			listedViewing, listedWithout := storeReads(t)
+			mu.Lock()
+			defer mu.Unlock()
+			viewing, without = listedViewing, listedWithout
+			finished++
+		})
+		for _, family := range families {
+			t.Run(family.name, func(t *testing.T) {
+				t.Parallel()
+				reads := family.record(t, database)
+				for _, read := range reads {
+					checkGraphRead(t, read, declared)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, read := range reads {
+					recorded[read.function] = true
+				}
+				finished++
+			})
+		}
+	})
+	// PlanOrder runs after the parallel families finish because markPlanOrder writes head rows
+	// (graphstore.WriteHeads) between the tuple and head-row passes.
+	t.Run("PlanOrder", func(t *testing.T) {
+		who := model.Actor{Kind: "user", ID: "alice"}
+		planned := seedPlanOrder(t, ctx, database)
+		family := graphReadFamily{
+			name: "PlanOrder",
+			calls: func(recorder *recordingQueryer, record recordCall) {
+				readOrder := func(function, over string, read func(reader model.Actor) (TreeOrder, error)) {
+					for _, reader := range []model.Actor{who, privateReader} {
+						record(function, function+" of "+planned+" over the "+over+" as "+reader.ID, func() error {
+							order, err := read(reader)
+							switch {
+							case err != nil:
+							case reader.ID == who.ID && len(order.Order) < 5:
+								err = fmt.Errorf("the tree of %s answers its author the order %+v, want both issues' halves and the plan node: with no plan node the read never reaches its read of the needs", planned, order.Order)
+							case reader.ID != who.ID && len(order.Order) != 0:
+								err = fmt.Errorf("the tree of %s, reserved for its author at its root, answers another reader the order %+v, want none", planned, order.Order)
+							}
+							return err
+						})
+					}
+				}
+				planOrder := func(reader model.Actor) (TreeOrder, error) { return PlanOrder(ctx, recorder, reader, planned) }
+				readOrder("PlanOrder", "tuples", planOrder)
+				markPlanOrder(t, ctx, database)
+				readOrder("PlanOrder", "head rows", planOrder)
+				readOrder("PlanOrderOfRows", "head rows", func(reader model.Actor) (TreeOrder, error) {
+					heads, marked, err := HeadViewRows(ctx, database.Pool, reader, planned, HeadView{Types: graphstore.QueryTakes(graphstore.QueryPlan)})
+					switch {
+					case err != nil:
+						return TreeOrder{}, fmt.Errorf("read the rows of the plan view of %s: %w", planned, err)
+					case !marked:
+						return TreeOrder{}, fmt.Errorf("the rows of the plan view of %s are read with no mark of %s, so the read never reaches the head rows", planned, planned)
+					}
+					return PlanOrderOfRows(ctx, recorder, reader, planned, heads)
+				})
+			},
+		}
+		reads := family.record(t, database)
+		for _, read := range reads {
+			checkGraphRead(t, read, declared)
+			recorded[read.function] = true
+		}
+		finished++
+	})
+	// A subtest that stops at a failed call or a failed parse names it and hands nothing over,
+	// so the reads it did not reach would read below as reads the census never calls.
+	if finished != len(families)+2 {
+		t.Fatal("a subtest of the census stopped at the failure it names above, so which reads the census records is not known")
+	}
+	if len(recorded) == 0 {
 		t.Fatal("no read of the graph was recorded, so no statement was checked")
 	}
-	recorded := map[string]bool{}
-	for _, read := range reads {
-		recorded[read.function] = true
-		var marks, tests int
-		for index, statement := range read.statements {
-			statementMarks := strings.Count(statement, VisibilityMarker)
-			// The column every loader selects to answer a node's stored visibility, beside its
-			// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
-			// registry opens it with a marker of its own; every other `visibility` a statement
-			// reads is a test. A marker is subtracted only where it opens that column, named
-			// stored_visibility, so a marker set beside a test excuses nothing.
-			columns := len(storedVisibilityColumn.FindAllStringIndex(statement, -1))
-			if markers := strings.Count(statement, StoredNodeMarker); markers != columns {
-				t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
-					index+1, read.call, markers, columns, statement)
-			}
-			statementTests := strings.Count(statement, ".visibility") - columns
-			marks, tests = marks+statementMarks, tests+statementTests
-			// A statement may bind no predicate where another statement of its read filters
-			// its rows, but a test of `visibility` that no marker opens is a rule the
-			// statement wrote for itself rather than took from the registry.
-			if statementMarks != statementTests {
-				t.Errorf("statement %d of the %s read makes %d test of `visibility` and binds %d predicate of the registry's: a read states no visibility rule of its own\n%s",
-					index+1, read.call, statementTests, statementMarks, statement)
-			}
-			for _, kind := range markedKinds(statement) {
-				if kind == "every kind" || kind == "the row's own kind" {
-					continue
-				}
-				if !slices.Contains(declared, kind) {
-					t.Errorf("statement %d of the %s read binds a predicate for %q, which the registry does not hold", index+1, read.call, kind)
-				}
-			}
-		}
-		t.Logf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` over %d statements",
-			read.call, marks, tests, len(read.statements))
-		// Equal counts alone prove nothing: a read that binds no visibility rule at all makes
-		// zero of each, and zero equals zero, which is how such a read passed this check on
-		// 2026-11-12. Every read of the graph answers only what the acting person may see, so
-		// every read binds at least one predicate. The rule is the read's and not each
-		// statement's, because a read may filter one statement's rows by another's:
-		// BlockLinks lists its links out of block_refs with no predicate and keeps only those
-		// whose two blocks the block loader, which binds the block predicate, resolves for the
-		// viewer.
-		if marks == 0 || tests == 0 {
-			t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
-				read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
-		}
-	}
-	viewing, without := storeReads(t)
 	t.Logf("the package's reads of the graph that take a viewer are %v", viewing)
 	for _, function := range viewing {
 		if !recorded[function] {
@@ -162,12 +202,16 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 // Why each exported read of the store that takes no acting person binds no visibility
 // predicate. Each reason is one of the few that hold: the read is the server's own work and
 // answers no reader, or it answers no node at all, or it reads one node its caller has already
-// read through a read that binds that node's predicate and answers nothing of any other node. A
-// read whose answer reaches a reader and names a node is none of these: it takes the acting
-// person instead, and the census above holds it to the registry. The one other reason is a rule
-// of a write that must hold over every node, seen or not (IssueAncestors, IssueDescendantRows):
-// such a read binds no predicate, because a rule that skipped a node would let the write break
-// it, and its entry says which nodes the write names to the caller who asked for it.
+// read through a read that binds that node's predicate and answers nothing of any other node.
+// Such a read may read the texts of other nodes, but only to answer a detail of the node its
+// caller has already read, and it answers nothing of those nodes: OutermostContainers and
+// OutermostContainerAt read the text of the container that holds a block only to take that
+// container's prefix off the block's own text, whose lines already carry it. A read whose answer
+// reaches a reader and names a node is none of these: it takes the acting person instead, and the
+// census above holds it to the registry. The one other reason is a rule of a write that must hold
+// over every node, seen or not (IssueAncestors, IssueDescendantRows): such a read binds no
+// predicate, because a rule that skipped a node would let the write break it, and its entry says
+// which nodes the write names to the caller who asked for it.
 const (
 	serverWork = "the server's own work: a pass or a write calls it, and its answer reaches no reader"
 	noNode     = "it answers no node: a fact about one row the caller names, never a node's id or text"
@@ -207,7 +251,7 @@ var readsWithoutAViewer = map[string]string{
 	"DocumentMentioning":   serverWork + " - rebuild-refs reads the document whose references it reconciles, to sign the mentions it states",
 	"DocumentWindowOwner":  "it answers a node id and nothing of any node: the key the windows of the one document its caller names are written and read under, the room that document is edited in (DocumentRoomSQL), which the write of its windows writes under (WriteDocumentWindows) and the read of its blocks reads their embedding states by (api's describeBlocks, BlockEmbeddingStates), so no reader is answered the key",
 	"DocumentsOwedWindows": serverWork,
-	"DriftedExcerpts":      serverWork,
+	"DriftedExcerptsAt":    serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeadCut":              treeWalk + " - the cut of the store every read of the walk is made at",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -226,6 +270,10 @@ var readsWithoutAViewer = map[string]string{
 		"may not see would leave that issue open under a done parent, and a move check that skipped one would let a writer " +
 		"take that issue by moving the issue above it; the plan names the issues it will move or unlink to the caller who " +
 		"asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
+		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
+		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
+		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
 	"IssueRepository":  noNode,
 	"ItemBlockAt":      nodeDetail,
 	"ItemsOwedWindows": serverWork,
@@ -234,8 +282,17 @@ var readsWithoutAViewer = map[string]string{
 	"NamedBlock": "it answers a node id and nothing of any node: the pinned read of a block names the node an address " +
 		"names, which it then reads through Node and holds to the block's predicate at that node, so a block who may not " +
 		"see answers what an address nobody holds answers",
-	"NextExcerptRetry": serverWork,
-	"OwedItemBlocks":   serverWork,
+	"NextExcerptRetry":   serverWork,
+	"NextExcerptRetryAt": serverWork,
+	"OutermostContainerAt": "it reads, for one document block its caller has already read and pinned to a version - through Node, " +
+		"or, for a removed pin, through blockReferenceNode's own refs.VisibleKind test of the block, since Node answers a hidden block " +
+		"as a removed one - the text at that version of the block at the document's top level that held it, and the caller answers " +
+		"only the pin's own text with its containers' prefix taken off, which its lines already carry, and nothing of any other node",
+	"OutermostContainers": "it reads, for each document block its caller has already read through a read that binds that block's predicate " +
+		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
+		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
+		"lines already carry, and nothing of any other node",
+	"OwedItemBlocks": serverWork,
 	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts the rows its queue of owed reference forms " +
 		"still holds, for its log line and to end the bootstrap queue's drain, and the count names no node",
 	"PartOfChains": serverWork + " - the block index climbs the part_of chain of each block an authored node may hang under, " +
@@ -340,6 +397,57 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	return kinds
 }
 
+// checkGraphRead holds one recorded read to the registry: no statement of it tests
+// `visibility` but through a predicate the registry rendered, every predicate it binds is of a
+// kind the registry declares, and the read as a whole binds at least one.
+func checkGraphRead(t *testing.T, read graphRead, declared []string) {
+	t.Helper()
+	var marks, tests int
+	for index, statement := range read.statements {
+		statementMarks := strings.Count(statement, VisibilityMarker)
+		// The column every loader selects to answer a node's stored visibility, beside its
+		// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
+		// registry opens it with a marker of its own; every other `visibility` a statement
+		// reads is a test. A marker is subtracted only where it opens that column, named
+		// stored_visibility, so a marker set beside a test excuses nothing.
+		columns := len(storedVisibilityColumn.FindAllStringIndex(statement, -1))
+		if markers := strings.Count(statement, StoredNodeMarker); markers != columns {
+			t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
+				index+1, read.call, markers, columns, statement)
+		}
+		statementTests := strings.Count(statement, ".visibility") - columns
+		marks, tests = marks+statementMarks, tests+statementTests
+		// A statement may bind no predicate where another statement of its read filters
+		// its rows, but a test of `visibility` that no marker opens is a rule the
+		// statement wrote for itself rather than took from the registry.
+		if statementMarks != statementTests {
+			t.Errorf("statement %d of the %s read makes %d test of `visibility` and binds %d predicate of the registry's: a read states no visibility rule of its own\n%s",
+				index+1, read.call, statementTests, statementMarks, statement)
+		}
+		for _, kind := range markedKinds(statement) {
+			if kind == "every kind" || kind == "the row's own kind" {
+				continue
+			}
+			if !slices.Contains(declared, kind) {
+				t.Errorf("statement %d of the %s read binds a predicate for %q, which the registry does not hold", index+1, read.call, kind)
+			}
+		}
+	}
+	t.Logf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` over %d statements",
+		read.call, marks, tests, len(read.statements))
+	// Equal counts alone prove nothing: a read that binds no visibility rule at all makes
+	// zero of each, and zero equals zero. Every read of the graph answers only what the
+	// acting person may see, so every read binds at least one predicate. The rule is the
+	// read's and not each statement's, because a read may filter one statement's rows by
+	// another's: BlockLinks lists its links out of block_refs with no predicate and keeps
+	// only those whose two blocks the block loader, which binds the block predicate,
+	// resolves for the viewer.
+	if marks == 0 || tests == 0 {
+		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
+			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
+	}
+}
+
 // markedKinds is the kind each predicate in a statement names, read off the marker the registry
 // opens every one of them with.
 func markedKinds(statement string) []string {
@@ -364,64 +472,100 @@ type graphRead struct {
 	statements []string
 }
 
-// graphReads calls every read of the graph that takes a viewer and records the SQL each call
-// issues: the reads are run against the database through a queryer that records their
-// statements, so the test reads what Postgres was asked rather than a copy of it. A read whose
-// answer depends on the kind it is asked for is called once for each kind it answers, and each
-// call is held to the registry on its own, so none of them can bind no predicate.
-func graphReads(t *testing.T, ctx context.Context, database *store.Store) []graphRead {
+// graphReadFamily is one family of the reads of the graph that take a viewer, which the census
+// runs in a subtest of its own named for it: calls makes each call of the family on recorder,
+// through record.
+type graphReadFamily struct {
+	name  string
+	calls func(recorder *recordingQueryer, record recordCall)
+}
+
+// recordCall runs one call of the read function, which a failure names as call, and records
+// every statement the call issued.
+type recordCall func(function, call string, run func() error)
+
+// record makes the family's calls on a recorder of its own and answers each call with the
+// statements it issued; a call that fails fails t, named.
+func (family graphReadFamily) record(t *testing.T, database *store.Store) []graphRead {
 	t.Helper()
 	recorder := &recordingQueryer{inner: database.Pool}
-	who := model.Actor{Kind: "user", ID: "alice"}
 	var reads []graphRead
-	record := func(function, call string, run func() error) {
+	family.calls(recorder, func(function, call string, run func() error) {
 		t.Helper()
 		start := len(recorder.statements)
 		if err := run(); err != nil {
 			t.Fatalf("run the %s read: %v", call, err)
 		}
 		reads = append(reads, graphRead{function: function, call: call, statements: slices.Clone(recorder.statements[start:])})
+	})
+	return reads
+}
+
+// graphReads is every read of the graph that takes a viewer, by family, each call of which is
+// recorded with the SQL it issues: a family's reads are run against the database through a
+// queryer that records their statements (graphReadFamily.record), so the test reads what
+// Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
+// asked for is called once for each kind it answers, and each call is held to the registry on
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote and
+// conversed is the issue seedConversation wrote. No read writes, so the families share the database.
+func graphReads(ctx context.Context, database *store.Store, linked, conversed string) []graphReadFamily {
+	who := model.Actor{Kind: "user", ID: "alice"}
+	var families []graphReadFamily
+	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
+		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
-	for _, query := range []Query{
-		{Direction: "in", Kind: "issue", ID: "CORE-1"},
-		{Direction: "out", Kind: "issue", ID: "CORE-1"},
-		{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"},
-		{Direction: "in", Kind: "artifact", ID: "CORE-1/spec", WholeDocuments: true},
-		{Direction: "out", Kind: "artifact", ID: "00000000-0000-4000-8000-000000000001"},
-		{Direction: "in", Kind: "comment", ID: "00000000-0000-4000-8000-000000000002"},
-		{Direction: "out", Kind: "comment", ID: "00000000-0000-4000-8000-000000000002"},
-		{Direction: "in", Kind: "ask", ID: "00000000-0000-4000-8000-000000000003"},
-		{Direction: "out", Kind: "message", ID: "00000000-0000-4000-8000-000000000004"},
-	} {
-		record("Edges", fmt.Sprintf("Edges %s of %s %s (whole documents %t)", query.Direction, query.Kind, query.ID, query.WholeDocuments), func() error {
-			_, err := Edges(ctx, recorder, who, query)
-			return err
-		})
-	}
-	for _, kind := range nodeKinds {
-		record("TargetNames", "TargetNames of kind "+kind, func() error {
-			_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, "")
-			return err
-		})
-		record("Node", "Node of kind "+kind, func() error {
-			_, _, err := Node(ctx, recorder, who, kind, "no-such-node", true)
-			return err
-		})
-		record("BacklinkCounts", "BacklinkCounts of kind "+kind, func() error {
-			_, err := BacklinkCounts(ctx, recorder, who, kind, []string{"no-such-node"}, nil)
-			return err
-		})
-		// The batched half queues its statement rather than issuing it on a queryer: the
-		// statement recorded is the one queued, and the batch is sent so Postgres runs it.
-		record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
-			batch := &pgx.Batch{}
-			if err := QueueBacklinkCounts(batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+	family("Edges", func(recorder *recordingQueryer, record recordCall) {
+		for _, query := range []Query{
+			{Direction: "in", Kind: "issue", ID: "CORE-1"},
+			{Direction: "out", Kind: "issue", ID: "CORE-1"},
+			{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"},
+			{Direction: "in", Kind: "artifact", ID: "CORE-1/spec", WholeDocuments: true},
+			{Direction: "out", Kind: "artifact", ID: "00000000-0000-4000-8000-000000000001"},
+			{Direction: "in", Kind: "comment", ID: "00000000-0000-4000-8000-000000000002"},
+			{Direction: "out", Kind: "comment", ID: "00000000-0000-4000-8000-000000000002"},
+			{Direction: "in", Kind: "ask", ID: "00000000-0000-4000-8000-000000000003"},
+			{Direction: "out", Kind: "message", ID: "00000000-0000-4000-8000-000000000004"},
+		} {
+			record("Edges", fmt.Sprintf("Edges %s of %s %s (whole documents %t)", query.Direction, query.Kind, query.ID, query.WholeDocuments), func() error {
+				_, err := Edges(ctx, recorder, who, query)
 				return err
-			}
-			for _, queued := range batch.QueuedQueries {
-				recorder.statements = append(recorder.statements, queued.SQL)
-			}
-			return database.Pool.SendBatch(ctx, batch).Close()
+			})
+		}
+	})
+	// TargetNames, TargetNodes, Node and both halves of BacklinkCounts are each called once for each
+	// kind, and a kind's five calls are a family of their own.
+	for _, kind := range nodeKinds {
+		family("kind "+kind, func(recorder *recordingQueryer, record recordCall) {
+			record("TargetNames", "TargetNames of kind "+kind, func() error {
+				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+				return err
+			})
+			// TargetNodes names an artifact by its uuid, where TargetNames reads its ref_key, so the
+			// artifact loader's statement differs between the two and each is recorded.
+			record("TargetNodes", "TargetNodes of kind "+kind, func() error {
+				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+				return err
+			})
+			record("Node", "Node of kind "+kind, func() error {
+				_, _, err := Node(ctx, recorder, who, kind, "no-such-node", true)
+				return err
+			})
+			record("BacklinkCounts", "BacklinkCounts of kind "+kind, func() error {
+				_, err := BacklinkCounts(ctx, recorder, who, kind, []string{"no-such-node"}, nil)
+				return err
+			})
+			// The batched half queues its statement rather than issuing it on a queryer: the
+			// statement recorded is the one queued, and the batch is sent so Postgres runs it.
+			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
+				batch := &pgx.Batch{}
+				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+					return err
+				}
+				for _, queued := range batch.QueuedQueries {
+					recorder.statements = append(recorder.statements, queued.SQL)
+				}
+				return database.Pool.SendBatch(ctx, batch).Close()
+			})
 		})
 	}
 	// Nodes is Node over a batch, ExcerptedNodes is Nodes with each node's excerpt, and
@@ -435,248 +579,270 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 	for index, kind := range nodeKinds {
 		everyKind[index] = Target{Kind: kind, ID: "no-such-node"}
 	}
-	record("Nodes", "Nodes of every kind at once", func() error {
-		_, err := Nodes(ctx, recorder, who, everyKind)
-		return err
+	family("Nodes", func(recorder *recordingQueryer, record recordCall) {
+		record("Nodes", "Nodes of every kind at once", func() error {
+			_, err := Nodes(ctx, recorder, who, everyKind)
+			return err
+		})
 	})
-	record("ExcerptedNodes", "ExcerptedNodes of every kind at once", func() error {
-		_, err := ExcerptedNodes(ctx, recorder, who, everyKind, "")
-		return err
+	family("ExcerptedNodes", func(recorder *recordingQueryer, record recordCall) {
+		record("ExcerptedNodes", "ExcerptedNodes of every kind at once", func() error {
+			_, err := ExcerptedNodes(ctx, recorder, who, everyKind, text.Origins{})
+			return err
+		})
 	})
-	record("BlockNodesAndRows", "BlockNodesAndRows of a block", func() error {
-		_, _, err := BlockNodesAndRows(ctx, recorder, who, []string{"no-such-node"})
-		return err
+	family("BlockNodesAndRows", func(recorder *recordingQueryer, record recordCall) {
+		record("BlockNodesAndRows", "BlockNodesAndRows of a block", func() error {
+			_, _, err := BlockNodesAndRows(ctx, recorder, who, []string{"no-such-node"})
+			return err
+		})
 	})
-	record("HeadRows", "HeadRows of CORE-1", func() error {
-		_, _, err := HeadRows(ctx, recorder, who, "CORE-1", nil)
-		return err
+	family("HeadRows", func(recorder *recordingQueryer, record recordCall) {
+		record("HeadRows", "HeadRows of CORE-1", func() error {
+			_, _, err := HeadRows(ctx, recorder, who, "CORE-1", nil)
+			return err
+		})
+		record("HeadRows", "HeadRows of the skeleton of CORE-1", func() error {
+			_, _, err := HeadRows(ctx, recorder, who, "CORE-1", &HeadSkeleton{Documents: []string{"CORE-1/spec"}})
+			return err
+		})
 	})
-	record("HeadRows", "HeadRows of the skeleton of CORE-1", func() error {
-		_, _, err := HeadRows(ctx, recorder, who, "CORE-1", &HeadSkeleton{Documents: []string{"CORE-1/spec"}})
-		return err
+	family("HeadViewRows", func(recorder *recordingQueryer, record recordCall) {
+		record("HeadViewRows", "HeadViewRows of the spec view of CORE-1", func() error {
+			_, _, err := HeadViewRows(ctx, recorder, who, "CORE-1", HeadView{Types: []string{"requirement"}, Comments: []string{"no-such-comment"},
+				Nodes: []Target{{Kind: BlockNodeKind, ID: "CORE-1/spec#r1"}}})
+			return err
+		})
 	})
-	record("HeadViewRows", "HeadViewRows of the spec view of CORE-1", func() error {
-		_, _, err := HeadViewRows(ctx, recorder, who, "CORE-1", HeadView{Types: []string{"requirement"}, Comments: []string{"no-such-comment"},
-			Nodes: []Target{{Kind: BlockNodeKind, ID: "CORE-1/spec#r1"}}})
-		return err
+	family("TargetNames every kind", func(recorder *recordingQueryer, record recordCall) {
+		record("TargetNames", "TargetNames of every kind at once", func() error {
+			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{})
+			return err
+		})
 	})
-	record("TargetNames", "TargetNames of every kind at once", func() error {
-		_, err := TargetNames(ctx, recorder, who, everyKind, "")
-		return err
+	family("BlockTexts", func(recorder *recordingQueryer, record recordCall) {
+		record("BlockTexts", "BlockTexts of every kind at once", func() error {
+			_, _, err := BlockTexts(ctx, recorder, who, everyKind)
+			return err
+		})
 	})
-	record("BlockTexts", "BlockTexts of every kind at once", func() error {
-		_, err := BlockTexts(ctx, recorder, who, everyKind)
-		return err
-	})
-	record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
-		_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", "")
-		return err
+	family("ReferencedBy", func(recorder *recordingQueryer, record recordCall) {
+		record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
+			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
+			return err
+		})
 	})
 	// A message's blocks record no revisions, so no block of one is ever removed and
 	// RemovedItemBlockNode refuses that kind; the two kinds it reads are read here.
-	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
-		record("RemovedItemBlockNode", "RemovedItemBlockNode of a removed "+string(kind)+" block", func() error {
-			_, _, err := RemovedItemBlockNode(ctx, recorder, who, kind, "no-such-node", 2)
+	family("RemovedItemBlockNode", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk} {
+			record("RemovedItemBlockNode", "RemovedItemBlockNode of a removed "+string(kind)+" block", func() error {
+				_, _, err := RemovedItemBlockNode(ctx, recorder, who, kind, "no-such-node", 2)
+				return err
+			})
+		}
+	})
+	family("ReadableFarEnds", func(recorder *recordingQueryer, record recordCall) {
+		record("ReadableFarEnds", "ReadableFarEnds of a block address", func() error {
+			_, err := ReadableFarEnds(ctx, recorder, who, []string{"CORE-1/spec#b1"})
 			return err
 		})
-	}
-	linked := seedBlockLink(t, ctx, database)
-	record("BlockLinks", "BlockLinks within the linked document", func() error {
-		links, err := BlockLinks(ctx, recorder, who, linked, linked)
-		if err == nil && len(links) != 1 {
-			err = fmt.Errorf("the linked document lists %d block links, want its one: with no link to list the read never reaches the loader that binds its predicate", len(links))
-		}
-		return err
 	})
-	record("ReadableFarEnds", "ReadableFarEnds of a block address", func() error {
-		_, err := ReadableFarEnds(ctx, recorder, who, []string{"CORE-1/spec#b1"})
-		return err
-	})
-	record("Closure", "Closure of CORE-1", func() error {
-		_, err := Closure(ctx, recorder, who, "CORE-1", "")
-		return err
-	})
-	record("Outgoing", "Outgoing of a document", func() error {
-		_, err := Outgoing(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
-		return err
-	})
-	// Each kind ResolvePrefix answers is its own statement, a pinned block's included; a prefix
-	// nothing carries is its one no-match signal and no failure of the read.
-	for _, asked := range []struct {
-		kind  string
-		scope Scope
-	}{
-		{"ask", Scope{}}, {"comment", Scope{IssueKey: "CORE-1"}}, {"message", Scope{}}, {"artifact", Scope{}},
-		{"block", Scope{Document: "CORE-1/spec"}}, {"block", Scope{Document: "CORE-1/spec", Version: 1}},
-	} {
-		record("ResolvePrefix", fmt.Sprintf("ResolvePrefix of kind %s in %+v", asked.kind, asked.scope), func() error {
-			_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
+	family("BlockLinks", func(recorder *recordingQueryer, record recordCall) {
+		record("BlockLinks", "BlockLinks within the linked document", func() error {
+			links, err := BlockLinks(ctx, recorder, who, linked, linked)
+			if err == nil && len(links) != 1 {
+				err = fmt.Errorf("the linked document lists %d block links, want its one: with no link to list the read never reaches the loader that binds its predicate", len(links))
 			}
 			return err
 		})
-	}
+	})
+	family("Closure", func(recorder *recordingQueryer, record recordCall) {
+		record("Closure", "Closure of CORE-1", func() error {
+			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
+			return err
+		})
+	})
+	family("Outgoing", func(recorder *recordingQueryer, record recordCall) {
+		record("Outgoing", "Outgoing of a document", func() error {
+			_, err := Outgoing(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
+	// Each kind ResolvePrefix answers is its own statement, a pinned block's included; a prefix
+	// nothing carries is its one no-match signal and no failure of the read.
+	family("ResolvePrefix", func(recorder *recordingQueryer, record recordCall) {
+		for _, asked := range []struct {
+			kind  string
+			scope Scope
+		}{
+			{"ask", Scope{}}, {"comment", Scope{IssueKey: "CORE-1"}}, {"message", Scope{}}, {"artifact", Scope{}},
+			{"block", Scope{Document: "CORE-1/spec"}}, {"block", Scope{Document: "CORE-1/spec", Version: 1}},
+		} {
+			record("ResolvePrefix", fmt.Sprintf("ResolvePrefix of kind %s in %+v", asked.kind, asked.scope), func() error {
+				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				return err
+			})
+		}
+	})
 	// ResolvePrefixes reads one statement per kind of item it is asked, a pinned block's
 	// included, each asked on its own. A message id is resolved within an issue alone, so its
 	// scope names one.
-	for _, asked := range []ShortID{
-		{Kind: "ask", Prefix: "00000000"}, {Kind: "comment", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"},
-		{Kind: "message", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"}, {Kind: "artifact", Prefix: "00000000"},
-		{Kind: "block", Scope: Scope{Document: "CORE-1/spec"}, Prefix: "00000000"},
-		{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
-	} {
-		record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-			_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, "")
-			return err
-		})
-	}
-	// ResolvePrefixes reads each kind its ids name in one statement, and the blocks of a document in
-	// two: those of its latest version and those of a version a reference pins, when one call asks
-	// for every kind at once.
-	record("ResolvePrefixes", "ResolvePrefixes of every kind", func() error {
-		_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{
+	family("ResolvePrefixes", func(recorder *recordingQueryer, record recordCall) {
+		for _, asked := range []ShortID{
 			{Kind: "ask", Prefix: "00000000"}, {Kind: "comment", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"},
 			{Kind: "message", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"}, {Kind: "artifact", Prefix: "00000000"},
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec"}, Prefix: "00000000"},
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
-		}, "")
-		return err
+		} {
+			record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
+				_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, text.Origins{})
+				return err
+			})
+		}
+		// ResolvePrefixes reads each kind its ids name in one statement, and the blocks of a document in
+		// two: those of its latest version and those of a version a reference pins, when one call asks
+		// for every kind at once.
+		record("ResolvePrefixes", "ResolvePrefixes of every kind", func() error {
+			_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{
+				{Kind: "ask", Prefix: "00000000"}, {Kind: "comment", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"},
+				{Kind: "message", Scope: Scope{IssueKey: "CORE-1"}, Prefix: "00000000"}, {Kind: "artifact", Prefix: "00000000"},
+				{Kind: "block", Scope: Scope{Document: "CORE-1/spec"}, Prefix: "00000000"},
+				{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
+			}, text.Origins{})
+			return err
+		})
 	})
-	record("TargetNames", "TargetNames of an issue and a document", func() error {
-		_, err := TargetNames(ctx, recorder, who, []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "artifact", ID: "CORE-1/spec"}}, "")
-		return err
+	family("TargetNames issue and document", func(recorder *recordingQueryer, record recordCall) {
+		record("TargetNames", "TargetNames of an issue and a document", func() error {
+			_, err := TargetNames(ctx, recorder, who, []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "artifact", ID: "CORE-1/spec"}}, text.Origins{})
+			return err
+		})
 	})
 	// The index-time resolver resolves the short ids a text writes for that text's writer
 	// (Reader.Items, through ResolvePrefix), so each constructor's reader is asked one: the
 	// statement that resolves it is the read of the graph the census holds it to.
 	const shortComment = "See dispatch://CORE-1/comment/00000000."
-	record("NewReader", "NewReader's resolution of a short comment id", func() error {
-		NewReader(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", "https://dispatch.example").Mentions(shortComment)
-		return nil
+	family("NewReader", func(recorder *recordingQueryer, record recordCall) {
+		record("NewReader", "NewReader's resolution of a short comment id", func() error {
+			NewReader(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", text.NewOrigins("https://dispatch.example")).Mentions(shortComment)
+			return nil
+		})
 	})
-	record("NewReaderInScope", "NewReaderInScope's resolution of a short comment id", func() error {
-		NewReaderInScope(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", "https://dispatch.example", nil).Mentions(shortComment)
-		return nil
+	family("NewReaderInScope", func(recorder *recordingQueryer, record recordCall) {
+		record("NewReaderInScope", "NewReaderInScope's resolution of a short comment id", func() error {
+			NewReaderInScope(ctx, recorder, who, "comment", "00000000-0000-4000-8000-000000000002", text.NewOrigins("https://dispatch.example"), nil).Mentions(shortComment)
+			return nil
+		})
 	})
 	// A document's own scope is its id, answered with no statement; the three kinds whose scope
 	// is read are read here.
-	for _, kind := range []string{"ask", "comment", "message"} {
-		record("ScopeOf", "ScopeOf of kind "+kind, func() error {
-			_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
-			return err
-		})
-	}
-	record("QuestionMap", "QuestionMap of a document", func() error {
-		_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
-		return err
-	})
-	record("StoredExcerpts", "StoredExcerpts of CORE-1", func() error {
-		_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
-		return err
-	})
-	// The name of a decision's ask reaches the caller a move refuses, so the read binds the ask's
-	// predicate in its one statement, whatever the decision holds.
-	record("DecisionFromAsk", "DecisionFromAsk of a decision", func() error {
-		_, _, err := DecisionFromAsk(ctx, recorder, who, "CORE-1/spec#no-such-decision")
-		return err
-	})
-	for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
-		record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
-			_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
-			return err
-		})
-		record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
-			_, _, _, err := CurrentItemBlock(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002", "b1")
-			return err
-		})
-	}
-	record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
-		_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
-		return err
-	})
-	record("IssueNeighbours", "IssueNeighbours of CORE-1", func() error {
-		_, err := IssueNeighbours(ctx, recorder, who, "CORE-1", 5)
-		return err
-	})
-	record("LensCatalogue", "LensCatalogue", func() error {
-		_, err := LensCatalogue(ctx, recorder, who)
-		return err
-	})
-	conversed := seedConversation(t, ctx, database)
-	record("ConversationNodes", "ConversationNodes of "+conversed, func() error {
-		nodes, err := ConversationNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, "")
-		if err == nil && len(nodes) == 0 {
-			err = fmt.Errorf("the conversation of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
-		}
-		return err
-	})
-	// The page is read off the pool rather than the recorder: it binds no predicate
-	// (readsWithoutAViewer), and the census judges the statements ConversationPageNodes sends.
-	record("ConversationPageNodes", "ConversationPageNodes of "+conversed, func() error {
-		page, err := ReadCommentPage(ctx, database.Pool, conversed, time.Now(), nil, 200)
-		if err != nil {
-			return err
-		}
-		nodes, err := ConversationPageNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, "")
-		if err == nil && len(nodes) == 0 {
-			err = fmt.Errorf("the conversation page of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
-		}
-		return err
-	})
-	// The same page read off head rows that hold none of its comments: the asks and the messages
-	// go through the loaders, which bind their predicates, and the comments' nodes are built from
-	// their rows, which bind none.
-	record("ConversationPageNodesOfHeads", "ConversationPageNodesOfHeads of "+conversed, func() error {
-		page, err := ReadCommentPage(ctx, database.Pool, conversed, time.Now(), nil, 200)
-		if err != nil {
-			return err
-		}
-		nodes, held, err := ConversationPageNodesOfHeads(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, newHeadTree(map[Target]*HeadRow{}, nil), "")
-		switch {
-		case err != nil:
-		case !held:
-			err = fmt.Errorf("the conversation page of %s, which holds no comment, is not read off the head rows", conversed)
-		case len(nodes) == 0:
-			err = fmt.Errorf("the conversation page of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
-		}
-		return err
-	})
-	// The tree is reserved for its author at its root issue: the author reads its plan node and
-	// that node's needs, and another reader reads no node of it. It is read over the tuples, and
-	// then, with each issue of it marked whole, over the head rows (planTreeHeads): by PlanOrder,
-	// and by PlanOrderOfRows from the rows the root's plan view reads (HeadViewRows).
-	planned := seedPlanOrder(t, ctx, database)
-	readOrder := func(function, over string, read func(reader model.Actor) (TreeOrder, error)) {
-		for _, reader := range []model.Actor{who, privateReader} {
-			record(function, function+" of "+planned+" over the "+over+" as "+reader.ID, func() error {
-				order, err := read(reader)
-				switch {
-				case err != nil:
-				case reader.ID == who.ID && len(order.Order) < 5:
-					err = fmt.Errorf("the tree of %s answers its author the order %+v, want both issues' halves and the plan node: with no plan node the read never reaches its read of the needs", planned, order.Order)
-				case reader.ID != who.ID && len(order.Order) != 0:
-					err = fmt.Errorf("the tree of %s, reserved for its author at its root, answers another reader the order %+v, want none", planned, order.Order)
-				}
+	family("ScopeOf", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []string{"ask", "comment", "message"} {
+			record("ScopeOf", "ScopeOf of kind "+kind, func() error {
+				_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
 				return err
 			})
 		}
-	}
-	planOrder := func(reader model.Actor) (TreeOrder, error) { return PlanOrder(ctx, recorder, reader, planned) }
-	readOrder("PlanOrder", "tuples", planOrder)
-	markPlanOrder(t, ctx, database)
-	readOrder("PlanOrder", "head rows", planOrder)
-	readOrder("PlanOrderOfRows", "head rows", func(reader model.Actor) (TreeOrder, error) {
-		heads, marked, err := HeadViewRows(ctx, database.Pool, reader, planned, HeadView{Types: graphstore.QueryTakes(graphstore.QueryPlan)})
-		switch {
-		case err != nil:
-			return TreeOrder{}, fmt.Errorf("read the rows of the plan view of %s: %w", planned, err)
-		case !marked:
-			return TreeOrder{}, fmt.Errorf("the rows of the plan view of %s are read with no mark of %s, so the read never reaches the head rows", planned, planned)
-		}
-		return PlanOrderOfRows(ctx, recorder, reader, planned, heads)
 	})
-	return reads
+	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
+		record("QuestionMap", "QuestionMap of a document", func() error {
+			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
+	// The name of a decision's ask reaches the caller a move refuses, so the read binds the ask's
+	// predicate in its one statement, whatever the decision holds.
+	family("DecisionFromAsk", func(recorder *recordingQueryer, record recordCall) {
+		record("DecisionFromAsk", "DecisionFromAsk of a decision", func() error {
+			_, _, err := DecisionFromAsk(ctx, recorder, who, "CORE-1/spec#no-such-decision")
+			return err
+		})
+	})
+	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
+		record("StoredExcerpts", "StoredExcerpts of CORE-1", func() error {
+			_, err := StoredExcerpts(ctx, recorder, who, "issue", "CORE-1")
+			return err
+		})
+	})
+	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
+				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
+				return err
+			})
+		}
+	})
+	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
+				_, _, _, err := CurrentItemBlock(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002", "b1")
+				return err
+			})
+		}
+	})
+	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
+		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
+			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("IssueNeighbours", func(recorder *recordingQueryer, record recordCall) {
+		record("IssueNeighbours", "IssueNeighbours of CORE-1", func() error {
+			_, err := IssueNeighbours(ctx, recorder, who, "CORE-1", 5)
+			return err
+		})
+	})
+	family("LensCatalogue", func(recorder *recordingQueryer, record recordCall) {
+		record("LensCatalogue", "LensCatalogue", func() error {
+			_, err := LensCatalogue(ctx, recorder, who)
+			return err
+		})
+	})
+	family("Conversation", func(recorder *recordingQueryer, record recordCall) {
+		record("ConversationNodes", "ConversationNodes of "+conversed, func() error {
+			nodes, err := ConversationNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, text.Origins{})
+			if err == nil && len(nodes) == 0 {
+				err = fmt.Errorf("the conversation of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
+			}
+			return err
+		})
+		// The page is read off the pool rather than the recorder: it binds no predicate
+		// (readsWithoutAViewer), and the census judges the statements ConversationPageNodes sends.
+		record("ConversationPageNodes", "ConversationPageNodes of "+conversed, func() error {
+			page, err := ReadCommentPage(ctx, database.Pool, conversed, time.Now(), nil, 200)
+			if err != nil {
+				return err
+			}
+			nodes, err := ConversationPageNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, text.Origins{})
+			if err == nil && len(nodes) == 0 {
+				err = fmt.Errorf("the conversation page of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
+			}
+			return err
+		})
+		// The same page read off head rows that hold none of its comments: the asks and the messages
+		// go through the loaders, which bind their predicates, and the comments' nodes are built from
+		// their rows, which bind none.
+		record("ConversationPageNodesOfHeads", "ConversationPageNodesOfHeads of "+conversed, func() error {
+			page, err := ReadCommentPage(ctx, database.Pool, conversed, time.Now(), nil, 200)
+			if err != nil {
+				return err
+			}
+			nodes, held, err := ConversationPageNodesOfHeads(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, newHeadTree(map[Target]*HeadRow{}, nil), text.Origins{})
+			switch {
+			case err != nil:
+			case !held:
+				err = fmt.Errorf("the conversation page of %s, which holds no comment, is not read off the head rows", conversed)
+			case len(nodes) == 0:
+				err = fmt.Errorf("the conversation page of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
+			}
+			return err
+		})
+	})
+	return families
 }
 
 // markPlanOrder writes the head rows of every node of the store seedPlanOrder wrote again
@@ -731,8 +897,8 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		{ID: "source", Type: "paragraph", From: 0, To: len(source)},
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}
-	located := text.ExtractAt(markdown, "https://dispatch.example")
-	_, _, write, _, err := IndexBlocks(ctx, tx, artifact, OneVersion(artifact, 1, time.Now()), markdown, blocks, located, nil, "", TypedFacts{})
+	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
+	_, _, write, _, err := IndexBlocks(ctx, tx, artifact, OneVersion(artifact, 1, time.Now()), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index the linked document: %v", err)
 	}

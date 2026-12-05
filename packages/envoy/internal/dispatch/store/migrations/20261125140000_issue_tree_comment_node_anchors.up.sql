@@ -19,7 +19,7 @@
 -- comment's anchored_in and its part_of to that node are what the store holds of it; the row is
 -- their projection, which graphstore.CommentAnchoredInSQL reads and the census
 -- comment_anchor_block compares with the tuples. No head row reads it, so no trigger of
--- 20261127120803_issue_tree_head names the table.
+-- 20261205010001_issue_tree_head names the table.
 --
 -- Two indexes serve the reads of the table that are not by its key. comment_node_anchors_node
 -- finds the comments anchored on a node, by the node's kind and id, as the refresh and the DELETE

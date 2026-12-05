@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -228,7 +229,7 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 		t.Errorf("the tree read of %s answers view_of %s after the paste, want %s", child.Key, viewOfValue(read.ViewOf), parent.Key)
 	}
 	if response := insertRequirement(t, handler, child.PrimaryArtifactID, "cr9", "The child's own work."); response.Code != http.StatusConflict ||
-		!strings.Contains(response.Body.String(), codeRequirementBelongsToAncestor) || !strings.Contains(response.Body.String(), parent.Key) {
+		!strings.Contains(response.Body.String(), apicode.RequirementBelongsToAncestor.V1Name()) || !strings.Contains(response.Body.String(), parent.Key) {
 		t.Errorf("a requirement write on %s after the paste answered %d, want 409 REQUIREMENT_BELONGS_TO_ANCESTOR naming %s: %s",
 			child.Key, response.Code, parent.Key, response.Body.String())
 	}
@@ -320,7 +321,7 @@ func requireRebuildRefusedOnView(t *testing.T, handler http.Handler, database *s
 
 	markdown := design + "\n" + requirementMarkdown(id, "The rebuilt work.")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/rebuild", map[string]any{"markdown": markdown}, "alice")
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), codeRequirementBelongsToAncestor) || !strings.Contains(response.Body.String(), parent.Key) {
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), apicode.RequirementBelongsToAncestor.V1Name()) || !strings.Contains(response.Body.String(), parent.Key) {
 		t.Errorf("a person's rebuild of the spec of %s from supplied markdown holding the requirement %s answered %d, want 409 REQUIREMENT_BELONGS_TO_ANCESTOR naming %s: %s",
 			view.Key, id, response.Code, parent.Key, response.Body.String())
 	}

@@ -46,6 +46,7 @@ func shipAskWithReading(blockID string) string {
 // refused, has the ask block flagged `invalid` by settlement with the same reason, and its row
 // left as it was. Once the ask is answered, the same markdown is taken.
 func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
+	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
 	ctx := context.Background()
 	var askID, issueKey string
@@ -129,6 +130,7 @@ func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 // takes markdown with no tree before it, so every reading in it is introduced) is taken, and
 // settlement keeps the block the same way.
 func TestAReadingInACopyOfAnAnsweredAskIsKept(t *testing.T) {
+	t.Parallel()
 	service, original := seedIndexedShipAsk(t, "ship")
 	answerBlockAsk(t, service, original)
 	source := blockAskOn(t, service, original, "ship")
@@ -216,6 +218,7 @@ func requireNoBlockInvalid(t *testing.T, service *Service, what string) {
 // So the release before's request-approval still names the ask and the document where a person
 // answers it, and a `#id` of the copy still resolves to its source.
 func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		// state is the state the copy's block shows once its source changed, "" for none.
@@ -288,6 +291,7 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 // ask and flags nothing, whether a browser's write brought the block back or a write that takes
 // markdown did, which is taken.
 func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
+	t.Parallel()
 	for _, back := range []struct {
 		name  string
 		write func(t *testing.T, service *Service, artifactID string)

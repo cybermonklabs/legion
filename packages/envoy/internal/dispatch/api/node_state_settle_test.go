@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -280,9 +281,9 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	if response := asFirst(http.MethodPost, settlePath(requirement("r-second-b")), map[string]any{}); response.Code != http.StatusForbidden {
 		t.Fatalf("the first agent's settle of the second agent's proposal %s answers %d %s, want 403 %s naming the node id",
-			requirement("r-second-b"), response.Code, response.Body.String(), codeSettleNotPermitted)
+			requirement("r-second-b"), response.Code, response.Body.String(), apicode.SettleNotPermitted.V1Name())
 	} else {
-		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, codeSettleNotPermitted)
+		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 	}
 	requireNodeState(t, rig.handler, requirement("r-second-b"), graphstore.StateProposed)
 
@@ -310,7 +311,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	otherWorkload := issuer.Mint(t, issuer.signing, issuer.Claims("system:serviceaccount:legion:another-workload", serviceTokenAudience))
 	requireRefusedSettle("another workload's pod token's settle of alice's token's proposal", "r-token",
 		asAliceToken(otherWorkload, "ses_another_workload", http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
-		http.StatusForbidden, codeSettleNotPermitted)
+		http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 	requireNodeState(t, rig.handler, requirement("r-token"), graphstore.StateProposed)
 	requireSettled("alice's second personal token without the person scope", "r-token",
 		asAliceToken(secondToken, secondTokenSession, http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
@@ -318,10 +319,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	requireRefusedSettle("alice's settle of a node already settled", "r-second-a",
 		dispatchRequest(t, rig.handler, http.MethodPost, settlePath(requirement("r-second-a")), nil, "alice"),
-		http.StatusConflict, codeNotProposed)
+		http.StatusConflict, apicode.NodeNotProposed.V1Name())
 
 	requireRefusedSettle("the shared bearer's settle of its own proposal", "r-shared",
-		asBearer(http.MethodPost, settlePath(requirement("r-shared")), map[string]any{}), http.StatusForbidden, codeSettleNotPermitted)
+		asBearer(http.MethodPost, settlePath(requirement("r-shared")), map[string]any{}), http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 	requireNodeState(t, rig.handler, requirement("r-shared"), graphstore.StateProposed)
 
 	nobody := graphstore.KindLens + "/" + uuid.NewString()
@@ -403,10 +404,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := decodeBody[refusalAnswer](t, response)
-			refused = refusal.Code == codeStateNotPermitted && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
-			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), codeStateNotPermitted, address)
+			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
 		}
 		if state := graphEdges(t, rig.handler, url.Values{"to": {address}}).Node.State; state != held {
 			t.Errorf("%s left the node %s at %s, want the %s it held", name, address, state, held)
@@ -493,7 +494,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	answered := map[string]string{}
 	for _, lens := range []lensInvoked{ownOnly, holding} {
 		response := asFirst(http.MethodPost, statePath(issue.Key, lens.Address, "state"), toState(graphstore.StateGone))
-		requireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, codeStateNotPermitted, lens.Address)
+		requireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := storedNodeOf(t, rig.database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("the first agent's refused gone left its lens %s at %s, want live", lens.Address, state)
@@ -586,7 +587,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := post(as, nodePath(address, "settle"), map[string]any{})
-		refusal := requireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, codeSettleNotPermitted)
+		refusal := requireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}

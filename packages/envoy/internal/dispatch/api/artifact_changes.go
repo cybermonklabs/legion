@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -97,51 +99,71 @@ type artifactBlockChange struct {
 	Change string `json:"change" enum:"changed,added,removed"`
 }
 
-// getArtifactChanges answers what changed between versions from and to of one document
-// (artifactChanges). It reads the document as GET …/versions/{number} reads it: an authenticated
-// caller, and the artifact's own row by its id (loadArtifactRowByID), the row that route's read
-// finds and the 404 it answers, without the versions and the approval that read goes on to carry,
-// which this one uses neither of and which say nothing of who may read the document. So a caller
-// reads here exactly what it may read there. An id that names no artifact is that route's 404
-// ARTIFACT_NOT_FOUND, and a version the document does not have is its 404 NOT_FOUND. The artifact
-// is read before the query is, so an id that names nothing answers that 404 whatever the query
-// holds, as each route's ID says it does. Both numbers must be version numbers a document can have
-// (parseVersionNumber) and from below to (400 INVALID_VERSION).
-//
-// It reads each of the two versions as the one renderer answers it for the caller
-// (twoVersionsMarkdown), the text GET …/versions/{number} answers, and parses it, never the block
-// index, so it answers for a large document as soon as both versions are stored, without waiting
-// for the index's deferred pass over its blocks (deferBlockIndexBlocks): a version whose pass is
-// deferred holds no version_renders row yet, and the renderer answers its stored bytes.
+// getArtifactChanges answers GET /api/v1/artifacts/{id}/changes: what changed between versions
+// from and to of one document (artifactChanges), its document read first (changedDocument), so
+// an id that names nothing answers that 404 whatever the query holds, as its route's ID says it does.
+// Both numbers must be version numbers a document can have (parseVersionNumber) and from below
+// to (400 INVALID_VERSION). GET /api/v2/artifacts/{id}/changes answers the same change set from
+// its decoded query (getArtifactChangesV2), and both write it in writeArtifactChanges.
 func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
-	reader, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, err)
-		return
-	}
-	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		writeError(w, "NOT_DOCUMENT", http.StatusBadRequest, "artifact is not a document")
+	reader, artifact, ok := s.changedDocument(w, r)
+	if !ok {
 		return
 	}
 	query := r.URL.Query()
 	from, fromValid := parseVersionNumber(query.Get("from"))
 	to, toValid := parseVersionNumber(query.Get("to"))
 	if !fromValid || !toValid {
-		writeError(w, "INVALID_VERSION", http.StatusBadRequest, fmt.Sprintf("from and to must be version numbers from 1 to %d", maxIntegerColumn))
+		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", maxIntegerColumn))
 		return
 	}
 	if from >= to {
-		writeError(w, "INVALID_VERSION", http.StatusBadRequest, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
+		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
-	before, after, err := s.twoVersionsMarkdown(r.Context(), reader, artifact.ID, from, to)
+	s.writeArtifactChanges(w, r, reader, artifact.ID, from, to)
+}
+
+// changedDocument is the document a change set's path names and the caller who reads it, read as
+// GET …/versions/{number} reads them: the request's caller (optionalActor), whom the renderer
+// answers each version for (twoVersionsMarkdown), and the artifact's own row by its id
+// (loadArtifactRowByID), the row that route's read finds and the 404 it answers, without the
+// versions and the approval that read goes on to carry, which a change set uses neither of and
+// which say nothing of who may read the document. So a caller reads a change set of exactly what
+// it may read there. An id that names no artifact is that route's 404 ARTIFACT_NOT_FOUND, and a
+// file or an image is 400 NOT_DOCUMENT. It writes the refusal and answers false.
+func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Actor, model.Artifact, bool) {
+	reader, _, err := s.optionalActor(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, model.Artifact{}, false
+	}
+	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, model.Artifact{}, false
+	}
+	if artifact.Kind != "doc" {
+		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		return model.Actor{}, model.Artifact{}, false
+	}
+	return reader, artifact, true
+}
+
+// writeArtifactChanges answers reader the change set from version from to version to of the
+// document artifactID names, once the route has read both numbers and held from below to: the core
+// of GET /api/v1/artifacts/{id}/changes and GET /api/v2/artifacts/{id}/changes, which answer one
+// body for one document and pair. A version the document does not have is 404 NOT_FOUND.
+//
+// It reads each of the two versions as the one renderer answers it for reader
+// (twoVersionsMarkdown), the text GET …/versions/{number} answers, and parses it, never the block
+// index, so it answers for a large document as soon as both versions are stored, without waiting
+// for the index's deferred pass over its blocks (deferBlockIndexBlocks): a version whose pass is
+// deferred holds no version_renders row yet, and the renderer answers its stored bytes.
+func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, reader model.Actor, artifactID string, from, to int) {
+	before, after, err := s.twoVersionsMarkdown(r.Context(), reader, artifactID, from, to)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	changes, err := compareVersions(before, after)
@@ -154,10 +176,10 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 			}
 			err = &docs.OutsideSchemaError{Cause: fmt.Errorf("version %d: %v", number, unreadable.cause)}
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	changes.ArtifactID, changes.From, changes.To = artifact.ID, from, to
+	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
 	WriteJSON(w, http.StatusOK, changes)
 }
 
@@ -174,7 +196,7 @@ func (s *server) twoVersionsMarkdown(ctx context.Context, reader model.Actor, ar
 	for index, number := range []int{from, to} {
 		rendering, err := docs.RenderVersion(ctx, s.deps.Store.Pool, reader, artifactID, number)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", "", errorf(http.StatusNotFound, "NOT_FOUND", "the document has no version %d", number)
+			return "", "", errorf(apicode.NotFound, "the document has no version %d", number)
 		}
 		if err != nil {
 			return "", "", err
@@ -594,9 +616,10 @@ func compareWritten(a, b string) int {
 // writtenIDReads, while a test sets it, is told how many bytes each step of a typed-block cut
 // reads at most: each step of the scan of the stored text (writtenIDsIn), each comparison of two
 // texts (compareWritten), and each look up of a written id (writtenIDs.names). A test bounds that
-// work by the size of the text, as pmdoc's growsLinearly (pmdoc/linear_test.go) bounds a parse's
-// and a render's, but by counting what the cut does rather than timing it on a machine another
-// process may load. The server leaves it nil.
+// work by the size of the text by counting what the cut does rather than timing it on a machine
+// another process may load, as pmdoc's growsLinearly (pmdoc/linear_test.go) bounds most of its
+// parses and renders by counting; the rows whose walk no counter sees are timed there. The server
+// leaves it nil.
 var writtenIDReads func(bytes int)
 
 // readOf tells writtenIDReads, when a test has set it, of a read of bytes bytes.

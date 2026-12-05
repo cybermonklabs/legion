@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -23,21 +22,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-)
-
-// The codes an issue's relations are refused by, each a 400 naming the field and the value it
-// refuses. A wait's refusal takes the code of the member the request used (R10): blocked_by's for
-// a request that names blocked_by alone, needs' for one that names needs.
-const (
-	codeNeedsInput       = "NEEDS_INPUT"
-	codeBlockedByInput   = "BLOCKED_BY_INPUT"
-	codeDuplicateOfInput = "DUPLICATE_OF_INPUT"
-	codeFiledFromInput   = "FILED_FROM_INPUT"
 )
 
 // blockedByMember is the spelling of an issue's wait set a client of the release before reads and
@@ -57,11 +47,14 @@ const issueRelationsRule = "needs is the issues the issue waits on, of any proje
 	"another project, one no row holds and one reserved for its author; a refused relation writes nothing."
 
 // issueWaits is the set of issues one create or PATCH says an issue waits on, sorted and each
-// once, with the member the request named it by and the code a refusal of it carries.
+// once, with the member the request named it by and the code a refusal of it carries: a wait's
+// refusal takes the code of the member the request used (R10), apicode.BlockedByInput for a
+// request that names blocked_by alone and apicode.NeedsInput for one that names needs, each a 400
+// naming the field and the value it refuses.
 type issueWaits struct {
 	targets []string
 	member  string
-	code    string
+	code    apicode.Code
 }
 
 // resolveIssueWaits reads the two members a write names an issue's waits by, each nil where the
@@ -76,14 +69,14 @@ func resolveIssueWaits(needs, blockedBy *[]string) (issueWaits, bool, error) {
 	if needs == nil && blockedBy == nil {
 		return issueWaits{}, false, nil
 	}
-	waits := issueWaits{member: model.EdgeKindNeeds, code: codeNeedsInput}
+	waits := issueWaits{member: model.EdgeKindNeeds, code: apicode.NeedsInput}
 	named := needs
 	if needs == nil {
-		waits.member, waits.code, named = blockedByMember, codeBlockedByInput, blockedBy
+		waits.member, waits.code, named = blockedByMember, apicode.BlockedByInput, blockedBy
 	}
 	targets := onceEach(*named)
 	if needs != nil && blockedBy != nil && !slices.Equal(targets, onceEach(*blockedBy)) {
-		return issueWaits{}, true, errorf(http.StatusBadRequest, codeNeedsInput,
+		return issueWaits{}, true, errorf(apicode.NeedsInput,
 			"needs [%s] and blocked_by [%s] name different issues: a request that names both names the same issues in each",
 			strings.Join(*needs, ", "), strings.Join(*blockedBy, ", "))
 	}
@@ -133,7 +126,7 @@ func parseNullableString(raw json.RawMessage, refuse func(value string) error) (
 // DUPLICATE_OF_INPUT, naming the field and the value.
 func resolveDuplicateOf(ctx context.Context, q queryer, issue, project string, raw json.RawMessage) (*string, bool, error) {
 	refuse := func(value, why string) error {
-		return errorf(http.StatusBadRequest, codeDuplicateOfInput,
+		return errorf(apicode.DuplicateOfInput,
 			"duplicate_of %s %s: it names one issue of project %s by its key, other than the issue itself, or null", value, why, project)
 	}
 	target, provided, err := parseNullableString(raw, func(value string) error { return refuse(value, "is no issue key") })
@@ -197,7 +190,7 @@ var filedFromKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphs
 // read exists.
 func resolveFiledFrom(ctx context.Context, q queryer, project string, raw json.RawMessage) (*filedFromItem, bool, error) {
 	refuse := func(value, why string) error {
-		return errorf(http.StatusBadRequest, codeFiledFromInput,
+		return errorf(apicode.FiledFromInput,
 			"filed_from %s %s: it names one public ask, comment or message of project %s by its canonical reference, dispatch://<KEY>/<ask|comment|message>/<uuid> or dispatch://<PROJECT>/artifact/<slug>/<ask|comment>/<uuid>, or null",
 			value, why, project)
 	}
@@ -206,7 +199,7 @@ func resolveFiledFrom(ctx context.Context, q queryer, project string, raw json.R
 		return nil, provided, err
 	}
 	quoted := fmt.Sprintf("%q", *value)
-	ref, ok := text.ParseRef(*value, "")
+	ref, ok := text.ParseRef(*value, text.Origins{})
 	if !ok || !slices.Contains(filedFromKinds, ref.Kind) {
 		return nil, true, refuse(quoted, "is no reference to an ask, a comment or a message")
 	}

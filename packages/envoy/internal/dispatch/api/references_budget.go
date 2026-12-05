@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -31,7 +32,10 @@ const referencesClosureBound = 2 * time.Second
 // sum can pass the context's deadline with none past the bound, and at that deadline pgx closes
 // the connection while the server's statement runs on (its default BuildContextWatcherHandler, as
 // outbox/lease.go records). The context, a second past the bound, stays as the last guard, for a
-// wait no statement_timeout covers, such as the begin's.
+// wait no statement_timeout covers, such as the begin's. The read's start, what is left of the
+// bound, and the context's bound are all read on the server's clock (s.clock()), so a test whose
+// server runs on a fake that stands still (clocktest.New) names each statement's budget exactly
+// and knows that only a statement_timeout can end the read.
 //
 // JIT is off because compiling the read's statements costs more than running them. Each is index
 // probes and sub-plans, and over a large issue the planner's estimate passes jit_inline_above_cost
@@ -47,13 +51,13 @@ const referencesClosureBound = 2 * time.Second
 // TestTheIssueReferencesReadRunsWithJITOff holds the route's read to it on a session that starts
 // at jit = on.
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
-	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, referencesClosureBound+time.Second)
+	started := s.clock().Now()
+	ctx, cancel := s.clock().WithTimeout(ctx, referencesClosureBound+time.Second)
 	defer cancel()
 	var references refs.References
 	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, started: started}, who, issueKey, s.deps.ServerURL)
+		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started}, who, issueKey, s.deps.Origins)
 		return err
 	})
 	return references, err
@@ -88,11 +92,12 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 
 // closureBudget is inClosureRead's transaction tx as its read reads it (refs.Queryer). Before
 // each statement it passes on, it gives that statement what is left of referencesClosureBound
-// since started, the start of the read (setStatementBudget), so a statement that waits, on a lock
-// or for the CPU, takes its wait out of the time of every statement after it. It answers the
-// budget's refusal in place of a statement it does not send.
+// since started, the start of the read on clock (setStatementBudget), so a statement that waits,
+// on a lock or for the CPU, takes its wait out of the time of every statement after it. It
+// answers the budget's refusal in place of a statement it does not send.
 type closureBudget struct {
 	tx      pgx.Tx
+	clock   clock.Clock
 	started time.Time
 }
 
@@ -111,9 +116,9 @@ func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pg
 }
 
 // spend gives the next statement of the read what is left of referencesClosureBound since
-// started (setStatementBudget).
+// started, read on the budget's clock (setStatementBudget).
 func (b closureBudget) spend(ctx context.Context) error {
-	return setStatementBudget(ctx, b.tx, referencesClosureBound-time.Since(b.started))
+	return setStatementBudget(ctx, b.tx, referencesClosureBound-b.clock.Now().Sub(b.started))
 }
 
 // refusedRow is the row closureBudget answers for a statement it did not send: its Scan answers

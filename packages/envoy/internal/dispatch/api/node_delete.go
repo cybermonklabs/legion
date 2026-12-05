@@ -60,26 +60,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-// Codes of the delete's own refusals.
-const (
-	// codeNodeNotDeletable is a delete of a node it never takes: an ask or an `:::ask` block, a
-	// comment, a message, a result, an issue node or a document, each of which has a route of its own.
-	codeNodeNotDeletable = "NODE_NOT_DELETABLE"
-	// codeDeleteInput is a delete with no expected_count, or a query value the route cannot read.
-	codeDeleteInput = "DELETE_INPUT"
-	// codeNodeHoldsResult is a delete whose subtree holds a recorded result, which is retracted
-	// and never deleted.
-	codeNodeHoldsResult = "NODE_HOLDS_RESULT"
-	// codeDeleteCountMoved is a delete whose expected_count is no longer the count it takes.
-	codeDeleteCountMoved = "DELETE_COUNT_MOVED"
 )
 
 // nodeDeleted is the answer of a delete that is taken, and of its dry run: the number of nodes the
@@ -109,9 +96,10 @@ func (e *deleteCountMovedError) Error() string {
 		e.named, e.count, e.expected)
 }
 
-// body is the refusal's answer: its code, its message and the count now.
-func (e *deleteCountMovedError) body() deleteCountMoved {
-	return deleteCountMoved{Code: codeDeleteCountMoved, Error: e.Error(), Count: e.count}
+// body is the refusal's answer: code, the name the request's version answers DELETE_COUNT_MOVED
+// with (refusalPair), its message and the count now.
+func (e *deleteCountMovedError) body(code string) deleteCountMoved {
+	return deleteCountMoved{Code: code, Error: e.Error(), Count: e.count}
 }
 
 // keptKinds are the kinds of node, as the store keys them, that a delete takes nothing of, nor of
@@ -204,7 +192,7 @@ type nodeDeleteRequest struct {
 func (request *nodeDeleteRequest) readQuery(query url.Values) {
 	dryRun, named, valid := parseQueryBool(query, "dry_run", false, true)
 	if named && !valid {
-		request.shape = errorf(http.StatusBadRequest, codeDeleteInput, "dry_run takes true or false, not %q", query.Get("dry_run"))
+		request.shape = errorf(apicode.DeleteInput, "dry_run takes true or false, not %q", query.Get("dry_run"))
 		return
 	}
 	request.dryRun = dryRun
@@ -214,7 +202,7 @@ func (request *nodeDeleteRequest) readQuery(query url.Values) {
 	value := query.Get("expected_count")
 	expected, err := strconv.Atoi(value)
 	if err != nil || expected < 0 {
-		request.shape = errorf(http.StatusBadRequest, codeDeleteInput,
+		request.shape = errorf(apicode.DeleteInput,
 			"expected_count takes the count the dry run answered, a whole number from 0, not %q", value)
 		return
 	}
@@ -245,7 +233,7 @@ func (s *server) deleteNodeRoute(w http.ResponseWriter, r *http.Request) {
 	if request.dryRun {
 		count, err := s.dryRunNodeDelete(r.Context(), request)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		WriteJSON(w, http.StatusOK, nodeDeleted{Count: count})
@@ -253,7 +241,7 @@ func (s *server) deleteNodeRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	count, published, marked, err := s.deleteNode(r.Context(), request)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), append(appendedEvents(published...), s.drainOwedQueries(r.Context(), marked)...)...)
@@ -284,7 +272,7 @@ func findDeleteRoot(ctx context.Context, q queryer, request nodeDeleteRequest) (
 		if !held {
 			return moveNode{}, nodeNotFound(request.key, request.id)
 		}
-		return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotDeletable,
+		return moveNode{}, errorf(apicode.NodeNotDeletable,
 			"the result %s is not deleted: a recorded result is retracted, with the reason it is wrong (POST /api/v1/results/{id}/retract), and stays readable",
 			request.id)
 	}
@@ -302,13 +290,13 @@ func findDeleteRoot(ctx context.Context, q queryer, request nodeDeleteRequest) (
 			return moveNode{}, err
 		}
 		if decided {
-			return moveNode{}, errorf(http.StatusConflict, codeAnsweredAskKept,
+			return moveNode{}, errorf(apicode.AnsweredAskKept,
 				"%s %s, %q, is a person's decision, and an agent cannot take it out: a person deletes what holds it, or an agent acting under a token that holds the person scope, and even then the delete leaves the block in its document",
 				decision.What, root.named, decision.Words)
 		}
 	}
 	if slices.Contains(keptKinds, root.stored) || root.typ == graphstore.SupertagAsk {
-		return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotDeletable,
+		return moveNode{}, errorf(apicode.NodeNotDeletable,
 			"the %s %s is not deleted through this route: %s, so it has a route of its own",
 			root.word(), root.named, undeletableReason(root))
 	}
@@ -467,7 +455,7 @@ func (plan *deletePlan) refuse(ctx context.Context, q queryer, request nodeDelet
 		if plan.visible[node.key()] {
 			result = "the result " + plan.named[node.key()]
 		}
-		return errorf(http.StatusConflict, codeNodeHoldsResult,
+		return errorf(apicode.NodeHoldsResult,
 			"the delete of %s would take %s, and a result is retracted, never deleted (POST /api/v1/results/{id}/retract): retract it first, or delete what stands under %s alone; nothing was deleted",
 			plan.root.named, result, plan.root.named)
 	}
@@ -506,11 +494,11 @@ func (plan *deletePlan) refuse(ctx context.Context, q queryer, request nodeDelet
 			continue
 		}
 		if !plan.visible[node.key()] {
-			return errorf(http.StatusConflict, codeAnsweredAskKept,
+			return errorf(apicode.AnsweredAskKept,
 				"the delete of %s would take a person's decision, and an agent cannot take one out: a person deletes it, or an agent acting under a token that holds the person scope; nothing was deleted",
 				plan.root.named)
 		}
-		return errorf(http.StatusConflict, codeAnsweredAskKept,
+		return errorf(apicode.AnsweredAskKept,
 			"the delete of %s would take the decision %s, %q, a person's decision, and an agent cannot take one out: a person deletes it, or an agent acting under a token that holds the person scope; nothing was deleted",
 			plan.root.named, plan.named[node.key()], decision.Words)
 	}
@@ -529,7 +517,7 @@ func (plan *deletePlan) refuse(ctx context.Context, q queryer, request nodeDelet
 	if !standing {
 		return nil
 	}
-	return errorf(http.StatusForbidden, codeStateNotPermitted,
+	return errorf(apicode.StateNotPermitted,
 		"this credential may not delete %s: what stands under it holds a node a person alone takes gone, a lens, a finding, a risk or a constraint, so nothing was deleted",
 		plan.root.named)
 }
@@ -818,7 +806,7 @@ func containerWouldEmpty(root moveNode, takes []deleteReached, err error) error 
 		owner, _, _ := strings.Cut(takes[at].id, "#")
 		in = " of " + owner
 	}
-	return errorf(http.StatusConflict, codeContainerWouldEmpty,
+	return errorf(apicode.ContainerWouldEmpty,
 		"the delete of %s would leave the %s %q%s with %s: it takes %s; nothing was deleted, and the %s itself is deleted whole or kept",
 		root.named, kind, emptied.Container, in, left, taken, kind)
 }
@@ -882,19 +870,19 @@ func (s *server) deleteNode(ctx context.Context, request nodeDeleteRequest) (int
 		return 0, nil, nil, err
 	}
 	if len(request.tags) == 0 {
-		return 0, nil, nil, errorf(http.StatusPreconditionRequired, codePreconditionRequired,
+		return 0, nil, nil, errorf(apicode.PreconditionRequired,
 			"a delete states the placement it read: send If-Match with the placement_seq of %s as a quoted entity tag, as the tree read answers it",
 			root.named)
 	}
 	if request.expected == nil {
-		return 0, nil, nil, errorf(http.StatusBadRequest, codeDeleteInput,
+		return 0, nil, nil, errorf(apicode.DeleteInput,
 			"a delete names the count it confirms in expected_count: read it first with dry_run=true, then send it, so the delete takes that count or nothing")
 	}
 	locked, err := lockNodeRouteOwners(ctx, tx, request.key, func(q queryer) (deleteLockRead, []string, error) {
 		read, err := readDeleteLocks(ctx, q, root)
 		return read, read.issues, err
 	}, s.betweenNodeRouteReads, func() error {
-		return errorf(http.StatusConflict, parentContended,
+		return errorf(apicode.ParentContended,
 			"the delete of %s met a node under an issue it had not locked at each of %d attempts while this request waited for its locks, so nothing was deleted: read the count again and confirm it",
 			root.named, parentLockAttempts)
 	})
@@ -902,7 +890,7 @@ func (s *server) deleteNode(ctx context.Context, request nodeDeleteRequest) (int
 		return 0, nil, nil, err
 	}
 	if !matchesPlacement(request.tags, locked.read.placementSeq) {
-		return 0, nil, nil, errorf(http.StatusPreconditionFailed, codePreconditionFailed,
+		return 0, nil, nil, errorf(apicode.PreconditionFailedIfMatch,
 			"the %s %s stands at placement_seq %s, which no If-Match tag names: its parent has changed since it was read, so nothing was deleted; read the tree and delete it again",
 			root.word(), root.named, placementWords(locked.read.placementSeq))
 	}
@@ -945,7 +933,7 @@ func (s *server) deleteNode(ctx context.Context, request nodeDeleteRequest) (int
 	orphaned := orphans.Issues()
 	for _, issue := range orphaned {
 		if issue != request.key && !slices.Contains(locked.issues, issue) {
-			return 0, nil, nil, errorf(http.StatusConflict, parentContended,
+			return 0, nil, nil, errorf(apicode.ParentContended,
 				"the delete of %s would orphan a comment of %s, an issue it had not locked, which was anchored while this request waited for its locks, so nothing was deleted: read the count again and confirm it",
 				root.named, issue)
 		}

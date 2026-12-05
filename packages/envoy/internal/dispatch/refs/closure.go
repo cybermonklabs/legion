@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Member is a document of an issue's Links, one its own content links to, with that row's via,
@@ -493,7 +494,6 @@ var linksInQuery = sync.OnceValue(func() string {
 // (api's setStatementBudget), starts them with it too.
 const ClosureTag = "/* refs.Closure */\n"
 
-// taggedQueryer passes every statement on to the Queryer it wraps with ClosureTag before it.
 type taggedQueryer struct{ Queryer }
 
 func (q taggedQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -524,8 +524,8 @@ type linkRow struct {
 // id. Every statement it sends, through q, starts with ClosureTag. A link is a mention, or a typed
 // block's pointer of a kind the installed schema declares while the graph read lists it
 // (blockRefLinked): a decision's decided_by and from_ask, which block_refs holds beside them, are
-// neither and are no link. serverURL is the deployment whose dashboard URLs are references, which
-// a node's name is cut around (resolvedNode.name).
+// neither and are no link. origins are the server's, whose dashboard URLs are references, which a
+// node's name is cut around (resolvedNode.name).
 //
 // Members are the documents of Links, each at depth 1 with its row's via, by ref_key, then by
 // kind: a link to a block reaches the document holding the block while a current version of the
@@ -544,7 +544,7 @@ type linkRow struct {
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
 // reserved for another author never shows in either list or among the members (VisibleKind,
 // VisibleEnd, resolveNodes).
-func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey, serverURL string) (References, error) {
+func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
@@ -581,8 +581,8 @@ func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey, serverUR
 	})
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, serverURL),
-		LinkedFrom: related(in, nodes, serverURL),
+		Links:      related(out, nodes, origins),
+		LinkedFrom: related(in, nodes, origins),
 	}, nil
 }
 
@@ -608,13 +608,13 @@ func readLinkRows(ctx context.Context, q Queryer, statement string, args []any) 
 }
 
 // related is one link for each node of rows that nodes names, in the order of the node's kind,
-// then its id, each named as resolvedNode.name names it under serverURL. Two rows can name one
+// then its id, each named as resolvedNode.name names it under origins. Two rows can name one
 // node: a retired document's address names its issue (loadArtifactNodes), so content that links
 // both the issue and that document, or two retired documents of one issue, reads as a row for each
 // address, which the statement grouped by (oneRowPerNode). Such rows are one link, holding the
 // kinds of both, each once and in order, and the lower of their vias, by kind and then id. It is
 // never nil.
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, serverURL string) []model.ReferenceLink {
+func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
 	list := make([]model.ReferenceLink, 0, len(rows))
 	listed := make(map[[2]string]int, len(rows))
 	for _, row := range rows {
@@ -634,7 +634,7 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, serverURL string)
 			continue
 		}
 		listed[key] = len(list)
-		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(serverURL), Kinds: row.kinds, Via: row.via})
+		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
 	}
 	slices.SortFunc(list, func(left, right model.ReferenceLink) int {
 		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))

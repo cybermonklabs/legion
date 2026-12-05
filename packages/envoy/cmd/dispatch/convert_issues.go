@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,7 +68,10 @@ func openProjectRun(ctx context.Context, name, projectHelp, dryRunHelp string, a
 // refused while another build is live even where every issue it reaches is passed over, and again
 // inside each issue's transaction. A done issue, and one that holds its room already, is passed
 // over; an issue one of whose documents still owes its block index is deferred and the run goes
-// on to the next.
+// on to the next. It writes through a document service built as the backfill commands build
+// theirs (gatedDocumentService), with the server's origins (rebuildRefsOrigins) and the form gate
+// of The Spec, as the server's step writes through the server's own, and with buildCommit, which
+// the fleet gate reads.
 //
 // --dry-run converts each issue in its transaction and rolls it back: it applies no migration and
 // refuses a database with one of this build's migrations still to apply (openUnmigrated), and it
@@ -89,7 +93,17 @@ func convertIssues(ctx context.Context, args []string, env settingValues, stdout
 		return code
 	}
 	defer database.Pool.Close()
-	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), ServerURL: loadServerURL(env), BuildCommit: buildCommit})
+	origins, err := rebuildRefsOrigins(env, loadServerURL(env))
+	if err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
+		return 1
+	}
+	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins, BuildCommit: buildCommit})
+	if _, err := api.NewSpecForm(specRootsSetting(env), origins, documents); err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
+		_ = documents.Shutdown(context.Background())
+		return 1
+	}
 	defer documents.Shutdown(context.Background())
 	fmt.Fprintf(stdout, "%s: %s\n", name, docs.ConversionRollbackCost)
 	gate := docs.BuildGate(buildCommit)
@@ -100,7 +114,7 @@ func convertIssues(ctx context.Context, args []string, env settingValues, stdout
 	began := time.Now()
 	counts := map[docs.ConversionOutcome]int{}
 	failed := 0
-	err := documents.ConvertProject(ctx, key, gate, dryRun, func(issue docs.ConvertedIssue, err error) {
+	err = documents.ConvertProject(ctx, key, gate, dryRun, func(issue docs.ConvertedIssue, err error) {
 		if err != nil {
 			failed++
 			fmt.Fprintf(stdout, "%s failed in %s: %v\n", issue.Issue, issue.Took.Round(time.Microsecond), err)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // vmTestTarget is the target of these tests: two containers on one VM, so its samples carry the
@@ -271,7 +272,7 @@ func TestVMSampleRunsTheEmbeddedScript(t *testing.T) {
 		}
 	}
 	shim := filepath.Join(dir, "ssh-shim")
-	if err := os.WriteFile(shim, []byte("#!/bin/sh\nshift\nexec \"$@\"\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(shim, []byte("#!/bin/sh\nshift\nexec \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "cgroup.jsonl")
@@ -373,7 +374,7 @@ func TestVMSampleRestartsADeadSSH(t *testing.T) {
 	fake := filepath.Join(dir, "fake-ssh")
 	script := "#!/bin/sh\ncat >/dev/null\necho \"$@\" >>" + calls + "\n" +
 		"cat <<'EOF'\n" + vmReadingText("dispatch", "dispatch", 7, 0, "1600000 100000", 11, 1) + "EOF\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "cgroup.jsonl")
@@ -450,7 +451,7 @@ func TestVMSampleTakesASilentSSHForDead(t *testing.T) {
 	// exec'd, so the process the timer kills is the one holding the stream open.
 	script := "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" +
 		vmReadingText("dispatch", "dispatch", 7, 0, "1600000 100000", 11, 1) + "EOF\nexec sleep 3600\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	expire := make(chan func(), 1)

@@ -54,7 +54,7 @@ var issueQueryRoles = map[string]string{
 func issueQueryDocumentSQL(issue, query string) string {
 	node := `(select a.id::text from artifacts a
 		join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
-		where a.issue_key = ` + issue + ` and a.retired_at is null and n.attributes->>'` + graphstore.AttributeQuery + `' = '` + query + `'
+		where a.issue_key = ` + issue + ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and n.attributes->>'` + graphstore.AttributeQuery + `' = '` + query + `'
 		order by a.created_at, a.id limit 1)`
 	role, played := issueQueryRoles[query]
 	if !played {

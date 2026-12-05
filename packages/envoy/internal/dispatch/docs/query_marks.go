@@ -318,10 +318,10 @@ func (s *Service) DrainOwedQueries(ctx context.Context, issueKey string) []model
 	switch {
 	case err == nil:
 	case pgmigrate.IsLockNotAvailable(err):
-		slog.Warn("dispatch: the drain of an issue's queries waited past its bound for a lock and left them owed to the block-index tick",
+		s.log().Warn("dispatch: the drain of an issue's queries waited past its bound for a lock and left them owed to the block-index tick",
 			"issue", issueKey, "bound", wait, "error", err)
 	default:
-		slog.Log(ctx, drainLogLevel(err), "dispatch: drain the queries an issue owes", "issue", issueKey, "error", err)
+		s.log().Log(ctx, drainLogLevel(err), "dispatch: drain the queries an issue owes", "issue", issueKey, "error", err)
 	}
 	return appended
 }
@@ -519,7 +519,7 @@ func (s *Service) drainMark(ctx context.Context, issueKey string, drain queryDra
 // approval standing by its digest, and one whose record moved leaves it stale.
 func (s *Service) finishRevision(ctx context.Context, tx pgx.Tx, issueKey string, revised queryRevision, writer model.Actor) error {
 	id, version := revised.document.id, revised.version
-	if err := moveApprovalAsk(ctx, tx, s.events, id, version, revised.markdown, nil, writer, nil, false, s.serverURL); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, id, version, revised.markdown, nil, writer, nil, false, s.origins); err != nil {
 		return err
 	}
 	sink := eventSink(ctx)
@@ -555,7 +555,7 @@ var revisedDocumentsStatement = `
 	       exists (select 1 from refs_forms_owed o where o.kind = 'artifact' and o.id = d.id),
 	       exists (select 1 from refs_decisions_forms_owed o where o.kind = 'artifact' and o.id = d.id)
 	from issue_trees t
-	join artifacts d on d.issue_key = t.issue_key and d.kind = 'doc' and d.retired_at is null
+	join artifacts d on d.issue_key = t.issue_key and d.kind = 'doc' and not exists (select 1 from artifact_retirements ar where ar.artifact_id = d.id)
 	join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "d") + `
 	join lateral (
 		select number, markdown from artifact_versions where artifact_id = d.id order by number desc limit 1
@@ -936,7 +936,7 @@ func (s *Service) drainOwedQueryMarks(ctx context.Context, tick *BlockIndexTick)
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			slog.Log(ctx, drainLogLevel(err), "dispatch: block index could not drain the queries an issue owes", "issue", issue, "error", err)
+			s.log().Log(ctx, drainLogLevel(err), "dispatch: block index could not drain the queries an issue owes", "issue", issue, "error", err)
 			continue
 		}
 		if drained {

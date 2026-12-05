@@ -5,12 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -127,7 +127,7 @@ func parseTreeCursor(cursor string) (treePosition, bool) {
 // malformedTreeCursor is the refusal of a cursor of the tree of key that parseTreeCursor does not
 // read, which serveIssueTree answers before the read opens its transaction.
 func malformedTreeCursor(key string) error {
-	return errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor is no cursor a page of the tree of %s answered: read the first page again", key)
+	return errorf(apicode.InvalidQuery, "cursor is no cursor a page of the tree of %s answered: read the first page again", key)
 }
 
 // cursorBesideCommentsBefore is the refusal of a cursor of the tree of key beside a comments_before
@@ -142,15 +142,15 @@ func cursorBesideCommentsBefore(key string, named, beside *refs.CommentPosition)
 	case named == nil && beside == nil:
 		return nil
 	case named == nil:
-		return errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return errorf(apicode.InvalidQuery,
 			"cursor is of a page of the tree of %s read with no comments_before, and comments_before %s is beside it: read comments_before, %s, with no cursor, and send each cursor its page answers beside it",
 			key, beside.String(), refs.CommentPositionShape)
 	case beside == nil:
-		return errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return errorf(apicode.InvalidQuery,
 			"cursor is of the page of the tree of %s read with comments_before %s, and no comments_before is beside it: send it beside comments_before=%s, the %s of that page",
 			key, named.String(), named.String(), refs.CommentPositionShape)
 	case !named.MadeAt.Equal(beside.MadeAt) || named.ID != beside.ID:
-		return errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return errorf(apicode.InvalidQuery,
 			"cursor is of the page of the tree of %s read with comments_before %s, not %s: send it beside the comments_before, %s, of the page that answered it",
 			key, named.String(), beside.String(), refs.CommentPositionShape)
 	}
@@ -160,7 +160,7 @@ func cursorBesideCommentsBefore(key string, named, beside *refs.CommentPosition)
 // cursorPastHead is the refusal of a cursor of the tree of key whose seq is past head, the newest
 // seq of the store, which no page answered: issueTreeReadCut answers it before the walk.
 func cursorPastHead(key string, seq, head int64) error {
-	return errorf(http.StatusBadRequest, "INVALID_QUERY",
+	return errorf(apicode.InvalidQuery,
 		"cursor names seq %d, past %d, the newest of the store: it is no cursor a page of the tree of %s answered; read the first page again", seq, head, key)
 }
 

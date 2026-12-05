@@ -918,7 +918,7 @@ unset IOC_ENDING SCRATCH_LOST
 # reads them after the mode's subshell ends, however it ended.
 REPORTED="$RUN_SCRATCH/reported"
 [ -z "$RUN_SCRATCH" ] || : >"$REPORTED"
-MODE=""  # the mode run_mode runs, which live_read names when a source does not answer
+MODE=""
 
 # family | mode | what it asserts | the fault --self-test plants, or - for none. A mode
 # declares the assertions it runs by this table: the rows of its mode, and for

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -152,7 +153,7 @@ func TestTheMoveAnswersAsAfterTheNearestSiblingTheHeadHolds(t *testing.T) {
 	}
 
 	rig.refused(t, "the move of "+ar1+" after "+ar2+", which a text edit removed", key, ar1, rig.tag(t, ar1),
-		map[string]any{"after": ar2}, "alice", http.StatusBadRequest, codeInvalidPointer, "after", "no ranked child", "text edit removed")
+		map[string]any{"after": ar2}, "alice", http.StatusBadRequest, apicode.InvalidPointer.V1Name(), "after", "no ranked child", "text edit removed")
 }
 
 // memoAfterRemovalSpec is the spec of TestAMoveWithAfterNullStandsAfterTheMemoPastABlockATextEditRemoved:

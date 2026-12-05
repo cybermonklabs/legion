@@ -58,13 +58,10 @@ func HasLinkKinds() bool {
 	return len(active.Load().linkKinds) > 0
 }
 
-// SchemaJSON returns a copy of the installed block schema as JSON: what the store's nodes built,
-// or the embedded file where nothing has been installed over it.
 func SchemaJSON() []byte {
 	return append([]byte(nil), active.Load().json...)
 }
 
-// IsTypedBlock reports whether name is a typed block the schema declares.
 func IsTypedBlock(name string) bool {
 	_, ok := typedBlock(name)
 	return ok
@@ -247,10 +244,11 @@ func normalizeSchemaDefaults(value *BlockSchema) error {
 var linkKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // ParentAttribute is the name of the attribute that places a typed block in its issue's tree
-// where its rendering cannot (R2 and R3 of the issue-tree spec): a `block[]` attribute
-// holding at most one reference, because a node has one parent, which the block index turns into
-// the block's `part_of` tuple. It is the one attribute whose `items` name the conversation's kinds
-// (ask, comment, message).
+// where its rendering cannot (R2 and R3 of the issue-tree spec), or under another block of its
+// plan: a `block[]` attribute holding at most one reference, because a node has one parent, which
+// the block index turns into the block's `part_of` tuple. It is the one attribute whose `items`
+// name the conversation's kinds (ask, comment, message). Its twin is PARENT_ATTRIBUTE in
+// @legion/contracts.
 const ParentAttribute = "parent"
 
 func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) error {
@@ -395,7 +393,7 @@ func validateAttributeValue(name string, attr BlockAttributeSchema, value any) e
 // settles. Whether the ask is one of the block's own issue only the store can say, so that is no
 // rule of the schema's.
 func validateAskReference(value string) error {
-	ref, ok := text.ParseRef(value, "")
+	ref, ok := text.ParseRef(value, text.Origins{})
 	if ok && ref.Kind == "block" && ref.Item == "ask" {
 		return fmt.Errorf("%q is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>", value)
 	}
@@ -508,7 +506,7 @@ func validateBlockPointer(value string, items []BlockItemKind) error {
 	if _, ok := pointerTarget(value, items); ok {
 		return nil
 	}
-	ref, read := text.ParseRef(value, "")
+	ref, read := text.ParseRef(value, text.Origins{})
 	item := ref.Item
 	if ref.Kind != "block" {
 		item = ref.Kind
@@ -538,7 +536,7 @@ func pointerTarget(value string, items []BlockItemKind) (text.Ref, bool) {
 		return ref, true
 	}
 	if slices.Contains(items, BlockItemIssue) {
-		if ref, ok := text.ParseRef(value, ""); ok && ref.Kind == "issue" && value == "dispatch://"+ref.IssueKey {
+		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "issue" && value == "dispatch://"+ref.IssueKey {
 			return ref, true
 		}
 	}
@@ -643,7 +641,7 @@ func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
 		if err := parentCount(name, values); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
 		return values, nil
 	default:
@@ -653,7 +651,8 @@ func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (
 
 // parentCount refuses values, the references the attribute name holds, when name is
 // ParentAttribute and they are more than one: a block has one parent. Its twin is parentProblem in
-// @legion/proof-editor.
+// @legion/contracts, which the proof editor calls; both are held to the rows of
+// testdata/block-pointer-values.json that name an attribute (DISPATCH_BLOCK_POINTER_VALUES).
 func parentCount(name string, values []string) error {
 	if name == ParentAttribute && len(values) > 1 {
 		return fmt.Errorf("holds %d references; a block has one parent, so it holds at most one", len(values))
@@ -683,8 +682,6 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-// defaultAttributes is the attributes a block of typ holds before it names any of its own: each
-// attribute's written default (writtenDefault).
 func defaultAttributes(typ BlockTypeSchema) Attrs {
 	attrs := make(Attrs, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
@@ -721,18 +718,14 @@ func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
 
 // nullReadsAbsent reports whether value, what a block of typ holds for its attribute attr, is a
 // null that reads as the block not holding attr: a null where attr has no written default
-// (writtenDefault). The browser editor gives such an attribute no default either - a server
-// attribute, which the server writes into a block or nobody does, and one it may not create yet -
-// so its node holds it as undefined, which y-prosemirror writes into the live document whenever it
-// makes the node, as a paste does, and a read of the live document reads as null (readElement).
-// So an ask block a browser pasted holds `state` null, although the attribute's default is
-// `open`. A null where attr has a written default is no value of it, and is refused.
+// (writtenDefault). What a node the browser editor makes holds for such an attribute is the
+// editor's writtenDefault (packages/proof-editor/src/block-schema.ts): an ask block a browser
+// pasted reads here with `state` null, although the attribute's default is `open`. A null where
+// attr has a written default is no value of it, and is refused.
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-// withWrittenDefaults is attrs, a typed block's attributes as a stored tree holds them, with the
-// written default of each attribute of typ that it does not hold. It adds to attrs in place.
 func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
@@ -748,10 +741,6 @@ func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
 	return attrs
 }
 
-// TypedBlockAttributes is each attribute node carries, in the order its type declares them
-// (schema/blocks.json), which is the order its opening line writes them: the values a reader of
-// that line reads back, with no escape and no quotes. A block of no type the schema declares
-// carries none, and so does one whose attributes the renderer would refuse.
 func TypedBlockAttributes(node *Node) []model.BlockAttributeValue {
 	typ, ok := typedBlock(node.Type)
 	if !ok {

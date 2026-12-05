@@ -3,12 +3,12 @@ package api
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -252,7 +252,7 @@ func (b *issueTreeBuilder) pageOtherText() error {
 		}
 	}
 	if b.pastEnd && len(others) == 0 {
-		return errorf(http.StatusBadRequest, "INVALID_QUERY", "%s", commentsBeforeRefusal(b.key))
+		return errorf(apicode.InvalidQuery, "%s", commentsBeforeRefusal(b.key))
 	}
 	if b.skeleton == nil || len(others) == 0 {
 		return nil

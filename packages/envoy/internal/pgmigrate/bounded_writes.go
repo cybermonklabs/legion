@@ -215,7 +215,7 @@ const headRowsNotKept = "(current_setting('dispatch.head_rows', true) is distinc
 // replaced it.
 //
 // graph_tuples, graph_nodes and document_blocks each hold the head projection's trigger (migration
-// 20261127120803_issue_tree_head, function issue_head_marks_drop), which a type migration's bounded
+// 20261205010001_issue_tree_head, function issue_head_marks_drop), which a type migration's bounded
 // insert of its supertag and attribute nodes fires, since no migration sets dispatch.head_rows. On
 // document_blocks it runs for an insert, a delete and an update of the columns a head row reads. The
 // same migration gives comments, comment_blocks and comment_block_texts triggers of the same form
@@ -290,7 +290,7 @@ func ReviewedTriggerNames(table string) []string {
 // clause, as reviewedTriggers' entry of it states them (reviewedTrigger's update and when), and
 // false where no entry names it: the census reads neither, so the dispatch store's migration size
 // test (migrationSizeRequireTheNamedMigrations) holds each create trigger statement of the head
-// projection's migration (20261127120803) to its entry.
+// projection's migration (20261205010001) to its entry.
 func ReviewedTriggerFiring(table, trigger string) (update []string, when string, ok bool) {
 	for _, reviewed := range reviewedTriggers {
 		if reviewed.table == table && reviewed.trigger == trigger {
@@ -421,8 +421,8 @@ func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, erro
 	}
 	references := 0
 	for _, form := range touchedTablePatterns {
-		for _, name := range namesMatching(code, form.pattern) {
-			if name != table {
+		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
+			if match.name != table {
 				continue
 			}
 			if form.pattern != referencesPattern {

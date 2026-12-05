@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { decisionBlockId } from "../issue-page/decision-review";
+import { decisionBlockId } from "../decision-card/change-anchor";
 import { isDecisionEntry } from "./decision-entries";
 
 test("an agent's decision and an answered ask are decisions, and an open ask is none", () => {

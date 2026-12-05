@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -313,7 +314,7 @@ func TestThePatchRefusesAParentTheWalkDoesNotReach(t *testing.T) {
 		held, tag := placementOf(t, database, "block", decision)
 		response := patchNode(t, handler, key, decision, tag, map[string]any{"parent": parent.address}, "alice")
 		refusal := decodeBody[refusalAnswer](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != codeParentNotReached {
+		if response.Code != http.StatusConflict || refusal.Code != apicode.ParentNotReached.V1Name() {
 			t.Errorf("the move of %s under %s answered %s, want 409 PARENT_NOT_REACHED", decision, parent.address, strings.TrimSpace(strconv.Itoa(response.Code)+" "+refusal.Code))
 		} else if !strings.Contains(refusal.Error, parent.names) || !strings.Contains(refusal.Error, parent.why) {
 			t.Errorf("the refusal of the move of %s under %s does not name the parent and its reason: %s", decision, parent.address, response.Body.String())
@@ -419,7 +420,7 @@ func TestAMoveUnderALensOfAParentIssueWaitsForThatIssuesLock(t *testing.T) {
 		}
 		response := testwait.Receive(t, "the move of "+q+" under "+lens.ID, answered)
 		refusal := decodeBody[refusalAnswer](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != codeParentDocumentRemovable {
+		if response.Code != http.StatusConflict || refusal.Code != apicode.ParentDocumentRemovable.V1Name() {
 			t.Errorf("the move of %s under %s answered %d %s after the move of %s onto %s committed, want 409 PARENT_DOCUMENT_REMOVABLE",
 				q, lens.ID, response.Code, response.Body.String(), lens.ID, u.RefKey)
 		} else {

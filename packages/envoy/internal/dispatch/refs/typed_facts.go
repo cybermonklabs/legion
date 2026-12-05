@@ -296,11 +296,10 @@ func unrowedTieBlocks(ctx context.Context, q Queryer, index BlockIndex, artifact
 	ids = slices.Compact(ids)
 	rows, err := q.Query(ctx, `
 		select ids.block_id, room_block.document_id::text,
-		       room_block.document_id <> $1::uuid and document.retired_at is not null
+		       room_block.document_id <> $1::uuid and exists (select 1 from artifact_retirements r where r.artifact_id = room_block.document_id)
 		from unnest($2::text[]) as ids (block_id)
 		join issue_room_blocks room_block on room_block.tree_artifact_id = $1::uuid
 		 and block_id_key(room_block.block_id) = block_id_key(ids.block_id) and room_block.block_id = ids.block_id
-		join artifacts document on document.id = room_block.document_id
 	`, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the room's record of the typed blocks of %s that hold no row: %w", artifactID, err)

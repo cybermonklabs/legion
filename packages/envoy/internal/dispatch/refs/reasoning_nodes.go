@@ -382,7 +382,7 @@ type placedNode struct {
 //     the last version that held it: the latest version a block-aware build indexed below the
 //     version that last deleted it (indexedBelowSQL, removedAtSQL), the version its own node
 //     belongs to (RemovedBlockNode), whether its document is retired since or not.
-//   - A retired document (artifacts.retired_at, docs.RetireDocument), and a block of one that its
+//   - A retired document (artifact_retirements, docs.RetireDocument), and a block of one that its
 //     last version holds, are named at that last version of the document.
 //   - A block of a comment or a part of an ask that no current revision of its item holds (its
 //     row's position is null) is named at the revision before the one that last removed it (the
@@ -435,7 +435,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 			select case
 				when ` + kindExpr + ` = '` + graphstore.KindArtifact + `'
 					or exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + `)
-				then case when pinned_document.retired_at is not null then ` + last + ` end
+				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
 				else ` + indexedBelowSQL("pinned_document.id", removedAtSQL("pinned_document.id", block)) + `
 			end as version
 		) pinned_at

@@ -156,6 +156,10 @@ type renderedReplica struct {
 	// paths is the service's count of the way each rendering was had (renderPathCounts), which
 	// keepReplica hands over: the replica counts the paths its update observer takes.
 	paths *renderPathCounts
+	// logger is the service's logger as the service holds it (Service.logger), which keepReplica
+	// hands over and each line of the replica resolves (logTo). Nil writes where the default
+	// points, as a replica no service made does.
+	logger *slog.Logger
 	// loaded is the load's rendering of the room (replicaRendering), held weakly, which
 	// keepReplica hands over and the replica's first run takes (start). It is the load's own
 	// render of the room, or, for a load that took a cold socket's preload, the rendering that
@@ -172,10 +176,6 @@ type renderedReplica struct {
 	verdict atomic.Int32
 }
 
-// schemaVerdict is what a rendering of a document said of it against the Proof schema: inside it,
-// outside it (ErrDocOutsideSchema), or unknown - a rendering that failed for another reason, or a
-// replica that holds no state of the room (recover) - which a socket's admission answers by
-// reading and rendering the document itself.
 type schemaVerdict int32
 
 const (
@@ -184,7 +184,6 @@ const (
 	verdictOutsideSchema
 )
 
-// verdictOf is the schemaVerdict a rendering that ended with err gives.
 func verdictOf(err error) schemaVerdict {
 	switch {
 	case err == nil:
@@ -241,8 +240,6 @@ var replicaEpochs atomic.Uint64
 // The service keeps one (Service.renderPaths) and hands each replica a pointer to it (keepReplica).
 // Nothing in the service reads them.
 type renderPathCounts struct {
-	// observerReused counts the logged updates the update observer classified with the rendering
-	// a published live write made of the very state the update left, in place of one of its own.
 	observerReused atomic.Uint64
 	// observerRendered counts the logged updates the update observer applied and then rendered the
 	// replica whole for (updateChangesMarkdown's whole path).
@@ -410,13 +407,13 @@ func (r *renderedReplica) takeLocked(room string, base []byte, updates []crdt.Lo
 		}
 		r.touched.reset()
 		if err := crdt.ApplyUpdateV1(r.doc, update.Update, nil); err != nil {
-			slog.Error("dispatch: apply a committed update to the document's rendered copy", "room", room, "error", err)
+			logTo(r.logger).Error("dispatch: apply a committed update to the document's rendered copy", "room", room, "error", err)
 			r.recover(room, updates[i:], note)
 			return settles, changed, local
 		}
 		if update.Parked != nil {
 			if err := crdt.ApplyUpdateV1(r.doc, update.Parked, nil); err != nil {
-				slog.Error("dispatch: apply what a committed update parked to the document's rendered copy", "room", room, "error", err)
+				logTo(r.logger).Error("dispatch: apply what a committed update parked to the document's rendered copy", "room", room, "error", err)
 				r.recover(room, updates[i:], note)
 				return settles, changed, local
 			}
@@ -598,7 +595,7 @@ func (r *renderedReplica) standsAt(mark forkReadMark) bool {
 func (r *renderedReplica) start(room string, base []byte) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, base, nil); err != nil {
-		slog.Error("dispatch: make the document's rendered copy", "room", room, "error", err)
+		logTo(r.logger).Error("dispatch: make the document's rendered copy", "room", room, "error", err)
 		r.loaded = weak.Pointer[replicaRendering]{}
 		r.doc, r.fragment, r.rendering = nil, nil, nil
 		r.verdict.Store(int32(verdictUnknown))
@@ -745,7 +742,7 @@ func (r *renderedReplica) recover(room string, unplaced []crdt.LoggedUpdate, not
 	for _, update := range unplaced {
 		r.consumed(update)
 	}
-	slog.Error("dispatch: the document's rendered copy starts again at the room's next commit; updates it could not place count as content changes",
+	logTo(r.logger).Error("dispatch: the document's rendered copy starts again at the room's next commit; updates it could not place count as content changes",
 		"room", room, "updates", len(unplaced))
 	var documents []string
 	if len(r.layout) > 0 {
@@ -868,7 +865,7 @@ func (r *renderedReplica) drainedSeq(room string) (seq uint64, settles bool) {
 // drops it, nothing holds it, so it adds no resident memory and the next collection takes it.
 // layout is the room's layout, which the load read (roomLayout).
 func (s *Service) keepReplica(live *crdt.Doc, log *crdt.UpdateLog, loaded *replicaRendering, layout roomLayout) *renderedReplica {
-	replica := &renderedReplica{log: log, paths: &s.renderPaths, loaded: weak.Make(loaded), layout: layout}
+	replica := &renderedReplica{log: log, paths: &s.renderPaths, logger: s.logger, loaded: weak.Make(loaded), layout: layout}
 	replica.epoch.Store(replicaEpochs.Add(1))
 	listResident(&s.replicas, live, weak.Make(replica))
 	return replica
@@ -1025,11 +1022,11 @@ func (r *renderedReplica) updateChangesMarkdown(room string) (bool, func() map[s
 		r.rendering = nil
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
-			slog.Warn("dispatch: updated document outside Proof schema", "room", room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", room, "error", err)
 		case errors.Is(err, ErrDocNewerContent):
-			slog.Warn("dispatch: updated document holds an element this build cannot read", "room", room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", room, "error", err)
 		default:
-			slog.Error("dispatch: read updated document", "room", room, "error", err)
+			logTo(r.logger).Error("dispatch: read updated document", "room", room, "error", err)
 		}
 		return true, nil
 	}
@@ -1083,7 +1080,7 @@ func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() 
 		for _, index := range layout.CreditedBlocks() {
 			block, err := read(index)
 			if err != nil {
-				slog.Error("dispatch: read a block of the updated document to list its ask blocks", "room", room, "error", err)
+				logTo(r.logger).Error("dispatch: read a block of the updated document to list its ask blocks", "room", room, "error", err)
 				return nil
 			}
 			addAskBlockIDs(ids, block)

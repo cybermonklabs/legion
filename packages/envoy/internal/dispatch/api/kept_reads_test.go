@@ -148,7 +148,7 @@ func TestTheKeptReadsAnswerFromTheStore(t *testing.T) {
 					requested, asked)
 			}
 			if held := treeRead(t, handler, issue.Key, "?view=decisions", "alice", false).nodesNamed(graphstore.KindAsk, approved.ID); len(held) != 0 {
-				t.Errorf("?view=decisions answers the open approval request %s as %s, want no node of it", approved.ID, entryJSON(t, held))
+				t.Errorf("?view=decisions answers the open approval request %s as %s, want no node of it", approved.ID, asJSON(t, held))
 			}
 			reviewDocument(t, handler, notes.ID, "alice", "approved", "")
 			if given := drained("after the approval"); given != asked {
@@ -157,7 +157,7 @@ func TestTheKeptReadsAnswerFromTheStore(t *testing.T) {
 			}
 			if held := treeRead(t, handler, issue.Key, "", "alice", false).nodesNamed(graphstore.KindAsk, approved.ID); len(held) != 1 || held[0].Decision != nil {
 				t.Errorf("the read with no view answers the approved request %s as %s, want its node once with no decision member: the decisions query takes no request of an approval",
-					approved.ID, entryJSON(t, held))
+					approved.ID, asJSON(t, held))
 			}
 			open := requestApproval(t, handler, verification.ID)
 

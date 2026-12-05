@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -213,7 +214,7 @@ func seedOlderVersionedFile(t *testing.T, rig *storeWriterRig, owner, session, n
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		select made.id, 1, $7, $8, $9, $10, '[{"kind":"user","id":"alice"}]' from made
 		returning (select ref_key from made)
-	`, issueKey, project, sessionID, artifactSlug(name), name, kind, content, mime, len(content),
+	`, issueKey, project, sessionID, model.ArtifactSlug(name), name, kind, content, mime, len(content),
 		contentHash(string(content))).Scan(&refKey); err != nil {
 		t.Fatalf("seed %s as an older build wrote it: %v", name, err)
 	}

@@ -129,18 +129,18 @@ func IsConversationNode(ctx context.Context, q Queryer, kind, id string, at time
 // it (conversationItemsStatement), every node loaded as nodeRegistry's loaders load it
 // (loadAskNodes, loadCommentNodes, loadMessageNodes and the item block loaders), with the parent
 // its loader names and the excerpt an edge at it shows, as ExcerptedNodes answers each, cut around
-// the dashboard URLs of the deployment at serverURL (excerptOf). A node who may not see is left
+// the dashboard URLs of origins (excerptOf). A node who may not see is left
 // out, as every loader leaves it out, and so are the blocks of an item left out, and every item
 // that stands under a node left out, with its blocks (leftOutThreads).
-func ConversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, serverURL string) ([]ExcerptedNode, error) {
-	return conversationNodes(ctx, q, who, issueKey, cut, nil, serverURL)
+func ConversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, origins text.Origins) ([]ExcerptedNode, error) {
+	return conversationNodes(ctx, q, who, issueKey, cut, nil, origins)
 }
 
 // ConversationPageNodes is ConversationNodes with the comments of page alone, which R2's test
 // passed as page was read (ReadCommentPage): the asks and the messages of the issue, and those
 // comments.
-func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, serverURL string) ([]ExcerptedNode, error) {
-	return conversationNodes(ctx, q, who, issueKey, cut, &page, serverURL)
+func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, origins text.Origins) ([]ExcerptedNode, error) {
+	return conversationNodes(ctx, q, who, issueKey, cut, &page, origins)
 }
 
 // conversationItemsStatement lists an issue's items written by $2, its comments those comments
@@ -216,7 +216,7 @@ var (
 )
 
 // conversationNodes is ConversationNodes, its comments those of page where it is set.
-func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page *CommentPage, serverURL string) ([]ExcerptedNode, error) {
+func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page *CommentPage, origins text.Origins) ([]ExcerptedNode, error) {
 	seq, at := cut.bounds()
 	statement, args := conversationItems, []any{issueKey, cut.At, seq, at}
 	if page != nil {
@@ -264,7 +264,7 @@ func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey
 	if err != nil {
 		return nil, err
 	}
-	return conversationAnswer(kept, blocks, resolved, asks, serverURL), nil
+	return conversationAnswer(kept, blocks, resolved, asks, origins), nil
 }
 
 // conversationAsk is what an items read (conversationItemsStatement) answers of an ask beside its
@@ -307,11 +307,11 @@ func scanConversationItems(rows pgx.Rows, issueKey string) ([]edgeRow, map[strin
 
 // conversationAnswer is the conversation's nodes: each item of kept that resolved holds, in
 // kept's order, followed by each of its blocks resolved holds, in their order, each with the
-// excerpt an edge at it shows, cut around the dashboard URLs of the deployment at serverURL
+// excerpt an edge at it shows, cut around the dashboard URLs of origins
 // (excerptOf), and an ask with its kind and its place (DocumentPlace), as the items read answered
 // them (asks, by the ask's id). An item that stands under a node of the conversation the answer
 // leaves out is left out too, with its blocks (leftOutThreads).
-func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved map[[2]string]resolvedNode, asks map[string]conversationAsk, serverURL string) []ExcerptedNode {
+func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved map[[2]string]resolvedNode, asks map[string]conversationAsk, origins text.Origins) []ExcerptedNode {
 	left := leftOutThreads(kept, blocks, resolved)
 	nodes := make([]ExcerptedNode, 0, len(resolved))
 	for _, item := range kept {
@@ -320,14 +320,14 @@ func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved
 		if !found || left[key] {
 			continue
 		}
-		excerpted := ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL)}
+		excerpted := ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)}
 		if ask, held := asks[item.otherID]; held && ItemKind(item.otherKind) == ItemAsk {
 			excerpted.AskKind, excerpted.Place = ask.kind, ask.place
 		}
 		nodes = append(nodes, excerpted)
 		for _, block := range blocks[key] {
 			if node, found := resolved[[2]string{block.otherKind, block.otherID}]; found {
-				nodes = append(nodes, ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL)})
+				nodes = append(nodes, ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)})
 			}
 		}
 	}

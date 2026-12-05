@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -34,7 +35,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 		commit  string
 		version *int
 	}
-	current, base := pmdoc.SchemaVersion(), baseSchemaVersion
+	current, base := pmdoc.SchemaVersion(), pmdoctest.MarkdownAnswersSchemaVersion
 	next := current + 1
 	for _, test := range []struct {
 		name      string
@@ -159,7 +160,7 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	var reconciliation settlementReconciliation
 	reconciliation.repairAskInStep(read["early"], "early", true, early, "", nil)
 	reconciliation.repairAskInStep(read["late"], "late", true, late, "", nil)
-	reconciliation.withholdAnswersWithoutRoom("the document", tree, before)
+	reconciliation.withholdAnswersWithoutRoom(nil, "the document", tree, before)
 	if !reconciliation.repairLive(live) {
 		t.Fatal("settlement's repairs changed nothing in the live document")
 	}

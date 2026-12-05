@@ -72,35 +72,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-)
-
-// Codes of the two routes' own refusals, and of a write on a gone node.
-const (
-	// codeStateNotWritable is a value of the node state the state route does not write on the
-	// node it names: settled anywhere, gone on a node of a document, and any value on a node the
-	// store holds no row of.
-	codeStateNotWritable = "NODE_STATE_NOT_WRITABLE"
-	// codeNodeGone is a write on a node the store holds gone: no write moves such a node, settles
-	// it, or writes a lens, a finding, a risk or a pointer on it while it is gone.
-	codeNodeGone = "NODE_GONE"
-	// codeNotProposed is a settle of a node that is not at proposed.
-	codeNotProposed = "NODE_NOT_PROPOSED"
-	// codeSettleNotPermitted is a settle by a caller who is neither a person nor the proposal's
-	// own author.
-	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
-	// codeStateNotPermitted is a move of a lens, a finding, a risk or a constraint into gone
-	// through the state route by a caller who is no person (goneNotPermitted), and any other move
-	// of a node into or out of proposed or settled by a caller who is neither a person nor the
-	// node's own author (maySettle).
-	codeStateNotPermitted = "STATE_NOT_PERMITTED"
-	// codeAskHoldsState is a write of any value, the settle's among them, on the block node of an
-	// `:::ask` block of a document: the block is only the question's place in its document, and
-	// the question's state is its ask node's alone (askHoldsState), so the write is refused.
-	codeAskHoldsState = "ASK_HOLDS_STATE"
 )
 
 // nodeGone is the 409 NODE_GONE of a write on the node of kind kind that address names, which
@@ -110,9 +86,9 @@ const (
 // holds the block again restores it, so its refusal says nothing of finality.
 func nodeGone(kind, address string) error {
 	if standingKind(kind) {
-		return errorf(http.StatusConflict, codeNodeGone, "the %s %s is gone, and gone is final: no write writes on it", kind, address)
+		return errorf(apicode.NodeGone, "the %s %s is gone, and gone is final: no write writes on it", kind, address)
 	}
-	return errorf(http.StatusConflict, codeNodeGone, "the %s %s is gone: no write writes on it", kind, address)
+	return errorf(apicode.NodeGone, "the %s %s is gone: no write writes on it", kind, address)
 }
 
 // goneNotPermitted is the 403 STATE_NOT_PERMITTED of a move of target - a lens, a finding, a risk
@@ -124,7 +100,7 @@ func nodeGone(kind, address string) error {
 // under it, and the node's own author is refused it as every other caller is; an agent marks a
 // node it wrote overtaken instead.
 func goneNotPermitted(target stateTarget) error {
-	return errorf(http.StatusForbidden, codeStateNotPermitted,
+	return errorf(apicode.StateNotPermitted,
 		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
 		target.kind, target.address)
 }
@@ -138,7 +114,7 @@ func itemBlockRefusal(target stateTarget, asked string) error {
 	if !isItemBlock || item.BlockKind() != target.end.kind {
 		return nil
 	}
-	return errorf(http.StatusConflict, codeStateNotWritable,
+	return errorf(apicode.NodeStateNotWritable,
 		"the %s %s is %s and takes no %s: the store keeps no node of a block of an ask, a comment or a message, so every read answers such a block live and no write stores its state",
 		target.kind, target.address, graphstore.StateLive, asked)
 }
@@ -191,11 +167,11 @@ func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target 
 	}
 	ask, held := questions[blockID]
 	if !held {
-		return errorf(http.StatusConflict, codeAskHoldsState,
+		return errorf(apicode.AskHoldsState,
 			"the %s %s is an :::ask block, and an ask holds the question's state, not the block: no ask holds this question yet, so nothing was written",
 			target.kind, target.address)
 	}
-	return errorf(http.StatusConflict, codeAskHoldsState,
+	return errorf(apicode.AskHoldsState,
 		"the %s %s is an :::ask block: the ask %s holds the question's state. Write the state on the ask. Nothing was written.",
 		target.kind, target.address, refs.AskRef(ask))
 }
@@ -229,7 +205,7 @@ var goneNodeUnderIssueQuery = `
 func findWrittenNode(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apiError
-	if err == nil || !errors.As(err, &refusal) || refusal.status != http.StatusNotFound {
+	if err == nil || !errors.As(err, &refusal) || refusal.code != apicode.NotFound {
 		return node, end, err
 	}
 	kind, address, ok := decodeNodeAddress(id)
@@ -311,30 +287,30 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	if err := graphstore.CheckAttributeValue(graphstore.AttributeState, asked); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader := proving.Recorded()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
 	if err := askHoldsState(ctx, tx, reader, target); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	checked := specWriter{actor: writer, person: person}
@@ -351,11 +327,11 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		err = rule.unheld(target)
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A state is one of the values a query's record holds, so the write marked the issue's queries
@@ -384,7 +360,7 @@ type nodeStateInput struct {
 // writes it.
 func stateRefusal(target stateTarget, held, asked string) error {
 	refused := func(why string) error {
-		return errorf(http.StatusConflict, codeStateNotWritable, "the %s %s is %s and takes no %s here: %s",
+		return errorf(apicode.NodeStateNotWritable, "the %s %s is %s and takes no %s here: %s",
 			target.kind, target.address, held, asked, why)
 	}
 	switch {
@@ -430,7 +406,7 @@ func stateRefusal(target stateTarget, held, asked string) error {
 func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 	var input nodeStateInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.writeNodeStateAs(w, r, input.Actor, input.State, nodeStateRule{
@@ -452,7 +428,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
-				return errorf(http.StatusForbidden, codeStateNotPermitted,
+				return errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
 			}
@@ -468,7 +444,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 			if err := itemBlockRefusal(target, input.State); err != nil {
 				return err
 			}
-			return errorf(http.StatusConflict, codeStateNotWritable,
+			return errorf(apicode.NodeStateNotWritable,
 				"the %s %s is %s and takes no %s yet: the store holds no row of it, which envoy-dispatch backfill-graph-store writes",
 				target.kind, target.address, graphstore.StateLive, input.State)
 		},
@@ -486,7 +462,7 @@ func refusePersonDecisionState(ctx context.Context, q queryer, target stateTarge
 	if err != nil || !held {
 		return err
 	}
-	return errorf(http.StatusConflict, codeAnsweredAskKept,
+	return errorf(apicode.AnsweredAskKept,
 		"%s %s, %q, is a person's decision, and an agent cannot set its state to %s: a person sets it, or an agent acting under a token that holds the person scope. Nothing was written.",
 		decision.What, target.address, decision.Words, asked)
 }
@@ -543,7 +519,7 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notProposed := func(target stateTarget, held string) error {
-		return errorf(http.StatusConflict, codeNotProposed, "the %s %s is %s, and only a proposed node is settled",
+		return errorf(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is settled",
 			target.kind, target.address, held)
 	}
 	s.writeNodeStateAs(w, r, input.Actor, graphstore.StateSettled, nodeStateRule{
@@ -552,7 +528,7 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 				return notProposed(target, stored.State)
 			}
 			if !maySettle(proving, stored.MadeBy) {
-				return errorf(http.StatusForbidden, codeSettleNotPermitted,
+				return errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
 			}
@@ -609,12 +585,12 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	ctx, key := r.Context(), r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader))
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return
 	}
 	var targets []refs.Target
@@ -622,26 +598,26 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		var kind, id string
 		if err := rows.Scan(&kind, &id); err != nil {
 			rows.Close()
-			s.writeHandlerError(w, fmt.Errorf("scan a proposed node of %s: %w", key, err))
+			s.writeHandlerError(w, r, fmt.Errorf("scan a proposed node of %s: %w", key, err))
 			return
 		}
 		targets = append(targets, refs.Target{Kind: graphstore.AddressKind(kind, id), ID: id})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return
 	}
 	if len(targets) == 0 {
 		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	// The store keys a document by its ref_key, which is the id its loader reads it by.
-	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.deps.ServerURL)
+	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.deps.Origins)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}

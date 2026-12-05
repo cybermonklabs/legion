@@ -39,9 +39,10 @@ import {
 } from "./issue-field-looks";
 
 /** The value each picked field of an issue takes: a priority, an assignee's login, a repository
- *  (owner/name); `null` unsets it. */
+ *  (owner/name), a due date (a day of the calendar, `YYYY-MM-DD`); `null` unsets it. */
 export interface IssueFieldValues {
   readonly assignee: string | null;
+  readonly due_date: string | null;
   readonly priority: IssuePriority | null;
   readonly repo: string | null;
 }
@@ -65,6 +66,11 @@ const keptPick = shape.either(
     value: shape.nullable(shape.string),
   }),
   shape.record({
+    field: shape.oneOf("due_date"),
+    issueKey: shape.string,
+    value: shape.nullable(shape.string),
+  }),
+  shape.record({
     field: shape.oneOf("priority"),
     issueKey: shape.string,
     value: shape.oneOf(0, 1, 2, 3, null),
@@ -81,6 +87,10 @@ export function pickLabel(pick: IssueFieldPick): string {
   switch (pick.field) {
     case "assignee":
       return `${pick.issueKey} assigned to ${pick.value ?? "nobody"}`;
+    case "due_date":
+      return pick.value === null
+        ? `${pick.issueKey} with no due date`
+        : `${pick.issueKey} due ${pick.value}`;
     case "priority":
       return `${pick.issueKey} set to ${pick.value === null ? "no priority" : `P${pick.value}`}`;
     case "repo":
@@ -93,6 +103,8 @@ export function pickRequest(pick: IssueFieldPick): WriteRequest<Issue> {
   switch (pick.field) {
     case "assignee":
       return issuePatchRequest(pick.issueKey, { assignee: pick.value });
+    case "due_date":
+      return issuePatchRequest(pick.issueKey, { due_date: pick.value });
     case "priority":
       return issuePatchRequest(pick.issueKey, { priority: pick.value });
     case "repo":
@@ -479,24 +491,31 @@ function confirmedOf(
  *  moment its answer arrived: newer than every read sent before it, older than every read the
  *  landing starts; and answers what that landing confirmed of each of `sets`, fields the write
  *  set, in their order. `answer`, where it is an issue (`issueAnswer`), tells each field of it a
- *  pick changes; a landing that tells nothing of a field of `sets` - one Dispatch kept no answer
- *  for, `null` - stored the value set all the same. */
+ *  pick changes that it carries: a Dispatch that predates due dates answers with none, which tells
+ *  nothing of the due date - undefined - and the read the landing starts shows what Dispatch
+ *  holds. A landing that tells nothing of a field of `sets` otherwise - one Dispatch kept no
+ *  answer for, `null` - stored the value set all the same. */
 function confirmLanding(
   client: QueryClient,
   answer: unknown,
   sets: readonly IssueFieldPick[],
   at: number
-): Confirmed[] {
+): (Confirmed | undefined)[] {
   const { landings } = answersOf(client);
   const issue = issueAnswer(answer);
   if (issue !== undefined) {
     for (const field of everyField) {
+      if (!Object.hasOwn(issue, field)) continue;
       const name = fieldName({ field, issueKey: issue.key });
       landings.set(name, { at, look: issueLook(field, issue) });
     }
   }
   return sets.map((pick) => {
-    if (issue?.key === pick.issueKey) return { at, look: issueLook(pick.field, issue) };
+    if (issue?.key === pick.issueKey) {
+      return Object.hasOwn(issue, pick.field)
+        ? { at, look: issueLook(pick.field, issue) }
+        : undefined;
+    }
     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
     const landing = { at, look: { fields } };
     landings.set(fieldName(pick), landing);
@@ -692,7 +711,9 @@ function ended(client: QueryClient, watch: Watch, outcome: WriteOutcome): void {
   const landings = confirmLanding(client, onItsLine ? outcome.answer : null, followed, at);
   for (const [index, pick] of followed.entries()) {
     const landing = landings[index];
-    if (showNewestOr(client, watch, pick, landing.look)) holdReads(client, watch, pick, landing);
+    if (showNewestOr(client, watch, pick, landing?.look) && landing !== undefined) {
+      holdReads(client, watch, pick, landing);
+    }
   }
 }
 
@@ -807,10 +828,10 @@ function watchOf(client: QueryClient): Watch {
 const KIND = "issue-field";
 
 /**
- * One pick of one field of one issue - its priority, its assignee or its repository - as a write
- * of the page's store, on the issue's line (`issue:<KEY>`), so it goes out in the order it was
- * made behind every other write of that issue, is kept across a reload, and is sent although the
- * picker that made it is gone (`useIssueFieldWrite`).
+ * One pick of one field of one issue - its priority, its assignee, its repository or its due
+ * date - as a write of the page's store, on the issue's line (`issue:<KEY>`), so it goes out in
+ * the order it was made behind every other write of that issue, is kept across a reload, and is
+ * sent although the picker that made it is gone (`useIssueFieldWrite`).
  *
  * The pick's write, not its picker, keeps it on screen. As it joins its line (`started`: a press,
  * a Retry, a reload) it shows on the issue's detail, its row of each list of issues (each
@@ -832,11 +853,13 @@ const KIND = "issue-field";
  * then that is older than that value too, and the issue is read again (`ended`).
  *
  * Landed, it merges Dispatch's answer, the whole issue, and keeps it as the answer of the last
- * write that landed carrying each field of the issue a pick changes, its own and the others.
- * Where a live write of the field is left, the newest of them shows. Where none is, the landed
- * value shows and the issue, the lists and the Inbox are read again; a read that was out at the
- * landing may have been composed before it, and its answer can still come back with the old
- * value (`DispatchQueryClient` cancels no read, and reads again once it is in), so over the
+ * write that landed carrying each field of the issue a pick changes, its own and the others -
+ * each the answer carries: a Dispatch that predates due dates answers with none, which tells
+ * nothing of a due date, so a due-date pick it answers shows what the reads its landing starts
+ * answer. Where a live write of the field is left, the newest of them shows. Where none is, the
+ * landed value shows and the issue, the lists and the Inbox are read again; a read that was out
+ * at the landing may have been composed before it, and its answer can still come back with the
+ * old value (`DispatchQueryClient` cancels no read, and reads again once it is in), so over the
  * answer of each read out at the landing the landed value shows again, and a read that begins
  * after the landing answers for itself. Refused, discarded or dropped (`undone`), a pick that
  * was shown - it had joined its line, and no earlier refusal of it put a value back - leaves the
@@ -874,8 +897,8 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
     const { detail } = write;
     const [landing] = confirmLanding(client, answer, [detail], ++clock);
     if (answer !== null) asOwnWrite(() => mergeIssue(client, answer as Issue));
-    if (showNewestOr(client, watch, detail, landing.look)) {
-      holdReads(client, watch, detail, landing);
+    if (showNewestOr(client, watch, detail, landing?.look)) {
+      if (landing !== undefined) holdReads(client, watch, detail, landing);
       readAgain(client, detail.issueKey);
     }
   },

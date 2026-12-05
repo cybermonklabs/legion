@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +35,8 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 // the architect for. The board already reads needs_review, so no status is written; the
 // architect that owns the issue is already live, so no worker is started, no architect phases row
 // is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// is the architect's cue to accept.
+// goes to the architect as before, and beside it the one owner-step that tells the owner its
+// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -51,9 +53,12 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
-	assertOutboxKinds(t, pool, []string{"notice"})
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
+		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
+	}
 	var kind, role, from, summary string
-	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice'").Scan(&kind, &role, &from, &summary); err != nil {
+	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
 		t.Fatalf("read the notice: %v", err)
 	}
 	if kind != "phase-finished" || role != string(claim.RoleReviewer) || from != string(phase.Reviewing) || summary != "looks right" {
@@ -113,12 +118,13 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 		t.Fatalf("status write = %q, %v; want retro", written, err)
 	}
 	task := startTask(t, pool, claim.RoleImplementer)
-	for _, want := range []string{"Phase: retro.", "Handoff: review version 1 (dispatch handoff-read --issue LEGION-208 --phase review --version 1).", "Pull request: #42."} {
+	for _, want := range []string{"Phase: retro.", "Pull request: #42."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the implementer's retro task %q does not carry %q", task, want)
 		}
 	}
-	if strings.Contains(task, "Handoff commit:") {
+	assertNamesTheHandoff(t, task, "LEGION-208", "review", 1)
+	if strings.Contains(task, "Handoff commit:") || strings.Contains(task, "Where a later version") {
 		t.Fatalf("the implementer's retro task %q names a commit the seeded reviewer's completion never reported", task)
 	}
 	if pass := implementerPass(t, pool); pass != 0 {

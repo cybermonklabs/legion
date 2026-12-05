@@ -70,11 +70,11 @@ func newNewsRig(t *testing.T) *newsRig {
 			{newsReviewed, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}},
 			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}},
 		} {
-			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, raisedTo(told.versions), time.Now()); err != nil {
+			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
 			}
 		}
-		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, true); err != nil {
+		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, "", true); err != nil {
 			return err
 		}
 		// What changed in the spec from version 3 to 5 is recorded; from 4 to 5 is not yet.
@@ -325,7 +325,7 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
 	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {
@@ -409,6 +409,7 @@ func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *te
 // (record.UntoldAwaitingChildren), and the root architect's summary names it told nothing for that
 // reason: the admission pass's return brings it back, not a restart, as it does a member in held.
 func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *testing.T) {
+	t.Parallel()
 	r := newNewsRig(t)
 	r.inTx(func(tx pgx.Tx) error {
 		tested, err := r.records.Issue(r.ctx, tx, newsTested)
@@ -481,7 +482,7 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	}
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, true)
+		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, "", true)
 	})
 	task, _ = r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 	if got, want := line(task), tested+"owed version 5 of the spec document, since version 4, which its phase last took; "+

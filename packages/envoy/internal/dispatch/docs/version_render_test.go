@@ -392,6 +392,7 @@ func TestTheTreeRendersAPostCutoverVersionFromItsTuples(t *testing.T) {
 		t.Fatal("this database orders 'B' before 'a' by its own collation, so it cannot tell a render that orders ranks byte for byte from one that forgot to: run this test where select 'a' < 'B' is true")
 	}
 	service, server := newTestServiceInstance(t, database)
+	service.SetFormGate(formKept)
 	rig := &renderRig{database: database, settled: createIssueRoom(t, database, 1), room: createIssueRoom(t, database, 2)}
 	rig.tree, rig.spec = refKeyOf(t, database, rig.room.tree), refKeyOf(t, database, rig.room.spec)
 	// An issue room renders its own fragment first, then its documents in the order the room lays

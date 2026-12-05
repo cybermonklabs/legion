@@ -26,7 +26,7 @@ import (
 // A hook whose Every is not positive fires never. The loader refuses such a hook
 // (config's readHookEvery), so this is the guard that keeps a hook written by any other route
 // from dividing by nothing rather than a rule of its own.
-func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue string, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.Issue, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
 	pair := phase.Pair(from, to)
 	for _, hook := range e.cfg.Hooks {
 		if hook.On != HookEventWorkBack || hook.Every <= 0 || !hookSelects(hook, pair) {
@@ -74,7 +74,8 @@ func hookCount(hook Hook, counts map[string]int) int {
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
 // the hook names, in the hook's own order with repeats dropped, and then one message on the issue
-// naming what fired and whom it reached.
+// naming what fired and whom it reached. issue is the issue the move is of, as the move read it,
+// and each row is written under its key.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -86,7 +87,7 @@ func hookCount(hook Hook, counts map[string]int) int {
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
 // raised it, so the firing copies nothing.
-func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue string, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
 	// The pull request is named as GitHub names it, owner/name#n, and is left out for an issue
 	// whose record holds none: a hook can fire on a move made before the pull request exists.
 	pull := ""
@@ -99,7 +100,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue string, hook Hoo
 			continue
 		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, issue, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
+		if err := e.enqueue(ctx, tx, issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: hook.Prompt}); err != nil {
 			return err
 		}
@@ -107,7 +108,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue string, hook Hoo
 	// One fixed line, so that a reader of a fleet can grep the firings out of the issues' messages
 	// and count them, which is what today's cap message is read by in production. The count is the
 	// hook's own, so it is a whole multiple of that hook's `every`.
-	return e.enqueue(ctx, tx, issue, record.MessagePost{Body: fmt.Sprintf(
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf(
 		"Legion hook %s fired at %d moves back: %s to %s. Prompted: %s.",
 		hook.Name, count, from, to, strings.Join(prompted, ", "))})
 }

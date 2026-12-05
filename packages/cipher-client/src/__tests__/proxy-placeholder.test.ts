@@ -76,29 +76,43 @@ async function personClient(url: string, session = "ada-box-1"): Promise<BrokerT
 
 // The trade goes through openid-client, as every trade of this client does, so this answer is also
 // the library's reading of a token endpoint answer whose token_type is N_A (RFC 8693 Section
-// 2.2.1, the type of a token that is no access token).
+// 2.2.1, the type of a token that is no access token). A name entry that also names its kind's
+// variables, as a broker that names them writes it, decodes to the same result: the client reads
+// a name's hosts alone.
 test("a sign-in is traded for the proxy placeholder and how the session reaches the proxy", async () => {
-  const broker = stubBroker(() => ({ body: placeholderAnswer() }));
-  try {
-    const client = await personClient(broker.url);
-    const held = await client.proxyPlaceholder();
-    expect(held).toEqual({
-      placeholder: PLACEHOLDER,
-      proxyUrl: "http://proxy.example:3128",
-      caCertificate: AUTHORITY,
-      names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
-    });
+  const rows: Record<string, (answer: Record<string, unknown>) => void> = {
+    "an answer whose name entry names no variables": () => {},
+    "an answer whose name entry names its variables": (answer) => {
+      const proxy = answer["proxy"] as { names: Record<string, Record<string, unknown>> };
+      proxy.names["DISPATCH_APPROVE_TOKEN"] = {
+        ...proxy.names["DISPATCH_APPROVE_TOKEN"],
+        variables: ["GH_TOKEN"],
+      };
+    },
+  };
+  for (const [row, change] of Object.entries(rows)) {
+    const broker = stubBroker(() => ({ body: placeholderAnswer(change) }));
+    try {
+      const client = await personClient(broker.url);
+      const held = await client.proxyPlaceholder();
+      expect(held, row).toEqual({
+        placeholder: PLACEHOLDER,
+        proxyUrl: "http://proxy.example:3128",
+        caCertificate: AUTHORITY,
+        names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
+      });
 
-    expect(broker.trades).toHaveLength(1);
-    const form = broker.trades[0]?.form;
-    expect(form?.get(FORM_REQUESTED_TOKEN_TYPE)).toBe(TOKEN_TYPE_PROXY_PLACEHOLDER);
-    expect(form?.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
-    expect(form?.get("actor_token_type")).toBe(ACTOR_TOKEN_TYPE_MACHINE);
-    expect(form?.get("session")).toBe("ada-box-1");
-    expect(form?.get("grant_type")).toBe(GRANT_TYPE_TOKEN_EXCHANGE);
-    expect(broker.trades[0]?.proofClaims["htm"]).toBe("POST");
-  } finally {
-    broker.stop();
+      expect(broker.trades, row).toHaveLength(1);
+      const form = broker.trades[0]?.form;
+      expect(form?.get(FORM_REQUESTED_TOKEN_TYPE), row).toBe(TOKEN_TYPE_PROXY_PLACEHOLDER);
+      expect(form?.get("subject_token_type"), row).toBe(SUBJECT_TOKEN_TYPE_PERSON);
+      expect(form?.get("actor_token_type"), row).toBe(ACTOR_TOKEN_TYPE_MACHINE);
+      expect(form?.get("session"), row).toBe("ada-box-1");
+      expect(form?.get("grant_type"), row).toBe(GRANT_TYPE_TOKEN_EXCHANGE);
+      expect(broker.trades[0]?.proofClaims["htm"], row).toBe("POST");
+    } finally {
+      broker.stop();
+    }
   }
 });
 

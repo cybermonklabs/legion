@@ -166,7 +166,8 @@ test("a block reference a person made keeps resolving after an upload that leave
 
 // A link to a block of a comment reads the block's graph read, which is fetched again only by an
 // event that can change it (`blockQuery`, staleTime Infinity). The comment's own edit is one: the
-// open card, and the link's own title, show the reworded paragraph with no reload.
+// open card shows the reworded paragraph with no reload. The link itself reads as the block's
+// citation, its issue's key, its kind and the comment's author, which the edit leaves as it is.
 test("a link to a block of a comment shows the block's new text once its author edits it, with no reload", async ({
   page,
 }) => {
@@ -187,7 +188,8 @@ test("a link to a block of a comment shows the block's new text once its author 
   await page.goto(`/issues/${issue.key}/conversation`);
   await stream;
   const turns = page.getByRole("list", { name: "Conversation turns" });
-  const link = turns.getByRole("link", { name: "Beta as first written." });
+  const citation = `${issue.key} · block of a comment by alice`;
+  const link = turns.getByRole("link", { name: citation });
   await expect(link).toHaveAttribute("href", `/issues/${issue.key}/comments/${cited.id}#b-b2`);
   const card = await openCard(page, link);
   await expect(card).toContainText("Comment · alice");
@@ -198,15 +200,17 @@ test("a link to a block of a comment shows the block's new text once its author 
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).toContainText("Beta as reworded.", { timeout: 5_000 });
   await expect(card).not.toContainText("as first written");
-  await expect(turns.getByRole("link", { name: "Beta as reworded." })).toHaveAttribute(
+  await expect(turns.getByRole("link", { name: citation })).toHaveAttribute(
     "href",
     `/issues/${issue.key}/comments/${cited.id}#b-b2`
   );
+  await expect(turns).not.toContainText("as first written");
 });
 
-// The author's edit that deletes the cited paragraph is an edit too: the open card and the link
-// stop showing the paragraph's text without a reload, and read as a freshly loaded page reads the
-// same link (no text of a paragraph the comment no longer holds).
+// The author's edit that deletes the cited paragraph is an edit too: the open card stops showing
+// the paragraph's text without a reload, and the link reads as a freshly loaded page reads the
+// same link: no text of a paragraph the comment no longer holds, and no citation of a block
+// Dispatch answers is gone, but the words its writer wrote, with no link (R8).
 test("a link to a block of a comment stops showing the block's text once its author deletes it, with no reload", async ({
   page,
 }) => {
@@ -226,14 +230,16 @@ test("a link to a block of a comment stops showing the block's text once its aut
   await page.goto(`/issues/${issue.key}/conversation`);
   await stream;
   const turns = page.getByRole("list", { name: "Conversation turns" });
-  const link = turns.getByRole("link", { name: "Beta soon deleted." });
+  const citation = `${issue.key} · block of a comment by alice`;
+  const link = turns.getByRole("link", { name: citation });
   const card = await openCard(page, link);
   await expect(card).toContainText("Beta soon deleted.");
 
   await editComment(cited.id, { body: "Alpha first." });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).not.toContainText("Beta soon deleted.", { timeout: 5_000 });
-  await expect(turns.getByRole("link", { name: "Beta soon deleted." })).toHaveCount(0);
+  await expect(turns.getByRole("link", { name: citation })).toHaveCount(0);
+  await expect(turns).toContainText(`dispatch://${issue.key}/comment/${cited.id}#b-b2`);
 });
 
 // A link to a block of a document reads the same block read, which a version of the document

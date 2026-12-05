@@ -12,8 +12,9 @@
 --               search        search_vector('', search_document_text(text)), the vector a version's
 --                             markdown takes (20261121060636's artifact_versions_search).
 --
---   artifact  one row for each live document artifact (artifacts.kind = 'doc', retired_at is null,
---             and whose artifact node is not gone) that holds a version with markdown:
+--   artifact  one row for each live document artifact (artifacts.kind = 'doc', not retired
+--             (no artifact_retirements row), and whose artifact node is not gone) that holds a
+--             version with markdown:
 --               node_address  the document's ref_key.
 --               text          empty: the row's vector is copied from the document's newest markdown
 --                             version's search column (artifact_versions.search, built by

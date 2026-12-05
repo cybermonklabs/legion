@@ -21,7 +21,7 @@ import (
 
 // endedChecks is an SQL array of the ended checks a risk asserted a prevented_by at: each far end of
 // such a tuple whose block the store holds gone, which a version dropped, or whose document is
-// retired (artifacts.retired_at), whose checks nobody runs. A block's node id names the artifact
+// retired (artifact_retirements), whose checks nobody runs. A block's node id names the artifact
 // that keys its row by that artifact's ref_key before its first '#', since a ref_key holds none:
 // the block's document, or for a block of an issue room the room's tree artifact, and the block's
 // document is then the one whose fragment holds it (refs.RoomBlockDocumentSQL). So a check of a
@@ -38,7 +38,7 @@ func endedChecks(narrow string) string {
 		left join artifacts a on a.id = coalesce(` + refs.RoomBlockDocumentSQL("keyed.id", "substr(p.to_id, length(keyed.ref_key) + 2)") + `, keyed.id)
 		where p.from_kind = '` + graphstore.KindRisk + `' and p.kind = '` + graphstore.TuplePreventedBy + `'
 		  and p.to_kind = '` + refs.BlockNodeKind + `' and p.asserted
-		  and (b.state = '` + graphstore.StateGone + `' or a.retired_at is not null)
+		  and (b.state = '` + graphstore.StateGone + `' or exists (select 1 from artifact_retirements r where r.artifact_id = a.id))
 		  and ` + narrow + `)`
 }
 

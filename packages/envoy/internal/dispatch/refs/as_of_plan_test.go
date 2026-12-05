@@ -262,7 +262,7 @@ const asOfUnkeyedRead = `
 // children read answers a node's children by rank byte for byte (B before a), on a database whose
 // own collation orders a before B. Last, of this child's migrations no statement touches the tuple
 // table but a type migration's insert (store.TypeMigrations) and R8's trigger
-// graph_tuples_head_marks, which 20261127120803_issue_tree_head creates.
+// graph_tuples_head_marks, which 20261205010001_issue_tree_head creates.
 func TestEveryAsOfReadOfThisChildUsesAnIndexOfTheStore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -412,7 +412,7 @@ var asOfUpsert = regexp.MustCompile(`(?is)\binsert\s+into\s+graph_tuples\b[^;]*?
 // catalogOnlyStatements). Any other create trigger on graph_tuples, in that migration or another,
 // is judged as every other statement on the table is.
 const (
-	asOfHeadMarksMigration = "20261127120803_issue_tree_head.up.sql"
+	asOfHeadMarksMigration = "20261205010001_issue_tree_head.up.sql"
 	asOfHeadMarksTrigger   = "graph_tuples_head_marks"
 )
 
@@ -433,7 +433,7 @@ func asOfTriggerName(statement string) string {
 // migration (store.TypeMigrations) as pgmigrate.TouchedTables reads them: a statement that touches
 // graph_tuples is an insert of a type migration, with no conflict clause that updates, and no
 // other migration of this child touches graph_tuples at all, but for the create trigger
-// graph_tuples_head_marks of 20261127120803_issue_tree_head (asOfHeadMarks), which the test passes
+// graph_tuples_head_marks of 20261205010001_issue_tree_head (asOfHeadMarks), which the test passes
 // over by its name and its migration's. Any other create trigger on the table fails the test,
 // naming the trigger and its migration.
 func requireTypeMigrationsAloneWriteTheTupleTable(t *testing.T) {

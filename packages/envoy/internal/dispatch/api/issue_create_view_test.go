@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -48,7 +49,7 @@ func TestAnIssueCreateRefusesARequirementOnAView(t *testing.T) {
 		what := "a child of " + under.Key + " whose spec holds a requirement"
 		refusal := requireRefusedNaming(t, what, createIssueRequest(t, handler, map[string]any{
 			"project": "BORN", "title": "A child of " + under.Key, "spec": requirement, "parent": under.Key, "force": true,
-		}), http.StatusConflict, codeRequirementBelongsToAncestor, parent.Key)
+		}), http.StatusConflict, apicode.RequirementBelongsToAncestor.V1Name(), parent.Key)
 		if !strings.Contains(refusal.Error, "cr9") {
 			t.Errorf("%s is refused %q, want the requirement it adds named", what, refusal.Error)
 		}

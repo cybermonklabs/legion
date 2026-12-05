@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -230,8 +231,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	if refused.Code != http.StatusBadRequest {
 		t.Errorf("a lens of the kind %s answers status=%d body=%s, want 400 INVALID_POINTER", unknown, refused.Code, refused.Body.String())
-	} else if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != codeInvalidPointer || !strings.Contains(refusal.Error, unknown) {
-		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, codeInvalidPointer)
+	} else if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.V1Name() || !strings.Contains(refusal.Error, unknown) {
+		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.V1Name())
 	}
 
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {

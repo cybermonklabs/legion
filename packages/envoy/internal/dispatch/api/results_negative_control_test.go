@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -124,12 +125,12 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 			refused := recordResult(t, handler, issue.Key, negativeControlBody(check, "pass", control, nil))
 			if refused.Code != http.StatusBadRequest {
 				t.Fatalf("a pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
-					check, control.name, refused.Code, refused.Body.String(), codeNegativeControlRequired)
+					check, control.name, refused.Code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			code, message := refusalOf(t, refused)
-			if code != codeNegativeControlRequired {
+			if code != apicode.NegativeControlRequired.V1Name() {
 				t.Fatalf("a pass of before_merge check %s with %s: code=%s body=%s, want %s",
-					check, control.name, code, refused.Body.String(), codeNegativeControlRequired)
+					check, control.name, code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			if !strings.Contains(message, "negative_control") || !strings.Contains(message, check) {
 				t.Fatalf("the refusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",
@@ -343,12 +344,12 @@ func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, han
 			refused := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(check, "pass", control, nil), "alice")
 			if refused.Code != http.StatusBadRequest {
 				t.Fatalf("dry-run a pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
-					check, control.name, refused.Code, refused.Body.String(), codeNegativeControlRequired)
+					check, control.name, refused.Code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			code, message := refusalOf(t, refused)
-			if code != codeNegativeControlRequired {
+			if code != apicode.NegativeControlRequired.V1Name() {
 				t.Fatalf("dry-run a pass of before_merge check %s with %s: code=%s body=%s, want %s",
-					check, control.name, code, refused.Body.String(), codeNegativeControlRequired)
+					check, control.name, code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			if !strings.Contains(message, "negative_control") || !strings.Contains(message, check) {
 				t.Fatalf("the dry-run refusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",

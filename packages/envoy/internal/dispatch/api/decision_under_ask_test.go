@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -79,7 +80,7 @@ func TestADecisionThatSettlesAnAskStandsUnderThatAsk(t *testing.T) {
 	entry := requireEntry(t, readEntries(t, handler, key), "d1", refs.BlockNodeKind+":"+d1)
 	if !slices.Equal(entry.FromAsk, []string{first}) || entry.Document == nil || entry.Document.BlockID != "d1" || !strings.Contains(entry.Text, decisionUnderAskD1) {
 		t.Errorf("the Decisions read answers d1 as %s, want its entry in the spec, block d1, with its words and the from_ask %s",
-			entryJSON(t, entry), first)
+			asJSON(t, entry), first)
 	}
 
 	// d2 settles the ask of the spec's ask block, and d3 settles none.
@@ -166,8 +167,8 @@ func TestADecisionThatSettlesAnAskStandsUnderThatAsk(t *testing.T) {
 	before := readDeleteCounts(t, database)
 	refused := patchNode(t, handler, key, d2, tag, map[string]any{"parent": d1}, "alice")
 	refusal := decodeBody[refusalAnswer](t, refused)
-	if refused.Code != http.StatusBadRequest || refusal.Code != codeNodeNotMovable {
-		t.Errorf("PATCH of decision %s answered %d, want 400 %s: %s", d2, refused.Code, codeNodeNotMovable, refused.Body.String())
+	if refused.Code != http.StatusBadRequest || refusal.Code != apicode.NodeNotMovable.V1Name() {
+		t.Errorf("PATCH of decision %s answered %d, want 400 %s: %s", d2, refused.Code, apicode.NodeNotMovable.V1Name(), refused.Body.String())
 	} else if named := strings.Contains(refusal.Error, d2) || strings.Contains(refusal.Error, "#b-d2"); !named || !strings.Contains(refusal.Error, asked(first)) {
 		t.Errorf("the refusal of the PATCH of decision %s does not name it and its ask %s: %s", d2, asked(first), refusal.Error)
 	}
@@ -194,8 +195,8 @@ func TestADecisionThatSettlesAnAskStandsUnderThatAsk(t *testing.T) {
 	before = readDeleteCounts(t, database)
 	refused = patchNode(t, handler, key, d2, tag, map[string]any{"parent": d1}, "alice")
 	refusal = decodeBody[refusalAnswer](t, refused)
-	if body := refused.Body.String(); refused.Code != http.StatusBadRequest || refusal.Code != codeNodeNotMovable {
-		t.Errorf("PATCH of decision %s, whose ask alice may not read, answered %d, want 400 %s: %s", d2, refused.Code, codeNodeNotMovable, body)
+	if body := refused.Body.String(); refused.Code != http.StatusBadRequest || refusal.Code != apicode.NodeNotMovable.V1Name() {
+		t.Errorf("PATCH of decision %s, whose ask alice may not read, answered %d, want 400 %s: %s", d2, refused.Code, apicode.NodeNotMovable.V1Name(), body)
 	} else if named := strings.Contains(body, d2) || strings.Contains(body, "#b-d2"); !named || strings.Contains(body, first) {
 		t.Errorf("the refusal of the PATCH of decision %s, whose ask alice may not read, does not name the decision, or names the ask %s: %s", d2, first, body)
 	}

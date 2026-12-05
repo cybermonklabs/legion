@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // blockDoc is one version of a test document as a render hands it to the block index: its
@@ -154,7 +155,7 @@ func (d parentDocument) indexVersionAt(t *testing.T, number int, doc blockDoc, r
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
 		t.Fatalf("read the time of the index of version %d: %v", number, err)
 	}
-	_, won, write, _, err := IndexBlocks(ctx, tx, d.artifact, OneVersion(d.artifact, number, record.at), doc.markdown, doc.blocks, nil, nil, "", TypedFacts{})
+	_, won, write, _, err := IndexBlocks(ctx, tx, d.artifact, OneVersion(d.artifact, number, record.at), doc.markdown, doc.blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)
 	}
@@ -520,7 +521,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 			t.Fatalf("begin the pass that rolls back: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		_, stood, write, _, err := IndexBlocks(ctx, tx, nested.artifact, OneVersion(nested.artifact, 2, rolledBack.at), added.markdown, added.blocks, nil, nil, "", TypedFacts{})
+		_, stood, write, _, err := IndexBlocks(ctx, tx, nested.artifact, OneVersion(nested.artifact, 2, rolledBack.at), added.markdown, added.blocks, nil, nil, text.Origins{}, TypedFacts{})
 		if err != nil {
 			t.Fatalf("index the version that rolls back: %v", err)
 		}

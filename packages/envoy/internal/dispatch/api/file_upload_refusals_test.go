@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -71,9 +72,9 @@ func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *test
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {
 		refused := multipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts",
 			map[string]string{"name": "decisions.md"}, "decisions.md", "text/plain", []byte("We chose Postgres.\n"), "alice")
-		if refused.Code != http.StatusConflict || responseCode(t, refused) != codeDecisionsAreNodes {
+		if refused.Code != http.StatusConflict || responseCode(t, refused) != apicode.DecisionsAreNodes.V1Name() {
 			t.Errorf("a file upload named decisions.md on %s: status=%d body=%s, want 409 %s",
-				issueKey, refused.Code, refused.Body.String(), codeDecisionsAreNodes)
+				issueKey, refused.Code, refused.Body.String(), apicode.DecisionsAreNodes.V1Name())
 		}
 		if memory != nil && memory.Len() != 0 {
 			t.Errorf("the file store holds %d objects after the refused upload of decisions.md, want none: no row names them", memory.Len())
@@ -100,9 +101,9 @@ func TestAFileUploadUnderTheDecisionsQuerysNameIsRefusedAsTheQueryWithOrWithoutA
 		}
 		refused := multipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts",
 			map[string]string{"name": name}, name, "text/plain", []byte("plain text\n"), "alice")
-		if refused.Code != http.StatusConflict || responseCode(t, refused) != codeDecisionsQuery {
+		if refused.Code != http.StatusConflict || responseCode(t, refused) != apicode.DecisionsQuery.V1Name() {
 			t.Errorf("a file upload under the name of %s's decisions query %q: status=%d body=%s, want 409 %s, as the upload route's words say",
-				issueKey, name, refused.Code, refused.Body.String(), codeDecisionsQuery)
+				issueKey, name, refused.Code, refused.Body.String(), apicode.DecisionsQuery.V1Name())
 		}
 		var versions int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1::uuid`, id).Scan(&versions); err != nil {

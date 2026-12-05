@@ -52,6 +52,7 @@ func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 // states the follow under it at its new place, and an opened ask whose ask.opened is not among the
 // appended events is an error that names the ask, not a panic.
 func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
 	// The answer and the prose are sized so the document holds its block without the answer, and
 	// passes what one upload may hold with it.
@@ -86,7 +87,7 @@ func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	var node, followed graphstore.Uncaused
 	reconciled.follows = append(reconciled.follows, openedFollow{ask: opened.ID, node: &node, followed: &followed})
 	reconciled.events = append(reconciled.events, model.Event{Type: "ask.opened", Payload: model.AskEventPayload{Ask: opened}})
-	reconciled.withholdAnswersWithoutRoom("document", tree, before)
+	reconciled.withholdAnswersWithoutRoom(nil, "document", tree, before)
 	if len(reconciled.events) != 1 || reconciled.events[0].Type != "ask.opened" {
 		t.Fatalf("the reconciliation's events are %+v, want the ask.opened alone once the block.repaired of the withheld answer is dropped",
 			reconciled.events)

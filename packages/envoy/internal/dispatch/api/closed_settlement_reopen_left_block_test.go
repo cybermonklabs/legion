@@ -9,13 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // leavingDecisionSpec is the spec of
@@ -28,32 +27,33 @@ const leavingDecisionSpec = "Context\n\n" +
 // the issue reopens as it ended before a closed issue's document settled (R2): retracted by the
 // settlement after the reopen, as settlement retracts an open ask whose block left, and in no
 // open-ask list. alice's browser, connected before the close, deletes the decision's block once
-// the close has withdrawn the ask and swept the document, and the resumption settles the document
-// on the closed issue: the version lacks the block, and the ask stays withdrawn, since a closed
-// issue's settlement retracts nothing. That settlement deletes the document's pending row, and the
+// the close has withdrawn the ask and swept the document, and the resumption arms the document's
+// settlement, which the test runs by moving the service's clock past it (awaitSettledOn), on the
+// closed issue: the version lacks the block, and the ask stays withdrawn, since a closed issue's
+// settlement retracts nothing. That settlement deletes the document's pending row, and the
 // reopen's ask-state write finds no block of the restored ask to write, so the reopen marks the
 // document owed itself, as the block document of an open ask (docs.MarkReopenOwedAskDocuments).
-// The resumption after the reopen settles it on the open issue. Every settlement of the document
-// that takes its owner lock after the reopen waits there until the test has read what the reopen
-// left and run that resumption (holdSettlementsAfterReopen).
+// The settlement the resumption after the reopen arms settles it on the open issue. Every
+// settlement of the document that takes its owner lock after the reopen waits there until the
+// test has read what the reopen left and run that resumption (holdSettlementsAfterReopen).
 func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	afterReopen := holdSettlementsAfterReopen(database, documentService)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "An ask whose block leaves while closed", leavingDecisionSpec)
 	spec := issue.PrimaryArtifactID
+	settleNow(t, documentService, database, spec, settles)
 	awaitIndexedAskBlock(t, handler, spec, "leaving-decision", "Will it stay?")
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "leaving-decision")
-	awaitSettled(t, database, spec)
 	peer := connectBrowserPeer(t, handler, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 
 	// The close's ask-state write left the spec owed, and its settlement may store updates of its
 	// own: it is done before the count the browser's deletion is waited for against.
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	stored := storedUpdateCount(t, database, spec)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		held := len(tree.Children)
@@ -71,11 +71,11 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlements: %v", err)
 	}
-	testwait.UntilPolling(t, 20*time.Millisecond, "the closed issue's settlement to save a version without the deleted block, the document owing none (its latest version)", func() (string, bool) {
+	awaitSettledOn(t, "the closed issue's settlement to save a version without the deleted block, the document owing none (its latest version)", func() (string, bool) {
 		_, version := documentTexts(t, handler, spec)
 		return version, strings.Contains(version, "Context") && !strings.Contains(version, "leaving-decision") &&
 			!documentOwesSettlement(t, database, spec)
-	})
+	}, settles)
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 	if live, _ := documentTexts(t, handler, spec); !strings.Contains(live, "Context") || strings.Contains(live, "leaving-decision") {
 		t.Fatalf("the closed issue's document reads:\n%s\nwant it without the deleted block", live)
@@ -101,10 +101,10 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}
 	afterReopen.release(t)
-	retracted := testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the reopened issue's settlement to retract ask %s, whose block left its document (the ask)", ask), func() (model.Ask, bool) {
+	retracted := awaitSettledOn(t, fmt.Sprintf("the reopened issue's settlement to retract ask %s, whose block left its document (the ask)", ask), func() (model.Ask, bool) {
 		read := readBlockAsk(t, handler, ask)
 		return read, read.State != "open"
-	})
+	}, settles)
 	// The settlement's retraction, as docs.settlementRetracted reads it: a later return of the
 	// block restores the ask.
 	resolution := retracted.Resolution
@@ -129,16 +129,17 @@ const rewordedDecisionSpec = "Context\n\n" +
 // (R2): a withdrawal is no decision, since the reopen undoes it, so the closed issue's settlement
 // leaves the block as the person wrote it rather than writing the row's question back into it as
 // it does for a decided ask. alice's browser, connected before the close, rewords the decision's
-// question once the close has withdrawn the ask and swept the document, and the resumption
-// settles the document on the closed issue: the version holds the person's question, and the ask
-// stays withdrawn with the question it was asked. The reopen restores the ask and leaves the
-// document owed (docs.MarkReopenOwedAskDocuments), and the resumption after the reopen settles it
-// on the open issue, which takes the block's question into the open ask, as settlement takes the
-// rewording of any open ask's block. The newest version holds the person's question and, as every
-// version written on a fleet of one build, none of the ask's state,
-// which the text an agent reads shows open. Every settlement of the document that takes its owner
-// lock after the reopen waits there until the test has read the pending row the reopen left and
-// run that resumption (holdSettlementsAfterReopen).
+// question once the close has withdrawn the ask and swept the document, and the resumption arms
+// the document's settlement, which runs on the closed issue: the version holds the person's
+// question, and the ask stays withdrawn with the question it was asked. The reopen restores the
+// ask and leaves the document owed (docs.MarkReopenOwedAskDocuments), and the settlement the
+// resumption after the reopen arms settles it on the open issue, which takes the block's question
+// into the open ask, as settlement takes the rewording of any open ask's block. The newest version
+// holds the person's question and, as every version written on a fleet of one build, none of the
+// ask's state, which the text an agent reads shows open. The test runs each settlement by moving
+// the service's clock past it (awaitSettledOn), and every settlement of the document that takes
+// its owner lock after the reopen waits there until the test has read the pending row the reopen
+// left and run that resumption (holdSettlementsAfterReopen).
 func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
@@ -155,7 +156,7 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 	}
 	f.afterReopen.release(t)
 	awaitRewordedAsk(t, f)
-	version := awaitSettledVersionHolding(t, f.handler, f.database, f.spec, rewordedQuestion)
+	version := awaitSettledVersionHolding(t, f.handler, f.database, f.spec, rewordedQuestion, f.settles)
 	if strings.Contains(version, askedQuestion) {
 		t.Fatalf("the reopened issue's newest version reads:\n%s\nwant the block asking %q, not %q", version, rewordedQuestion, askedQuestion)
 	}
@@ -172,8 +173,8 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 // TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen's: alice's browser
 // rewords the decision once the close has withdrawn it, and the resumption saves the rewording on
 // the closed issue. bob reopens the issue through PATCH, so an edit credited to the reopener would
-// read bob, and the resumption settles the document on the open issue: its one ask.edited of the
-// decision is alice's, edited_by alice, and it notifies.
+// read bob, and the settlement the resumption arms settles the document on the open issue: its
+// one ask.edited of the decision is alice's, edited_by alice, and it notifies.
 func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
@@ -205,12 +206,14 @@ const askedQuestion, rewordedQuestion = "Ship it on Friday?", "Ship it on Monday
 
 // rewordedWhileClosed is an issue whose spec holds rewordedDecisionSpec's decision, closed through
 // PATCH, whose ask block alice's browser reworded once the close had withdrawn its ask, and
-// whose document a settlement saved on the closed issue. afterReopen is the hold installed on its
-// document service, which holds nothing until a test calls hold.
+// whose document a settlement saved on the closed issue. settles is the fake clock its document
+// service's timers run on (newClosedSettlementHandler), and afterReopen is the hold installed on
+// that service, which holds nothing until a test calls hold.
 type rewordedWhileClosed struct {
 	handler     http.Handler
 	database    *store.Store
 	documents   *docs.Service
+	settles     *clocktest.Fake
 	afterReopen *settlementsAfterReopen
 	issue       string
 	spec        string
@@ -219,26 +222,27 @@ type rewordedWhileClosed struct {
 
 // rewordWithdrawnDecisionWhileClosed builds rewordedWhileClosed. alice's browser, connected before
 // the close, rewords the decision's question once the close has withdrawn the ask and swept the
-// document, and the resumption settles the document on the closed issue: the version holds the
+// document, and the resumption arms the document's settlement, which the fixture runs by moving
+// the service's clock past it (awaitOwingNothingOn), on the closed issue: the version holds the
 // person's question, and the ask stays withdrawn with the question it was asked.
 func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	t.Helper()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	afterReopen := holdSettlementsAfterReopen(database, documentService)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "An ask whose block is reworded while closed", rewordedDecisionSpec)
 	spec := issue.PrimaryArtifactID
+	settleNow(t, documentService, database, spec, settles)
 	awaitIndexedAskBlock(t, handler, spec, "rewording-decision", askedQuestion)
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "rewording-decision")
-	awaitSettled(t, database, spec)
 	peer := connectBrowserPeer(t, handler, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 
 	// The close's ask-state write left the spec owed, and its settlement may store updates of its
 	// own: it is done before the count the browser's reword is waited for against.
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	stored := storedUpdateCount(t, database, spec)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
@@ -260,7 +264,7 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	}
 	// The browser's update marked the document owed in the transaction that stored it, so the
 	// document owes nothing once a settlement after it has committed.
-	awaitSettled(t, database, spec)
+	awaitOwingNothingOn(t, database, spec, settles)
 	if live, version := documentTexts(t, handler, spec); !strings.Contains(version, rewordedQuestion) || strings.Contains(version, askedQuestion) ||
 		!strings.Contains(live, rewordedQuestion) {
 		t.Fatalf("the closed issue's settlement left the latest version:\n%s\nand the live text:\n%s\nwant both to hold the person's question %q in place of %q",
@@ -270,19 +274,19 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	if got := readBlockAsk(t, handler, ask); got.Question != askedQuestion {
 		t.Fatalf("the withdrawn ask asks %q on the closed issue, want %q, the question it was asked", got.Question, askedQuestion)
 	}
-	return rewordedWhileClosed{handler: handler, database: database, documents: documentService, afterReopen: afterReopen, issue: issue.Key, spec: spec, ask: ask}
+	return rewordedWhileClosed{handler: handler, database: database, documents: documentService, settles: settles, afterReopen: afterReopen, issue: issue.Key, spec: spec, ask: ask}
 }
 
 // awaitRewordedAsk waits until the settlement after f's reopen has taken the block's question into
-// the restored ask: open, asking rewordedQuestion. Its one bound is the test binary's deadline
-// (testwait.UntilPolling): a settlement a loaded machine runs late still ends the wait, and its
-// failure prints the ask's state and question as last read.
+// the restored ask: open, asking rewordedQuestion, moving f's clock through every settlement armed
+// within reach meanwhile (awaitSettledOn). Its failure prints the ask's state and question as last
+// read.
 func awaitRewordedAsk(t *testing.T, f rewordedWhileClosed) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the reopened issue's settlement to take the block's question into ask %s: open, asking %q (its state and question)", f.ask, rewordedQuestion), func() (string, bool) {
+	awaitSettledOn(t, fmt.Sprintf("the reopened issue's settlement to take the block's question into ask %s: open, asking %q (its state and question)", f.ask, rewordedQuestion), func() (string, bool) {
 		restored := readBlockAsk(t, f.handler, f.ask)
 		return fmt.Sprintf("%s asking %q", restored.State, restored.Question), restored.State == "open" && restored.Question == rewordedQuestion
-	})
+	}, f.settles)
 }
 
 // openAskLists are the open-ask lists openAskListsHolding reads: the issue's own open asks, the

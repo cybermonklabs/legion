@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -125,7 +126,7 @@ func namedOrNull(text string) *string {
 func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	var input constraintInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
@@ -133,23 +134,23 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refusal := input.constraintShape(); refusal != "" {
-		writeError(w, codeConstraintInput, http.StatusBadRequest, refusal)
+		writeError(w, r, apicode.ConstraintInput, refusal)
 		return
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	id := uuid.NewString()
@@ -163,15 +164,15 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The issue's row is the first thing the write reads, under the issue's owner lock
 		// (lockIssueOwner), so an issue nobody holds is this.
-		s.writeHandlerError(w, errorf(http.StatusNotFound, "NOT_FOUND", "issue not found"))
+		s.writeHandlerError(w, r, errorf(apicode.NotFound, "issue not found"))
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	node := written[0]
@@ -222,12 +223,12 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 	ctx, key := r.Context(), r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read := issueConstraints{Issue: key, Constraints: []constraintRead{}}
@@ -238,7 +239,7 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			&constraint.Measurement, &constraint.Value, &constraint.TakenWhere, &constraint.State, &constraint.Visibility,
 			&authorKind, &authorID); err != nil {
 			rows.Close()
-			s.writeHandlerError(w, fmt.Errorf("scan a constraint of %s: %w", key, err))
+			s.writeHandlerError(w, r, fmt.Errorf("scan a constraint of %s: %w", key, err))
 			return
 		}
 		constraint.Address = refs.StoreRef(graphstore.KindConstraint, constraint.ID)
@@ -249,12 +250,12 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		read.Constraints = append(read.Constraints, constraint)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the constraints of %s: %w", key, err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
 		return
 	}
 	if len(read.Constraints) == 0 {
 		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}

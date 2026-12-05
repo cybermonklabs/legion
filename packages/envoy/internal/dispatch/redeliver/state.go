@@ -22,17 +22,13 @@ import (
 // what tells a lost compare-and-set from a refusal. It decides nothing about a delivery -- that is
 // sweep.go -- and keys no entry by the minute it is next due, which is index.go.
 
-// record is the sweep's memory of one delivery, keyed by its GUID.
 type record struct {
-	// Attempts counts redeliveries GitHub accepted.
 	Attempts int `json:"attempts"`
 	// Refusals counts redelivery requests GitHub refused. Attempts and Refusals add up to the
 	// requests made for the delivery.
 	Refusals int `json:"refusals"`
 	// LastAttemptAt is when the last request was made, accepted or refused.
 	LastAttemptAt time.Time `json:"last_attempt_at,omitzero"`
-	// NextAttemptAt is when the next request is due: the last request plus nine tenths of the
-	// backoff (decide says why). A record without it is due.
 	NextAttemptAt time.Time `json:"next_attempt_at,omitzero"`
 	// FirstDeliveredAt is the oldest failed attempt the sweep has seen for the delivery, kept as
 	// the minimum on every write; the delivery expires 72 hours after it.
@@ -68,16 +64,10 @@ type record struct {
 // clock skew between nodes.
 func claimDeadline() time.Duration { return 3 * githubapp.RequestTimeout }
 
-// claimEndsAt is when a claim written at claimedAt is void and the delivery it holds is decided
-// again (claimDeadline).
 func claimEndsAt(claimedAt time.Time) time.Time { return claimedAt.Add(claimDeadline()) }
 
-// claimEndsAt is the same moment for a record that is InFlight, read from the ClaimedAt the claim
-// wrote. It means nothing for a record that is not, whose ClaimedAt is zero.
 func (r record) claimEndsAt() time.Time { return claimEndsAt(r.ClaimedAt) }
 
-// closed reports that nothing more is asked of the delivery: GitHub recorded an OK attempt for it,
-// or the sweep stopped asking.
 func (r record) closed() bool { return r.Delivered || r.Expired }
 
 // open reports that the delivery is still the sweep's to act on: not closed, and naming the
@@ -85,7 +75,6 @@ func (r record) closed() bool { return r.Delivered || r.Expired }
 // request was sent, which the listing brings back itself.
 func (r record) open() bool { return !r.closed() && r.Delivery.GUID != "" }
 
-// cursorRecord is where the last complete sweep started, and what wrote it.
 type cursorRecord struct {
 	At time.Time `json:"at"`
 	// Indexed is this build's mark on the cursor: every sweep that writes one sets it, and a
@@ -97,8 +86,6 @@ type cursorRecord struct {
 	Indexed bool `json:"indexed"`
 }
 
-// openRecord is one open delivery a sweep decides from its record rather than from a listing: the
-// GUID the record is keyed by, the record, and the revision it was read at.
 type openRecord struct {
 	guid     string
 	record   record

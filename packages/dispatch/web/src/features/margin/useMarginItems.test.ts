@@ -23,7 +23,7 @@ import type {
   DispatchEvent,
   IssueDecisions,
 } from "../../api/types";
-import type { DecisionDocuments } from "../issue-page/decision-review";
+import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {

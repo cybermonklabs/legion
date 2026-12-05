@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -531,7 +532,7 @@ func TestTheMoveWritesItsTextWhereMarkdownCanShowIt(t *testing.T) {
 			}
 			rig.refused(t, "the move of "+out.paragraph+" out of "+out.container, key, out.paragraph, rig.tag(t, out.paragraph),
 				map[string]any{"parent": graphstore.KindIssue + "/" + key, "after": before}, "alice",
-				http.StatusConflict, codeContainerWouldEmpty, out.kind, "#"+out.id)
+				http.StatusConflict, apicode.ContainerWouldEmpty.V1Name(), out.kind, "#"+out.id)
 		}
 	})
 

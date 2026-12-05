@@ -765,8 +765,8 @@ func reachesANode(topic string) string {
 // address fits the store's bound, and its aliases as graphstore's aliases states them - the owner a
 // session's credential proved, the session a person's credential proved, and the raw id a person
 // was recorded under where that is not their canonical login. The person of the last two is the
-// author authorLogin reads off the row, where that author is a person, as commentWriterPeople's
-// first arm reads one. rooms says the database holds the issue rooms' tables (documentTexts).
+// author authorLogin reads off the row, where that author is a person, as actorPeople's first arm
+// reads one (actorAuthor). rooms says the database holds the issue rooms' tables (documentTexts).
 //
 // The people are the ones the census holds to a node (commentWriterPeople), each with the time
 // the first comment naming them was written.

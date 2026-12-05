@@ -27,7 +27,7 @@ type BlockIDCensus struct {
 // roomDocuments uses the conversion's document filter. Uploads that play no role and project
 // documents keep their own rooms and do not contribute to the count.
 var roomDocuments = `select a.id, a.issue_key, a.slug from artifacts a
-	where a.issue_key is not null and a.kind = 'doc' and a.retired_at is null
+	where a.issue_key is not null and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	  and ` + DocumentBandSQL("a") + ` in ('` + string(RankBandVerification) + `', '` +
 	string(RankBandPlan) + `', '` + string(RankBandSpec) + `')`
 

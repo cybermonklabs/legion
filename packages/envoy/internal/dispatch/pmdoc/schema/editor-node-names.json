@@ -20,6 +20,7 @@
     "list_item",
     "ordered_list",
     "paragraph",
+    "plan_role",
     "plan_task",
     "reading",
     "requirement",

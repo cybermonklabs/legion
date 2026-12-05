@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // conversationHeadPageItems lists the items of the issue $1 written by $2 as conversationPageItems
@@ -33,9 +34,9 @@ type headItemOwner struct {
 // answered in conversationNodes' order. It is false, and reads nothing, where a comment of page
 // holds no head row of its conversation columns, or it or one of its blocks is a node the store
 // holds reserved for its author, whom the loaders' predicate compares with who and the rows do not:
-// the caller reads ConversationPageNodes then. serverURL is the deployment whose dashboard URLs
+// the caller reads ConversationPageNodes then. origins are the server's origins whose dashboard URLs
 // each excerpt is cut around, as ConversationNodes cuts them.
-func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, heads *HeadTree, serverURL string) ([]ExcerptedNode, bool, error) {
+func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, heads *HeadTree, origins text.Origins) ([]ExcerptedNode, bool, error) {
 	blocksOf := headCommentBlocks(heads)
 	ids := make([]string, 0, len(page.IDs))
 	written := make([]time.Time, 0, len(page.IDs))
@@ -106,7 +107,7 @@ func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Acto
 	if err := resolveHeadComments(kept, heads, blocksOf, blocks, resolved); err != nil {
 		return nil, false, err
 	}
-	return conversationAnswer(kept, blocks, resolved, asks, serverURL), true, nil
+	return conversationAnswer(kept, blocks, resolved, asks, origins), true, nil
 }
 
 // headReserved is whether the store holds the node of head reserved for its author.

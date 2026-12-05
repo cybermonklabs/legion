@@ -662,16 +662,16 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		t.Helper()
 		node, held := nodes[kindFilterAddress(refs.BlockNodeKind, decision)]
 		if node.Decision == nil || node.Decision.Uncertainty == nil || *node.Decision.Uncertainty != "medium" ||
-			entryJSON(t, node.Decision.Uncertainty) != entryJSON(t, decided.Uncertainty) || entryJSON(t, node.Decision.UncertaintyReason) != entryJSON(t, decided.UncertaintyReason) {
-			t.Errorf("%s answers d1's decision %s, want uncertainty medium and the reason %s, as the entries answer them (d1: %s)", read, entryJSON(t, node.Decision), entryJSON(t, decided.UncertaintyReason),
+			asJSON(t, node.Decision.Uncertainty) != asJSON(t, decided.Uncertainty) || asJSON(t, node.Decision.UncertaintyReason) != asJSON(t, decided.UncertaintyReason) {
+			t.Errorf("%s answers d1's decision %s, want uncertainty medium and the reason %s, as the entries answer them (d1: %s)", read, asJSON(t, node.Decision), asJSON(t, decided.UncertaintyReason),
 				kindFilterNodeOf(node, held))
 		}
 		ask, askHeld := nodes[kindFilterAddress(graphstore.KindAsk, asked)]
-		if ask.Ask == nil || entryJSON(t, ask.Ask.Answer) != entryJSON(t, answered.Answer) || entryJSON(t, ask.Ask.Selected) != entryJSON(t, answered.Selected) ||
-			entryJSON(t, ask.Ask.AnsweredBy) != entryJSON(t, answered.AnsweredBy) || entryJSON(t, ask.Ask.AnsweredAt) != entryJSON(t, answered.AnsweredAt) ||
+		if ask.Ask == nil || asJSON(t, ask.Ask.Answer) != asJSON(t, answered.Answer) || asJSON(t, ask.Ask.Selected) != asJSON(t, answered.Selected) ||
+			asJSON(t, ask.Ask.AnsweredBy) != asJSON(t, answered.AnsweredBy) || asJSON(t, ask.Ask.AnsweredAt) != asJSON(t, answered.AnsweredAt) ||
 			ask.Ask.AnsweredBy == nil || *ask.Ask.AnsweredBy != "alice" {
 			t.Errorf("%s answers a1's answer %s, want alice's, as the entries answer it: answer %s, selected %s, answered_by %s, answered_at %s (a1: %s)", read,
-				entryJSON(t, ask.Ask), entryJSON(t, answered.Answer), entryJSON(t, answered.Selected), entryJSON(t, answered.AnsweredBy), entryJSON(t, answered.AnsweredAt),
+				asJSON(t, ask.Ask), asJSON(t, answered.Answer), asJSON(t, answered.Selected), asJSON(t, answered.AnsweredBy), asJSON(t, answered.AnsweredAt),
 				kindFilterNodeOf(ask, askHeld))
 		}
 	}
@@ -732,7 +732,7 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	viewNodes, _ := kindFilterUnion([]treeAnswer{view})
 	requireDecisionMembers("?view=decisions of "+key, viewNodes)
 	if node, held := viewNodes[kindFilterAddress(refs.BlockNodeKind, decision)]; node.Decision == nil || node.Decision.Kept == nil || node.Decision.Kept.KeptBy != "alice" {
-		t.Errorf("?view=decisions of %s answers d1's decision %s, want it kept by alice (d1: %s)", key, entryJSON(t, node.Decision), kindFilterNodeOf(node, held))
+		t.Errorf("?view=decisions of %s answers d1's decision %s, want it kept by alice (d1: %s)", key, asJSON(t, node.Decision), kindFilterNodeOf(node, held))
 	}
 	decider, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, decision, []string{graphstore.TupleDecidedBy})
 	if err != nil || len(decider) != 1 {
@@ -798,7 +798,7 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 			atSaved, savedNode = savedR1[0].Checks, savedR1[0]
 		}
 		t.Errorf("r1 of %s answers checks %s at the head and %s at version %d of the spec query, want 1, h1 alone once h2 serves r2, and 2, h1 and h2 at that version (r1 at the head: %s; at that version: %s)",
-			key, entryJSON(t, atHead), entryJSON(t, atSaved), pinned, kindFilterNodeOf(headNode, len(headR1) == 1), kindFilterNodeOf(savedNode, len(savedR1) == 1))
+			key, asJSON(t, atHead), asJSON(t, atSaved), pinned, kindFilterNodeOf(headNode, len(headR1) == 1), kindFilterNodeOf(savedNode, len(savedR1) == 1))
 	}
 
 	// A stored ask block matches no kind by itself, and stands in a read only as the ancestor of a

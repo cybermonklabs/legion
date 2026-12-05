@@ -7,38 +7,36 @@ import (
 )
 
 // R7: "The procedure is the text of the check and the code that runs it, so a change to either ends
-// the standing of earlier results." A run of a program check of production or of the graph records
-// the commit of the test that ran (TestCommit), and it counts only while no file of the check's tie
-// differs between that commit and the subject's, as its failing example does (R9: "its test, as it
-// is now"). A failing example that the new test caught does not make a run of the old test count.
-// Each row: subject c2 under deploy d2, where c2 differs from c1 in changed; a pass of the row's
-// check at the test of runCommit, and a failing example that the test at c2 caught (author-b's fault
-// in author-a's test); C taken out, so that L and T follow the row's check alone.
-func TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt(t *testing.T) {
+// the standing of earlier results." R8: a result counts
+// only at the commit that it read, and Dispatch reads no file to decide it. A run of a program
+// check of production or of the graph records the commit of the test that ran (TestCommit), and it
+// counts only where that commit is the subject's, whatever changed between the two; its failing
+// example counts so too (R9: "its test, as it is now"). Each row: subject c2 under deploy d2,
+// where c2 differs from c1 in docs/x.md, a file of no tie; a pass of the row's check at the test
+// of runCommit, and a failing example that the test at c2 caught (author-b's fault in author-a's
+// test); C taken out, so that L and T follow the row's check alone.
+func TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest(t *testing.T) {
 	t.Parallel()
-	listenerTest := "packages/envoy/cmd/listener/restart_test.go"
 	for _, row := range []struct {
-		name               string
-		check              Check
-		changed, runCommit string
-		want               CheckState // ID "" is the row's check
-		statements         string     // the state of L and of T
+		name       string
+		check      Check
+		runCommit  string
+		want       CheckState // ID "" is the row's check
+		statements string     // the state of L and of T
 	}{
-		{"control: production, c2 changes a file outside the tie", checkStateProductionProgram, "docs/x.md", "c1",
-			CheckState{State: "true", Reason: "passed", From: "d2"}, "met"},
-		{"production, c2 changes the test, and the pass ran the test of c1", checkStateProductionProgram, listenerTest, "c1",
+		{"production, the pass ran the test of c1", checkStateProductionProgram, "c1",
 			CheckState{State: "unknown", Reason: "subject_moved"}, "unknown"},
-		{"control: production, c2 changes the test, and the pass ran the test of c2", checkStateProductionProgram, listenerTest, "c2",
+		{"control: production, the pass ran the test of c2", checkStateProductionProgram, "c2",
 			CheckState{State: "true", Reason: "passed", From: "d2"}, "met"},
-		{"control: the graph, c2 changes a file outside the tie", checkStateGraphProgram, "docs/x.md", "c1",
+		{"the graph, the pass ran the test of c1", checkStateGraphProgram, "c1",
+			CheckState{State: "unknown", Reason: "subject_moved"}, "unknown"},
+		{"control: the graph, the pass ran the test of c2", checkStateGraphProgram, "c2",
 			CheckState{State: "true", Reason: "passed", From: "tx1"}, "met"},
-		{"the graph, c2 changes the test, and the pass ran the test of c1", checkStateGraphProgram, listenerTest, "c1",
-			CheckState{State: "unknown", Reason: "subject_moved"}, "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newCheckCase(t)
-			s.programBase(row.check, row.changed)
+			s.programBase(row.check)
 			s.Results = append(s.Results, programResult(row.check, ResultRun, OutcomePass, row.runCommit, time.Hour),
 				programResult(row.check, ResultFailingExample, OutcomeFail, "c2", 65*time.Minute))
 			want := row.want
@@ -53,12 +51,12 @@ func TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt(t *testing.T) {
 // program check of production runs in the legs of its job's matrix, as a code check does: the newest
 // result of each leg counts, a newer result replaces an older one only in its own leg, a leg whose
 // run of the job ended with no result that counts reads unknown, and legs whose newest results
-// disagree read unknown. Each row: Q at subject c2 under deploy d2, where c2 differs from c1 outside
-// the tie, or, in a row that carries, at c3, which differs from c2 outside the tie too, so that the
-// results of the test at c2 count there (the test of c2 is the test of c3, deriveChecks step 4); the
+// disagree read unknown. Each row: Q at subject c2 under deploy d2, where c2 differs from c1
+// outside the tie, or, in a row that moves on, at c3, where no run read the test of c3, so nothing
+// of c2 counts (R8); the
 // runs of legs linux and arm of Q's job ended at c2; the row's runs under d2 at the test of c2, and a
 // failing example that the test at c2 caught; C taken out. A leg that ended with no result at c2
-// counts wherever the results of the test of c2 count.
+// counts at c2 alone.
 func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 	t.Parallel()
 	q := checkStateProductionProgram
@@ -70,7 +68,7 @@ func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 		runs       []Result
 		want       CheckState
 		statements string
-		carries    bool // the subject is c3, where the results of c2 count
+		movedOn    bool // the subject is c3, where no result of c2 counts
 	}{
 		{"control: leg linux and leg arm pass", []Result{run("linux", OutcomePass, time.Hour), run("arm", OutcomePass, time.Hour)},
 			CheckState{State: "true", Reason: "passed", From: "d2"}, "met", false},
@@ -78,10 +76,8 @@ func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 			CheckState{State: "unknown", Reason: "disagree", Disagree: true}, "unknown", false},
 		{"leg linux passes, and the run of leg arm ended with no result", []Result{run("linux", OutcomePass, time.Hour)},
 			CheckState{State: "unknown", Reason: "ci_fault", Detail: "arm"}, "unknown", false},
-		{"leg linux passes, and the run of leg arm ended with no result, at c3, where the results of c2 count", []Result{run("linux", OutcomePass, time.Hour)},
-			CheckState{State: "unknown", Reason: "ci_fault", Detail: "arm"}, "unknown", true},
-		{"control: leg linux and leg arm pass, at c3, where the results of c2 count", []Result{run("linux", OutcomePass, time.Hour), run("arm", OutcomePass, time.Hour)},
-			CheckState{State: "true", Reason: "passed", From: "d2"}, "met", true},
+		{"the subject is c3, and every run read the test of c2", []Result{run("linux", OutcomePass, time.Hour), run("arm", OutcomePass, time.Hour)},
+			CheckState{State: "unknown", Reason: "subject_moved"}, "unknown", true},
 		{"control: in leg arm a newer pass replaces a failure, and leg linux passes", []Result{
 			run("arm", OutcomeFail, time.Hour), run("arm", OutcomePass, 2*time.Hour), run("linux", OutcomePass, 2*time.Hour)},
 			CheckState{State: "true", Reason: "passed", From: "d2"}, "met", false},
@@ -94,7 +90,7 @@ func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 			s.add(q)
 			s.commit("c2", "c1", "docs/x.md")
 			s.Subject = Point{Commit: "c2", Deploy: "d2"}
-			if row.carries {
+			if row.movedOn {
 				s.commit("c3", "c2", "docs/x.md")
 				s.Subject.Commit = "c3"
 			}
@@ -126,12 +122,12 @@ func deriveAlone(t *testing.T, s *checkCase, want CheckState, statements string)
 
 // productionProgram is the case of item 19: the program check Q of production, with a pass under
 // deploy d2 of its test at c2, and a failing example that its test, at commit testCommit, caught;
-// subject c2 under deploy d2, where c2 differs from c1 in changed.
-func (s *checkCase) productionProgram(changed, testCommit string) {
+// subject c2 under deploy d2, where c2 differs from c1 in docs/x.md, a file of no tie.
+func (s *checkCase) productionProgram(testCommit string) {
 	s.t.Helper()
 	q := checkStateProductionProgram
 	s.add(q)
-	s.commit("c2", "c1", changed)
+	s.commit("c2", "c1", "docs/x.md")
 	s.Subject = Point{Commit: "c2", Deploy: "d2"}
 	run := productionRun(q, "d2", OutcomePass, checkStateRun.Add(time.Hour))
 	run.TestCommit = "c2"
@@ -141,13 +137,13 @@ func (s *checkCase) productionProgram(changed, testCommit string) {
 }
 
 // programBase is the base of programPass, passReadAnotherSubject and
-// TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt: the program check q of production or of
-// the graph, with C's tie, and subject c2 under deploy d2 at tx1, where c2 changes changed from c1.
-func (s *checkCase) programBase(q Check, changed string) {
+// TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest: the program check q of production or of
+// the graph, with C's tie, and subject c2 under deploy d2 at tx1, where c2 changes docs/x.md from c1.
+func (s *checkCase) programBase(q Check) {
 	s.t.Helper()
 	s.add(q)
 	s.tieLikeC(q.ID)
-	s.commit("c2", "c1", changed)
+	s.commit("c2", "c1", "docs/x.md")
 	s.Subject = Point{Commit: "c2", Deploy: "d2", GraphTx: "tx1"}
 }
 
@@ -156,7 +152,7 @@ func (s *checkCase) programBase(q Check, changed string) {
 // faultCommit caught.
 func (s *checkCase) programPass(q Check, runCommit, faultCommit string) {
 	s.t.Helper()
-	s.programBase(q, "docs/x.md")
+	s.programBase(q)
 	s.Results = append(s.Results, programResult(q, ResultRun, OutcomePass, runCommit, time.Hour),
 		programResult(q, ResultFailingExample, OutcomeFail, faultCommit, 65*time.Minute))
 }
@@ -192,7 +188,7 @@ func readAt(q Check, r Result, deploy, graphTx string) Result {
 // refused, CI's refusal of q at c1.
 func passReadAnotherSubject(q Check, refused bool) func(c *checkCase) {
 	return func(c *checkCase) {
-		c.programBase(q, "docs/x.md")
+		c.programBase(q)
 		c.Results = append(c.Results, readAt(q, programResult(q, ResultRun, OutcomePass, "c1", time.Hour), "d1", "tx2"))
 		c.JobRuns = []JobRun{{Job: q.Test.Job, Commit: "c2", Ended: true}}
 		if refused {

@@ -32,8 +32,8 @@ func logged() (*slog.Logger, *bytes.Buffer) {
 // program does not start: ENVOY_SESSION_REAP_INTERVAL=0 reached time.NewTicker and panicked the
 // listener's reaper loops before these readers existed. A value time.ParseDuration cannot read
 // is a WARN and the default, since a program never refuses to start over a malformed duration.
-// A setting where zero says something - ENVOY_UNPLACEABLE_RETRY_WINDOW=0s, which asks for no
-// retry at all - is read through Duration, which takes it.
+// A setting where zero says something - ENVOY_UNPLACEABLE_RETRY_WINDOW=0s, which asks for no wait
+// before a wake is reported - is read through Duration, which takes it.
 func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 	const name = "ENVOY_SESSION_REAP_INTERVAL"
 	for _, value := range []string{"0", "0s", "-1m"} {
@@ -70,12 +70,13 @@ func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 		}
 	})
 	t.Run("a setting zero speaks for keeps taking it", func(t *testing.T) {
-		// ENVOY_UNPLACEABLE_RETRY_WINDOW=0s asks the listener to retry an unplaceable delivery
-		// not at all; its own default is five minutes (defaultUnplaceableRetryWindow).
+		// ENVOY_UNPLACEABLE_RETRY_WINDOW=0s asks the listener for no wait before it reports the
+		// wake of a session with no record; its own default is a minute
+		// (defaultUnplaceableRetryWindow).
 		const window = "ENVOY_UNPLACEABLE_RETRY_WINDOW"
 		logger, _ := logged()
-		if got := envconf.Duration(logger, environment(map[string]string{window: "0s"}), window, 5*time.Minute); got != 0 {
-			t.Fatalf("Duration(\"0s\") = %s, want the zero window that asks for no retry", got)
+		if got := envconf.Duration(logger, environment(map[string]string{window: "0s"}), window, time.Minute); got != 0 {
+			t.Fatalf("Duration(\"0s\") = %s, want the zero window that asks for no wait", got)
 		}
 	})
 }
@@ -114,5 +115,28 @@ func TestSessionWindowsReadsTheTwoWindowsBothProgramsCarry(t *testing.T) {
 				t.Fatalf("SessionWindows with %s=0s = %s, %s, %v; want a refusal naming %s", name, live, horizon, err, name)
 			}
 		})
+	}
+}
+
+// A renamed setting is read under its current name when that holds a value that is not blank,
+// else under its former name when that does, else under its current name, so the current name
+// wins when both are set and a missing value is named by it.
+func TestRenamedReadsTheFormerNameWhileTheCurrentOneIsBlank(t *testing.T) {
+	const current, former = "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "the former name alone", env: map[string]string{former: " 5341243 "}, want: former},
+		{name: "both names", env: map[string]string{current: "5341240", former: "5341243"}, want: current},
+		{name: "the current name alone", env: map[string]string{current: "5341240"}, want: current},
+		{name: "a blank current name beside the former", env: map[string]string{current: "  ", former: "5341243"}, want: former},
+		{name: "a blank former name alone", env: map[string]string{former: "  "}, want: current},
+		{name: "neither name", env: map[string]string{}, want: current},
+	} {
+		if got := envconf.Renamed(environment(c.env), current, former); got != c.want {
+			t.Errorf("%s: Renamed = %s, want %s", c.name, got, c.want)
+		}
 	}
 }

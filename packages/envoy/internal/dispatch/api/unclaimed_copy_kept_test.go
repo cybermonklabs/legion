@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -52,11 +53,11 @@ func TestAnAgentMovesAndDeletesNoUnclaimedCopyOfAnAnsweredAsk(t *testing.T) {
 	// The shared bearer names the session it writes for, as every agent's write does.
 	moved := refusedWith(t, "the agent's move of the unclaimed copy "+copied.blockNode,
 		patchNode(t, copied.handler, copied.issue, copied.blockNode, tag, map[string]any{"parent": held.ToKind + "/" + held.ToID, "actor": sessionActor()}, ""),
-		http.StatusConflict, codeAnsweredAskKept)
+		http.StatusConflict, apicode.AnsweredAskKept.V1Name())
 	deleted := refusedWith(t, "the agent's delete of the unclaimed copy "+copied.blockNode,
 		serveNodeRequest(t, copied.handler, http.MethodDelete, deleteNodePath(copied.issue, copied.blockNode, false, 1),
 			map[string]any{"actor": sessionActor()}, http.Header{"Authorization": {"Bearer agent-token"}, "If-Match": {tag}}),
-		http.StatusConflict, codeAnsweredAskKept)
+		http.StatusConflict, apicode.AnsweredAskKept.V1Name())
 	for what, message := range map[string]string{"move": moved, "delete": deleted} {
 		if !strings.Contains(message, question) {
 			t.Errorf("the refusal of the agent's %s of the copy quotes no %q: %s", what, question, message)

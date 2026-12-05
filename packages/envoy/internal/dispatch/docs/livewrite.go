@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"weak"
 
@@ -67,6 +66,10 @@ type liveWrite struct {
 	// closed issue (gateAppend, appendBrowser). A write that never read the owner holds the zero
 	// value, which forks as every write does.
 	ownerClosed bool
+	// issueRoom is whether room is an issue's tree artifact (owner.Kind == "tree", read beside the
+	// owner lock in joinLiveWrite): a room shared across the issue's tree and role documents, whose
+	// stored history an upload of one document must never rebuild (recordLiveOperation).
+	issueRoom bool
 	// followsUnsettled is whether opening the write took over a settlement of the document that an
 	// earlier write had armed and that had not run yet (openLiveWrite, takeOverSettlementLocked):
 	// the write is one of a run of writes inside the settle delay. Such a write publishes into the
@@ -96,7 +99,13 @@ type liveWrite struct {
 	forkSeq    uint64
 	forkHold   *roomHold
 	cold       bool
-	updates    [][]byte
+	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
+	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
+	// transaction reads still holds the replaced history until it commits, so a fork built again
+	// (rebuildFork) starts from an empty document, not from the store.
+	rebuilt   bool
+	rebuiltAt int
+	updates   [][]byte
 	// renderings are, one for each of updates and index for index, what the room's update
 	// observer may take in place of rendering the room after that update (publishedRendering):
 	// the operation's own rendering of the fork it left, for an operation whose fork was read warm,
@@ -151,7 +160,7 @@ type liveWrite struct {
 	// version write does not refresh the same tree's anchors a second time.
 	anchorsTree *pmdoc.Node
 	// readTree is the document as the transaction's read of it found it, the tree its first
-	// operation started from (applyLiveWritten), nil until one ran: the tree a version of the
+	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
 	// write compares with the block index for the room's removals no settlement holds
 	// (roomReadTree, holdRoomRemovals), since what the transaction's own operations took out is
 	// theirs to hold or refuse (answerDroppedAnsweredAsks).
@@ -383,7 +392,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, target live
 	if err != nil {
 		return nil, err
 	}
-	write.ownerClosed = !open
+	write.ownerClosed, write.issueRoom = !open, owner.Kind == "tree"
 	return write, nil
 }
 
@@ -394,11 +403,11 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, target live
 // retired document's fragment (roomLayoutSQL), so text written into it would be stored where no
 // version and no index reads it.
 //
-// It reads the document's own artifacts.retired_at under the owner lock joinLiveWrite took for the
-// transaction's write to the room (lockArtifactOwner on the room), which is the lock
-// RetireDocument takes for the document (lockArtifactOwner on the document): an issue's room is
-// its tree artifact, whose owner is the issue, and only the issue's own documents join its room
-// (api's issue create and upload, each under the issue's owner lock), so both are
+// It reads the document's own retirement row (artifact_retirements) under the owner lock
+// joinLiveWrite took for the transaction's write to the room (lockArtifactOwner on the room), which
+// is the lock RetireDocument takes for the document (lockArtifactOwner on the document): an
+// issue's room is its tree artifact, whose owner is the issue, and only the issue's own documents
+// join its room (api's issue create and upload, each under the issue's owner lock), so both are
 // store.IssueOwner of that issue. The lock is held to the end of the transaction, so a retirement
 // committed before this read, which reads it, or waits for the write's transaction to end.
 //
@@ -410,7 +419,7 @@ func refuseRetiredFragment(ctx context.Context, tx pgx.Tx, target liveTarget) er
 		return nil
 	}
 	owner := artifactOwner{Retired: true}
-	err := tx.QueryRow(ctx, `select name, slug, issue_key from artifacts where id = $1 and retired_at is not null`, target.document).Scan(&owner.Name, &owner.Slug, &owner.IssueKey)
+	err := tx.QueryRow(ctx, `select a.name, a.slug, a.issue_key from artifacts a where a.id = $1 and exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`, target.document).Scan(&owner.Name, &owner.Slug, &owner.IssueKey)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
@@ -451,7 +460,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, room string
 		state := s.lockState(room)
 		if state.reloading {
 			s.unlockState(room, state)
-			slog.Warn("dispatch: refuse a write on a document room closing on a replaced stored history", "room", room)
+			s.log().Warn("dispatch: refuse a write on a document room closing on a replaced stored history", "room", room)
 			return nil, fmt.Errorf("%w: room %s", errRoomReloading, room)
 		}
 		if retiring := state.retiring; retiring != nil {
@@ -586,7 +595,13 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // since the fork holds those updates and the replica does not yet.
 func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
-	if write.cold {
+	updates := write.updates
+	switch {
+	case write.rebuilt:
+		// The transaction's stored history is its own rebuild's seed and what followed it; the
+		// store it reads still holds the history the seed replaces (reseatRebuilt).
+		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
+	case write.cold:
 		loaded, err := s.persistence.Load(ctx, string(write.room))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -594,7 +609,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
-	} else {
+	default:
 		live := s.srv.GetDoc(string(write.room))
 		if live == nil {
 			return nil, errForkReleased
@@ -604,7 +619,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, err
 		}
 	}
-	for _, update := range write.updates {
+	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
 			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
 		}
@@ -829,6 +844,27 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// (applyMargin) and its operations' renderings are never published (publishedRendering).
 	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
+	return fork, nil
+}
+
+// reseatRebuilt seats write on the history its transaction has just stored in place of the one
+// its fork was read from (rebuildUpload, RebuildTx): seed, that history's one update, decoded under
+// a client of its own, since every client of the replaced history is retired. It sets every fork
+// field coldFork sets, as a cold fork of the seed would: no room behind it, so no read point, no
+// replica's mark or rendering, and no in-flight credit. The fork hold stays what the transaction's
+// read held, the replaced history through its head, which is what the upload's version takes out
+// of the pending authors (uploadCapture). The seed is the next of write's updates once the
+// operation records it, so rebuiltAt is that index, from which a fork built again starts
+// (rebuildFork).
+func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
+	fork, err := buildFork(crdt.NewClientID(), seed)
+	if err != nil {
+		return nil, fmt.Errorf("decode rebuilt document: %w", err)
+	}
+	w.clientID = fork.ClientID()
+	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
+	w.forkedFrom, w.forkRead, w.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return fork, nil
 }
 
@@ -1080,7 +1116,7 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor, document 
 // error, and every write to the document until it recovered again would be refused.
 func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.finishLiveWrite(write)
-	s.hooks.parkLiveWrite(string(write.room), PauseAfterCommit)
+	s.hooks.parkLiveWrite(s.logger, string(write.room), PauseAfterCommit)
 	defer s.closeShadow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
@@ -1089,7 +1125,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	// Where no room holds the document (coldFork) the publish arms the document's settlement,
 	// whose warm-up loads the room from the store when it runs, as a browser's open of the
 	// document does, and loads none itself unless the write is one of a run (publishLoadsRoom). A
-	// room's shadow the commit installed keeps the fork (newShadow, installShadowLocked).
+	// room's shadow the commit installed keeps the fork (newShadow, installShadowLocked) and
+	// applies the room's later commits to it as it measures them, so from the commit on the fork is
+	// the shadow's and describes no state of the write's.
 	write.releaseFork()
 	if !s.roomHeld(string(write.room)) {
 		if len(write.updates) == 0 {
@@ -1111,7 +1149,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if err == nil {
 			continue
 		}
-		slog.Error("dispatch: publish committed live document write", "room", string(write.room), "error", err)
+		s.log().Error("dispatch: publish committed live document write", "room", string(write.room), "error", err)
 		if s.afterPublishRefused != nil {
 			s.afterPublishRefused(string(write.room))
 		}

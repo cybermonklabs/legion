@@ -23,7 +23,7 @@ type headViewArmBlock struct {
 
 // headViewArmBlocks are the blocks of each kind an arm of headRowsView reads, and of each kind it
 // must leave unread, for a view of check and requirement: an arm reads a block through the index
-// that holds its kind (migration 20261128054905_issue_tree_head_view_indexes). The last two are no
+// that holds its kind (migration 20261205010003_issue_tree_head_view_indexes). The last two are no
 // blocks of the issue's own documents - one of another issue's document placed under the issue,
 // whose address sorts below `ARM-1/`, and a finding of a lens, whose address sorts from `ARM-10` on
 // - which a view reads whole, and which rank before every block of the issue's own documents.

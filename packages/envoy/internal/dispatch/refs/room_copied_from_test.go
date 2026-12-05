@@ -17,7 +17,7 @@ import (
 func indexRoomCopies(t *testing.T, tx pgx.Tx, tree, treeRef string, versions Versions, version typedVersion, copies map[string]string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, won, _, _, err := IndexBlocks(ctx, tx, tree, versions, version.markdown, version.blocks, version.located, version.pointers, "", TypedFacts{}); err != nil || !won {
+	if _, won, _, _, err := IndexBlocks(ctx, tx, tree, versions, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{}); err != nil || !won {
 		t.Fatalf("index the room: won %t, %v", won, err)
 	}
 	_, newest := versions.Newest(tree)
@@ -57,7 +57,7 @@ func TestTheQuestionMapOfARoomsDocumentReadsItsCopiesNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the question map of the Verification document: %v", err)
 	}
-	ref := text.Extract("dispatch://WIND-1/ask/"+first, "")[0]
+	ref := text.Extract("dispatch://WIND-1/ask/"+first, text.Origins{})[0]
 	if want := map[string]text.Ref{"c": ref, "d": ref}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the question map of the room's Verification document = %#v; want %#v, the source both copies' nodes state", got, want)
 	}
@@ -89,8 +89,11 @@ func TestTheStandingCopiesOfARoomLeaveARetiredFragmentsCopyOut(t *testing.T) {
 	if len(standing) != 2 {
 		t.Fatalf("the room's standing copies before the retirement are %#v, want c and v, or this test proves nothing", standing)
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1::uuid`, verification); err != nil {
-		t.Fatalf("retire the Verification document: %v", err)
+	if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, verification); err != nil {
+		t.Fatalf("record the Verification document's retirement: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, verification); err != nil {
+		t.Fatalf("clear the Verification document's role: %v", err)
 	}
 
 	standing, err = DocumentCopiedFrom(ctx, tx, tree)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The tree read (GET /api/v1/issues/{key}/tree) answers one issue's tree as one reader may see
@@ -128,22 +130,22 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 	query := r.URL.Query()
 	asked := treeReadQuery{key: r.PathValue("key"), view: query.Get("view")}
 	if query.Has("view") && !slices.Contains(issueTreeViews, asked.view) {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "view must be one of spec, verification, plan and decisions, or absent for the whole tree")
+		writeError(w, r, apicode.InvalidQuery, "view must be one of spec, verification, plan and decisions, or absent for the whole tree")
 		return
 	}
 	var err error
 	if asked.kinds, err = parseTreeKinds(query); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if query.Has("v") {
 		if asked.view == "" {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, "v names a version of a view's query node: give view beside it")
+			writeError(w, r, apicode.InvalidQuery, "v names a version of a view's query node: give view beside it")
 			return
 		}
 		number, valid := parseVersionNumber(query.Get("v"))
 		if !valid {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("v must be a version number, from 1 to %d", maxIntegerColumn))
+			writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("v must be a version number, from 1 to %d", maxIntegerColumn))
 			return
 		}
 		asked.version = number
@@ -151,7 +153,7 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 	if query.Has("comments_before") {
 		position, ok := refs.ParseCommentPosition(query.Get("comments_before"))
 		if !ok {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, commentsBeforeRefusal(asked.key))
+			writeError(w, r, apicode.InvalidQuery, commentsBeforeRefusal(asked.key))
 			return
 		}
 		asked.before = &position
@@ -159,23 +161,23 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 	if cursor := query.Get("cursor"); cursor != "" {
 		position, parsed := parseTreeCursor(cursor)
 		if !parsed {
-			s.writeHandlerError(w, malformedTreeCursor(asked.key))
+			s.writeHandlerError(w, r, malformedTreeCursor(asked.key))
 			return
 		}
 		if err := cursorBesideCommentsBefore(asked.key, position.before, asked.before); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		asked.cursor = &position
 	}
 	if err := s.requireIssueExists(r.Context(), asked.key); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer, plan, err := read(r.Context(), who, asked, trees)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
@@ -216,7 +218,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, query treeR
 	}
 	newBuilder := func(everyText bool, otherText []refs.CommentPosition) *issueTreeBuilder {
 		return &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query,
-			pageSize: cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize), serverURL: s.deps.ServerURL, everyText: everyText, otherText: otherText}
+			pageSize: cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize), origins: s.deps.Origins, everyText: everyText, otherText: otherText}
 	}
 	builder := newBuilder(false, nil)
 	err = builder.build()
@@ -289,10 +291,10 @@ type issueTreeBuilder struct {
 	untied      []refs.Target
 	// pageSize is the most nodes one page answers (window).
 	pageSize int
-	// serverURL is the deployment the read is served from, whose dashboard URLs each node's
-	// excerpt is cut around as references (refs.ExcerptedNodes).
-	serverURL string
-	cut       refs.TreeCut
+	// origins is the server's web origins (Deps.Origins), whose dashboard URLs each node's excerpt
+	// is cut around as references (refs.ExcerptedNodes).
+	origins text.Origins
+	cut     refs.TreeCut
 	// past says the read reads the store at a cut older than the head (issueTreeReadCut): a
 	// version's, or the seq of a later page's cursor, which walks the tuples at that cut and loads
 	// the blocks a later write deleted from it (readHistoricalBlocks).
@@ -758,13 +760,13 @@ func issueTreeCut(ctx context.Context, q pgx.Tx, key, view string, version int) 
 		where a.issue_key = $1`,
 		key, view, version).Scan(&held, &readSeq, &at)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !held {
-		return refs.TreeCut{}, errorf(http.StatusNotFound, "QUERY_VERSION_NOT_FOUND", "the %s query of %s holds no version %d", view, key, version)
+		return refs.TreeCut{}, errorf(apicode.QueryVersionNotFound, "the %s query of %s holds no version %d", view, key, version)
 	}
 	if err != nil {
 		return refs.TreeCut{}, fmt.Errorf("read version %d of the %s query of %s: %w", version, view, key, err)
 	}
 	if readSeq == nil {
-		return refs.TreeCut{}, errorf(http.StatusNotFound, "QUERY_VERSION_NOT_RECORDED",
+		return refs.TreeCut{}, errorf(apicode.QueryVersionNotRecorded,
 			"version %d of the %s query of %s was written before the record of the store revision it reads: no read of it at that revision is recorded",
 			version, view, key)
 	}
@@ -1189,7 +1191,7 @@ func (b *issueTreeBuilder) readFacts(targets []refs.Target) error {
 			loaderTargets = append(loaderTargets, refs.Target{Kind: kind, ID: target.ID})
 		}
 	}
-	loaded, err := refs.ExcerptedNodes(b.ctx, b.q, b.who, loaderTargets, b.serverURL)
+	loaded, err := refs.ExcerptedNodes(b.ctx, b.q, b.who, loaderTargets, b.origins)
 	if err != nil {
 		return err
 	}
@@ -2016,7 +2018,7 @@ func (b *issueTreeBuilder) readMembers() error {
 		return fmt.Errorf("read the texts of the tree of %s: %w", b.key, err)
 	}
 	if len(itemBlocks) > 0 {
-		texts, err := refs.BlockTexts(b.ctx, b.q, b.who, itemBlocks)
+		texts, _, err := refs.BlockTexts(b.ctx, b.q, b.who, itemBlocks)
 		if err != nil {
 			return err
 		}
@@ -2319,7 +2321,7 @@ func (b *issueTreeBuilder) roleBlock(target refs.Target) (refs.BlockRow, bool) {
 // constrained_by, changed_by_run or decided_by tuple naming it, and on no other (R8). A cursor
 // that names no node of the order is 400 INVALID_QUERY, and a cursor of the read with no view or
 // with kind that names a digest of the documents other than this read's, whose skeleton then
-// opens other blocks than its first page's did, is 409 TREE_CURSOR_STALE (codeTreeCursorStale):
+// opens other blocks than its first page's did, is 409 TREE_CURSOR_STALE (apicode.TreeCursorStale):
 // either way the reader reads the first page again.
 func (b *issueTreeBuilder) window() error {
 	order := b.answered()
@@ -2328,10 +2330,10 @@ func (b *issueTreeBuilder) window() error {
 	start := 0
 	if position := b.cursor; position != nil {
 		if b.skeleton != nil && position.documents != "" && position.documents != b.documents {
-			return errorf(http.StatusConflict, codeTreeCursorStale, "cursor names a read of the tree of %s whose documents changed since its first page: read the first page again", b.key)
+			return errorf(apicode.TreeCursorStale, "cursor names a read of the tree of %s whose documents changed since its first page: read the first page again", b.key)
 		}
 		if start = slices.Index(walk, position.node); start < 0 {
-			return errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor names no node of the tree of %s: read the first page again", b.key)
+			return errorf(apicode.InvalidQuery, "cursor names no node of the tree of %s: read the first page again", b.key)
 		}
 	}
 	placement := b.contextPlacement(walk, context)

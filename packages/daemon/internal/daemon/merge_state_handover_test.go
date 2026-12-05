@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A head GitHub has answered for reaches its base's reads, and they read it until GitHub's answer is
@@ -284,7 +285,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 						}
 					}
 					// The push to main commits while the climb's first read runs.
-					w.queueBaseMergeStates("acme/widgets", "main", []string{"CAPTURE-1"})
+					w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1"}})
 					return cleanPull
 				case read < push:
 					return cleanPull
@@ -302,7 +303,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 			t.Cleanup(cancel)
 			go rig.w.readMergeStates(ctx)
 			if tc.handed {
-				rig.w.queueBaseRead(acme, "main", map[string]string{"CAPTURE-1": "code"}, false)
+				rig.w.queueBaseReads(acme, "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
 				// The climb notes this batch and this request as it begins: nothing else puts the
 				// issue anywhere before it, and the follow's first read is two hours on.
 				if held, asked := rig.w.heldUnder("CAPTURE-1"); held != key || asked == 0 {
@@ -340,7 +341,7 @@ func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseRead(ghrepo.MustParse("acme/widgets"), "main", map[string]string{"CAPTURE-1": "code"}, false)
+	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
 	rig.w.queueMergeState("CAPTURE-1")
 
 	testwait.Eventually(t, "the climb's read, and the climb and the base's batch to end", func() bool {
@@ -364,6 +365,19 @@ type armedFailure struct {
 // was armed.
 func (a *armedFailure) fire() bool {
 	return a.on.CompareAndSwap(true, false)
+}
+
+// failingIssueRecords fails one armed issue read so a test can make the post-start phase check fail.
+type failingIssueRecords struct {
+	record.Store
+	armed *armedFailure
+}
+
+func (s failingIssueRecords) Issue(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, error) {
+	if s.armed.fire() {
+		return nil, errors.New("the database closed the connection")
+	}
+	return s.Store.Issue(ctx, tx, issue)
 }
 
 // failingPullRecords is a runtime's records whose next read of a pull request's row (PullRequestRow,

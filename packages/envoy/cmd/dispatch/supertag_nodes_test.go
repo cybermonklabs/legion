@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,13 +97,17 @@ const backfillVersion = 20261121060636
 var unreleasedVersionsBelowTheBackfill = []int{
 	20261110224508, 20261116015042, 20261116015056, 20261116015736, 20261116035709, 20261116081010,
 	20261116081157, 20261116085957, 20261116092210, 20261116092211, 20261116092212, 20261116092213,
-	20261116092214, 20261116092215, 20261116172615, 20261116232217, 20261117002006, 20261117002045,
-	20261117025900, 20261117025901, 20261117025902, 20261117025903, 20261117025904, 20261117025905,
-	20261117025906, 20261117025907, 20261117025908, 20261117025909, 20261117025910, 20261117042519,
-	20261117045607, 20261117093337, 20261117100008, 20261117100010, 20261117100015, 20261117100016,
-	20261118161237, 20261118165901, 20261118181230, 20261118230000, 20261119020700, 20261119020800,
-	20261119020900, 20261119021000, 20261120020130, 20261120023712, 20261120130000, 20261120131444,
-	20261120150130, 20261120204136, 20261120220000, 20261120220100, 20261121043859, 20261121060000,
+	20261116092214, 20261116092215, 20261116094741, 20261116112354, 20261116172615, 20261116232217,
+	20261117002006, 20261117002045, 20261117025900, 20261117025901, 20261117025902, 20261117025903,
+	20261117025904, 20261117025905, 20261117025906, 20261117025907, 20261117025908, 20261117025909,
+	20261117025910, 20261117042519, 20261117045607, 20261117093337, 20261117100000, 20261117100001,
+	20261117100002, 20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015,
+	20261117100016, 20261117100019, 20261117100023, 20261118161237, 20261118165901, 20261118181230,
+	20261118212431, 20261118230000, 20261119020700, 20261119020800, 20261119020900, 20261119021000,
+	20261120004315, 20261120004316, 20261120004317, 20261120020130, 20261120023712, 20261120130000,
+	20261120131444, 20261120140001, 20261120140002, 20261120140003, 20261120140004, 20261120140005,
+	20261120140006, 20261120140007, 20261120140008, 20261120150130, 20261120204136, 20261120220000,
+	20261120220100, 20261121043859, 20261121060000,
 }
 
 // releasedThroughTheBackfill is how many migrations each v34.11.x release holds, all of them
@@ -150,11 +155,13 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // that moves lenses and lens kinds adds `lens_kind` (20261123174710_lens_catalogue), the change
 // that moves issues and their documents adds `query` and `query version`
 // (20261123174750_issue_tree_query_supertags), the change that moves handoffs adds `handoff`, and
-// the root adds `priority`, `step` and `plan`. The list is written here as the test's own copy, so
-// a seed that adds or drops a name has to be read by a person before this test agrees with it.
+// the root adds `priority`, `step` and `plan`. The type migration
+// 20261201075933_graph_supertags_plan_role adds `plan_role`, the typed block of a role an owner's
+// plan defines. The list is written here as the test's own copy, so a seed that adds or drops a
+// name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
-	"plan_task", "check", "result", "decision", "reading", "criterion",
+	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
 	"lens_kind", "query", "query version",
@@ -183,7 +190,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t, ctx)
+	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
@@ -220,6 +227,14 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
 	runTheDeploySteps(t, ctx, database, held)
 
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// requireTheStoreHoldsTheFilesSchemaAndTheBackfill holds a backfilled store the type migrations
+// then ran over to the file, as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a
+// fresh one, and to leaving backfilled, every node and tuple the backfill wrote, as it was.
+func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.Context, pool *store.Pool, backfilled map[string][]string) {
+	t.Helper()
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 	requireClosedSupertagList(t, ctx, pool)
@@ -227,7 +242,65 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
+	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
 	requireTheBackfilledRowsStand(t, backfilled, backfilledRows(t, ctx, pool))
+}
+
+// planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
+// version 13, and versionFourteenTypeMigration the one after it, which moves every block type to
+// version 14 and `plan_role`'s creatable_since to 15. releaseBeforePlanRole is the newest migration
+// of the release before planRoleTypeMigration, which holds
+// 20261129151022_graph_supertags_decision_reading, the type migration that moves every block type
+// to 12, and meets those two as its pending type migrations.
+const (
+	planRoleTypeMigration        = 20261201075933
+	versionFourteenTypeMigration = 20261201193844
+	releaseBeforePlanRole        = 20261130131134
+)
+
+// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
+// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 over a
+// backfilled store that the runner migrated through releaseBeforePlanRole,
+// 20261129151022_graph_supertags_decision_reading among them: the store of the release before,
+// which meets the two as its pending type migrations.
+// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
+// migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
+// that holds none of them. The census over the store of the release before, at the one-byte limit
+// (censusLimit), must judge these two alone among the type migrations numbered through the second
+// and admit each for bounded writes of graph_nodes and graph_tuples. The runner then applies them
+// and every later migration in version order, and the store must build the file's schema and keep
+// what the backfill wrote, as in that test. The later migrations hold
+// 20261205010000_issue_tree_block_schema, which sets every block type's row whole at version 15, so
+// the control is that migration, the last to set the version, with one block type, check say, left
+// at version 14 in its row and in its tuple: run over the store of the release before, it leaves
+// check at 14, below the file's 15, and this test fails naming check
+// (requireEveryBlockTypeCarriesTheFilesVersion).
+func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
+	}
+	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
+	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFourteenTypeMigration); judged != 2 {
+		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 2, %d and %d, the two type migrations the release before does not hold",
+			judged, versionFourteenTypeMigration, over, planRoleTypeMigration, versionFourteenTypeMigration)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, versionFourteenTypeMigration, over, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
@@ -293,9 +366,9 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 // (20261125140000_issue_tree_comment_node_anchors); the search row of a block node, which the
 // search pass reads and the head write of a block writes (20261125160000_issue_tree_node_search);
 // the head projection's tables and their triggers, which the head write of each pass that writes
-// the store, and the head fill, write (20261127120803_issue_tree_head); and the comment a reply
+// the store, and the head fill, write (20261205010001_issue_tree_head); and the comment a reply
 // answers, a column of the head rows every head write writes
-// (20261127120804_issue_tree_reply_parent).
+// (20261205010002_issue_tree_reply_parent).
 // Each creates new tables with their indexes, functions and triggers, or trades a column of a
 // table this list creates for another, and writes no row of graph_nodes or graph_tuples; its down
 // file drops what its up file added. No other migration above backfillVersion creates a table, a
@@ -306,13 +379,13 @@ var backfillMigrations = []string{
 	"20261125120000_issue_tree_review_carries",
 	"20261125140000_issue_tree_comment_node_anchors",
 	"20261125160000_issue_tree_node_search",
-	"20261127120803_issue_tree_head",
-	"20261127120804_issue_tree_reply_parent",
+	"20261205010001_issue_tree_head",
+	"20261205010002_issue_tree_reply_parent",
 }
 
 // execBackfillMigrations runs the .up.sql of each of backfillMigrations in their order, or for
 // "down" the .down.sql of each in the reverse order, as the rollback scripts are run, so
-// 20261127120804's puts back the column it dropped before 20261127120803's drops the table. Each
+// 20261205010002's puts back the column it dropped before 20261205010001's drops the table. Each
 // file is read from disk (storeMigrationsDir) and run whole over pool, as the runner would run it.
 func execBackfillMigrations(t *testing.T, ctx context.Context, pool *store.Pool, direction string) {
 	t.Helper()
@@ -486,22 +559,37 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
+// appliedBeforeLaterMigrations is each migration that a deployment applies before any later
+// migration that needs the census's size exemptions, such as a type migration, in ascending order.
+// 20261125125703_btree_gin, the newest migration of legion-envoy-v35.4.0, holds a `create
+// extension`, which takes the census's size exemptions from every pending migration after it, so
+// its release note (the change entry btree-gin-extension of packages/envoy) requires its release to
+// be applied first. 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens
+// with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
+// it takes the size exemptions from every pending migration after it too, and the releases that
+// hold the type migrations 20261129151022_graph_supertags_decision_reading,
+// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 follow
+// legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
+// pr4173-decisions-are-nodes of packages/envoy say so). A deployment meets each type migration
+// numbered above one of these over a store where it is applied already, and the census judges it
+// there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration that creates an extension (createsAnExtension). Such a statement takes the
-// census's size exemption from every pending migration after it (cmd/dispatch/README.md,
-// "Pre-deploy census": "So does every statement that creates, alters, renames or drops a type, a
-// domain, a cast, a schema, an extension or a role", and "Every other statement … takes the
-// exemption from every later migration"), and the admission for bounded writes with it ("neither
-// the migration nor an earlier pending one may hold a statement whose effect the census cannot
-// read"). So a census that read a type migration pending after it would refuse that migration at
-// any size, and such a migration ships in a release before the migrations after it, as
-// 20261125125703_btree_gin says of itself ("ships in a release before the index"): it is the
-// newest migration of legion-envoy-v35.4.0, and every later release holds it. A deployment's census
-// therefore meets such a migration as its last pending one, and the next release's census meets
-// the migrations after it once the runner has applied it. One census over every migration pending
-// after the backfill would read btree_gin pending ahead of the type migrations numbered after it,
-// which no deployment's census reads.
+// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
+// statement that takes the census's size exemption from every pending migration after it
+// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
+// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
+// statement … takes the exemption from every later migration"), and the admission for bounded
+// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
+// effect the census cannot read"). So a census that read a type migration pending after one of
+// them would refuse that type migration at any size, and its release ships before the type
+// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
+// index"). The next release's census meets the migrations after it once the runner has applied
+// it. One census over every migration pending after the backfill would read the migrations of
+// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
+// deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64
@@ -509,27 +597,15 @@ func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations
 		t.Fatalf("read the versions the store records: %v", err)
 	}
 	var steps []int
-	for _, migration := range migrations {
-		if !slices.Contains(recorded, int64(migration.Version)) && createsAnExtension(migration.SQL) {
-			steps = append(steps, migration.Version)
+	for _, version := range appliedBeforeLaterMigrations {
+		if !slices.Contains(recorded, int64(version)) {
+			steps = append(steps, version)
 		}
 	}
 	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1] != newest {
 		steps = append(steps, newest)
 	}
 	return steps
-}
-
-// createsAnExtension says whether a migration holds a `create extension`: a statement, as
-// pgmigrate.Statements splits the migration with its comments blanked, whose first two words are
-// create and extension.
-func createsAnExtension(sql string) bool {
-	for _, statement := range pgmigrate.Statements(sql) {
-		if words := strings.Fields(statement); len(words) >= 2 && strings.EqualFold(words[0], "create") && strings.EqualFold(words[1], "extension") {
-			return true
-		}
-	}
-	return false
 }
 
 // writesGraphNodes says whether a pending migration writes rows of graph_nodes, as a type migration
@@ -756,6 +832,37 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 		t.Fatalf("no type node carries an attribute value, so the comparison of rows with their tuples proved nothing")
 	}
 	t.Logf("every type node's %d attribute value(s) are the newest value tuples out of it", compared)
+}
+
+// requireEveryBlockTypeCarriesTheFilesVersion holds each live block type's supertag node to the
+// file's version, the version every type migration moves all the block types to together, as
+// 20261123080000 and each later one state. The schema the nodes build takes the highest version any
+// of them carries (schemanodes.Read), so a migration that forgot one type, leaving its row and its
+// version tuple both at the version before, leaves the served version right and every other check
+// here true; this check names the type it forgot. A row and its newest value tuple agree already
+// (requireTypeNodeValuesAreTheirTuples), so the row is read. A store with no live block type
+// fails, since then nothing was compared.
+func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
+	t.Helper()
+	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
+	if err != nil {
+		t.Fatalf("read the supertag nodes: %v", err)
+	}
+	want := strconv.Itoa(file.Version)
+	compared := 0
+	for _, node := range nodes {
+		if blockType, _ := node.Attributes["block_type"].(bool); !blockType || node.State != graphstore.StateLive {
+			continue
+		}
+		compared++
+		if got, carried := node.Attributes["version"]; !carried || fmt.Sprint(got) != want {
+			t.Errorf("block type %s carries version %v, and %s declares version %s: a type migration moves every block type's supertag node to the file's version, and writes %s",
+				node.ID, got, blockSchemaFile, want, typeMigrationShape)
+		}
+	}
+	if compared == 0 {
+		t.Fatalf("the store holds no live block type's supertag node, so no version was compared with the file's")
+	}
 }
 
 // requireAttributeNodesMatchTheFile holds every typed block type's attribute nodes to the file,
@@ -1080,7 +1187,7 @@ func (d *schemaDrift) report(t *testing.T) {
 		what, versions, typeMigrationShape)
 }
 
-// requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs every type migration written before
+// TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs every type migration written before
 // the store's backfill again, in order, over the store as they left it (openAtTheBackfill), and
 // holds every node row and every tuple to being the one the first run left, and each type node's
 // values to its tuples. A type migration written after the backfill runs once: it writes only
@@ -1089,8 +1196,12 @@ func (d *schemaDrift) report(t *testing.T) {
 // unchanged, and the runner applies each file once anyway. Only typeMigrations runs here, and a
 // later change adds no migration to it. The store is not the fully migrated one: over a store a
 // later type migration moved, the earlier ones run again would put back the version they set.
-func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx context.Context) {
-	t.Helper()
+//
+// A serial top-level test holds the serial phase until each subtest ends. This check runs as a
+// parallel top-level test so the backfill template can be built in the parallel phase.
+func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	pool := openAtTheBackfill(t).Pool
 	before, beforeTuples := schemaRows(t, ctx, pool)
 	for _, migration := range typeMigrations {
@@ -1118,18 +1229,38 @@ func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx co
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	t.Helper()
 	var index bytes.Buffer
-	if err := api.WriteRouteIndex(&index); err != nil {
+	if err := api.WriteRouteIndex(&index, 1); err != nil {
 		t.Fatalf("read the route table: %v", err)
 	}
+	type indexedRoute struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+		Auth   string `json:"auth"`
+	}
 	var table struct {
-		Routes []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-			Auth   string `json:"auth"`
-		} `json:"routes"`
+		Routes []indexedRoute `json:"routes"`
 	}
 	if err := json.Unmarshal(index.Bytes(), &table); err != nil {
 		t.Fatalf("read the route index: %v", err)
+	}
+	// The /api/v2 index lists its routes under items; a route of either version may write no type.
+	var indexV2 bytes.Buffer
+	if err := api.WriteRouteIndex(&indexV2, 2); err != nil {
+		t.Fatalf("read the /api/v2 route table: %v", err)
+	}
+	var tableV2 struct {
+		Items []indexedRoute `json:"items"`
+	}
+	if err := json.Unmarshal(indexV2.Bytes(), &tableV2); err != nil {
+		t.Fatalf("read the /api/v2 route index: %v", err)
+	}
+	if len(tableV2.Items) == 0 {
+		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
+	}
+	for _, route := range tableV2.Items {
+		if namesAType(route.Path) && route.Method != "GET" {
+			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
+		}
 	}
 	schemaRoutes := 0
 	for _, route := range table.Routes {

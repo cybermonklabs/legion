@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -22,18 +23,17 @@ import (
 // requirement has a check when a `check` node of that issue or of any descendant issue, at any
 // status, names it in `serves`, and a plan task when a `plan_task` node of that set does; the
 // descendants are read with refs.IssueDescendants, the server's one recursive `child_of` subtree
-// walk. The missing-plan-task gap is named only once the issue has a plan, since the plan comes
-// after the spec's approval. A requirement whose node state is proposed is a question still open
-// (spec requirement r-proposed), so it raises neither gap here and the approval request's answer
-// names none for it; one at settled or live is counted as every requirement is, and one at
-// overtaken is closed with its subtree (R7 of the issue-tree spec), so it raises neither gap
-// either. A check or a plan task counts where it is live: one whose node is proposed is a question
-// still open and one at overtaken is closed, so neither serves anything and its requirement is
-// counted without it, while a live one counts whatever state a node above it holds
-// (servingNodeSQL). An issue that is a view on its ancestor's spec (docs.ViewOf) holds no
-// requirement of its own: its coverage lists the requirements of that ancestor's tree that a check
-// of the view, or of an issue under it, serves, each counted over what the view and the issues
-// under it hold. A requirement node of the view's
+// walk. The missing-plan-task gap is named only once the issue has a plan. A requirement whose
+// node state is proposed is a question still open (spec requirement r-proposed), so it raises
+// neither gap here and the approval request's answer names none for it; one at settled or live is
+// counted as every requirement is, and one at overtaken is closed with its subtree (R7 of the
+// issue-tree spec), so it raises neither gap either. A check or a plan task counts where it is
+// live: one whose node is proposed is a question still open and one at overtaken is closed, so
+// neither serves anything and its requirement is counted without it, while a live one counts
+// whatever state a node above it holds (servingNodeSQL). An issue that is a view on its ancestor's
+// spec (docs.ViewOf) holds no requirement of its own: its coverage lists the requirements of that
+// ancestor's tree that a check of the view, or of an issue under it, serves, each counted over what
+// the view and the issues under it hold. A requirement node of the view's
 // own tree - one that reached it through its room, as a block a person pasted in the browser,
 // since every write route refuses one - is listed as no requirement of the view and raises no
 // missing check or plan task: it is named in the gaps alone, as a requirement on a view, so it is
@@ -68,13 +68,13 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	issueKey := r.PathValue("key")
 	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	coverage, _, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
@@ -259,13 +259,13 @@ func noCheckGap(blockID string) string {
 }
 
 // missingCheckGaps is the gap lines an approval request's answer carries: one per requirement
-// with no check, as its own gaps say (coverTreeRequirements), and never a missing plan task, since the
-// plan comes after the approval; then owedGaps, the line of each document of the issue that owes
-// its block index, which the route's gaps hold too and while which no requirement lacks a check. A
-// requirement at proposed is a question still open and carries none, as the route's gaps carry
-// none for it. A spec that marks no requirements carries the one line that says so, as the route
-// does, so the approver is told that too; a spec every requirement of which has a check, with no
-// document owed, carries none.
+// with no check, as its own gaps say (coverTreeRequirements), and never a missing plan task, even
+// where the issue already has a plan; then owedGaps, the line of each document of the issue that
+// owes its block index, which the route's gaps hold too and while which no requirement lacks a
+// check. A requirement at proposed is a question still open and carries none, as the route's gaps
+// carry none for it. A spec that marks no requirements carries the one line that says so, as the
+// route does, so the approver is told that too; a spec every requirement of which has a check,
+// with no document owed, carries none.
 func missingCheckGaps(coverage model.IssueCoverage, owedGaps []string) []string {
 	if len(coverage.Requirements) == 0 {
 		return []string{noRequirementsGap}
@@ -277,6 +277,124 @@ func missingCheckGaps(coverage model.IssueCoverage, owedGaps []string) []string 
 		}
 	}
 	return append(gaps, owedGaps...)
+}
+
+// typedBlocksIn walks the live markdown of one document and hands visit each block of blockType
+// in document order, with its block id. The markdown is read live and parsed; nothing is
+// written. A rendering can repeat an id; the block index keys one row per id, and so does this,
+// so only the first holder of an id is visited. The readers of a document's typed blocks read it
+// by this rule: the result writer's check attributes (checkBlockAttributes), through typedBlocksIn
+// on the live document, and the checks of a Verification document at a cut
+// (checkBlocksOfRendering), through its second half, visitTypedBlocks, over the stored version the
+// cut reads. The coverage read takes a spec's requirements from the store (readTreeRequirements).
+//
+// When trees is true, visit is handed what the block's text_tree is read from (typedBlockTree),
+// and the zero typedBlockTree otherwise. The markdown is blockTextContent of the block's text as
+// the block index stores it: the block's slice of the document's markdown, between the byte range
+// the document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
+// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets read a block's tree
+// from that stored text, so the results read takes the same text through the same rule. The
+// source's labels are the footnotes the block's node calls that the document defines outside it
+// (pmdoc.CalledFootnoteLabels), which each read registers the markdown with (registerBlockTree):
+// one block answers one tree in every read, a typed block in a quote included, whose content is
+// cut once the prefix its closing fence carries, the quote's `>`, is taken off its lines
+// (fencePrefix), and a call of such a footnote reads in it as the reference the document holds.
+// The ranges come with the markdown from that one read, which serves both from the read cache
+// without a render where it can (typedBlockMarkdown); a block the read gives no range for answers
+// the block's own content (blockContent).
+func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
+	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
+	if err != nil {
+		return err
+	}
+	return visitTypedBlocks(artifactID, blockType, markdown, texts, trees, visit)
+}
+
+// visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
+// of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
+// block, by id, which the content visit is handed when trees is true is cut from
+// (typedBlockTree); a block it holds no text for answers its own content.
+func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
+	}
+	seen := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != blockType {
+			return true
+		}
+		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		if id == "" {
+			return true
+		}
+		if _, repeated := seen[id]; repeated {
+			return true
+		}
+		seen[id] = struct{}{}
+		var blockTree typedBlockTree
+		if trees {
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
+			var content string
+			if whole, held := texts[id]; held {
+				content = blockTextContent(whole, true, fencePrefix(whole))
+			} else {
+				content = blockContent(node)
+			}
+			blockTree = typedBlockTree{markdown: content, source: source}
+		}
+		visit(node, id, blockTree)
+		return true
+	})
+	return nil
+}
+
+// typedBlockTree is what typedBlocksIn hands visit for the text_tree of one typed block, which its
+// caller registers once its rows stop growing (registerBlockTree): markdown, the content the tree
+// is read from, and source, what the tree is read with beside that content (blockTreeSource).
+type typedBlockTree struct {
+	markdown string
+	source   blockTreeSource
+}
+
+// typedBlockMarkdown is the live markdown of one document and, when trees is true, the text the
+// block index stores for each block of blockType in it, by id: the block's slice of that markdown
+// between the byte range the same read gives for it (docs.Service.TextWithBlocks). The read lists
+// blocks in document order, so the text kept for an id is its first holder's, the block
+// typedBlocksIn visits. When trees is false the document is read with Text alone.
+//
+// A read with blocks that fails is logged, and the document is read again with Text and given no
+// text at all, so every block answers its own content: a value inside a block that no block token
+// can encode refuses TextWithBlocks and not Text, and such a document still answers its blocks'
+// words. A failure Text meets as well is answered with Text's error.
+func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType string, trees bool) (string, map[string]string, error) {
+	if trees {
+		markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
+		if err == nil {
+			texts := map[string]string{}
+			for _, block := range blocks {
+				if block.Type != blockType {
+					continue
+				}
+				if _, held := texts[block.ID]; !held {
+					texts[block.ID] = sliceMarkdown(markdown, block.From, block.To)
+				}
+			}
+			return markdown, texts, nil
+		}
+		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", err)
+	}
+	markdown, err := s.deps.Docs.Text(ctx, artifactID)
+	return markdown, nil, err
+}
+
+// sliceMarkdown is markdown[from:to] held to the string's own bounds: a block range the document
+// read gives lies inside it, and a range that does not answers "" rather than panicking.
+func sliceMarkdown(markdown string, from, to int) string {
+	if from < 0 || to > len(markdown) || from > to {
+		return ""
+	}
+	return markdown[from:to]
 }
 
 // approvalCoverage is the coverage an approval request's answer carries for the document id

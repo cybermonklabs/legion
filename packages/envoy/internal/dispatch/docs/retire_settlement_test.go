@@ -20,6 +20,7 @@ import (
 // the typed update, as every settlement stores what it read, and logs that it writes no version of
 // the retired document; the document holds the versions it held before the typing, and no more.
 func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T) {
+	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the save's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
@@ -73,6 +74,7 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 // answers 409 for in ordinary use, not a fault - where it takes the document owner's lock
 // (joinLiveWrite), the lock the retirement takes: it writes no version and no update.
 func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T) {
+	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)

@@ -17,7 +17,7 @@ import (
 //     is held like any other; search leaves those nodes out of what it matches
 //     (NodeSearchAskNodesSQL).
 //   - Document rows (node_kind 'artifact'): one row for each live document artifact
-//     (artifacts.kind = 'doc', retired_at is null, and whose artifact node is not gone) holding a
+//     (artifacts.kind = 'doc', not retired in artifact_retirements, and whose artifact node is not gone) holding a
 //     version with markdown, keyed by its ref_key, holding empty text, the newest markdown
 //     version's number as text_seq and that version's search vector (artifact_versions.search,
 //     built by artifact_versions_search() over the document's own fragment's markdown). The
@@ -181,11 +181,12 @@ var documentSearchWriteStatement = `
 	said as (
 		select named.ref_key, newest.number, newest.search,
 		       n.state <> '` + StateGone + `' and art.kind = 'doc'
-		         and art.retired_at is null and newest.search is not null as present,
+		         and not exists (select 1 from artifact_retirements r where r.artifact_id = art.id)
+		         and newest.search is not null as present,
 		       ($3::boolean or stand.version >= newest.number) as ready
 		from named
 		left join lateral (
-			select a.id, a.kind, a.retired_at from artifacts a
+			select a.id, a.kind from artifacts a
 			where a.ref_key = named.ref_key
 			limit 1
 		) art on true

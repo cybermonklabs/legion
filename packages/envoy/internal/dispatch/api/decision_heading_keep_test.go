@@ -81,6 +81,52 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	}
 }
 
+// The conversion owes a retired decisions document edited during a rollback, but a Keep
+// on one of its headings must still be refused without a row or event.
+func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, service := settlingCarryDocuments(t, 20*time.Millisecond)
+	createReferenceAPIProject(t, handler, "KEEP")
+	issue := createSpecIssue(t, handler, "KEEP", "# Spec\n\nThe store holds the corpus.\n")
+	const heading = "## The census runs first"
+	decisions := seedDecisionsDocument(t, database, service, issue.Key, "# Decisions\n\n"+heading+"\n\nThe corpus is read first.\n")
+	headingID := blockIDsByText(t, handler, decisions)[heading]
+	section, found, err := service.DecisionHeading(ctx, database.Pool, decisions, headingID)
+	if headingID == "" || err != nil || !found {
+		t.Fatalf("the standing heading %q (%s) reads no section (%t, %v)", heading, headingID, found, err)
+	}
+	retireTestDocument(t, database, decisions)
+	// As a version written during rollback, this is newer than the retirement but the
+	// earlier release leaves its retirement row alone.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
+		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
+		from artifact_versions v join artifact_retirements r on r.artifact_id = v.artifact_id
+		where v.artifact_id = $1 order by v.number desc limit 1
+	`, decisions); err != nil {
+		t.Fatalf("write the rollback version: %v", err)
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from decisions_documents() where id = $1)`, decisions).
+		Scan(&owed); err != nil || !owed {
+		t.Fatalf("the decisions step owes the retired document %t (%v), want true", owed, err)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
+		map[string]any{"text_sha256": section.TextSHA256}, "alice")
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
+		t.Errorf("the Keep answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
+	}
+	var rows, events int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from decision_keeps where artifact_id = $1),
+		       (select count(*) from events where issue_key = $2 and type = 'decision.kept')
+	`, decisions, issue.Key).Scan(&rows, &events); err != nil || rows != 0 || events != 0 {
+		t.Errorf("the Keep left %d rows and %d events (%v), want none", rows, events, err)
+	}
+}
+
 // holdVersionEvents makes every artifact.version event the decisions step appends wait on the
 // advisory key 1150005, which the test's own transaction takes: the step's write of an issue
 // holds the issue's row from its start to its commit, so it stops there holding the row, and no

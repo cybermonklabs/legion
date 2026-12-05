@@ -40,7 +40,7 @@ var storeWriteCallSites = map[string]string{
 	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
 	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
 	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#createAskFor":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
@@ -51,8 +51,8 @@ var storeWriteCallSites = map[string]string{
 	// its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#queueNewArtifact":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/issue_create.go#createIssue":               "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	"docs/block_index.go#causeRoomFacts":            "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
@@ -68,7 +68,7 @@ var storeWriteCallSites = map[string]string{
 	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
 	"api/comment_delivery.go#completeCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#queueAnsweredDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#replyComment":            "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
@@ -212,7 +212,7 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill_preventions.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssue, storeArtifact with queueNewArtifact, and createAskFor
+	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
 	// are listed above for their block index and follow, and their drivers hold the node step too;
 	// these are the others. Their order - the owner lock their path already takes, the node before
 	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
@@ -238,13 +238,13 @@ var storeWriteCallSites = map[string]string{
 	// docs/issue_room_plan.go#Queue writes an issue room's own artifacts (R5 of the issue-tree
 	// spec), as docs.PlanIssueTree and docs.PlanDecisionsQuery plan them: each node and its
 	// part_of to the issue through QueueNodes before the artifacts row that names the node, and
-	// for the tree the issue_trees row. createIssue queues both at the head of its write phase,
+	// for the tree the issue_trees row. createIssueFrom queues both at the head of its write phase,
 	// whose transaction holds the issue's owner lock, the tree's rows, then the spec's
 	// document_rooms row, then the decisions query's, and causes what both stated under
-	// issue.created through QueueCaused - the order of the write it shares with createIssue's spec
-	// (the node, then the row), which TestEveryStoreWriteTakesOneLockOrder proves of the node
+	// issue.created through QueueCaused - the order of the write it shares with createIssueFrom's
+	// spec (the node, then the row), which TestEveryStoreWriteTakesOneLockOrder proves of the node
 	// write; the conversion runs each in its own transaction (writeRoomArtifact).
-	// api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs createIssue born converted and
+	// api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs createIssueFrom born converted and
 	// holds it to those steps.
 	"api/artifact_removal.go#removeArtifact":       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/artifact_removal.go#removedDocumentNodes": "api#TestARemovalStatesItsDocumentGoneInTheStoreLockOrder",
@@ -257,7 +257,7 @@ var storeWriteCallSites = map[string]string{
 	// The node of every version a write inserts, in the row's transaction (the issue-tree spec):
 	// the one writer every insert of a version calls (docs.WriteVersionNode) - a version write
 	// (writeVersionTx), an upload (api's writeDocumentVersion and storeArtifact) and an issue's spec
-	// (api's createIssue) - after the owner row its caller holds and the block nodes of the
+	// (api's createIssueFrom) - after the owner row its caller holds and the block nodes of the
 	// version's index, with its facts held for the event the caller appends and causes them with,
 	// through Caused at the sites listed above. Its address is drawn from the version's own number,
 	// so no other transaction holds it; api's TestEveryObjectNodeWriterTakesTheStoreLockOrder and
@@ -266,9 +266,9 @@ var storeWriteCallSites = map[string]string{
 	// its row's transaction at each site.
 	"docs/mutation.go#WriteVersionNode": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's owner row: its artifact
-	// node stated gone, then the artifacts row that retires it, then document.retired and the
-	// node's facts under it.
-	"docs/retire.go#RetireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+	// node stated gone, then the artifact_retirements row that retires it, then document.retired
+	// and the node's facts under it.
+	"docs/retire.go#retireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"docs/retire.go#writeRetiredNode": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	// A person's Keep of an agent's decision: under the issue's owner
 	// row, the person's node, then the decision_keeps row that projects the Keep, then

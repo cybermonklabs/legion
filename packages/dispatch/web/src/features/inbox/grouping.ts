@@ -14,7 +14,8 @@
  */
 
 import { compareTimestamps } from "../../lib/timestamps";
-import type { InboxDimension, InboxFilterField, InboxGroupBy, InboxSort } from "../refs/routes";
+import type { InboxFilterField } from "../refs/page-routes";
+import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
 import { NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
@@ -71,8 +72,8 @@ export function dimensionValue(
   viewer: string
 ): string {
   if (dimension === "priority") {
-    const priority = rowPriority(row);
-    return priority === null ? NO_FILTER_VALUE : `P${priority}`;
+    const { level } = rowPriority(row);
+    return level === null ? NO_FILTER_VALUE : `P${level}`;
   }
   if (dimension === "urgency") {
     return rowUrgency(row) ?? NO_FILTER_VALUE;

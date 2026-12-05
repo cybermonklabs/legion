@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain runs the package's tests through the Dispatch harness's Main inside cmdtest.Run, which
@@ -1165,7 +1166,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
 		_, won, write, _, err := refs.IndexBlocks(ctx, tx, version.artifact, refs.OneVersion(version.artifact, version.number, version.at), version.markdown,
-			blocks, text.ExtractAt(version.markdown, sizedServerURL), nil, sizedServerURL, refs.TypedFacts{})
+			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
 		}
@@ -1207,7 +1208,7 @@ func typedRender(t *testing.T, markdown string) typedVersion {
 	if err != nil {
 		t.Fatalf("render %q: %v", markdown, err)
 	}
-	version := typedVersion{markdown: rendered, located: text.ExtractAt(rendered, sizedServerURL), pointers: refs.PointersOf(tree)}
+	version := typedVersion{markdown: rendered, located: text.ExtractAt(rendered, text.NewOrigins(sizedServerURL)), pointers: refs.PointersOf(tree)}
 	for _, offset := range offsets {
 		version.blocks = append(version.blocks, model.ArtifactBlock{
 			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To, Attributes: offset.Attributes,
@@ -1260,7 +1261,7 @@ func indexTheTypedDocuments(t *testing.T, database *store.Store) {
 	for _, typed := range sizedTypedVersions(t, database) {
 		censusPass(t, database, "index version 1 of "+typed.artifact, func(ctx context.Context, tx pgx.Tx) (graphstore.Uncaused, error) {
 			_, won, write, _, err := refs.IndexBlocks(ctx, tx, typed.artifact, refs.OneVersion(typed.artifact, 1, typed.at),
-				typed.version.markdown, typed.version.blocks, typed.version.located, typed.version.pointers, sizedServerURL, refs.TypedFacts{})
+				typed.version.markdown, typed.version.blocks, typed.version.located, typed.version.pointers, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 			if err == nil && !won {
 				err = errLostFence
 			}
@@ -1324,36 +1325,26 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: censusRoles{}, Sessions: censusRoles{},
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the outbox did not stop")
-		}
+		testwait.Receive(t, "the outbox to stop once its context ended", done)
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "the outbox to "+what, func() (bool, bool) {
 		var ok bool
 		if err := database.Pool.QueryRow(context.Background(), settled).Scan(&ok); err != nil {
 			t.Fatalf("read whether the outbox did %s: %v", what, err)
 		}
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox did not %s within 30s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return ok, ok
+	})
 }
 
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the

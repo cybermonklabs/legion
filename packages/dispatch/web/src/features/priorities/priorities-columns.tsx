@@ -2,16 +2,17 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
+import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {
   NEVER_MOVED,
@@ -38,13 +39,14 @@ export interface PriorityRowActions {
   /** Writes `description` as the priority's description, over `from`, the server's text the
    *  description's editor last took in, which the write names as the text it goes over unless a
    *  write of the page's own goes before it (`describe`), made on `on` (`PriorityDescription`'s
-   *  `onSave`). Answers whether it landed. */
+   *  `onSave`). Answers how it ended (`WriteAnswer`): landed, refused, or of unknown end, where it
+   *  ended with no verdict. */
   readonly onDescribe: (
     item: PriorityItem,
     description: string,
     from: string,
     on: string
-  ) => Promise<boolean>;
+  ) => Promise<WriteAnswer>;
   /** The reader's texts kept beside a priority's description while it shows another person's,
    *  where the page reads `held`, and the change of them: held in the write store
    *  (`usePriorityWrites`) rather than by the editor, which a row scrolling away takes with it.
@@ -188,11 +190,11 @@ function TitleCell({ item }: { item: PriorityItem }) {
   return (
     <div className="min-w-0 space-y-1">
       {/* The title is read here and renamed on the priority's own page, which it opens: a
-          click, or `o` and Enter on the focused row, which open the row's `data-issue-link`.
+          click, or `o` and Enter on the focused row, which open the row's `data-priority-link`.
           It wraps whole, however long, in the type of the Issues table's titles. */}
       <Link
         className={`flex w-full min-w-0 ${linkText} ${linkHoverText}`}
-        data-issue-link
+        data-priority-link
         to={priorityPath(item.priority.id)}
       >
         <span className={`min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}>{title}</span>
@@ -247,7 +249,9 @@ function PhoneLine({ item }: { item: PriorityItem }) {
         {`${header} ${item[field]}`}
       </span>
     )),
-    <NewestEvent at={item.newest} key="newest" />,
+    <span className="whitespace-nowrap" key="newest">
+      <NewestEvent at={item.newest} />
+    </span>,
   ];
   return (
     <p className={`break-words text-xs ${textSecondaryOnCanvas}`}>
@@ -261,12 +265,13 @@ function PhoneLine({ item }: { item: PriorityItem }) {
   );
 }
 
-/** When anything under the priority last moved, or the words for never. */
+/** When anything under the priority last moved, or the words for never. The time wraps between
+ *  its words where its host is narrower than it, so nothing cuts it. */
 function NewestEvent({ at }: { at: string | null }) {
   return at === null ? (
     <span className={`text-xs ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+    <Timestamp at={at} className={`text-xs ${textMutedOnCanvas}`} />
   );
 }
 

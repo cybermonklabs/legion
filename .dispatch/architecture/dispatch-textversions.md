@@ -18,6 +18,3 @@ A post's body history is read counting the post's changes from its create, its f
 Only the re-read's last batch raises the version, so a re-read stopped early, or a lower version's batch that writes again, has the next batch read again from the log's first event.
 The re-read reads the log through the partial index `events_post_text_changes` (`20261121160853`), whose predicate is the type list its statement names (`rereadLogTypes`).
 Its tests run a fill of rules version 1 by giving a filler that version's rule set (`ruleSet`, `rulesVersion1`).
-
-It imports `store` for the pool, the reach and the lease callers, `duty` for its hold, `events` (`dispatch-events`) for the horizon and the reset check, and `sessionanswers` (`dispatch-api`) for the pause.
-Its tests write the issues, the events and the rows they check through `textversions/textversionstest`, which imports no `textversions`.

@@ -37,7 +37,7 @@ type endedPreventions struct {
 // rollback. This build wrote a risk prevented by a check of the document verification and two
 // risks prevented by the checks dropped and kept of the document notes, before the roll. The
 // process of the release before then retired verification and dropped the check dropped from
-// notes, as it does both: it set the document's retired_at, stated the dropped block's node gone,
+// notes, as it does both: it inserted the document's artifact_retirements row, stated the dropped block's node gone,
 // and retracted neither prevented_by. Each of those rows is written by SQL as that process leaves
 // it; the nodes are this build's, written through the store's writer.
 func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions {
@@ -91,8 +91,11 @@ func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions 
 		from unnest($5::text[], $6::text[]) as p (risk, check_id)
 	`, graphstore.KindRisk, graphstore.TuplePreventedBy, refs.BlockNodeKind, at,
 		[]string{retiredCheckRisk, goneCheckRisk, keptCheckRisk}, []string{seed.retiredCheck, seed.goneCheck, seed.keptCheck})
-	exec("retire verification as the release before retires it", `
-		update artifacts set retired_at = now(), role = null where id = $1::uuid
+	exec("record verification's retirement as the release before retires it", `
+		insert into artifact_retirements (artifact_id) values ($1::uuid)
+	`, retiredID)
+	exec("clear verification's role as the release before retires it", `
+		update artifacts set role = null where id = $1::uuid
 	`, retiredID)
 	exec("drop the check from notes as the release before drops it", `
 		update graph_nodes set state = $1 where kind = $2 and id = $3
@@ -201,7 +204,7 @@ const (
 // tree, k9 of verification-md and k1 of notes, and each check's issue_room_blocks row naming the
 // document whose fragment holds it. This build wrote a risk prevented by each check, at the
 // address the tuple stores: the tree's ref_key, '#' and the block id. A process of the release
-// before then retired verification-md, setting its retired_at and retracting no prevented_by. It
+// before then retired verification-md, inserting its artifact_retirements row and retracting no prevented_by. It
 // answers the address of each check.
 func seedRoomCheckPreventions(t *testing.T, database *store.Store) (retiredCheck, keptCheck string) {
 	t.Helper()
@@ -266,8 +269,11 @@ func seedRoomCheckPreventions(t *testing.T, database *store.Store) (retiredCheck
 		from unnest($5::text[], $6::text[]) as p (risk, check_id)
 	`, graphstore.KindRisk, graphstore.TuplePreventedBy, refs.BlockNodeKind, at,
 		[]string{roomRetiredCheckRisk, roomKeptCheckRisk}, []string{retiredCheck, keptCheck})
-	exec("retire verification-md as the release before retires it", `
-		update artifacts set retired_at = now(), role = null where id = $1::uuid
+	exec("record verification-md's retirement as the release before retires it", `
+		insert into artifact_retirements (artifact_id) values ($1::uuid)
+	`, verificationID)
+	exec("clear verification-md's role as the release before retires it", `
+		update artifacts set role = null where id = $1::uuid
 	`, verificationID)
 	return retiredCheck, keptCheck
 }

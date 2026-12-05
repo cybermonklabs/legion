@@ -155,16 +155,17 @@ func BuildGate(commit string) ConvertGate {
 	}
 }
 
-// CheckConversionGate runs gate once in a read-only transaction of its own, so a run is refused
-// while another build is live even where every issue it reaches is passed over before its gate.
-func (s *Service) CheckConversionGate(ctx context.Context, gate ConvertGate) error {
+// CheckConversionGate runs convertGate once in a read-only transaction of its own, so a run is
+// refused while another build is live even where every issue it reaches is passed over before its
+// gate.
+func (s *Service) CheckConversionGate(ctx context.Context, convertGate ConvertGate) error {
 	ctx = store.WithTransactionTracking(ctx)
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin the conversion's gate: %w", err)
 	}
 	defer tx.Rollback(context.Background())
-	return gate(ctx, tx)
+	return convertGate(ctx, tx)
 }
 
 // ConvertProject converts the issues of project in key order, by number, each in a transaction of
@@ -239,7 +240,7 @@ func (issue conversionIssue) passedOver() (string, bool) {
 var conversionDocumentsStatement = `
 	select a.id::text, coalesce(a.ref_key, ''), a.slug, a.name, ` + refs.DocumentBandSQL("a") + `
 	from artifacts a
-	where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+	where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	  and ` + refs.DocumentBandSQL("a") + ` in ('` + string(refs.RankBandVerification) + `', '` +
 	string(refs.RankBandPlan) + `', '` + string(refs.RankBandSpec) + `')
 	order by ` + roomLayoutRankSQL(refs.DocumentBandSQL("a")) + `, a.created_at, a.id`
@@ -251,7 +252,7 @@ const conversionOwedStatement = `
 	select a.id::text, coalesce(a.ref_key, ''), a.slug
 	from artifacts a
 	join document_block_versions b on b.artifact_id = a.id
-	where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+	where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	  and (b.version is null or b.store_owed_at is not null)
 	order by a.created_at, a.id
 	limit 1`
@@ -488,7 +489,7 @@ func (s *Service) flushConvertedRoom(ctx context.Context, document *convertedDoc
 
 // run checks the locked source rooms, then the fleet gate, before making the move. A stop here
 // precedes all writes; the census can stop the conversion after the ledger's write phase.
-func (c *issueConversion) run(ctx context.Context, gate ConvertGate, result *ConvertedIssue) (*conversionStop, error) {
+func (c *issueConversion) run(ctx context.Context, convertGate ConvertGate, result *ConvertedIssue) (*conversionStop, error) {
 	if err := store.LockOwner(ctx, c.tx, store.IssueOwner(c.key)); err != nil {
 		return nil, err
 	}
@@ -522,7 +523,7 @@ func (c *issueConversion) run(ctx context.Context, gate ConvertGate, result *Con
 	if stop, err := conversionOwed(ctx, c.tx, c.key); err != nil || stop != nil {
 		return stop, err
 	}
-	if err := gate(ctx, c.tx); err != nil {
+	if err := convertGate(ctx, c.tx); err != nil {
 		return nil, err
 	}
 	if err := c.remint(); err != nil {
@@ -1634,7 +1635,7 @@ func (c *issueConversion) finish(ctx context.Context) error {
 	sink := eventSink(ctx)
 	caused := map[string]bool{}
 	for _, document := range c.documents {
-		if err := moveApprovalAsk(ctx, c.tx, c.s.events, document.id, document.version, document.markdown, document.tree, ConversionActor, nil, false, c.s.serverURL); err != nil {
+		if err := moveApprovalAsk(ctx, c.tx, c.s.events, document.id, document.version, document.markdown, document.tree, ConversionActor, nil, false, c.s.origins); err != nil {
 			return err
 		}
 		if err := refuseSecondCarry(ctx, c.tx, document.id); err != nil {
@@ -1650,7 +1651,7 @@ func (c *issueConversion) finish(ctx context.Context) error {
 				return err
 			}
 			reason := fmt.Sprintf(carriedReasonPrefix, origin) + "the issue room conversion kept what was approved."
-			if err := writeCarriedReview(ctx, c.tx, c.s.events, document.id, document.version.Number, origin, *newest, reason, c.s.serverURL, sink); err != nil {
+			if err := writeCarriedReview(ctx, c.s.logger, c.tx, c.s.events, c.s.gate(), document.id, document.version.Number, origin, *newest, reason, c.s.origins, sink); err != nil {
 				return err
 			}
 		}

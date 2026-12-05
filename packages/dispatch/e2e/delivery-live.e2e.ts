@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { PIPELINE_AT, seedDeliveryFixture, seedPipelineFixture } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -119,7 +120,7 @@ function watchDeliverySocket(page: Page): LiveSocket {
 async function deliveryTransport(page: Page): Promise<{ disconnect: () => Promise<void> }> {
   const routes: WebSocketRoute[] = [];
   let disconnected = false;
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (disconnected) {
       await route.close({ code: 1011, reason: "test network drop" });
       return;

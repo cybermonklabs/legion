@@ -33,7 +33,7 @@ func decisionLinksOf(t *testing.T, handler http.Handler, key string) map[string]
 		}
 	}
 	if len(read) != 2 {
-		t.Fatalf("the decision d1 of %s is read on %d of its two reads: %s", key, len(read), entryJSON(t, read))
+		t.Fatalf("the decision d1 of %s is read on %d of its two reads: %s", key, len(read), asJSON(t, read))
 	}
 	return read
 }
@@ -44,7 +44,7 @@ func requireLinkState(t *testing.T, when string, links map[string][]model.Decisi
 	t.Helper()
 	for read, held := range links {
 		if len(held) != 1 || held[0].To.ID != target {
-			t.Fatalf("%s %s answers d1's links %s, want one, to %s", when, read, entryJSON(t, held), target)
+			t.Fatalf("%s %s answers d1's links %s, want one, to %s", when, read, asJSON(t, held), target)
 		}
 		if to := held[0].To; to.State != state || to.Visibility != graphstore.VisibilityProject {
 			t.Errorf("%s %s answers d1's link to %s at state %q and visibility %q, want %q and %q, as the store holds its node",

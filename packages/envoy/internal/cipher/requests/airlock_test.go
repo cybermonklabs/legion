@@ -6,13 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -23,12 +19,12 @@ import (
 func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey) {
 	t.Helper()
 	st := storetest.Open(t)
-	local := secrets.NewLocal(fixtureSecrets()...)
+	local := memory.New(fixtureSecrets()...)
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 	m = &Machine{
 		Store:             st,
 		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
-		Secrets:           policytest.Store(local),
+		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
 		Skew:              time.Minute,
@@ -63,16 +59,16 @@ func proxied(kind string, names ...string) string {
 // of its profiles file, or behind none.
 func proxyTag(t *testing.T, m *Machine, name, kind string) {
 	t.Helper()
-	id := aws.String(policytest.ID(name))
-	var err error
+	secret, held := fixtureStore(m).Get(policytest.ID(name))
+	if !held {
+		t.Fatalf("set the %s tag of %s to %q: the store holds no %s", policy.TagProxy, name, kind, policytest.ID(name))
+	}
 	if kind == "" {
-		_, err = fixtureStore(m).UntagResource(t.Context(), &secretsmanager.UntagResourceInput{SecretId: id, TagKeys: []string{policy.TagProxy}})
+		delete(secret.Tags, policy.TagProxy)
 	} else {
-		_, err = fixtureStore(m).TagResource(t.Context(), &secretsmanager.TagResourceInput{SecretId: id, Tags: []smtypes.Tag{{Key: aws.String(policy.TagProxy), Value: aws.String(kind)}}})
+		secret = policytest.Proxied(secret, kind)
 	}
-	if err != nil {
-		t.Fatalf("set the %s tag of %s to %q: %v", policy.TagProxy, name, kind, err)
-	}
+	fixtureStore(m).Put(secret)
 	if err := m.Policy.Refresh(t.Context()); err != nil {
 		t.Fatalf("policy refresh after the %s tag of %s: %v", policy.TagProxy, name, err)
 	}
@@ -114,6 +110,7 @@ func recordedDigests(t *testing.T, m *Machine, requestID string) map[string]stri
 // names, the profile's for one served as a profile and the empty string for a stored secret
 // served by its own name behind no kind, which is what the release compares against.
 func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
+	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
 	m, enr, key := newAirlockFixture(t, file)
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
@@ -134,6 +131,7 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 // profile back does not bring it back. A grant of a name whose profile did not change goes on
 // releasing, even though the change moved the policy version both grants were decided under.
 func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
+	t.Parallel()
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	changed := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "github"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	m, enr, key := newAirlockFixture(t, before)
@@ -186,6 +184,7 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 // was not true. A profile that moves after the decision still ends the grant, which is what the
 // fingerprint is there for.
 func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecidedUnder(t *testing.T) {
+	t.Parallel()
 	one, two, three := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY"), proxied("github", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
@@ -229,6 +228,7 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 // may be the wider, is not what was granted. The grant ends for good, as any other moved entry
 // ends it.
 func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t *testing.T) {
+	t.Parallel()
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.

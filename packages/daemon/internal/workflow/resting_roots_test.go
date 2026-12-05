@@ -155,6 +155,7 @@ const restingMover = "Each is a tree of its own: its own architect, or a person,
 // to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
 // in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
 func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
+	t.Parallel()
 	t.Run("a resting root holds the sign-off until it is done, and the merge then closes the ancestor", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
@@ -211,6 +212,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
 			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it. " +
 			restingReturn +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("acceptance"); message != want {
@@ -275,6 +278,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		message = refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
 			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
+			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("close"); message != want {
 			t.Fatalf("the refusal = %q, want %q", message, want)
@@ -466,7 +471,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		var narrowed string
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			read, err := ArchitectStartOf(t.Context(), tx, engine.store, engine.GatedSteps(), ancestor)
-			narrowed = NarrowRootTask(read, start.Entry, record.KeptDecisions{})
+			narrowed = NarrowRootTask(read, start.Entry, "")
 			return err
 		})
 		if narrowed != start.Task {
@@ -507,6 +512,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 // table does not name refuses both with its own code and the issues it names rather than letting
 // either through, and no hold refuses nothing.
 func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
+	t.Parallel()
 	acts := []architectAct{actSignOff, actCloseRoot}
 	for _, code := range []string{signOffChildInWorkflow, signOffRestingRoot, signOffChildOpen} {
 		if _, named := acceptanceHolds[code]; !named {
@@ -541,6 +547,7 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 // and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
 // acceptance alone to accepting, the start it held, with no step named.
 func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
+	t.Parallel()
 	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
 	for _, tc := range []struct {
 		name string

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type relatedReadHoldInput struct {
@@ -50,12 +52,12 @@ func (s *server) armRelatedReadHold(w http.ResponseWriter, r *http.Request, hold
 	}
 	var input relatedReadHoldInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)
 	if err != nil || duration <= 0 {
-		writeError(w, "INVALID_HOLD", http.StatusBadRequest, "duration must be a positive Go duration")
+		writeError(w, r, apicode.InvalidHold, "duration must be a positive Go duration")
 		return
 	}
 	hold.duration.Store(int64(duration))

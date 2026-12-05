@@ -12,6 +12,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -365,8 +366,8 @@ func TestAWriteThroughTheParentNamingAChildsNodeIsRefused(t *testing.T) {
 		"ops": []map[string]any{{"op": "delete", "block": address}},
 	}, "alice")
 	refusal := decodeBody[refusalAnswer](t, refused)
-	if refused.Code != http.StatusConflict || refusal.Code != codeNodeInOtherIssue || !strings.Contains(refusal.Error, child.Key) {
-		t.Errorf("a delete through %s naming %s answered %d %s %q, want 409 %s naming %s", parent.Key, address, refused.Code, refusal.Code, refusal.Error, codeNodeInOtherIssue, child.Key)
+	if refused.Code != http.StatusConflict || refusal.Code != apicode.NodeInOtherIssue.V1Name() || !strings.Contains(refusal.Error, child.Key) {
+		t.Errorf("a delete through %s naming %s answered %d %s %q, want 409 %s naming %s", parent.Key, address, refused.Code, refusal.Code, refusal.Error, apicode.NodeInOtherIssue.V1Name(), child.Key)
 	}
 	if after := artifactTextOf(t, handler, parentTree); after != before {
 		t.Errorf("the parent's tree reads %q after the refused write, want %q", after, before)
@@ -583,8 +584,8 @@ func TestTheDecisionsQueryTakesNoUploadNoEditAndNoSocket(t *testing.T) {
 	}
 	refused := func(write string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), codeDecisionsQuery) {
-			t.Errorf("%s of the decisions query: status=%d body=%s, want 409 %s", write, response.Code, response.Body.String(), codeDecisionsQuery)
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), apicode.DecisionsQuery.V1Name()) {
+			t.Errorf("%s of the decisions query: status=%d body=%s, want 409 %s", write, response.Code, response.Body.String(), apicode.DecisionsQuery.V1Name())
 		}
 	}
 	refused("an upload under its name", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
@@ -620,7 +621,7 @@ func TestTheDecisionsQueryTakesNoUploadNoEditAndNoSocket(t *testing.T) {
 		t.Fatalf("a socket to the decisions query failed with no answer: %v", err)
 	}
 	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusConflict || !strings.Contains(string(body), codeDecisionsQuery) {
-		t.Errorf("a socket to the decisions query answers %d %q, want 409 %s", response.StatusCode, body, codeDecisionsQuery)
+	if response.StatusCode != http.StatusConflict || !strings.Contains(string(body), apicode.DecisionsQuery.V1Name()) {
+		t.Errorf("a socket to the decisions query answers %d %q, want 409 %s", response.StatusCode, body, apicode.DecisionsQuery.V1Name())
 	}
 }

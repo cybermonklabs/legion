@@ -194,12 +194,11 @@ func TestAnEditOfAConvertedSpecWritesOneVersionOfIt(t *testing.T) {
 // recordRoom is an issue room with a peer connected to it, for settling live fragment edits in a
 // test (settleSpecEdit, settleEdit).
 type recordRoom struct {
-	database  *store.Store
-	service   *Service
-	serverURL string
-	peer      *docstest.Peer
-	room      issueRoom
-	approved  int
+	database *store.Store
+	service  *Service
+	peer     *docstest.Peer
+	room     issueRoom
+	approved int
 }
 
 // settleSpecEdit has the peer write into the spec's fragment the tree edit makes of the one the

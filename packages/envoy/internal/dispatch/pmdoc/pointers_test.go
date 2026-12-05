@@ -54,9 +54,9 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 // A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
 // never a structural edge kind; its targets are types whose blocks the link graph holds; only it
 // carries targets or items, each item kind one of ask, comment, message and issue, named once; and
-// an attribute named parent is one. The shipped schema declares four: a plan task's serves and
-// needs, the first of which a check and a requirement share, the shaped a decision and an ask
-// share, and the parent of a criterion, a requirement, a check and a plan task.
+// an attribute named parent is one. The shipped schema declares four: a plan task's serves, needs
+// and parent, the first of which a check and a requirement share, the shaped a decision and an ask
+// share, and the parent a criterion, a requirement and a check share with the plan task.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
 		t.Fatalf("the shipped schema's link kinds = %v, want needs, parent, serves and shaped", kinds)
@@ -104,7 +104,7 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	}})
 	useTestBlockSchema(t, twice)
 	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
-		t.Fatalf("link kinds of the types declaring serves = %v, want [needs parent serves shaped]", kinds)
+		t.Fatalf("link kinds of the types declaring serves = %v, want [needs parent serves shaped], serves once", kinds)
 	}
 	var served BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &served); err != nil || len(served.Types) != len(twice.Types) {
@@ -117,50 +117,47 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 // names, where it names one: `testdata/block-pointer-values.json` is generated from
 // DISPATCH_BLOCK_POINTER_VALUES, which `packages/contracts/src/dispatch-block-ref.test.ts` holds
 // this file to. A row's items are the item kinds the attribute declares; a row naming none is read
-// under an attribute that declares none.
+// under an attribute that declares none. A row that names an attribute holds a well-formed value
+// and tests that attribute's own rule (parentCount), on the attribute it names.
 func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("testdata/block-pointer-values.json")
-	if err != nil {
-		t.Fatalf("read table: %v", err)
-	}
-	var rows []struct {
-		Value   string          `json:"value"`
-		Items   []BlockItemKind `json:"items"`
-		OK      bool            `json:"ok"`
-		Why     string          `json:"why"`
-		Problem string          `json:"problem"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatalf("parse table: %v", err)
-	}
-	if len(rows) == 0 {
-		t.Fatal("the shared block pointer table is empty")
-	}
-	for _, row := range rows {
+	for _, row := range sharedPointerRows(t) {
 		attr := BlockAttributeSchema{Kind: "block[]", Targets: []string{"requirement"}, Items: row.Items}
 		parsed, err := ParseBlockPointerValue(row.Value, row.Items)
-		if (err == nil) != row.OK {
-			t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want accepted %t", row.Value, row.Items, row.Why, err, row.OK)
-		}
-		if err != nil {
-			// The refusal names what is wrong: the whole value, or the reference in it that is.
-			named := strings.Contains(err.Error(), strconv.Quote(row.Value))
-			for _, part := range strings.Split(row.Value, " ") {
-				named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
+		name := row.Attribute
+		if name == "" {
+			name = "serves"
+			if (err == nil) != row.OK {
+				t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want accepted %t", row.Value, row.Items, row.Why, err, row.OK)
 			}
-			if !named {
-				t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want the refusal to name the value", row.Value, row.Items, row.Why, err)
+			if err != nil {
+				// The refusal names what is wrong: the whole value, or the reference in it that is.
+				named := strings.Contains(err.Error(), strconv.Quote(row.Value))
+				for _, part := range strings.Split(row.Value, " ") {
+					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
+				}
+				if !named {
+					t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want the refusal to name the value", row.Value, row.Items, row.Why, err)
+				}
+				if !strings.Contains(err.Error(), row.Problem) {
+					t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want the refusal to say %q", row.Value, row.Items, row.Why, err, row.Problem)
+				}
 			}
-			if !strings.Contains(err.Error(), row.Problem) {
-				t.Errorf("ParseBlockPointerValue(%q, %v) (%s) = %v, want the refusal to say %q", row.Value, row.Items, row.Why, err, row.Problem)
+			if row.OK && strings.Join(parsed, " ") != row.Value {
+				t.Errorf("ParseBlockPointerValue(%q, %v) = %q, want the references as written", row.Value, row.Items, parsed)
 			}
+		} else if err != nil {
+			t.Errorf("ParseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
 		}
-		if row.OK && strings.Join(parsed, " ") != row.Value {
-			t.Errorf("ParseBlockPointerValue(%q, %v) = %q, want the references as written", row.Value, row.Items, parsed)
+		// Each row of an attribute's own rule is refused with its problem by every path; the other
+		// rows' problems are ParseBlockPointerValue's words, held above.
+		problem := ""
+		if row.Attribute != "" {
+			problem = row.Problem
 		}
-		if _, err := parseTypedAttributeValue("serves", attr, row.Value); (err == nil) != row.OK {
-			t.Errorf("parseTypedAttributeValue(%q, %v) (%s) = %v, want accepted %t", row.Value, row.Items, row.Why, err, row.OK)
+		_, err = parseTypedAttributeValue(name, attr, row.Value)
+		if (err == nil) != row.OK || err != nil && !strings.Contains(err.Error(), problem) {
+			t.Errorf("parseTypedAttributeValue(%s, %q, %v) (%s) = %v, want accepted %t, a refusal saying %q", name, row.Value, row.Items, row.Why, err, row.OK, problem)
 		}
 		// A tree holds the value as the array Yjs gives back.
 		items := []any{}
@@ -169,10 +166,39 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 				items = append(items, item)
 			}
 		}
-		if err := validateAttributeValue("serves", attr, items); (err == nil) != row.OK {
-			t.Errorf("validateAttributeValue(%q, %v) (%s) = %v, want accepted %t", items, row.Items, row.Why, err, row.OK)
+		err = validateAttributeValue(name, attr, items)
+		if (err == nil) != row.OK || err != nil && !strings.Contains(err.Error(), problem) {
+			t.Errorf("validateAttributeValue(%s, %q, %v) (%s) = %v, want accepted %t, a refusal saying %q", name, items, row.Items, row.Why, err, row.OK, problem)
 		}
 	}
+}
+
+// sharedPointerRow is one row of testdata/block-pointer-values.json (DISPATCH_BLOCK_POINTER_VALUES
+// in @legion/contracts): Items are the item kinds the attribute declares.
+type sharedPointerRow struct {
+	Attribute string          `json:"attribute"`
+	Value     string          `json:"value"`
+	Items     []BlockItemKind `json:"items"`
+	OK        bool            `json:"ok"`
+	Why       string          `json:"why"`
+	Problem   string          `json:"problem"`
+}
+
+// sharedPointerRows is every row of the shared block[] table, failing t where it reads none.
+func sharedPointerRows(t *testing.T) []sharedPointerRow {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/block-pointer-values.json")
+	if err != nil {
+		t.Fatalf("read table: %v", err)
+	}
+	var rows []sharedPointerRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the shared block pointer table is empty")
+	}
+	return rows
 }
 
 // A block[] attribute's targets name built-in blocks the link graph holds. Each type the block list

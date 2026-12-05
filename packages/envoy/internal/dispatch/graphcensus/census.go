@@ -321,8 +321,9 @@ func (r *StoreReport) renderDifferences() int64 {
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
-// transaction is read only, and every statement it runs is a select, but for the savepoint the
-// growth pass reads the store's type nodes in (installStoreBlockSchema).
+// transaction is read only, and every statement it runs is a select, but for the `set local jit =
+// off` it opens with and the savepoint the growth pass reads the store's type nodes in
+// (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -821,13 +822,19 @@ func rowDifferences(held projection) string {
 
 // nodeDifferences reads the store against the row side: every node of the kind not gone that no
 // row projects, named with the state it is at, so a live one reads as `a live node no row
-// projects`, but a node whose row is owed by a writer that has not run yet (projection.owed).
+// projects`, but a node whose row is owed by a writer that has not run yet (projection.owed). The
+// two sides meet in one sorted pass, never in a join. Postgres plans a join of them from each
+// side's estimated rows. Where the statistics count no row of a side that holds thousands (a table
+// a bulk write has just filled, before autovacuum reads it again), the planner reads one side once
+// for each row of the other. The census of a document of 2,002 blocks took 3.9 s that way in a
+// build Job and 0.08 s in one pass; on CI's runner a test that takes that census stalled for 20
+// minutes.
 //
-// A node is projected where a row of its address stands in its window, the one sorted pass of the
-// two sides rowDifferences makes, which answers what `not exists (... where row.node_kind =
-// node.kind and row.node_address = node.id)` answers without a join: a present node's kind and id
-// are never null, and a row of a null kind or address shares a window with no node, as `=` matches
-// no null.
+// A node is projected where a row of its address stands in its window, which answers what `not
+// exists (... where row.node_kind = node.kind and row.node_address = node.id)` answers without a
+// join: the row side holds the rows of the kind's own node kind alone, a present node's kind and id
+// are never null, and a row of a null kind or address is no row of the side, as `=` matches no
+// null.
 func nodeDifferences(held projection) string {
 	return `
 		select case when node.state ~ '^[aeiou]' then 'an ' else 'a ' end || node.state
@@ -835,13 +842,14 @@ func nodeDifferences(held projection) string {
 		       node.kind || ' ' || node.id
 		from (
 			select side.row_side, side.kind, side.id, side.state,
-			       bool_or(side.row_side) over (partition by side.kind, side.id) as projected
+			       bool_or(side.row_side) over (partition by side.id) as projected
 			from (
 				select false, kind, id, state
 				from (` + presentNodes(held) + `) present (kind, id, digest, state)
 				union all
 				select true, node_kind, node_address, null
 				from (` + held.rows + `) row (row_label, node_kind, node_address, digest)
+				where row.node_kind = '` + held.nodeKind + `'
 			) side (row_side, kind, id, state)
 		) node
 		where not node.row_side and not node.projected` + notOwed(held) + `
@@ -849,13 +857,17 @@ func nodeDifferences(held projection) string {
 }
 
 // notOwed is the clause a node-side read of held appends to leave out a node whose row is owed
-// (projection.owed), empty for a kind whose every node has its row.
+// (projection.owed), empty for a kind whose every node has its row. It tests the predicate with
+// `is not true`, which the planner keeps as a filter of the one sorted pass: a `not exists` would
+// be planned as an anti join, which the node side holds none of
+// (TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics). The predicate is an exists, so it
+// is never null and the two read the same nodes.
 func notOwed(held projection) string {
 	if held.owed == "" {
 		return ""
 	}
 	return `
-		  and not ` + held.owed
+		  and (` + held.owed + `) is not true`
 }
 
 // rowNotOwed is the clause a row-side read of held appends to leave out a row whose deletion is

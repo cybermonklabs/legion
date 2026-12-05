@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // An approval covers the digest of one query's record. A query is a filter of the
@@ -577,12 +578,12 @@ func (w *treeWalk) facts(ctx context.Context, q Queryer, nodes []refs.Target) (m
 // reserved for its author (graphstore.AdmitAuthorOnly), so no reader's predicate leaves one out,
 // and the empty actor is the reader.
 //
-// It cuts each excerpt with no deployment's URL (serverURL ""): the walk's excerpt of an ask is
-// bytes of a decisions rendering (version_render.go's renderDecisions prints an ask by it), and a
-// version's stored bytes must be the render of every process that reads the store, the census
+// It cuts each excerpt with no deployment's origins (text.Origins{}): the walk's excerpt of an ask
+// is bytes of a decisions rendering (version_render.go's renderDecisions prints an ask by it), and
+// a version's stored bytes must be the render of every process that reads the store, the census
 // command among them (ReadVersionRenderCensus), which holds no deployment's URL. So the walk's cut
 // reads no dashboard URL as a reference, and is the same cut wherever it runs. A reader's own
-// excerpts come from the read's loader with its server URL (refs.ExcerptedNodes). The tree read
+// excerpts come from the read's loader with its origins (refs.ExcerptedNodes). The tree read
 // takes a conversation node's words from its texts read where that read holds them, and this
 // excerpt where it holds none: a parent named outside the answer, which that read does not read,
 // and a comment, or a block of one, whose head row holds no text (api's issue_tree_read.go,
@@ -593,14 +594,14 @@ func (w *treeWalk) readConversation(ctx context.Context, q Queryer) error {
 	var err error
 	held := false
 	if w.skeleton != nil && w.heads != nil {
-		conversation, held, err = refs.ConversationPageNodesOfHeads(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, w.heads, "")
+		conversation, held, err = refs.ConversationPageNodesOfHeads(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, w.heads, text.Origins{})
 	}
 	switch {
 	case err != nil || held:
 	case w.skeleton != nil:
-		conversation, err = refs.ConversationPageNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, "")
+		conversation, err = refs.ConversationPageNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, text.Origins{})
 	default:
-		conversation, err = refs.ConversationNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, "")
+		conversation, err = refs.ConversationNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, text.Origins{})
 	}
 	if err != nil {
 		return fmt.Errorf("read the conversation of %s: %w", w.issue.ID, err)

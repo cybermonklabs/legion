@@ -451,9 +451,9 @@ type IndexedVersion struct {
 // document the pass covers (Versions: the one version of a pass over a document, OneVersion, or
 // the version of each document whose fragment of an issue room holds its blocks), its markdown,
 // its rendered blocks (Blocks), the Mentions of its text (Located), its `block[]` values
-// (Pointers), and the deployment its text was read against (ServerURL), whose dashboard URLs are
-// references and which each block's excerpt is cut around (BlockExcerpt); what the typed-node pass
-// read of the version (Typed, DecisionFacts), what the caller states beside the pass under the
+// (Pointers), and the server's origins its text was read against (Origins), whose dashboard URLs
+// are references and which each block's excerpt is cut around (BlockExcerpt); what the typed-node
+// pass read of the version (Typed, DecisionFacts), what the caller states beside the pass under the
 // same event (Beside), and whether the pass retires the document's own index into its issue's room
 // (Retires: docs' retireDocuments), so that every block leaves the document while each version
 // keeps its record of the texts it held (BlockIndexing.retires).
@@ -465,7 +465,7 @@ type VersionBlocks struct {
 	Blocks     []model.ArtifactBlock
 	Located    []text.Located
 	Pointers   []Pointer
-	ServerURL  string
+	Origins    text.Origins
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
 	Retires    bool
@@ -615,7 +615,7 @@ func (b BlockIndexing) retains(blockID string) bool {
 // version, or where the pass covers versions no pass indexed, the earliest of them from which its
 // text stood - dated that version's time, and its text is recorded in document_block_texts at that
 // version; its excerpt is its text as BlockExcerpt cuts it, the excerpt a document's mention has
-// shown since migration 0092, around the dashboard URLs of version.ServerURL. A block of an issue
+// shown since migration 0092, around the dashboard URLs of version.Origins. A block of an issue
 // room cut from one fragment and pasted with the same text into another moved into another
 // document, whose version it records from here on: its row and its text are written again, as a
 // changed block's are. A block the version no longer holds is deleted, recorded there with no
@@ -951,7 +951,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 			supertag = typed.supertag(block.ID, block.Type)
 		}
 		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), supertag: supertag, document: document}
-		excerpt := BlockExcerpt(body, version.ServerURL)
+		excerpt := BlockExcerpt(body, version.Origins)
 		// A block of an issue room that moved into another document records that document's
 		// version from here on, whatever spelling its text had there, so only a block that stays
 		// a block of its document is a candidate.
@@ -1591,7 +1591,7 @@ func UnstatedBlockIndexSQL(rule string) string {
 // document an issue room's pass covers (Versions). It answers the targets the indexing moves, the
 // cited blocks among them, whether it won the revision fence, what it states in the node and tuple
 // store, for the caller to append under its cause (graphstore.Caused), and whether it drained this
-// build's mark (Marked). serverURL is the deployment whose dashboard URLs each block's excerpt is
+// build's mark (Marked). origins are the server's, whose dashboard URLs each block's excerpt is
 // cut around (BlockExcerpt); typed is what the typed-node pass read of the version
 // (DecisionFacts), as PlanBlocks takes it.
 func IndexBlocks(
@@ -1603,7 +1603,7 @@ func IndexBlocks(
 	blocks []model.ArtifactBlock,
 	located []text.Located,
 	pointers []Pointer,
-	serverURL string,
+	origins text.Origins,
 	typed TypedFacts,
 ) ([]Target, bool, graphstore.Uncaused, bool, error) {
 	index, err := ReadBlockIndex(ctx, tx, artifactID)
@@ -1621,7 +1621,7 @@ func IndexBlocks(
 	}
 	indexing, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, now, VersionBlocks{
 		ArtifactID: artifactID, Record: record, Versions: versions,
-		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, ServerURL: serverURL, Typed: typed,
+		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, Origins: origins, Typed: typed,
 	})
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, false, err
@@ -1770,10 +1770,10 @@ func retractGonePointers(ctx context.Context, q Queryer, addresses []string, at 
 // ItemKind.WindowKind is of a comment's, a message's or an ask's.
 const DocumentWindowKind = "document_block"
 
-// windowKinds is every kind an embeddings window row is written under. A statement naming them
-// as literals is one the planner can prove embeddings_window_owner's partial predicate for,
-// whatever a parameter holds (writeWindows).
-const windowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
+// WindowKinds is every kind an embeddings window row is written under, as a literal SQL list. A
+// statement naming them as literals is one the planner can prove embeddings_window_owner's
+// partial predicate for, whatever a parameter holds (writeWindows).
+const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
 // are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
@@ -1785,13 +1785,13 @@ const windowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // embeddings_window_owner's partial predicate and reach the owner's rows through that index.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
-// one place: this package's windowKinds, migration 20261102233630's index predicate and the
+// one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
 		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+windowKinds+`
+		where e.kind = $1 and e.kind in `+WindowKinds+`
 		  and split_part(e.id, '#', 1) = $2
 		group by covered.block_id
 	`, kind, ownerKey)
@@ -1816,6 +1816,15 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 	}
 	return states, nil
 }
+
+// EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
+// title and the head of its spec (issue_embedding_text), and the windows of blocks this file
+// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
+// embedded, version 1. A search's record names it beside the embedder's identity as the vector set
+// that answered (api's search record), and it is an input of the search's pipeline version
+// (api's searchPipelineInputs), so a change of the embedded text changes the version a record
+// names.
+const EmbeddedTextVersion = 1
 
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
 // transaction, which holds the document's owner, and stamps the state those blocks are in
@@ -1981,7 +1990,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		),
 		dropped as (
 			delete from embeddings
-			where kind = $1 and kind in ` + windowKinds + `
+			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])` + state.dropped + `
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
@@ -2241,12 +2250,12 @@ func storedBlocks(ctx context.Context, q Queryer, artifactID string) (map[string
 		select d.block_id, d.text_sha256, d.created_at,
 		       case when d.node_kind is not null then coalesce(d.node_address, '') else '' end,
 		       coalesce(node.supertag, ''),
-		       coalesce(r.document_id, d.artifact_id)::text, retired.id is not null,
+		       coalesce(r.document_id, d.artifact_id)::text,
+		       coalesce(r.document_id <> $1 and exists (select 1 from artifact_retirements retired where retired.artifact_id = r.document_id), false),
 		       d.changed_version, v.renderer_version
 		from document_blocks d
 		left join (select block_id, document_id from issue_room_blocks where tree_artifact_id = $1) r
 		       on r.block_id = d.block_id
-		left join artifacts retired on retired.id = r.document_id and retired.id <> $1 and retired.retired_at is not null
 		left join artifact_versions v on v.artifact_id = coalesce(r.document_id, d.artifact_id) and v.number = d.changed_version
 		left join lateral (
 			select g.supertag from graph_nodes g

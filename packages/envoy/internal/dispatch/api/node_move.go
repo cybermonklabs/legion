@@ -58,6 +58,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,28 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-// Codes of the move's own refusals.
-const (
-	// codeMoveInput is a body that names neither parent nor after, or names one as no address.
-	codeMoveInput = "MOVE_INPUT"
-	// codeNodeNotMovable is a move of an ask, a comment or a message, whose part_of follows its
-	// own row and no move writes, or of a decision that holds a from_ask, whose part_of follows
-	// that from_ask.
-	codeNodeNotMovable = "NODE_NOT_MOVABLE"
-	// codeParentNotReached is a parent the walk of the issue it stands under does not reach.
-	codeParentNotReached = "PARENT_NOT_REACHED"
-	// codeParentDocumentRemovable is a parent that is, or stands under, the node of a document a
-	// removal could take, under which the node moved may not stand.
-	codeParentDocumentRemovable = "PARENT_DOCUMENT_REMOVABLE"
-	// codeContainerWouldEmpty is a move or a delete whose text would leave a container with no
-	// block of its own.
-	codeContainerWouldEmpty = "CONTAINER_WOULD_EMPTY"
-	// codePreconditionRequired is a move or a delete with no If-Match, and codePreconditionFailed
-	// one whose tag is not the node's placement_seq.
-	codePreconditionRequired = "PRECONDITION_REQUIRED"
-	codePreconditionFailed   = "PRECONDITION_FAILED"
 )
 
 // moveChainDepth bounds the walk up a parent's part_of chain: a chain longer than that reads as
@@ -180,7 +159,7 @@ func (s *server) moveNodeRoute(w http.ResponseWriter, r *http.Request) {
 	var input nodeMoveInput
 	body, err := decodeJSONBody(resolved, &input)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The members the body names, read again off its bytes as replaceFieldsRefusal reads them: the
@@ -188,7 +167,7 @@ func (s *server) moveNodeRoute(w http.ResponseWriter, r *http.Request) {
 	// follow.
 	var members map[string]jsonMember
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&members); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the move's members: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the move's members: %w", err))
 		return
 	}
 	_, parentNamed := members["parent"]
@@ -196,12 +175,12 @@ func (s *server) moveNodeRoute(w http.ResponseWriter, r *http.Request) {
 	var shape error
 	switch {
 	case !parentNamed && !afterNamed:
-		shape = errorf(http.StatusBadRequest, codeMoveInput,
+		shape = errorf(apicode.MoveInput,
 			"a move names parent, the node to stand under, after, the ranked sibling to follow, or both; this body names neither")
 	case parentNamed && (input.Parent == nil || *input.Parent == ""):
-		shape = errorf(http.StatusBadRequest, codeMoveInput, "parent names no node: give the store address of the node to stand under")
+		shape = errorf(apicode.MoveInput, "parent names no node: give the store address of the node to stand under")
 	case afterNamed && input.After != nil && *input.After == "":
-		shape = errorf(http.StatusBadRequest, codeMoveInput, "after names no node: give the store address of a ranked sibling, or null to stand first")
+		shape = errorf(apicode.MoveInput, "after names no node: give the store address of a ranked sibling, or null to stand first")
 	}
 	writer, person, ok := s.nodeRouteWriter(w, proving, resolved, input.Actor)
 	if !ok {
@@ -213,7 +192,7 @@ func (s *server) moveNodeRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, published, marked, err := s.moveNode(r.Context(), move)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), append(appendedEvents(published...), s.drainOwedQueries(r.Context(), marked)...)...)
@@ -294,7 +273,7 @@ func (s *server) moveNode(ctx context.Context, move nodeMoveRequest) (nodeMoved,
 		read, err := readMove(ctx, q, moved, parent)
 		return read, read.issues(), err
 	}, s.betweenNodeRouteReads, func() error {
-		return errorf(http.StatusConflict, parentContended,
+		return errorf(apicode.ParentContended,
 			"the move of %s under %s met a node under an issue it had not locked at each of %d attempts while this request waited for its locks, so nothing was moved: read the tree and move it again",
 			moved.named, parent.named, parentLockAttempts)
 	})
@@ -366,7 +345,7 @@ func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest,
 	// An ask, a comment and a message move with nothing: R7 answers this once {id} is found under
 	// {key}, before every other rule, whoever the caller is.
 	if slices.Contains(unmovableKinds, moved.kind) {
-		return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotMovable,
+		return moveNode{}, errorf(apicode.NodeNotMovable,
 			"the %s %s does not move: its part_of follows its own row - an ask's the document that holds its block, a comment's and a message's what each answers or the node its anchor is on - so a move would leave a difference no pass clears, and the next restore would undo it; an ask moves with the block that holds it",
 			moved.word(), moved.named)
 	}
@@ -385,7 +364,7 @@ func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest,
 			if ask != "" {
 				held += ", " + ask
 			}
-			return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotMovable,
+			return moveNode{}, errorf(apicode.NodeNotMovable,
 				"the %s %s does not move: it holds %s, so it stands under the ask it settles and its place follows that from_ask - a move would leave it where the next index pass undoes it; to move it, change or remove its from_ask through a write of its document's text",
 				moved.word(), moved.named, held)
 		}
@@ -403,7 +382,7 @@ func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest,
 			if err := readBlockType(ctx, tx, &parent); err != nil {
 				return moveNode{}, err
 			}
-			return moveNode{}, errorf(http.StatusBadRequest, codeInvalidPointer,
+			return moveNode{}, errorf(apicode.InvalidPointer,
 				"the constraint %s may not stand under %s, a %s: a constraint stands only under an issue node, the issue whose constraints list it, and under any other node it would stand under no issue",
 				moved.named, parent.named, parent.word())
 		}
@@ -413,7 +392,7 @@ func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest,
 		return moveNode{}, move.shape
 	}
 	if len(move.tags) == 0 {
-		return moveNode{}, errorf(http.StatusPreconditionRequired, codePreconditionRequired,
+		return moveNode{}, errorf(apicode.PreconditionRequired,
 			"a move states the placement it read: send If-Match with the placement_seq of %s as a quoted entity tag, as the tree read answers it",
 			moved.named)
 	}
@@ -428,7 +407,7 @@ func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest,
 		return moveNode{}, err
 	}
 	if seq == nil {
-		return moveNode{}, errorf(http.StatusBadRequest, codeMoveInput,
+		return moveNode{}, errorf(apicode.MoveInput,
 			"the %s %s stands under no node, so a move that keeps its parent has none to keep: name parent", moved.word(), moved.named)
 	}
 	return current, nil
@@ -453,7 +432,7 @@ func refuseMoveUnderLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest, 
 		}
 	}
 	if !matchesPlacement(move.tags, read.placementSeq) {
-		return errorf(http.StatusPreconditionFailed, codePreconditionFailed,
+		return errorf(apicode.PreconditionFailedIfMatch,
 			"the %s %s stands at placement_seq %s, which no If-Match tag names: its parent has changed since it was read, so nothing was moved; read the tree and move it again",
 			moved.word(), moved.named, placementWords(read.placementSeq))
 	}
@@ -522,7 +501,7 @@ func refusePersonDecisionMove(ctx context.Context, q queryer, moved moveNode) er
 	if err != nil || !decided {
 		return err
 	}
-	return errorf(http.StatusConflict, codeAnsweredAskKept,
+	return errorf(apicode.AnsweredAskKept,
 		"%s %s, %q, is a person's decision, and an agent cannot move it: a person moves it, or an agent acting under a token that holds the person scope",
 		decision.What, moved.named, decision.Words)
 }
@@ -614,7 +593,7 @@ func findMoveParent(ctx context.Context, q queryer, who model.Actor, address str
 
 // noMoveParent is the 404 NOT_FOUND of a move's parent address that names no node.
 func noMoveParent(address string) error {
-	return errorf(http.StatusNotFound, "NOT_FOUND", "no node %q to stand under", address)
+	return errorf(apicode.NotFound, "no node %q to stand under", address)
 }
 
 // moveSide is one node a move's read reaches: the kind and the id its tuples name it by, how far
@@ -823,14 +802,14 @@ func lockNodeRouteOwners[T any](ctx context.Context, tx pgx.Tx, key string, read
 func refuseMoveParent(ctx context.Context, tx pgx.Tx, key string, moved, parent moveNode, read moveRead) error {
 	for _, node := range read.beneath {
 		if refs.StoredKindOf(node.kind) == parent.stored && node.id == parent.id {
-			return errorf(http.StatusBadRequest, codeInvalidPointer,
+			return errorf(apicode.InvalidPointer,
 				"the move of %s under %s would make a cycle: %s stands in the subtree of %s, so it cannot hold it",
 				moved.named, parent.named, parent.named, moved.named)
 		}
 	}
 	issue := read.parentIssue()
 	if issue == "" {
-		return errorf(http.StatusBadRequest, codeInvalidPointer,
+		return errorf(apicode.InvalidPointer,
 			"the move of %s under %s takes it outside the tree of %s: %s stands under no issue", moved.named, parent.named, key, parent.named)
 	}
 	if issue != key {
@@ -844,12 +823,12 @@ func refuseMoveParent(ctx context.Context, tx pgx.Tx, key string, moved, parent 
 				return err
 			}
 			if !slices.Contains(below, key) {
-				return errorf(http.StatusBadRequest, codeInvalidPointer,
+				return errorf(apicode.InvalidPointer,
 					"the move of %s under %s takes it outside the tree of %s: %s stands under %s, which is neither %s nor an issue above or below it",
 					moved.named, parent.named, key, parent.named, issue, key)
 			}
 			if !standingKind(moved.kind) {
-				return errorf(http.StatusBadRequest, codeInvalidPointer,
+				return errorf(apicode.InvalidPointer,
 					"the %s %s may not stand under %s, which stands under %s, an issue below %s: it reads its issue from its own row, so it would still stand under %s, and neither the walk of %s nor that of %s would reach it there",
 					moved.word(), moved.named, parent.named, issue, key, key, key, issue)
 			}
@@ -916,7 +895,7 @@ func refuseRemovableParent(ctx context.Context, q queryer, moved, parent moveNod
 	}
 	where := fmt.Sprintf("%s, which is or stands under the node of the document %s, a document a removal could take", parent.named, document.id)
 	if !slices.Contains(admitted, moved.kind) {
-		return errorf(http.StatusConflict, codeParentDocumentRemovable,
+		return errorf(apicode.ParentDocumentRemovable,
 			"the %s %s may not stand under %s: a removal of the document would leave it live behind no row, and only %s stands there, so nothing was moved",
 			moved.word(), moved.named, where, admittedWords(admitted))
 	}
@@ -925,7 +904,7 @@ func refuseRemovableParent(ctx context.Context, q queryer, moved, parent moveNod
 			continue
 		}
 		if !slices.Contains(reasoningKinds, node.kind) {
-			return errorf(http.StatusConflict, codeParentDocumentRemovable,
+			return errorf(apicode.ParentDocumentRemovable,
 				"the %s %s may stand under %s, but its subtree holds a node of a kind that may not stand there: only a lens, a finding or a risk stands under such a document, so nothing was moved",
 				moved.word(), moved.named, where)
 		}
@@ -967,7 +946,7 @@ func refuseUnreachedParent(ctx context.Context, tx pgx.Tx, moved, parent moveNod
 	case parent.kind == graphstore.KindComment || parent.kind == graphstore.KindMessage:
 		reason = "it is a " + parent.kind + " the conversation test does not pass (R2), such as an agent's status note or a comment on text no person answered"
 	}
-	return errorf(http.StatusConflict, codeParentNotReached,
+	return errorf(apicode.ParentNotReached,
 		"the move of %s under %s is refused: the walk of %s does not reach %s, because %s, so the moved node would stand where no read answers it; nothing was moved",
 		moved.named, parent.named, read.parentIssue(), parent.named, reason)
 }
@@ -1053,7 +1032,7 @@ func placeAmongSiblings(ctx context.Context, q queryer, move nodeMoveRequest, mo
 		return movePlace{}, fmt.Errorf("read the rank of %s: %w", moved.named, err)
 	}
 	refuseAfter := func(why string) error {
-		return errorf(http.StatusBadRequest, codeInvalidPointer, "after %s: %s, so nothing was moved", afterWords(move.after), why)
+		return errorf(apicode.InvalidPointer, "after %s: %s, so nothing was moved", afterWords(move.after), why)
 	}
 	if held == nil || *held == "" {
 		if move.afterNamed {
@@ -1241,13 +1220,13 @@ func (s *server) moveBlockText(documentCtx context.Context, tx pgx.Tx, ledger *d
 	if errors.As(err, &emptied) {
 		owner, _, _ := strings.Cut(moved.id, "#")
 		kind := strings.ReplaceAll(emptied.Type, "_", " ")
-		return nil, false, errorf(http.StatusConflict, codeContainerWouldEmpty,
+		return nil, false, errorf(apicode.ContainerWouldEmpty,
 			"the move of %s would leave the %s %s#%s with no block of its own: %s; nothing was moved, and the %s itself moves or goes whole",
 			moved.named, kind, owner, emptied.Container, emptied.Error(), kind)
 	}
 	var unplaced *pmdoc.TextPlaceError
 	if errors.As(err, &unplaced) {
-		return nil, false, errorf(http.StatusBadRequest, codeInvalidPointer,
+		return nil, false, errorf(apicode.InvalidPointer,
 			"the move of %s under %s is refused: %s, so nothing was moved", moved.named, parent.named, unplaced.Error())
 	}
 	if err != nil || !changed {

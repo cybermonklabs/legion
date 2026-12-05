@@ -17,7 +17,8 @@ import (
 // module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
-// hooks' (api.testHookLockNamespace, "HOOK"), the boot's repository rename pass's
+// hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
+// (api.personMarksLockNamespace, "MARK"), the boot's repository rename pass's
 // (repoRenameLockNamespace, "RNAM"), the head fill's (HeadFillLockNamespace, "HEAD") and the
 // hashtext of a name (the dependency locks), none of which is this value, so an owner lock never
 // waits on one of those whatever its owner hashes to. It is exported, with LockKey, so a test reads
@@ -30,7 +31,7 @@ const OwnerLockNamespace int32 = 0x4F574E52
 // These takers take it and nothing else does: the fill of an issue's head rows (graphcensus'
 // FillIssueHeads), in exclusive mode right after the issue's owner lock and before it reads the
 // issue's rows, holding it until it commits the issue's mark; and the head-mark triggers of
-// migration 20261127120803_issue_tree_head - issue_head_marks_drop on graph_tuples, graph_nodes and
+// migration 20261205010001_issue_tree_head - issue_head_marks_drop on graph_tuples, graph_nodes and
 // document_blocks, and issue_head_items_drop on comments, comment_blocks and comment_block_texts -
 // in share mode, for a write of a build that keeps no head rows, before it deletes the issue's
 // mark. So such a write that holds no owner lock of the issue - an issue's create - waits for a
@@ -105,11 +106,8 @@ var (
 	OwnerLockMarkWindow   = time.Hour
 )
 
-// OwnerKind names what owns a collaboration: an issue, a document no issue owns (a project
-// document, keyed by the artifact's id), or a project.
 type OwnerKind string
 
-// The owner kinds, each the prefix of its owners' lock keys.
 const (
 	OwnerIssue    OwnerKind = "issue"
 	OwnerArtifact OwnerKind = "artifact"
@@ -124,19 +122,15 @@ const (
 // that build takes them, and no cycle forms between the two.
 var ownerRowKinds = []OwnerKind{OwnerArtifact, OwnerIssue, OwnerProject}
 
-// Owner is one owner whose lock a write transaction takes.
 type Owner struct {
 	Kind OwnerKind
 	Key  string
 }
 
-// IssueOwner is the issue key's owner.
 func IssueOwner(key string) Owner { return Owner{Kind: OwnerIssue, Key: key} }
 
-// ArtifactOwner is the owner of a document no issue owns: the artifact itself.
 func ArtifactOwner(id string) Owner { return Owner{Kind: OwnerArtifact, Key: id} }
 
-// ProjectOwner is the project key's owner.
 func ProjectOwner(key string) Owner { return Owner{Kind: OwnerProject, Key: key} }
 
 // OwnerOf is the owner of a row that names the issue it belongs to, the document it belongs to, or
@@ -242,8 +236,6 @@ type ownerLockLevel struct {
 // clause in one statement. These and the write phase's events.lockEventOwner are the only
 // statements of this module that lock an owner row.
 var (
-	// ownerLockExclusive is every writer's (LockOwner, LockOwners, LockOwnersAndRead): the rows
-	// `for no key update`.
 	ownerLockExclusive = &ownerLockLevel{
 		statement: ownersLock,
 		rowLocks: map[OwnerKind]string{
@@ -252,7 +244,6 @@ var (
 			OwnerProject:  ownerRowsProjects + " for no key update",
 		},
 	}
-	// ownerLockShared is the Inbox's (LockOwnersShared): the rows `for share`.
 	ownerLockShared = &ownerLockLevel{
 		statement: ownersLockShared,
 		rowLocks: map[OwnerKind]string{
@@ -262,8 +253,6 @@ var (
 		},
 		named: " for share",
 	}
-	// ownerLockTry is a background pass's (TryLockOwners): each owner's lock tried, and the rows
-	// `for no key update skip locked`.
 	ownerLockTry = &ownerLockLevel{
 		statement: ownersTryLock,
 		rowLocks: map[OwnerKind]string{
@@ -276,7 +265,6 @@ var (
 	}
 )
 
-// failed is err, the failure of level's owner lock statement for owners, naming what it locked.
 func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 	if len(owners) == 1 {
 		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)
@@ -328,9 +316,6 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 	return held, legacy, nil
 }
 
-// ownerLockMode is which owner lock a transaction of this process took, by its fleet read
-// (public.owner_lock_fleet, the owner lock statements above). Its zero value, which String names
-// unknown, is a process that has taken no owner lock yet.
 type ownerLockMode int32
 
 const (
@@ -550,14 +535,12 @@ func lockKeys(owners []Owner) []string {
 	return keys
 }
 
-// ownerRowLock is one statement of lockOwnerRows: the rows of one kind of owner, and their keys.
 type ownerRowLock struct {
 	kind      OwnerKind
 	statement string
 	keys      []string
 }
 
-// failed is err, the failure of the row lock's statement, naming the rows it locked.
 func (l ownerRowLock) failed(err error) error {
 	return fmt.Errorf("lock %s rows %v: %w", l.kind, l.keys, err)
 }

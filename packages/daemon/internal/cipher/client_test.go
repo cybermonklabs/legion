@@ -63,7 +63,7 @@ type fakeBroker struct {
 	t *testing.T
 
 	mu           sync.Mutex
-	logins       []tokenLogin   // every POST /v1/launcher-credentials/token, refused ones included, in order
+	logins       []tokenLogin
 	refuseLogins []enrollAnswer // answered, in order, to the next logins instead of accepting them
 	dropLogins   int            // this many next logins get their connection closed with no answer
 	lifetime     time.Duration  // each accepted login's credential lives this long; an hour by default
@@ -80,7 +80,7 @@ type tokenLogin struct {
 	iss        string
 	identifier string
 	service    string
-	at         time.Time // when the broker read it
+	at         time.Time
 }
 
 type enrollAnswer struct {

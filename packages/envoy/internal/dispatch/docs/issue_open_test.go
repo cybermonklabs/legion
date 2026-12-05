@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Closing or reopening an issue changes every process's rooms of its documents (plan
@@ -115,27 +117,24 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 // (connectBrowserAsync).
 func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text string) *docstest.Peer {
 	t.Helper()
-	granted, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), roomWait(t))
+	granted, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 	if err != nil {
 		t.Fatalf("authenticate %s's browser: %v", login, err)
 	}
 	if granted != scope {
 		t.Fatalf("%s's browser was granted %q, want %q", login, granted, scope)
 	}
-	if err := peer.WaitForText(peerMarkdown, text, roomWait(t)); err != nil {
+	if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 		t.Fatalf("%s's browser: %v", login, err)
 	}
 	return peer
 }
 
-// requireEnds fails unless peer's socket is closed by its room within roomWait.
+// requireEnds fails unless the room closes peer's socket, waiting for that through the shared
+// wait (testwait.Receive).
 func requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	select {
-	case <-peer.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("%s: the browser's socket was still open after %v", what, roomWait(t))
-	}
+	testwait.Receive(t, fmt.Sprintf("the room to close the browser's socket (%s)", what), peer.Ended)
 }
 
 // residentRoomMarkdown is what service's resident room of artifactID renders, "" with none resident.
@@ -375,7 +374,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(artifactID, through, storedUpdates(ctx, holder, artifactID, through), maxUpdateItems)
+	stored, err := documentThrough(nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -448,7 +447,7 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 		Store:     database,
 		Events:    events.NewBroker(),
 		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
+		Origins:   testOrigins,
 		Settle:    time.Hour,
 		TestHooks: true,
 	})
@@ -1014,7 +1013,7 @@ func awaitSocketParked(t *testing.T, parked <-chan struct{}) {
 // dialedBrowser is what connectBrowserAsync's goroutine answers with: the browser it connected,
 // or the failure its dial returned.
 type dialedBrowser struct {
-	peer *docstest.Peer
+	peer *docspeer.Peer
 	err  error
 }
 
@@ -1022,14 +1021,14 @@ type dialedBrowser struct {
 // document server at serverURL on a goroutine of its own, at the schema version the dashboard
 // presents (socketURL), for a test that parks that socket's admission
 // (parkSocketAfterItsIssueRead): the dial returns only once the admission is let go, and the
-// goroutine is what keeps the test from waiting there with it. It dials through DialContext
-// rather than connectPeer, which fails the test from whatever goroutine it runs on; a failure
-// comes back on the channel instead, for the test's own goroutine to read
+// goroutine is what keeps the test from waiting there with it. It dials through
+// docspeer.DialContext rather than connectPeer, which fails the test from whatever goroutine it
+// runs on; a failure comes back on the channel instead, for the test's own goroutine to read
 // (awaitConnectedBrowser).
 func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
 	dialed := make(chan dialedBrowser, 1)
 	go func() {
-		peer, err := docstest.DialContext(context.Background(), socketURL(serverURL, artifactID),
+		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
 			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 		dialed <- dialedBrowser{peer: peer, err: err}
 	}()
@@ -1047,7 +1046,7 @@ func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login stri
 			t.Fatalf("connect %s's browser: %v", login, connected.err)
 		}
 		testcleanup.Add(t, connected.peer.Close)
-		return connected.peer
+		return &docstest.Peer{Peer: connected.peer}
 	case <-time.After(roomWait(t)):
 		t.Fatalf("%s's browser had not connected after %v", login, roomWait(t))
 		return nil

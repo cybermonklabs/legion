@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -204,7 +203,7 @@ func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.L
 	// counts (a document whose live text stays ahead, skipped every tick) logs nothing.
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPass(ctx, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		for _, call := range after {
@@ -223,7 +222,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return BlockIndexReconcileInterval, cursors
 	}
 	if err != nil {
-		slog.Error("dispatch: block index reconciliation", "error", err)
+		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
@@ -245,7 +244,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// (drainOwedQueryMarks), and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
 		// it owe the object pass (readEventsAfterCursor).
-		slog.Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
+		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
@@ -367,7 +366,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		if ctx.Err() != nil {
 			return tick, ctx.Err()
 		}
-		slog.Error("dispatch: block index could not repair the versions marked tree_mismatch", "error", err)
+		s.log().Error("dispatch: block index could not repair the versions marked tree_mismatch", "error", err)
 	}
 	// The read of the events runs next, so a document it marks is listed by this tick's batch
 	// below and drained by it when the batch has room. A read that fails is logged and holds back
@@ -380,14 +379,14 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		slog.Error("dispatch: block index could not read the events after its build's cursor", "error", err)
+		s.log().Error("dispatch: block index could not read the events after its build's cursor", "error", err)
 	}
 	objectsLeft, err := s.writeObjectNodesAnotherBuildWrote(ctx, &tick, debt)
 	switch {
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		slog.Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", err)
+		s.log().Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", err)
 	}
 	eventsFull = eventsFull || objectsLeft
 	// The marks of queries owed a version that a request's write left and its own drain did not
@@ -400,7 +399,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		slog.Error("dispatch: block index could not drain the queries the issues owe", "error", err)
+		s.log().Error("dispatch: block index could not drain the queries the issues owe", "error", err)
 	}
 	eventsFull = eventsFull || queriesFull
 	owed, err := s.owedDocuments(ctx, after)
@@ -445,10 +444,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		case errors.Is(err, ErrDocNewerContent):
 			// Another build wrote an element this build does not know, during a release; a build
 			// that reads it indexes the document, which stays owed until then.
-			slog.Warn("dispatch: block index skipped a document holding an element this build cannot read",
+			s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
 				"artifact", document.id, "error", err)
 		case err != nil:
-			slog.Error("dispatch: block index skipped a document it could not index",
+			s.log().Error("dispatch: block index skipped a document it could not index",
 				"artifact", document.id, "error", err)
 		case outcome.ahead:
 			if counted.counts(document) {
@@ -480,12 +479,12 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range items {
-		indexed, err := refs.ReindexOwed(ctx, s.store.Pool, item, s.serverURL)
+		indexed, err := refs.ReindexOwed(ctx, s.store.Pool, item, s.origins)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
 			}
-			slog.Error("dispatch: block index skipped an item it could not index",
+			s.log().Error("dispatch: block index skipped an item it could not index",
 				"kind", item.Kind, "id", item.ID, "error", err)
 			continue
 		}
@@ -499,12 +498,12 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range itemBlocks {
-		indexed, err := refs.IndexOwedItemBlocks(ctx, s.store.Pool, item, s.serverURL)
+		indexed, err := refs.IndexOwedItemBlocks(ctx, s.store.Pool, item, s.origins)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
 			}
-			slog.Error("dispatch: block index skipped the blocks of an item it could not index",
+			s.log().Error("dispatch: block index skipped the blocks of an item it could not index",
 				"kind", item.Kind, "id", item.ID, "error", err)
 			continue
 		}
@@ -523,7 +522,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
 			}
-			slog.Error("dispatch: block index skipped text it could not index with the whole grammar",
+			s.log().Error("dispatch: block index skipped text it could not index with the whole grammar",
 				"kind", source.Kind, "id", source.ID, "error", err)
 			continue
 		}
@@ -677,7 +676,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			case ctx.Err() != nil:
 				return false, ctx.Err()
 			case err != nil:
-				slog.Error("dispatch: block index skipped an owner it could not window",
+				s.log().Error("dispatch: block index skipped an owner it could not window",
 					"owner", owner.name, "id", id, "error", err)
 			case windowed:
 				tick.Windows++
@@ -774,7 +773,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		markdown, blocks, err = heldVersionBlocks(ctx, tx, artifactID, stored, markdown, blocks,
+		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
 			return false, err
@@ -814,7 +813,7 @@ var wholeTextOwners = func() []wholeTextOwner {
 // and its limit bounds it, the cursor it leaves naming where the next pass starts; no choice
 // of the planner's does.
 //
-// The window kind is written as a literal, as refs.windowKinds explains for every read and
+// The window kind is written as a literal, as refs.WindowKinds explains for every read and
 // write of a window (migration 20261102233630): embeddings_window_owner is partial
 // over the four window kinds, and the planner can prove a literal kind satisfies that
 // predicate where it can prove nothing of a parameter, so only a literal reaches the owners
@@ -1093,7 +1092,7 @@ func roomRevisionSQL(room string) string {
 func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, error) {
 	switch source.Kind {
 	case "comment", "ask", "message":
-		return refs.ReindexOwed(ctx, s.store.Pool, source, s.serverURL)
+		return refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 	case "artifact", "scope":
 		decisions, err := isDecisionsQuery(ctx, s.store.Pool, source.ID)
 		if err != nil {
@@ -1214,7 +1213,7 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 	}
 	for _, source := range sources {
 		if source.Kind != "artifact" {
-			if _, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.serverURL); err != nil {
+			if _, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins); err != nil {
 				return err
 			}
 			continue
@@ -1228,7 +1227,7 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 		if err != nil {
 			return err
 		}
-		if !found || !refs.HoldsQuestionCandidate(body, s.serverURL) {
+		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
 			continue
 		}
 		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
@@ -1346,7 +1345,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		case ctx.Err() != nil:
 			return false, false, ctx.Err()
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-			slog.Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
+			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
 				"artifact", document.id, "error", err)
 			unreadable = true
 		case err != nil:
@@ -1479,7 +1478,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	if mismatched {
-		slog.Warn("dispatch: block index stated a document whose live tree does not render as its latest version's stored markdown; the version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
+		s.log().Warn("dispatch: block index stated a document whose live tree does not render as its latest version's stored markdown; the version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
 			"artifact", document.id, "version", version)
 		recordTreeMismatch(queued, tx, refs.OneVersion(document.id, version, versionAt))
 	}
@@ -1730,7 +1729,7 @@ func (s *Service) indexOwedRoom(ctx context.Context, document owedDocument, sett
 	case ctx.Err() != nil:
 		return false, false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		slog.Warn("dispatch: block index cannot read a fragment of an issue room; the room stays owed and nothing of it is indexed",
+		s.log().Warn("dispatch: block index cannot read a fragment of an issue room; the room stays owed and nothing of it is indexed",
 			"room", room, "artifact", document.id, "error", err)
 		return false, false, true, nil
 	case err != nil:
@@ -1779,7 +1778,7 @@ func (s *Service) indexOwedRoom(ctx context.Context, document owedDocument, sett
 		)
 		select `+roomRevisionSQL("$1::uuid")+`,
 		       array(select d.artifact_id::text from document_rooms d join artifacts a on a.id = d.artifact_id
-		             where d.room = $1::uuid and a.retired_at is null order by 1),
+		             where d.room = $1::uuid and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by 1),
 		       coalesce((select bool_or(marked.owed) from marked), false),
 		       array(select marked.artifact_id::text from marked where marked.owed and marked.cleared order by 1),
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid)
@@ -1820,7 +1819,7 @@ func (s *Service) indexOwedRoom(ctx context.Context, document owedDocument, sett
 		versions[fragment] = refs.Version{Number: latest[index].number, At: latest[index].at}
 		markdown, held, err := renderFragment(parts[index])
 		if err != nil {
-			slog.Warn("dispatch: block index cannot render a fragment of an issue room; the room stays owed and nothing of it is indexed",
+			s.log().Warn("dispatch: block index cannot render a fragment of an issue room; the room stays owed and nothing of it is indexed",
 				"room", room, "artifact", fragment, "error", err)
 			return false, false, true, nil
 		}
@@ -1836,7 +1835,7 @@ func (s *Service) indexOwedRoom(ctx context.Context, document owedDocument, sett
 		return false, false, false, err
 	}
 	if len(mismatched) > 0 {
-		slog.Warn("dispatch: block index stated an issue room a fragment of which does not render as its document's latest version's stored markdown; each such version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
+		s.log().Warn("dispatch: block index stated an issue room a fragment of which does not render as its document's latest version's stored markdown; each such version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
 			"room", room, "documents", slices.Sorted(maps.Keys(mismatched)))
 		recordTreeMismatch(queued, tx, mismatched)
 	}

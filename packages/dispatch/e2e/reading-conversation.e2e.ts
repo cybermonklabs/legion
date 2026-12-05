@@ -1,5 +1,6 @@
 import type { Locator } from "@playwright/test";
 
+import { issueProject } from "../web/src/lib/issue-key";
 import {
   answerAsk,
   createAsk,
@@ -10,6 +11,7 @@ import {
 } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
+import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   expectReadsReferences,
@@ -23,7 +25,7 @@ import {
   scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
-import { conversationTurn, RENDERED_BODY } from "./reference-surfaces";
+import { conversationTurn, expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
 /**
@@ -40,6 +42,10 @@ import { expect, test } from "./test";
  * their names and link nothing. A handoff is no record of the reference graph, so a `#id` in
  * its words names nothing, and its driver holds the other five forms. A row of the new page reads
  * no question map, so a `#id` in its words is drawn as written, and its driver holds the rest.
+ *
+ * Two drivers read the new page's Details history: a turn of a thread the history holds, which
+ * reads every form, and a handoff's opened fields, which read all but a question id, since a
+ * handoff is no record of the reference graph.
  */
 
 /** The agent session these rows write as, so a write is never the reader's own. */
@@ -281,8 +287,10 @@ test("node-row-words: a comment's row on the new issue page draws every form but
 
 /**
  * Holds a row's words on the new issue page to what R8 says of each form they carry: a link that
- * reads as its node's name and opens that node, and nothing left as written. The row names a bare
- * key, an address and a short id with a link pass of its own, from the page's one batched read
+ * reads as its node's name and opens that node, and nothing left as written. An issue reads as
+ * its status mark and its key, named by its key, its status's words and its title, since a row
+ * opens no peek; a worded link reads as its author's words alone, with no mark. The row names a
+ * bare key, an address and a short id with a link pass of its own, from the page's one batched read
  * of what its references point at (`row-references.ts`), and marks each with the reference as it
  * reads it (`data-row-reference`) rather than the renderer's `data-dispatch-ref`, which the
  * reading's own links - a dashboard URL, a party, a worded link - carry; so each form is found by
@@ -290,9 +298,16 @@ test("node-row-words: a comment's row on the new issue page draws every form but
  * dashboard's own route resolves to its comment (`e2e/prefix-links.e2e.ts`).
  */
 async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise<void> {
-  for (const { form, opens, reads, unread, written } of formReadings(world)) {
-    const link = scope.getByRole("link", { exact: true, name: reads });
-    await expect(link, `the ${form} reads as its node's name`).toHaveCount(1);
+  for (const { form, label, opens, reads, status, unread, written } of formReadings(world)) {
+    const link = scope.getByRole("link", { exact: true, name: label ?? reads });
+    await expect(link, `the ${form} is named by its node's name`).toHaveCount(1);
+    await expect(link, `the ${form} reads as its node's name`).toHaveText(reads);
+    const mark = link.locator("svg[data-status-glyph]");
+    if (label === undefined || status === undefined) {
+      await expect(mark, `the ${form} draws no status mark`).toHaveCount(0);
+    } else {
+      await expectStatusMark(mark, status, `the ${form}`);
+    }
     const prefix = written.slice(written.lastIndexOf("/") + 1);
     await expect(link, `the ${form} opens its node`).toHaveAttribute(
       "href",
@@ -304,3 +319,46 @@ async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise
   }
   await expect(scope).not.toContainText("dispatch://");
 }
+
+// SLOW(>=2s): seeds the reading world and a Legion daemon's message, then loads the new issue
+// page at `/activity`, which opens Details' History and resolves each reference the turn holds.
+test("issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  // A message the project's Legion daemon writes with no target opens a thread the new page's
+  // history holds whole (`agents-only.ts`).
+  const turn = await createMessage(
+    world.host.key,
+    { body: readingText(world) },
+    daemonOf(issueProject(world.host.key))
+  );
+
+  await withIssuePage(page.context(), READER);
+  await page.goto(`/issues/${world.host.key}/activity`);
+
+  await expectReadsReferences(historyItem(page, turn.id).locator(RENDERED_BODY), world, "link");
+});
+
+// SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at `/activity`,
+// which opens Details' History and reads the handoff's fields and each reference in them.
+test("issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  await createHandoff(
+    world.host.key,
+    "implement",
+    { phase: "implement", summary: readingText(world) },
+    readingAgent.actor
+  );
+
+  await withIssuePage(page.context(), READER);
+  await page.goto(`/issues/${world.host.key}/activity`);
+
+  await expectReadsReferences(
+    historyPanel(page).locator('[data-handoff-field="summary"] .dispatch-markdown'),
+    world,
+    "link"
+  );
+});

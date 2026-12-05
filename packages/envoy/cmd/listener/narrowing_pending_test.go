@@ -7,10 +7,8 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,9 +33,10 @@ import (
 // A restart writes its line once its delete lands, before its create, so a create that fails
 // still leaves the loss named; its retry, which creates the consumer at the pending start and
 // reads no deleted consumer, writes none. A delete whose answer is lost after the server applied
-// it is read back: a consumer gone gives the line as a landed delete does, and a read back that
-// fails too gives it with delete_confirmed false. An update counts from the consumer's next
-// sequence, past the messages it delivered before the update and awaits acks for.
+// it is read back within the restart's ctx: a consumer gone gives the line as a landed delete
+// does, and a read back that fails too, among them one that sends no request because the
+// restart's ctx has ended, gives it with delete_confirmed false. An update counts from the
+// consumer's next sequence, past the messages it delivered before the update and awaits acks for.
 func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	t.Parallel()
 	const (
@@ -49,14 +48,12 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	)
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	for _, topic := range []string{pairFoo, pairBar, stored} {
-		bustest.AwaitDeployedCapture(t, client, topic, true, 15*time.Second)
-	}
+	readDeployedCaptureAfterReconnect(t, client, true, pairFoo, pairBar, stored)
 	rig := newSessionConsumerRigOn(t, client, url)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
@@ -175,8 +172,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		// One message is delivered and left unacked, so the restart deletes the consumer and
 		// creates it again rather than keeping it (RestartAtFloor).
 		deliverUnacked(t, session, 1)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
@@ -199,8 +195,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-faulted-1", "narrowing-faulted-2")
 		deliverUnacked(t, session, 1)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
@@ -240,31 +235,47 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 
 	// A restart whose delete answer is lost after the server applied it: the delete brings no
 	// answer, so the restart reads the consumer back, and names the loss as for a landed delete
-	// when the consumer is gone, or with delete_confirmed false when that read fails too.
+	// when the consumer is gone, or with delete_confirmed false when that read fails too. The read
+	// back runs within the restart's own ctx (reportUnansweredDelete), so a restart whose ctx ends
+	// as its delete answer is lost sends no read back after it: the read fails unsent, and the
+	// loss is named with delete_confirmed false. Each row counts the info requests of the consumer
+	// the server takes during the restart, and the first row's read back, sent, is the count's
+	// control.
 	for _, tc := range []struct {
 		name, session string
 		// readBackFails fails every info read once the delete's answer was lost.
 		readBackFails bool
+		// ctxEnds ends the restart's ctx as the delete's answer is lost, as a delete that runs to
+		// the end of the relay's call bound does.
+		ctxEnds bool
+		// infoRequests is how many info requests of the consumer the server takes during the
+		// restart: the restart's own read before the delete, and the read back where it is sent.
+		infoRequests int
 	}{
-		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer"},
-		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true},
+		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 2},
+		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 1},
+		{name: "a restart whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kept := "notifications.team.narrowing-kept-" + tc.session
 			filteringOn(t, tc.session, pairFoo, kept)
 			store(t, stored, tc.session+"-1", tc.session+"-2")
 			deliverUnacked(t, tc.session, 1)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			if info, err := rig.consumers.Info(ctx, tc.session); err != nil || info.NumAckPending != 1 {
 				t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", tc.session, info, err)
 			}
 			name, _ := bus.SessionConsumerName(tc.session)
 			consumers := rig.deps.consumers.consumers
+			restartCtx, endRestart := context.WithCancel(ctx)
+			defer endRestart()
 			var lost atomic.Bool
 			consumers.SetDeleteAnswerFault(func(consumer string) error {
 				if consumer == name {
 					lost.Store(true)
+					if tc.ctxEnds {
+						endRestart()
+					}
 					return context.DeadlineExceeded
 				}
 				return nil
@@ -276,10 +287,29 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 				return nil
 			})
 			t.Cleanup(func() { consumers.SetDeleteAnswerFault(nil); consumers.SetInfoFault(nil) })
+			// The server hands this connection a copy of each info request of the consumer it
+			// takes, from any connection, the restart's among them.
+			infos, err := raw.SubscribeSync("$JS.API.CONSUMER.INFO." + bus.Stream + "." + name)
+			if err != nil {
+				t.Fatalf("subscribe the info requests of %s: %v", name, err)
+			}
+			defer func() { _ = infos.Unsubscribe() }()
+			if err := raw.Flush(); err != nil {
+				t.Fatalf("flush the subscription of the info requests: %v", err)
+			}
 			before := rig.harness.logs.Len()
-			if _, err := consumers.RestartAtFloor(ctx, tc.session, sessionConsumerFilter(tc.session, []string{pairFoo, pairBar, kept})); err == nil {
+			if _, err := consumers.RestartAtFloor(restartCtx, tc.session, sessionConsumerFilter(tc.session, []string{pairFoo, pairBar, kept})); err == nil {
 				t.Fatalf("the restart of %s whose delete answer was lost reported no error", tc.session)
 			}
+			// The server took each request the restart sent before it answered it, so it sends
+			// this connection the copy before it answers this flush.
+			if err := raw.Flush(); err != nil {
+				t.Fatalf("flush after the restart: %v", err)
+			}
+			if taken, _, err := infos.Pending(); err != nil || taken != tc.infoRequests {
+				t.Errorf("the server took %d info requests of the consumer of %s during the restart (%v), want %d", taken, tc.session, err, tc.infoRequests)
+			}
+			_ = infos.Unsubscribe()
 			consumers.SetDeleteAnswerFault(nil)
 			consumers.SetInfoFault(nil)
 			if _, err := rig.consumers.Info(ctx, tc.session); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
@@ -291,7 +321,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			narrowed(t, logs, tc.session, 2)
 			line := linesIn(logs, leftLine, map[string]any{"session_id": tc.session, "from": "narrowing"})[0]
 			want := any(nil)
-			if tc.readBackFails {
+			if tc.readBackFails || tc.ctxEnds {
 				want = false
 			}
 			if line["delete_confirmed"] != want {
@@ -308,8 +338,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-unapplied-1", "narrowing-unapplied-2")
 		deliverUnacked(t, session, 1)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
@@ -353,8 +382,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-unacked-1", "narrowing-unacked-2", "narrowing-unacked-3")
 		deliverUnacked(t, session, 2)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 2 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want two", session, info, err)
 		}
@@ -390,4 +418,22 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Errorf("a widening logged %v, want no narrowing line: it passes nothing over", lines)
 		}
 	})
+}
+
+// readDeployedCaptureAfterReconnect drives the owning client's subject read instead of waiting
+// for its periodic refresh. The completed hooks include the owning client's stream reconcile.
+func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, captures bool, topics ...string) {
+	t.Helper()
+	before := client.HookedConnectionEvents()
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
+	}
+	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
+		return client.HookedConnectionEvents() > before
+	})
+	for _, topic := range topics {
+		if got := client.DeployedStreamCaptures(topic); got != captures {
+			t.Fatalf("the listener read deployed capture of %s as %t, want %t", topic, got, captures)
+		}
+	}
 }

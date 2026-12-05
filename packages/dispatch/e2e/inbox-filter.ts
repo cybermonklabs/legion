@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { expandedState } from "./settled";
+import { isPhone } from "./reading-pane";
+import { expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's `?assignee=` control (`features/inbox/AssigneeFilter.tsx`), one of the five fields
@@ -21,24 +22,36 @@ export function assigneeOptions(page: Page): Locator {
   return page.getByRole("listbox", { name: "Assignee options" });
 }
 
+/** On a phone the Inbox page's one bar holds Filter, Mark all read and View under Inbox options
+ *  (`PhoneInboxBar`): opens them unless they are open. Nothing to do on a wider page. The
+ *  drawer's bar stands as it always has, so a row that drives the drawer never calls this. */
+export async function showPhoneOptions(page: Page): Promise<void> {
+  if (!isPhone(page)) return;
+  const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
+  if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+}
+
 /** Opens the five filter fields of the bar `within` holds - the page's or the drawer's - unless
- *  they are open already; the bar's **Filter** button says which. */
+ *  they are open already; the bar's **Filter** button says which. On a phone the page's bar is
+ *  under Inbox options, which its caller opens first (`showPhoneOptions`). */
 async function showFilterFields(within: Page | Locator): Promise<void> {
   const filter = within.locator("[data-inbox-filter]");
   if ((await expandedState("the Inbox's Filter button", filter)) === "shut") await filter.click();
 }
 
-/** Opens the bar's five filter fields unless they are open already, and hands back the panel. */
+/** Opens the page's five filter fields unless they are open already, and hands back the panel. */
 export async function openFilterFields(page: Page): Promise<Locator> {
   const fields = page.locator("[data-inbox-filter-fields]");
+  await showPhoneOptions(page);
   await showFilterFields(page);
   await expect(fields).toHaveCount(1);
   return fields;
 }
 
 /** How many rows the **Type** filter counts for one of its values, read off that option's own
- *  accessible name. `within` is the bar the panel belongs to - the page's or the drawer's - and
- *  the popover is shut again before this answers, so the next read of the list is not made
+ *  accessible name. `within` is the bar the panel belongs to - the page's or the drawer's; on a
+ *  phone the page's is under Inbox options, which the caller opens first (`showPhoneOptions`).
+ *  The popover is shut again before this answers, so the next read of the list is not made
  *  through it. */
 export async function typeFilterCount(page: Page, within: Locator, name: string): Promise<number> {
   await showFilterFields(within);
@@ -78,13 +91,25 @@ export async function clearAssigneeFilter(page: Page): Promise<void> {
 }
 
 /** The Inbox's own search box, beside the assignee filter in the header: the `?q=` the list
- *  narrows itself by (`features/inbox/inbox-search.ts`), which `f` also puts the focus in. */
+ *  narrows itself by (`features/inbox/inbox-search.ts`), which `f` also puts the focus in. On a
+ *  phone it stands in the bar's name while the bar's Search has opened it. */
 export function inboxSearchBox(page: Page): Locator {
   return page.getByRole("searchbox", { name: "Search asks" });
 }
 
-/** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. */
+/** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. On
+ *  a phone the bar's Inbox search opens the box first, unless it is open. */
 export async function searchInbox(page: Page, text: string): Promise<void> {
+  if (isPhone(page)) {
+    const search = page
+      .locator("[data-inbox-phone-bar]")
+      .getByRole("button", { exact: true, name: "Inbox search" });
+    const state = await settledState("the Inbox's search", [
+      ["open", inboxSearchBox(page)],
+      ["shut", search],
+    ]);
+    if (state === "shut") await search.click();
+  }
   await inboxSearchBox(page).fill(text);
 }
 

@@ -420,7 +420,7 @@ func RoomBlockRowSQL(tree, block string) string {
 }
 
 // readBlocks reads the type of each block of the check that a document holds now, the project of
-// that document and whether it is retired (artifacts.retired_at, docs.RetireDocument), read off
+// that document and whether it is retired (artifact_retirements, docs.RetireDocument), read off
 // its document_blocks row by node_id, the block's address that every row carries, through that
 // column's hash index (document_blocks_node_id, migration 0121), and the primary key of the
 // artifacts row of the document the row is a block of, as refs.BlockDocumentSQL reads it: the
@@ -441,7 +441,7 @@ func RoomBlockRowSQL(tree, block string) string {
 func (c *pointerCheck) readBlocks() pointerRead {
 	return pointerRead{
 		what: "read the types of the blocks a pointer names",
-		sql: `select d.node_id, d.type, a.project_key, a.retired_at is not null
+		sql: `select d.node_id, d.type, a.project_key, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from document_blocks d
 			join artifacts a on a.id = coalesce(` + RoomBlockRowSQL("d.artifact_id", "d.block_id") + `, d.artifact_id)
 			where d.node_id = any($1::text[])`,

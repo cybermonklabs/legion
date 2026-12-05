@@ -10,8 +10,8 @@
 #   id used again by a new block is refused again; a check carrying neither `ci_check` nor `run`
 #   is stored as it is today; a document socket that declares the old schema version (3) is
 #   admitted read-only, and one that declares the version the server's manifest declares
-#   read-write. The live editor's half of k1, a person pasting the four blocks, is the browser row
-#   of e2e/verification.e2e.ts.
+#   read-write. The live editor's half of k1, a person pasting the four blocks, is the browser
+#   row of e2e/verification.e2e.ts.
 # - k2: `dispatch results` derives the result of the check from the named run at the issue's open
 #   pull request head: the run's name, conclusion, output and URL, and the pull-request body line,
 #   which names the run and no recorder; a failed run prints fail; check_results holds no row for
@@ -40,6 +40,11 @@
 # check runs, replacing every repository it served. That repository is PROJECT's default where
 # PROJECT has one, since every issue then resolves to it and a recorded result's commit must be
 # one it holds, and otherwise one of this run's own, which is no project's default.
+#
+# Dispatch stores, as a result's role, the role its recording session holds on the issue, so
+# before its first result the run gives its own session the tester role of k1's issue, as the
+# Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
+# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -301,7 +306,7 @@ stage_head() {
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 6, now())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 12, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
@@ -508,6 +513,9 @@ line k1 "dispatch doc-read reads c-contracts back with its ci_check" \
 line k1 "a check carrying neither ci_check nor run is stored as it is today" \
   ":::check{#c-plain surface=\"cli\" when=\"before_merge\" negative_control=\"$k1_control\"}"
 
+# Dispatch stores the role the recording session holds on the issue, and k4 reads the tester's
+# pass back by that role, so this run's session holds k1's tester role before its first result.
+hold_roles k1 "$k1" "tester=$session"
 run k1 "record a tester's pass for c-held" result --issue "$k1" --check c-held --role tester \
   --verdict pass --commit "$held_commit" --surface cli --run "bash e2e/acceptance/ci-check.sh" \
   --observed "the ci-check acceptance run recorded it" \

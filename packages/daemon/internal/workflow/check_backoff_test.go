@@ -135,8 +135,8 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		streak int           // failed looks in a row before the look that ends at its bound
-		wait   time.Duration // from the failure between looks to the look it names
+		streak int
+		wait   time.Duration
 	}{
 		{name: "the first failed look in a row", streak: 0, wait: CheckLookBound},
 		{name: "after a failed look", streak: 1, wait: 2 * CheckLookBound},

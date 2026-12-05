@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,13 +46,13 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		requireRefusedNaming(t, state+" on the ask block by its dispatch address", writeStateAs(t, handler, issue.Key, block, state, "alice"),
-			http.StatusConflict, codeAskHoldsState, block, ask)
+			http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	}
 	requireRefusedNaming(t, "proposed on the ask block by its store address", writeStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
-		http.StatusConflict, codeAskHoldsState, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
 	requireRefusedNaming(t, "the settle of the ask block",
 		dispatchRequest(t, handler, http.MethodPost, statePath(issue.Key, block, "settle"), nil, "alice"),
-		http.StatusConflict, codeAskHoldsState, block, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	if after := storedStateOf(t, database, blockNode); after != blockBefore {
 		t.Fatalf("the refused writes moved the block %s from %+v to %+v", block, blockBefore, after)
 	}
@@ -184,7 +185,7 @@ func (c askBlockCopy) requireProposedRefused(t *testing.T, name string) {
 	askBefore := storedStateOf(t, c.database, c.ask)
 
 	requireRefusedNaming(t, name, writeStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
-		http.StatusConflict, codeAskHoldsState, block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
 	if after := storedStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)
 	}

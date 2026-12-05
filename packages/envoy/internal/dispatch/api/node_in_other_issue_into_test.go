@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // An insert addressed through a parent issue whose into anchor names, by its store address, a node
@@ -18,8 +20,8 @@ func TestAnInsertIntoAChildsNodeThroughTheParentIsRefused(t *testing.T) {
 		"ops": []map[string]any{{"op": "insert", "into": "block:" + address, "markdown": "A paragraph inside the child's criterion.\n"}},
 	}, "alice")
 	refusal := decodeBody[refusalAnswer](t, refused)
-	if refused.Code != http.StatusConflict || refusal.Code != codeNodeInOtherIssue || !strings.Contains(refusal.Error, child.Key) {
-		t.Errorf("an insert through %s into %s answered %d %s %q, want 409 %s naming %s", parent.Key, address, refused.Code, refusal.Code, refusal.Error, codeNodeInOtherIssue, child.Key)
+	if refused.Code != http.StatusConflict || refusal.Code != apicode.NodeInOtherIssue.V1Name() || !strings.Contains(refusal.Error, child.Key) {
+		t.Errorf("an insert through %s into %s answered %d %s %q, want 409 %s naming %s", parent.Key, address, refused.Code, refusal.Code, refusal.Error, apicode.NodeInOtherIssue.V1Name(), child.Key)
 	}
 	if after := artifactTextOf(t, handler, parentTree); after != before {
 		t.Errorf("the parent's tree reads %q after the refused insert, want %q", after, before)

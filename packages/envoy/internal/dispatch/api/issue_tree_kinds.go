@@ -2,11 +2,11 @@ package api
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,7 +51,7 @@ func parseTreeKinds(query url.Values) ([]string, error) {
 	}
 	accepted := treeKinds()
 	refusal := func(why string) error {
-		return errorf(http.StatusBadRequest, "INVALID_QUERY", "kind %s: kind names a kind of node of the tree, one in each kind=, of %s",
+		return errorf(apicode.InvalidQuery, "kind %s: kind names a kind of node of the tree, one in each kind=, of %s",
 			why, strings.Join(accepted, ", "))
 	}
 	if query.Has("view") || query.Has("v") {

@@ -244,7 +244,7 @@ func TestAPlanNodesNeedsNamingAnIssueIsATupleToTheIssue(t *testing.T) {
 func indexAndCause(t *testing.T, tx pgx.Tx, artifact string, versions Versions, markdown string, blocks []model.ArtifactBlock, pointers ...Pointer) {
 	t.Helper()
 	ctx := context.Background()
-	_, won, write, _, err := IndexBlocks(ctx, tx, artifact, versions, markdown, blocks, nil, pointers, "", TypedFacts{})
+	_, won, write, _, err := IndexBlocks(ctx, tx, artifact, versions, markdown, blocks, nil, pointers, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index %s: won %t, %v", artifact, won, err)
 	}
@@ -465,7 +465,7 @@ func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			markdown := prefix + test.body
-			located := text.ExtractAt(markdown, "")
+			located := text.ExtractAt(markdown, text.Origins{})
 			if len(located) == 0 {
 				t.Fatalf("ExtractAt(%q) found no reference", markdown)
 			}

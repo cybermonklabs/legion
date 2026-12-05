@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -131,8 +132,8 @@ func rewordAnsweredBlock(t *testing.T, handler http.Handler, artifactID, find, w
 		"actor": sessionActor(),
 	}
 	if refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", reword); refused.Code != http.StatusConflict ||
-		decodeBody[errorBody](t, refused).Code != codeAnsweredAskKept {
-		t.Fatalf("the agent rewords the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), codeAnsweredAskKept)
+		decodeBody[errorBody](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
+		t.Fatalf("the agent rewords the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
 	}
 	if versions := documentVersions(t, handler, artifactID); versions[len(versions)-1].Number != number-1 {
 		t.Fatalf("latest version after the agent's refused reword = %d, want %d: a refused write stores no version", versions[len(versions)-1].Number, number-1)
@@ -829,6 +830,10 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 // no route's checks hold, and stays connected for the rest of the test, as an open editor does. No
 // server write puts a block's attributes on it alone any more: an answer is held on the ask's node
 // alone, and the roll window's copy is settlement's (docs' rollWindowAskAttributes).
+//
+// It returns once the room holds the edit (syncedPeer.barrier). The peer's update reaches the room
+// on the document server's own goroutine, so a version the test names next could otherwise read
+// the live document before the room applied it, and store the block without the attributes.
 func setLiveBlockAttributes(t *testing.T, handler http.Handler, documents *docs.Service, artifactID, blockID string, attributes map[string]any) {
 	t.Helper()
 	peer := connectBrowserPeer(t, handler, documents, artifactID)
@@ -849,8 +854,6 @@ func setLiveBlockAttributes(t *testing.T, handler http.Handler, documents *docs.
 		}
 		return nil
 	})
-	// The edit is sent as a keystroke is, and the room applies it on its own time: the write that
-	// follows must read it, so wait until the room holds it.
 	peer.barrier(t)
 }
 
@@ -990,8 +993,8 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 		"ops":   []map[string]string{{"op": "delete", "block": "region"}},
 	}
 	if refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
-		decodeBody[errorBody](t, refused).Code != codeAnsweredAskKept {
-		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), codeAnsweredAskKept)
+		decodeBody[errorBody](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
+		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
 	}
 	requireNoVersionPast(t, handler, database, notes, answered)
 	deleted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", deleteRegion, "alice")

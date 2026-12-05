@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // askThreadReply inserts a person's comment of CORE-1 in the thread of ask, written at at, as a
@@ -25,7 +26,7 @@ func askThreadReply(t *testing.T, tx pgx.Tx, ask, answers, body string, at time.
 	`, itemPerson, body, at, ask, answers).Scan(&id); err != nil {
 		t.Fatalf("insert a reply in the thread of ask %s: %v", ask, err)
 	}
-	indexItemAsAWriteDoes(t, tx, ItemComment, id, body, itemBlockServer, at)
+	indexItemAsAWriteDoes(t, tx, ItemComment, id, body, testOrigins, at)
 	return id
 }
 
@@ -82,7 +83,7 @@ func TestAnAskWhoseRowDoesNotDecodeIsLeftOutWithItsPartsAndItsThread(t *testing.
 		}
 	}
 
-	nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", TreeCut{At: second(30), Dated: true}, "")
+	nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", TreeCut{At: second(30), Dated: true}, text.Origins{})
 	if err != nil {
 		t.Fatalf("ConversationNodes(CORE-1) = %v", err)
 	}

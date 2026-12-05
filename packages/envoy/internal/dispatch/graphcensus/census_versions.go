@@ -49,7 +49,7 @@ var versionProjections = []projection{{
 			select v.mime, v.size, v.sha256 from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) newest on a.kind <> 'doc'
-		where octet_length(a.ref_key) <= ` + addressBound + ` and a.retired_at is null`,
+		where octet_length(a.ref_key) <= ` + addressBound + ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`,
 	nodes: `
 		select n.id, md5(n.id || '|' || case when n.supertag in ('` + graphstore.SupertagDocument + `', '` +
 		graphstore.SupertagQuery + `') then '` + graphstore.SupertagDocument + `' else n.supertag end || '|' || ` +

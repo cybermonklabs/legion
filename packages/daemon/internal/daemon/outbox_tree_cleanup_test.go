@@ -542,8 +542,9 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 }
 
 // A left-tree stop waits only when its claim still may run in that tree. A stored claim with no
-// machine can belong to another daemon during a rolling restart, a machine can already stand in a
-// third tree, and an old close with no claim has nothing to stop.
+// machine here can be one a stopped daemon, or a daemon of an earlier release during an upgrade,
+// left in the store, a machine can already stand in a third tree, and an old close with no claim
+// has nothing to stop.
 func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey, thirdTree = "LEGION-207", "LEGION-208", "LEGION-999"
@@ -573,7 +574,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 			ctx, pool, records, sup, rt, runner := fixture.ctx, fixture.pool, fixture.records, fixture.sup, fixture.rt, fixture.runner
 			planner := mustClaimToken(t, childKey, claim.RolePlanner)
 			if tc.tree != "" {
-				// Stored, as another daemon of a rolling restart stored it, with no machine here.
+				// Stored, as a stopped daemon or an earlier release's daemon left it, with no machine here.
 				if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 					values ($1, 'legion', $2, $3, 'planner', 1, 'ses-planner', '/tmp/planner.jsonl', $4, 0, 0, 0, 0)`,

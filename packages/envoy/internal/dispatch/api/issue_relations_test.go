@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -117,12 +118,12 @@ func TestNeedsCrossesAProjectAndRefusesAProjectScopedCaller(t *testing.T) {
 		tooMany[index] = core[1]
 	}
 	requireRelationRefused(t, "needs past the cap", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0],
-		map[string]any{"needs": tooMany}, "alice"), http.StatusBadRequest, codeNeedsInput, "needs")
+		map[string]any{"needs": tooMany}, "alice"), http.StatusBadRequest, apicode.NeedsInput.V1Name(), "needs")
 	requireRelationRefused(t, "blocked_by past the cap", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0],
-		map[string]any{"blocked_by": tooMany}, "alice"), http.StatusBadRequest, codeBlockedByInput, "blocked_by")
+		map[string]any{"blocked_by": tooMany}, "alice"), http.StatusBadRequest, apicode.BlockedByInput.V1Name(), "blocked_by")
 	requireRelationRefused(t, "a create's needs past the cap", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "CORE", "title": "Waits on too much", "needs": tooMany, "force": true}, "alice"),
-		http.StatusBadRequest, codeNeedsInput, "needs")
+		http.StatusBadRequest, apicode.NeedsInput.V1Name(), "needs")
 
 	same := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], map[string]any{
 		"needs": []string{core[1], core[2]}, "blocked_by": []string{core[2], core[1]},
@@ -146,7 +147,7 @@ func TestNeedsCrossesAProjectAndRefusesAProjectScopedCaller(t *testing.T) {
 	differ := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], map[string]any{
 		"needs": []string{core[3]}, "blocked_by": []string{core[1]},
 	}, "alice")
-	requireRelationRefused(t, "needs and blocked_by with different targets", differ, http.StatusBadRequest, codeNeedsInput, "needs", "blocked_by")
+	requireRelationRefused(t, "needs and blocked_by with different targets", differ, http.StatusBadRequest, apicode.NeedsInput.V1Name(), "needs", "blocked_by")
 	if got := readTestIssue(t, handler, core[0]).Needs; !slices.Equal(got, []string{core[1], core[2]}) {
 		t.Errorf("the refused request left needs %v, want [%s %s]", got, core[1], core[2])
 	}
@@ -220,7 +221,7 @@ func TestNeedsCrossesAProjectAndRefusesAProjectScopedCaller(t *testing.T) {
 		private := rig.issue(t, privateTestProject, "A private project's issue", nil)
 		own := rig.issue(t, brokerTestProject, "Its own project's issue", nil)
 		rig.makePrivate(t)
-		codes := map[string]string{"needs": codeNeedsInput, "blocked_by": codeBlockedByInput}
+		codes := map[string]string{"needs": apicode.NeedsInput.V1Name(), "blocked_by": apicode.BlockedByInput.V1Name()}
 		for _, member := range []string{"needs", "blocked_by"} {
 			wait := func(token, target string) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
@@ -358,7 +359,7 @@ func TestAnIssueRelationAndItsProjectionCommitTogether(t *testing.T) {
 	}
 
 	requireRelationRefused(t, "a write refused after its rows were read", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child,
-		map[string]any{"needs": []string{first}, "duplicate_of": "NOPE-1"}, "alice"), http.StatusBadRequest, codeDuplicateOfInput, "duplicate_of")
+		map[string]any{"needs": []string{first}, "duplicate_of": "NOPE-1"}, "alice"), http.StatusBadRequest, apicode.DuplicateOfInput.V1Name(), "duplicate_of")
 	if standing, _ := issueLinkMarker(t, database, child, first); standing {
 		t.Errorf("the refused write left a row %s -> %s", child, first)
 	}
@@ -491,7 +492,7 @@ func TestDuplicateOfTakesAnIssueOfTheProjectAlone(t *testing.T) {
 		{"the issue's own key", repeat.Key},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+repeat.Key, map[string]any{"duplicate_of": refused.value}, "alice")
-		requireRelationRefused(t, refused.what, response, http.StatusBadRequest, codeDuplicateOfInput, "duplicate_of", refused.value)
+		requireRelationRefused(t, refused.what, response, http.StatusBadRequest, apicode.DuplicateOfInput.V1Name(), "duplicate_of", refused.value)
 		if got := readTestIssue(t, handler, repeat.Key).DuplicateOf; got == nil || *got != core[0] {
 			t.Errorf("after %s the issue answers duplicate_of %v, want %s", refused.what, got, core[0])
 		}
@@ -596,7 +597,7 @@ func TestFiledFromTakesAPublicItemOfTheIssuesProjectAlone(t *testing.T) {
 		{"a comment's uuid under another issue's key", "dispatch://" + sibling + "/comment/" + comment.ID, unseen},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"filed_from": refused.value}, "alice")
-		answer := requireRelationRefused(t, refused.what, response, http.StatusBadRequest, codeFiledFromInput, "filed_from", refused.value)
+		answer := requireRelationRefused(t, refused.what, response, http.StatusBadRequest, apicode.FiledFromInput.V1Name(), "filed_from", refused.value)
 		if refused.says != "" && !strings.Contains(answer.Error, refused.says) {
 			t.Errorf("%s is refused %q, want the one text %q an item the caller may not see is refused with", refused.what, answer.Error, refused.says)
 		}
@@ -711,7 +712,7 @@ func TestFiledFromTakesAPublicItemOfTheIssuesProjectAlone(t *testing.T) {
 		// read sent over events.
 		eventReads := func(what, ref string) []sentStatement {
 			t.Helper()
-			parsed, ok := text.ParseRef(ref, "")
+			parsed, ok := text.ParseRef(ref, text.Origins{})
 			if !ok {
 				t.Fatalf("%s is no reference", ref)
 			}

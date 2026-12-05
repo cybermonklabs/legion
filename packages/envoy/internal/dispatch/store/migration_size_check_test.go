@@ -16,7 +16,7 @@ const (
 	migrationSizeBlockNodeListed     = "20261125150000_issue_tree_block_node_listed.up.sql"
 	migrationSizeEdgesBlockNodeList  = "20261126050009_issue_tree_graph_edges_block_node_listed.up.sql"
 	migrationSizeAfterStoreClassLast = "20261126050008_issue_tree_graph_edges_after_store_class_last.up.sql"
-	migrationSizeHead                = "20261127120803_issue_tree_head.up.sql"
+	migrationSizeHead                = "20261205010001_issue_tree_head.up.sql"
 	migrationSizeIssueChanges        = "20261124060000_issue_tree_issue_changes.up.sql"
 	migrationSizeUnvoicedComments    = "20261124060100_issue_tree_unvoiced_comments.up.sql"
 )
@@ -304,7 +304,7 @@ func (r *migrationSizeReading) decode(name string, statement sourceStatement, in
 //     the migration that restates graph_edges to call it holds that create or replace view alone.
 //   - 20261126050008_issue_tree_graph_edges_after_store_class_last holds one create or replace
 //     view of graph_edges, which touches no table as TouchedTables reads a migration (R19).
-//   - 20261127120803_issue_tree_head (R8, R19) creates issue_head_nodes with its primary key,
+//   - 20261205010001_issue_tree_head (R8, R19) creates issue_head_nodes with its primary key,
 //     issue_head_nodes_node and issue_head_marks, exactly the two PL/pgSQL trigger functions
 //     issue_head_marks_drop and issue_head_items_drop, and the seven AFTER ROW triggers on six tables
 //     R8 defines, each with its events, its update columns, its function and its WHEN, which skips a
@@ -421,7 +421,7 @@ func (r *migrationSizeReading) requireAfterStoreClassLast() {
 		"it holds one create or replace view of graph_edges, which touches no table as TouchedTables reads a migration (R19)", "")
 }
 
-// requireTheHead holds 20261127120803_issue_tree_head to what R8 and R19 say it creates, and to
+// requireTheHead holds 20261205010001_issue_tree_head to what R8 and R19 say it creates, and to
 // writing no row.
 func (r *migrationSizeReading) requireTheHead() {
 	const name = migrationSizeHead

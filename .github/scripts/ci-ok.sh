@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ci-ok is one of the two checks main's ruleset requires of ci.yaml's router, and this script is
+# ci-ok is one of the checks main's ruleset requires of ci.yaml's router, and this script is
 # its verdict. `.github/workflows/ci.yaml#ci-ok` job runs it over `toJSON(needs)`, needing every job of the file
 # but itself and those CI_OK_EXEMPT names, and fails when this script does, so the job's own
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
@@ -59,20 +59,22 @@
 #   EVENT              `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
-#                      'true' (ci-ok.jq). check-ci-filters.sh holds it to ci.yaml.
+#                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
 #   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also admits only
 #                      pull_request: one is selected only when EVENT is pull_request too.
-#                      check-ci-filters.sh holds it to ci.yaml. (A job an event must hold back
+#                      ci-ok-classes.sh reads it off ci.yaml's jobs. (A job an event must hold back
 #                      otherwise needs no list: `changes` sets its output false there, as it does
-#                      for the slow suites on a pull request without the label full-ci or the
-#                      job's own lane:<output>, whose skip this verdict accepts and whose line
-#                      says the pull request held it back.)
+#                      for the slow suites on a pull request without the job's own
+#                      lane:<output> label, whose skip this verdict accepts and whose line
+#                      says the pull request held it back. It also sets dispatch-browser-pr's
+#                      output false on a pull request whose run selects the full dispatch-browser
+#                      lane, which runs the subset's rows on the same head: that skip's line names
+#                      the full lane's coverage, and it gets no not-run line.)
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
-#                      skip, a cancellation or an absence fails. ci.yaml's env names them in
-#                      CI_OK_ALWAYS_RUN, and check-ci-filters.sh holds every job of that file to
-#                      exactly one of the three classes this list, SELECTED_BY and CI_OK_EXEMPT
-#                      make.
+#                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
+#                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
+#                      those CI_OK_EXEMPT names to exactly one of the three classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -92,12 +94,15 @@
 # line reads `<job>: skipped (...)` among the jobs that ran, and the pass line says every job
 # changes selected succeeded, so a reader of a green ci-ok could take it for a job that passed.
 # So after the verdict, pass or fail, each such job gets a line of its own, `not run at this head:
-# <job> (selected by paths, held back on a pull request without full-ci or lane:<output>; runs in
-# the merge queue)`, naming the job's own `changes` output, and the job summary lists those lines
-# apart from the jobs that ran and passed. No job runs in part: each runs all its steps wherever
-# it runs, or its own output skips it, so a success is the whole job's. A run that held nothing
-# back writes no summary: only a pull request can hold a job back, so ci-ok-report.sh's
-# merge-group calls, inside other jobs, never write one.
+# <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
+# generator selects against its own base, which may be fewer than this head's selection, and
+# lane:<output> runs it here only for a need the pull request names)`, naming the job's
+# own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
+# and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
+# the pull request's page says what a green ci-ok did not run. No job runs in part: each runs all
+# its steps wherever it runs, or its own output skips it, so a success is the whole job's. A run
+# that held nothing back writes no summary and no notice: only a pull request can hold a job back,
+# so ci-ok-report.sh's merge-group calls, inside other jobs, never write one.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
@@ -193,7 +198,7 @@ include "ci-ok";
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
         (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request without full-ci or lane:\($map[$job]); runs in the merge queue)"]),
+         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -203,7 +208,7 @@ include "ci-ok";
         else empty end
     else
       ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
-      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; map it in CI_OK_SELECTED_BY in ci.yaml's env when a changes output gates it, name it in CI_OK_ALWAYS_RUN when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
+      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
@@ -243,6 +248,12 @@ if [ "${#not_run[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo
     echo "**Ran and passed at this head:** $passed_text"
   } >>"$GITHUB_STEP_SUMMARY"
+fi
+# The same jobs as one notice annotation (the header says why). One annotation for all of them:
+# Actions keeps at most ten notices a step. %0A is a workflow command's newline.
+if [ "${#not_run[@]}" -gt 0 ]; then
+  notice=$(printf '%s%%0A' "${not_run[@]}")
+  echo "::notice title=ci-ok did not run every job this head's paths selected::${notice%\%0A}"
 fi
 
 if [ "${#errors[@]}" -gt 0 ]; then

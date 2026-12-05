@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The seed of TestTheBackfillsEventReadsProbeTheirIndexes: eventPlanIssues issues, each with one
@@ -102,7 +103,10 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 		probes:    eventPlanComments,
 	}} {
 		t.Run(read.index, func(t *testing.T) {
-			dropped := []explaintest.Statement{{SQL: "set local lock_timeout = '10s'"}, {SQL: "drop index " + read.index}}
+			// Every transaction a plan is read in runs under the shared wait's bound: the control's
+			// drop index waits for every lock on events, and one held for ever fails it there.
+			ctx := testwait.Context(t)
+			dropped := []explaintest.Statement{{SQL: "drop index " + read.index}}
 			for _, mode := range explaintest.PlanCacheModes {
 				plan := explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "json")
 				reads := relationReads(t, keys, plan, "events", read.index)

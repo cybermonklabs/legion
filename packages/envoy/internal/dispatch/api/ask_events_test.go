@@ -139,7 +139,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 
 func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Deleted anchor document", "A spec")
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "archived.md", "content": "A quoted passage.",
@@ -206,6 +206,9 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 	}
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal of the anchor document: %v", err)
+	}
+	if err := deps.Docs.Evict(ctx, artifact.Artifact.ID); err != nil {
+		t.Fatalf("evict anchor document: %v", err)
 	}
 
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")

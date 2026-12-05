@@ -349,7 +349,7 @@ type HeadView struct {
 // issue under another each block of the fragment of its tree that is its own (fragment), none of
 // them a gone block that no document_blocks row stands for. It reads them through the indexes of
 // issue_head_nodes that hold the issue's blocks of each kind (migration
-// 20261128054905_issue_tree_head_view_indexes), each arm a range or an equality of one of them,
+// 20261205010003_issue_tree_head_view_indexes), each arm a range or an equality of one of them,
 // tests each block an arm reads with selected, and keeps a block two arms read once:
 //
 //   - for each type, the blocks whose supertag begins with it, one range of

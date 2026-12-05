@@ -35,6 +35,7 @@ import (
 // decisions step's own write, and as another writer's - an agent's upload or edit making the same
 // change - which carries nothing by those two cases.
 func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *testing.T) {
+	t.Parallel()
 	const prose = "# Rollout\n\n:::requirement{#r1}\nThe service ships behind a flag.\n:::\n\n"
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md.\n"
 	const cite = "We chose the flag because a rollback stays cheap (dispatch://DOC-1/artifact/decisions-md#b-h1).\n"

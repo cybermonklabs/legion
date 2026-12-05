@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -527,7 +528,7 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 	// R32 reads the same scope: no session moves alice's decision, the architect's included, and no
 	// token of hers that holds no scope; her token that holds the person scope does.
 	for _, as := range []nodeWriterAs{rig.architect, rig.unscoped} {
-		rig.requireRefused(t, as, rig.decisionMove(as), http.StatusConflict, codeAnsweredAskKept)
+		rig.requireRefused(t, as, rig.decisionMove(as), http.StatusConflict, apicode.AnsweredAskKept.V1Name())
 	}
 	move := rig.decisionMove(rig.person)
 	if response := move.send(t); response.Code != http.StatusOK {
@@ -632,7 +633,7 @@ func (rig *nodeWriterRig) requireDeleteOrder(t *testing.T) {
 			},
 		}
 	}
-	rig.requireRefused(t, rig.architect, deleteOf(rig.architect), http.StatusConflict, codeAnsweredAskKept)
+	rig.requireRefused(t, rig.architect, deleteOf(rig.architect), http.StatusConflict, apicode.AnsweredAskKept.V1Name())
 	write := deleteOf(rig.worker)
 	before := rig.counts(t)
 	response := write.send(t)
@@ -643,7 +644,7 @@ func (rig *nodeWriterRig) requireDeleteOrder(t *testing.T) {
 	if response.Code != http.StatusForbidden || refusal.Code != specWriterRefusalCode || after != before {
 		t.Errorf("%s let worker %s write %s: status=%d body=%s, want R28's %d %s, whose check comes before R32's %d %s; tuples %d -> %d, versions %d -> %d, events %d -> %d",
 			write.route, rig.worker.session, write.node, response.Code, clippedBody(response),
-			http.StatusForbidden, specWriterRefusalCode, http.StatusConflict, codeAnsweredAskKept,
+			http.StatusForbidden, specWriterRefusalCode, http.StatusConflict, apicode.AnsweredAskKept.V1Name(),
 			before.tuples, after.tuples, before.versions, after.versions, before.events, after.events)
 		return
 	}

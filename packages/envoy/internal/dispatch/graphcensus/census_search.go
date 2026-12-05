@@ -78,7 +78,8 @@ var searchProjections = []projection{{
 		where s.node_kind = '` + graphstore.KindArtifact + `'
 		  and not exists (
 			select 1 from artifacts document
-			where document.ref_key = s.node_address and document.kind = 'doc' and document.retired_at is null
+			where document.ref_key = s.node_address and document.kind = 'doc'
+			  and not exists (select 1 from artifact_retirements r where r.artifact_id = document.id)
 			  and ` + documentOwed("document.id") + `)`,
 	nodes: `
 		select a.ref_key, md5(a.ref_key || '|' || md5('') || '|' || md5(newest.search::text))
@@ -89,7 +90,7 @@ var searchProjections = []projection{{
 			order by v.number desc
 			limit 1
 		) newest on newest.search is not null
-		where a.kind = 'doc' and a.retired_at is null and not ` + documentOwed("a.id") + `
+		where a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and not ` + documentOwed("a.id") + `
 		  and octet_length(a.ref_key) <= ` + addressBound,
 	emptyAgrees: true,
 }}
@@ -200,7 +201,7 @@ func documentSearchJudged(key string) string {
 		limit 1
 	) newest on a.id is not null and a.kind = 'doc'
 	left join node_search s on s.node_kind = '` + graphstore.KindArtifact + `' and s.node_address = ` + key + `
-	where case when a.kind = 'doc' and a.retired_at is null
+	where case when a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	                and n.state <> '` + graphstore.StateGone + `'
 	                and newest.search is not null
 	           then s.search is distinct from newest.search or s.text <> ''

@@ -117,13 +117,10 @@
 # takes a work directory of its own each time and inherits no DISPATCH_*, ENVOY_*, LEGION_*,
 # NATS_*, OMP*, PI_*, TMUX*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE
 # variable of the caller's.
-# Several runs at once out of one jj checkout leave divergent commits behind, whatever that
-# checkout's own state. The build step reads the working copy with jj to report what it built
-# from (lib/built-from.sh), and jj snapshots the working copy at every read; the plugin pack
-# before it rewrites packages/<plugin>/package.json in place and puts it back (lib/pack-plugin.sh),
-# so each run has a window in which a tracked file differs. Two runs snapshotting that window at
-# once leave the checkout with divergent working-copy commits for someone to abandon by hand.
-# Commit the tree before the runs and expect to check `jj log` after them.
+# The build step reads the working copy with jj to report what it built from (lib/built-from.sh),
+# and jj snapshots the working copy at every read. The plugin pack writes nothing in the checkout
+# (lib/pack-plugin.sh packs a staged copy of the package), so it opens no window in which a tracked
+# file differs for several runs out of one jj checkout to snapshot at once.
 set -Eeuo pipefail
 
 # This script's own inputs are read first: the sweep below drops every variable of those families
@@ -412,7 +409,7 @@ wait_until() {
 # ---- the listener's HTTP surface ------------------------------------------------------------------
 # api sets api_status and writes the body to $answer rather than printing either: a caller that read
 # the status out of a command substitution would lose the body with the subshell.
-api() { # api METHOD PATH
+api() {
   local method=$1 path=$2 slug
   slug=$(printf '%s' "$path" | tr -c '[:alnum:]' '_' | cut -c1-48)
   answer=$evidence/answers/$check$slug.$RANDOM.json
@@ -727,7 +724,7 @@ profile_omp() {
     "$omp_bin" "$@")
 }
 
-install_plugin() { # install_plugin <pi-envoy|pi-legion>
+install_plugin() {
   local package=$1 tarball dest=$work/$1 name version
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" \
     2>"$evidence/logs/pack-$package.log") ||

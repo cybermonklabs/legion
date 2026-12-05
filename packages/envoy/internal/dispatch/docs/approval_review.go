@@ -50,7 +50,7 @@ const ReviewReadColumns = ReviewColumns + `, (select carried_from_version from a
 var ReviewStandJoin = `
 	left join lateral (
 		select t.issue_key is not null and n.id is not null as query,
-		       a.retired_at is not null as retired,
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired,
 		       a.ref_key,
 		       (select max(v.number) from artifact_versions v where v.artifact_id = a.id) as latest
 		from artifacts a
@@ -209,25 +209,37 @@ func scanReview(row pgx.Row, withCarry bool, extra ...any) (model.ArtifactReview
 // write phase's batch: the row is inserted before the event is appended and its sequence written
 // after. The review's id is chosen here, so the statement that writes that sequence names the row,
 // and takes the sequence from the event the statements before it appended (store.LatestEventID):
-// nothing is read back in Go between them.
-// The update that writes the sequence runs the foreign-key checks again, since Postgres re-checks
-// a row its own transaction inserted, and so asks for the same FOR KEY SHARE locks the insert
-// took: the transaction already holds them, so the request never waits. Migration 0120's trigger,
-// which gives the release before this one's reviews their sequence, would give this row its
-// sequence too, but only at the commit, the first moment the event exists for every release; so
-// the batch writes it itself, and the row is right for any read the caller makes before it
-// commits. The trigger then finds the row sequenced and leaves it. written receives the review and
-// its event as the batch leaves them, and the caller, which owns the transaction, publishes the
-// event after its commit.
+// nothing is read back in Go between them. The update that writes the sequence runs the
+// foreign-key checks again, since Postgres re-checks a row its own transaction inserted, and so
+// asks for the same FOR KEY SHARE locks the insert took: the transaction already holds them, so
+// the request never waits. Migration 0120's trigger, which gives the release before this one's
+// reviews their sequence, would give this row its sequence too, but only at the commit, the first
+// moment the event exists for every release; so the batch writes it itself, and the row is right
+// for any read the caller makes before it commits. The trigger then finds the row sequenced and
+// leaves it. written receives the review and its event as the batch leaves them, and the caller,
+// which owns the transaction, publishes the event after its commit.
+//
+// It belongs to no service, so the warning of a review whose version names no stored text goes to
+// the default logger as it is when the batch runs. A caller joined to a service's transaction
+// queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReviewOf(b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
 }
 
-// queueReviewOf is QueueReview for a review that carriedFrom names the source of: the version a
-// carry carries an approval from (writeCarriedReview), whose row of artifact_review_carries is
-// written right after the event's append, and nil for a review that is no carry.
-func queueReviewOf(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriedFrom *int, written func(model.ArtifactReview, model.Event)) error {
-	review, err := newReviewWrite(artifact, version, state, kind, actor, reason, askID, carriedFrom)
+// QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
+// warning going to the logger of the service that joined it (Join), or where the default points
+// for a ledger of no service.
+func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+}
+
+// queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
+// the insert's callback, as the batch runs, rather than as the review is queued, for a review that
+// carriedFrom names the source of: the version a carry carries an approval from
+// (writeCarriedReview), whose row of artifact_review_carries is written right after the event's
+// append, and nil for a review that is no carry.
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriedFrom *int, written func(model.ArtifactReview, model.Event)) error {
+	review, err := newReviewWrite(logger, artifact, version, state, kind, actor, reason, askID, carriedFrom)
 	if err != nil {
 		return err
 	}
@@ -244,8 +256,10 @@ func queueReviewOf(b *store.WriteBatch, broker *events.Broker, artifact model.Ar
 // source (queueEvent), and the two statements that complete each from the other - the event's
 // payload with the row's digest and whether the review stands, and the row's event_seq with the
 // event's seq (queueCompletion). The review's id is chosen here, so each statement names the row;
-// review and event are what the statements left, read by their callbacks.
+// review and event are what the statements left, read by their callbacks. logger is where the
+// row's warning goes (queueReview).
 type reviewWrite struct {
+	logger      *slog.Logger
 	id          string
 	artifact    model.Artifact
 	version     int
@@ -262,7 +276,7 @@ type reviewWrite struct {
 
 // newReviewWrite is the write of one review of artifact at version; carriedFrom is the version a
 // carry carries it from, nil for a review that is no carry.
-func newReviewWrite(artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriedFrom *int) (*reviewWrite, error) {
+func newReviewWrite(logger *slog.Logger, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriedFrom *int) (*reviewWrite, error) {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return nil, fmt.Errorf("encode review actor: %w", err)
@@ -272,7 +286,7 @@ func newReviewWrite(artifact model.Artifact, version int, state, kind string, ac
 		eventType = "artifact.changes_requested"
 	}
 	return &reviewWrite{
-		id: uuid.NewString(), artifact: artifact, version: version, state: state, kind: kind,
+		logger: logger, id: uuid.NewString(), artifact: artifact, version: version, state: state, kind: kind,
 		actor: actor, actorJSON: actorJSON, reason: reason, askID: askID, carriedFrom: carriedFrom,
 		eventType: eventType,
 	}, nil
@@ -292,7 +306,7 @@ func (w *reviewWrite) queueRow(b *store.WriteBatch) {
 		w.review = scanned
 		w.review.CarriedFromVersion = w.carriedFrom
 		if w.review.ContentSHA256 == nil {
-			slog.Warn("dispatch: review recorded with no content hash: the version names no stored text",
+			logTo(w.logger).Warn("dispatch: review recorded with no content hash: the version names no stored text",
 				"artifact", w.artifact.ID, "version", w.version, "review", w.review.ID)
 		}
 		return nil
@@ -549,8 +563,6 @@ func changesRequestedSince(ctx context.Context, q Queryer, review model.Artifact
 	return requested, nil
 }
 
-// reviewedArtifact reads the document a review names as QueueReview takes it: its id, name and
-// issue.
 func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, error) {
 	artifact := model.Artifact{ID: artifactID}
 	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {

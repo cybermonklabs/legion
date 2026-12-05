@@ -45,7 +45,7 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query 
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	// Each builder reads as the route's does (readIssueTree, build): at the cut the route's page
-	// reads (issueTreeReadCut), under the deployment the read is served from, whose dashboard URLs
+	// reads (issueTreeReadCut), with the deployment's origins, whose dashboard URLs
 	// each excerpt is cut around, and, at a past cut, with the blocks a later write deleted from the
 	// cut (readHistoricalBlocks).
 	cut, past, err := issueTreeReadCut(ctx, tx, query)
@@ -53,7 +53,7 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query 
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	pageSize := cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize)
-	whole := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: treeReadQuery{key: query.key, view: query.view}, pageSize: pageSize, serverURL: s.deps.ServerURL, past: past}
+	whole := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: treeReadQuery{key: query.key, view: query.view}, pageSize: pageSize, origins: s.deps.Origins, past: past}
 	if err := whole.readWholeTree(cut); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
@@ -61,7 +61,7 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query 
 	// applied again with them in its page, as the route reads it again (errOtherTextPaged).
 	apply := func(otherText []refs.CommentPosition) (*issueTreeBuilder, error) {
 		builder := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query, pageSize: pageSize,
-			serverURL: s.deps.ServerURL, past: past, otherText: otherText}
+			origins: s.deps.Origins, past: past, otherText: otherText}
 		builder.takeReadsOf(whole)
 		return builder, builder.applySkeleton(cut)
 	}

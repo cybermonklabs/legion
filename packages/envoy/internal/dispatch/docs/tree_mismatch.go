@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -133,9 +132,9 @@ func (s *Service) carryStatedApproval(ctx context.Context, tx pgx.Tx, id string,
 	}
 	tree, err := pmdoc.ParseRendering(rendered.Markdown)
 	if err != nil {
-		return skipUnreadableVersion(id, number, err)
+		return skipUnreadableVersion(s.logger, id, number, err)
 	}
-	return carryNewestApproval(ctx, tx, s.events, id, number, rendered.Markdown, tree, newest, s.serverURL, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), id, number, rendered.Markdown, tree, newest, s.origins, decisionStepCases{}, eventSink(ctx))
 }
 
 // commitPass ends the transaction tx of a reconciliation's pass (indexOwedDocument, indexOwedRoom,
@@ -235,7 +234,7 @@ func (s *Service) repairTreeMismatches(ctx context.Context) error {
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case err != nil:
-			slog.Error("dispatch: block index could not repair a version marked tree_mismatch; its mark stands",
+			s.log().Error("dispatch: block index could not repair a version marked tree_mismatch; its mark stands",
 				"version", version.ref, "error", err)
 		}
 	}
@@ -263,8 +262,8 @@ func (s *Service) repairTreeMismatch(ctx context.Context, marked markedVersion) 
 
 // logTreeMismatchRepaired logs the one line the repair of a version marked tree_mismatch writes,
 // with the version's reference and the way it took (treeMismatchRestated, treeMismatchClosed).
-func logTreeMismatchRepaired(ref, way string) {
-	slog.Info("dispatch: block index repaired a version marked tree_mismatch", "version", ref, "way", way)
+func (s *Service) logTreeMismatchRepaired(ref, way string) {
+	s.log().Info("dispatch: block index repaired a version marked tree_mismatch", "version", ref, "way", way)
 }
 
 // documentMismatchStatement reads, under the document owner's lock, what the repair of version $2
@@ -344,7 +343,7 @@ func (s *Service) repairDocumentMismatch(ctx context.Context, marked markedVersi
 	case !still:
 		return nil
 	case stand != nil && *stand > number:
-		return closeTreeMismatch(queued, tx, ledger, marked)
+		return s.closeTreeMismatch(queued, tx, ledger, marked)
 	case inFlight || pending || owed || stand == nil || *stand != number || stored == nil:
 		return nil
 	}
@@ -354,7 +353,7 @@ func (s *Service) repairDocumentMismatch(ctx context.Context, marked markedVersi
 	}
 	tree, markdown, offsets, err := restatedVersion(*stored, live, liveBlocks, indexed)
 	if err != nil {
-		slog.Warn("dispatch: block index cannot restate a version marked tree_mismatch: its stored markdown does not read back as its own bytes; the mark stands",
+		s.log().Warn("dispatch: block index cannot restate a version marked tree_mismatch: its stored markdown does not read back as its own bytes; the mark stands",
 			"version", marked.ref, "error", err)
 		return nil
 	}
@@ -373,13 +372,13 @@ func (s *Service) repairDocumentMismatch(ctx context.Context, marked markedVersi
 	if err := s.commitPass(ctx, tx, ledger, nil); err != nil {
 		return err
 	}
-	logTreeMismatchRepaired(marked.ref, treeMismatchRestated)
+	s.logTreeMismatchRepaired(marked.ref, treeMismatchRestated)
 	return nil
 }
 
 // closeTreeMismatch closes the mark of marked in tx, the repair's transaction under the owner
 // lock, whose write phase ledger runs (clearTreeMismatchStatement), and commits.
-func closeTreeMismatch(ctx context.Context, tx pgx.Tx, ledger *Ledger, marked markedVersion) error {
+func (s *Service) closeTreeMismatch(ctx context.Context, tx pgx.Tx, ledger *Ledger, marked markedVersion) error {
 	if err := writeExec(ctx, tx, "close the tree_mismatch mark of "+marked.ref, clearTreeMismatchStatement, marked.version.artifactID, marked.version.number); err != nil {
 		return err
 	}
@@ -389,7 +388,7 @@ func closeTreeMismatch(ctx context.Context, tx pgx.Tx, ledger *Ledger, marked ma
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	logTreeMismatchRepaired(marked.ref, treeMismatchClosed)
+	s.logTreeMismatchRepaired(marked.ref, treeMismatchClosed)
 	return nil
 }
 
@@ -399,7 +398,7 @@ func closeTreeMismatch(ctx context.Context, tx pgx.Tx, ledger *Ledger, marked ma
 // tree_mismatch; and whether the room's pending settlement stands, keyed by its tree artifact.
 const roomMismatchStatement = `
 	select array(select d.artifact_id::text from document_rooms d join artifacts a on a.id = d.artifact_id
-	             where d.room = $1::uuid and a.retired_at is null order by 1),
+	             where d.room = $1::uuid and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by 1),
 	       coalesce((select r.tree_mismatch from version_renders r where r.artifact_id = $2::uuid and r.number = $3), false),
 	       exists (select 1 from doc_settlements_pending p where p.artifact_id = $1::uuid)`
 
@@ -516,7 +515,7 @@ func (s *Service) repairRoomMismatch(ctx context.Context, marked markedVersion, 
 		return nil
 	}
 	if version := stands[at].version; version != nil && *version > marked.version.number {
-		return closeTreeMismatch(queued, tx, ledger, marked)
+		return s.closeTreeMismatch(queued, tx, ledger, marked)
 	}
 	if inFlight || pending || stands[at].version == nil || *stands[at].version != marked.version.number {
 		return nil
@@ -549,7 +548,7 @@ func (s *Service) repairRoomMismatch(ctx context.Context, marked markedVersion, 
 			return err
 		}
 		if parts[index], markdowns[index], offsets[index], err = restatedVersion(*stand.markdown, live[index], liveBlocks[index], indexed); err != nil {
-			slog.Warn("dispatch: block index cannot restate a version marked tree_mismatch: a fragment of its issue room does not read back as its own stored bytes; the mark stands",
+			s.log().Warn("dispatch: block index cannot restate a version marked tree_mismatch: a fragment of its issue room does not read back as its own stored bytes; the mark stands",
 				"version", marked.ref, "room", room, "fragment", id, "error", err)
 			return nil
 		}
@@ -574,7 +573,7 @@ func (s *Service) repairRoomMismatch(ctx context.Context, marked markedVersion, 
 		return err
 	}
 	for _, version := range restated {
-		logTreeMismatchRepaired(version.ref, treeMismatchRestated)
+		s.logTreeMismatchRepaired(version.ref, treeMismatchRestated)
 	}
 	return nil
 }

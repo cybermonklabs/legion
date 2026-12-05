@@ -701,10 +701,13 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 	standing := pointerTuple(KindRisk, riskAstray, TuplePreventedBy, blockKind, check)
 	writeInOneTransaction(t, ctx, database.Pool, nil, []Tuple{standing}, "a risk prevented by the check before its document is retired")
 	requireHolds(t, ctx, database, standing)
-	// The document retired as docs.RetireDocument retires it, its retired_at set and its role
-	// cleared; the retirement's own retraction of the tuple above is docs'.
-	if _, err := database.Pool.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1::uuid`, artifact); err != nil {
-		t.Fatalf("retire the document: %v", err)
+	// The document retired as docs.RetireDocument retires it, its artifact_retirements row
+	// inserted and its role cleared; the retirement's own retraction of the tuple above is docs'.
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, artifact); err != nil {
+		t.Fatalf("record the document's retirement: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, artifact); err != nil {
+		t.Fatalf("clear the retired document's role: %v", err)
 	}
 	const address = "dispatch://PTR-3/spec#b-chk"
 	held := pointerTuple(KindRisk, riskPlaced, TuplePreventedBy, blockKind, fixture.check)

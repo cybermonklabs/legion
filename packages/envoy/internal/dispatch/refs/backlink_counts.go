@@ -50,7 +50,7 @@ func BacklinkCounts(
 	if len(ids) == 0 {
 		return counts, nil
 	}
-	statement, args, err := backlinkCountStatement(who, toKind, ids, excludeKinds)
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +70,12 @@ func BacklinkCounts(
 // trip on it (the issue read's own count, api.getIssue, and api.queueAskDetails). No id queues
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
-func QueueBacklinkCounts(b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
+// ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
+func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	statement, args, err := backlinkCountStatement(who, toKind, ids, excludeKinds)
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
 	if err != nil {
 		return err
 	}
@@ -104,11 +105,14 @@ func QueueBacklinkCounts(b *pgx.Batch, who model.Actor, toKind string, ids, excl
 // building the generic plan it then threw away. With the one address bound as itself the
 // generic plan is the cheaper one, Postgres keeps it from that sixth execution on, and planning
 // falls to 0.06 ms a read.
-func backlinkCountStatement(who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
+func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
 	if !ok {
 		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if rewrite, ok := ctx.Value(countStatementKey{}).(CountStatement); ok {
+		statement = rewrite(statement, toKind, excludeKinds, one)
 	}
 	var addresses any = ids
 	if one {
@@ -119,6 +123,24 @@ func backlinkCountStatement(who model.Actor, toKind string, ids, excludeKinds []
 		args = append(args, excludeKinds)
 	}
 	return statement, args, nil
+}
+
+// CountStatement is a test's rewrite of a count's statement: given the statement this build sends
+// for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
+// address as itself, it answers the statement to send in its place, which binds the same
+// parameters. A test reads a route's whole answer under two statements this way - main's at
+// 16d6d3e2 and this build's, or this build's with an arm counted twice - and compares the two
+// answers.
+type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
+
+// countStatementKey is the context key WithCountStatement stores a rewrite under.
+type countStatementKey struct{}
+
+// WithCountStatement is ctx with rewrite, which every count read under it (BacklinkCounts,
+// QueueBacklinkCounts) sends its statement through. Only a test sets it: no code of Dispatch
+// does, so every count a deployment reads is backlinkCountSQL's.
+func WithCountStatement(ctx context.Context, rewrite CountStatement) context.Context {
+	return context.WithValue(ctx, countStatementKey{}, rewrite)
 }
 
 // scanBacklinkCounts reads the rows the count statement returns into counts, which a node with no
@@ -221,11 +243,36 @@ func (t backlinkTarget) read(toID string) (counted, join, keyed, address string)
 	if t.blocks == "" {
 		return toID, "", toID + t.addressed(), toID
 	}
+	counted, keyed = t.currentBlockOfItem()
+	return counted, ` join ` + t.blocks + ` part on part.node_id = ` + toID, keyed, `part.node_id`
+}
+
+// readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
+// select of the address the arm counts, over the subquery's rows named r, keeping the rows that
+// pass where, the arm's own predicate. Over an item's blocks it also keys the arm on the item's
+// current blocks as read does (currentBlockOfItem), so an arm writes its own predicate alone. rows
+// is the subquery, given the test its rows' to_id must pass, which keys it on the far end: the
+// addresses bound as $1 for a node's own count, and, for a count over an item's blocks, the node
+// id of each current block of the item, which a lateral join gives it one block at a time. So the
+// subquery reads one node's rows wherever it stands, and never every row of its kind.
+func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
+	if t.blocks == "" {
+		return `select r.to_id from (` + rows(t.addressed()) + `) r where ` + where
+	}
+	counted, keyed := t.currentBlockOfItem()
+	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` +
+		keyed + ` and ` + where
+}
+
+// currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
+// table aliased part: counted is the address an arm over those blocks counts, the item's id as
+// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
+// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
+// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
+// under the same item.
+func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
 	counted = `part.` + t.item + `::text`
-	return counted,
-		` join ` + t.blocks + ` part on part.node_id = ` + toID,
-		counted + t.addressed() + ` and part.position is not null`,
-		`part.node_id`
+	return counted, counted + t.addressed() + ` and part.position is not null`
 }
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of
@@ -478,6 +525,23 @@ func currentTuple(alias string) string {
 			and t.to_id = `+alias+`.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `) newest)`
 }
 
+// currentRelations is the newest tuple of each relation pointing at the node or nodes toIDIs keys,
+// of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
+// (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
+// one node, in one read of graph_tuples_as_of_in, which leads with the far end, and one sort of
+// what that read reaches. Its rows answer asserted, which the caller keeps them by, so a
+// relation whose newest tuple retracts it is absent rather than answered as ended. narrow tests
+// columns of the relation's key alone, so it keeps or drops whole relations and changes no newest
+// tuple. The sort is in byte order (`collate "C"`): the default collation is deterministic, so it
+// groups exactly the rows byte order groups, and a sort under it compares each pair of ids by
+// locale rules, 72 ms against 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks
+// on production.
+func currentRelations(toKind, toIDIs, narrow string) string {
+	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.to_kind = '`+toKind+`' and t.to_id`+toIDIs+` and `+narrow)
+}
+
 // liveVisibleNode is the two tests a tuple arm makes of the node an edge comes from, answered
 // by one read of that node's row.
 //
@@ -639,29 +703,27 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	return read + ` union all ` + a.tupleSQL(target, false)
 }
 
-// tupleSQL is the arm's reading of the store: the current tuples of this arm's kind pointing at
-// the addresses bound as $1, read through graph_tuples_as_of_in, which leads with the to side
-// and the kind. Its last tests are the view's own three rules over the node the tuple comes
-// from: an edge is the newest tuple of its own while that one asserts, it counts only while the
-// projection row that names the node carries it (projectionCarries) - but for an arm that goes with
-// the four, once deleted says the view holds none of them (fourArmsDeleted), which reads no row -
-// and a node whose state is gone holds none, the last taken with the registry's predicate for that
-// node kind out of one read of its row (liveVisibleNode), so a node the acting person may not see
-// raises no count.
+// tupleSQL is the arm's reading of the store: the current relations of this arm's kind pointing at
+// the addresses bound as $1, read once for each address (currentRelations, through readOnce). Its
+// last tests are the view's own three rules over the node the tuple comes from: an edge is the
+// newest tuple of its own while that one asserts, it counts only while the projection row that
+// names the node carries it (projectionCarries) - but for an arm that goes with the four, once
+// deleted says the view holds none of them (fourArmsDeleted), which reads no row - and a node
+// whose state is gone holds none, the last taken with the registry's predicate for that node kind
+// out of one read of its row (liveVisibleNode), so a node the acting person may not see raises no
+// count.
 func (a backlinkArm) tupleSQL(target backlinkTarget, deleted bool) string {
-	counted, join, keyed, address := target.read(`tuple.to_id`)
-	where := `tuple.to_kind = '` + target.kind + `' and tuple.kind = '` + a.tupleKind +
-		`' and tuple.from_kind = '` + a.fromKind + `'`
+	where := `r.asserted`
 	if a.addressIs != "" {
-		where += ` and ` + address + a.addressIs
+		where += ` and r.to_id` + a.addressIs
 	}
-	carried := ""
 	if !deleted {
-		carried = ` and ` + projectionCarries(a.projectedIn, a.fromKind, "tuple")
+		where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r")
 	}
-	return `select ` + counted + ` from graph_tuples tuple` + join + ` where ` + where +
-		` and ` + keyed + ` and ` + currentTuple("tuple") + carried +
-		` and ` + liveVisibleNode(a.fromKind, `tuple.from_id`)
+	where += ` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
+	return target.readOnce(func(toIDIs string) string {
+		return currentRelations(target.kind, toIDIs, `t.kind = '`+a.tupleKind+`' and t.from_kind = '`+a.fromKind+`'`)
+	}, where)
 }
 
 // storedSQL is an arm of the store alone (storedFrom): the current tuples of the arm's kind
@@ -969,18 +1031,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
 	}
 	arms := []string{
-		// refs_to (to_kind, to_id), over the rows the store states no tuple of
-		// (store.ReferenceNotStated): every source's but a document's whose row names its node,
-		// and a far end past the store's bound. heldByABlock belongs on this arm and the store's
-		// reading of the same mentions below alone: it is gated on kind = 'mentions' and
-		// from_kind in artifact, comment, message, ask, and those two are the only arms of the
-		// view that can emit that pair, every other arm fixing from_kind as a literal that is none
-		// of the four. Its exists probes carry no position filter, as the view's readers do not.
-		// The source-kind filter is this arm's alone for the same reason: every other arm's
-		// from_kind is a literal, or one of a list of literals (storedSQL), of a kind nodeRegistry
-		// resolves, so the filter would drop nothing there.
-		arm(`refs r`, `r.from_kind = any($2) and `+store.ReferenceNotStated+` and not `+heldByABlock("r"),
-			gatedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)),
+		heldMentionsArm(target, exclude),
 		// The mentions of a document whose row names its node, in the store, read through
 		// graph_tuples_inbound: each current mentions tuple out of the document's node, joined to
 		// the artifacts row naming that node by its ref_key, counted only while the refs row of the
@@ -1009,32 +1060,15 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			and `+rowNamesNoNode(`r.node_kind`),
 			gatedKind("block", `r.from_node`, backlinkSeen)))
 	}
-	// The same links in the store, read through graph_tuples_as_of_in: every current
-	// relation a block states but its membership of its document, which is the artifact's
-	// own part_of arm, and its placement under the block holding it, which is no edge of
-	// the view, each counted only while the block_refs row of its pair carries the block's
-	// node (blockRefCarries), as the view's tuple arm joins it, and once the view holds no arm
-	// over block_refs only while its kind is one a block_refs row projects (blockLinkCarried).
-	// The types test is the view's
-	// tuple arm's: block_node_listed with the attribute node's targets as its input
-	// (migration 20261126050009), which a boot step restates to read the target's type from
-	// its node (graphcensus.RunTypedBlockSupertagsStep), and a mention is no attribute of any
-	// block type, so it is listed without the lookup. Its own test of the citing block is the
-	// view's state rule and this registry's predicate made out of one read of that block's
-	// node row (liveVisibleNode).
-	arms = append(arms, arm(`graph_tuples r`, `r.from_kind = 'block' and r.kind <> '`+TupleInDocument+`'
-			and r.kind <> '`+graphstore.TuplePartOf+`' and `+currentTuple("r")+`
-			and (r.kind = 'mentions' or block_node_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
-			and `+blockLinkCarried(BlockNodeKind, "r", deleted),
-		liveVisibleNode("block", `r.from_id`)))
+	// The same links in the store (blockTupleArm), once the view holds no arm over block_refs
+	// only while its kind is one a block_refs row projects (blockLinkCarried).
+	arms = append(arms, blockTupleArm(target, excludeKinds, deleted))
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
 	// ask's node and the view's tuple arm answers while the block_refs row of the pair, marked with
 	// that node, stands (migration 20261125163553). An ask's shaped declares no targets, so it
 	// carries no types test.
 	if target.kind == BlockNodeKind {
-		arms = append(arms, arm(`graph_tuples r`, `r.from_kind = '`+graphstore.KindAsk+`' and r.kind = '`+TupleShaped+`'
-			and `+currentTuple("r")+` and `+blockLinkCarried(graphstore.KindAsk, "r", deleted),
-			liveVisibleNode(graphstore.KindAsk, `r.from_id`)))
+		arms = append(arms, askShapedArm(target, excludeKinds, deleted))
 	}
 	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
 	// (to_kind, to_id, (<item>::text)), then the blocks table's primary key for the join. The
@@ -1046,4 +1080,82 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			gatedKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
+}
+
+// heldMentionsArm is the refs arm, read through refs_to (to_kind, to_id), over the rows the store
+// states no tuple of (store.ReferenceNotStated): every source's but a document's whose row names
+// its node, and a far end past the store's bound. It counts every mention whose source is a node
+// kind this build reads, but the item mentions a block of that item holds, whose blocks' own edges
+// are counted in their place (heldByABlock). heldByABlock belongs on this arm and the store's
+// reading of the same mentions (mentionBacklinkArms) alone: it is gated on kind = 'mentions' and
+// from_kind in artifact, comment, message, ask, and those two are the only arms of the view that
+// can emit that pair, every other arm fixing from_kind as a literal that is none of the four. Its
+// exists probes carry no position filter, as the view's readers do not. The source-kind filter is
+// this arm's alone for the same reason: every other arm's from_kind is a literal, or one of a list
+// of literals (storedSQL), of a kind nodeRegistry resolves, so the filter would drop nothing
+// there. The visibility predicate of the source is bound through the gate over the kinds a refs
+// row's source can be (gatedEnd, refsSources).
+//
+// The rows a block holds are left out before the visibility predicate of their source is read,
+// in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
+// planner orders one filter's tests by their estimated cost, and it put the predicate's read of
+// the source's node first. On production that read ran for each of the 2,454 rows pointing at
+// one issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time
+// of that issue's count. Leaving a held row out first counts the same rows, since a row the count
+// keeps passes both tests in either order.
+func heldMentionsArm(target backlinkTarget, exclude string) string {
+	return target.readOnce(func(toIDIs string) string {
+		return `select r.to_id, r.from_kind, r.from_id from refs r
+			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
+			and ` + store.ReferenceNotStated + ` and not ` + heldByABlock("r") + `
+			offset 0`
+	}, gatedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+}
+
+// blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
+// block states but its membership of its document, which is the artifact's own part_of arm, and
+// its placement under the block holding it, which is no edge of the view, each counted only while
+// the block_refs row of its pair carries the block's node (blockRefCarries), as the view's tuple
+// arm joins it, and once the view holds no arm over block_refs (deleted, fourArmsDeleted) only
+// while its kind is one a block_refs row projects (blockLinkCarried). The types test is the view's
+// tuple arm's: block_node_listed with the attribute node's targets as its input (migration
+// 20261126050009), which a boot step restates to read the target's type from its node
+// (graphcensus.RunTypedBlockSupertagsStep), and a mention is no attribute of any block type, so it
+// is listed without the lookup. Its own test of the citing block is the view's state rule and this
+// registry's predicate made out of one read of that block's node row (liveVisibleNode).
+//
+// The current relations are read once for the node, as the view's own tuple arm reads them
+// (currentRelations), and kept while their newest tuple asserts: a test of each tuple for its
+// relation's newest sorts that relation's history once for each tuple, and its generic plan reads
+// every tuple pointing at the node again for each block citing it.
+func blockTupleArm(target backlinkTarget, excludeKinds []string, deleted bool) string {
+	return currentTupleArm(target, excludeKinds, `t.from_kind = 'block'
+			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`(r.kind = 'mentions' or block_node_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
+		and `+blockLinkCarried(BlockNodeKind, "r", deleted)+` and `+liveVisibleNode("block", `r.from_id`))
+}
+
+// askShapedArm is an answered ask's shaped in the store, read as blockTupleArm reads a block's
+// links: the current relations of that kind from an ask pointing at the node, read once for it
+// (currentRelations), each kept while its newest tuple asserts, while the block_refs row of its
+// pair, marked with the ask's node, carries it, or once the view holds no arm over block_refs
+// while its kind is one a block_refs row projects (blockLinkCarried), and while the ask's node is
+// live and the acting person may see it (liveVisibleNode).
+func askShapedArm(target backlinkTarget, excludeKinds []string, deleted bool) string {
+	return currentTupleArm(target, excludeKinds, `t.from_kind = '`+graphstore.KindAsk+`' and t.kind = '`+TupleShaped+`'`,
+		blockLinkCarried(graphstore.KindAsk, "r", deleted)+` and `+liveVisibleNode(graphstore.KindAsk, `r.from_id`))
+}
+
+// currentTupleArm is the arm blockTupleArm and askShapedArm share: the current relations pointing
+// at the target node that pass relations, the caller's filter of the tuples, less the kinds
+// excludeKinds names, read once for the node (currentRelations), each kept while its newest tuple
+// asserts and where, the caller's own test of it, holds.
+func currentTupleArm(target backlinkTarget, excludeKinds []string, relations, where string) string {
+	exclude := ""
+	if len(excludeKinds) > 0 {
+		exclude = ` and not (t.kind = any($4))`
+	}
+	return target.readOnce(func(toIDIs string) string {
+		return currentRelations(target.kind, toIDIs, relations+exclude)
+	}, `r.asserted and `+where)
 }

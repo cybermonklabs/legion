@@ -420,7 +420,7 @@ func registerTreeTexts(trees *displayTreeReader, requirements []model.Requiremen
 		return
 	}
 	for index, whole := range wholes {
-		trees.text(&requirements[index].TextTree, blockTextContent(whole, true))
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, blockTextContent(whole, true, fencePrefix(whole)), blockTreeSource{})
 	}
 }
 
@@ -649,11 +649,11 @@ func verificationChecks(ctx context.Context, q queryer, issueKey, documentID str
 		check.Ref, _ = text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: issueKey, ID: read.slug, Block: check.BlockID})
 		checks = append(checks, check)
 		if trees != nil {
-			contents = append(contents, blockTextContent(whole, true))
+			contents = append(contents, blockTextContent(whole, true, fencePrefix(whole)))
 		}
 	}
 	for index, content := range contents {
-		trees.text(&checks[index].TextTree, content)
+		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, content, blockTreeSource{})
 	}
 	return checks, nil
 }

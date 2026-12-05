@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -342,10 +343,10 @@ func TestTheSearchForAViewsAncestorPassesOverAViewAncestor(t *testing.T) {
 		t.Errorf("the tree read of %s, under the view %s, answers view_of %s, want %s", grandchild.Key, view.Key, viewOfValue(read.ViewOf), root.Key)
 	}
 	requireRefusedNaming(t, "a requirement written on "+grandchild.Key, insertRequirement(t, handler, grandchild.PrimaryArtifactID, "gr1", "The grandchild's own work."),
-		http.StatusConflict, codeRequirementBelongsToAncestor, root.Key)
+		http.StatusConflict, apicode.RequirementBelongsToAncestor.V1Name(), root.Key)
 	requireRefusedNaming(t, "a create under "+view.Key+" whose spec holds a requirement", createIssueRequest(t, handler, map[string]any{
 		"project": "PASS", "title": "Another grandchild", "spec": requirementMarkdown("gr2", "Its own work."), "parent": view.Key, "force": true,
-	}), http.StatusConflict, codeRequirementBelongsToAncestor, root.Key)
+	}), http.StatusConflict, apicode.RequirementBelongsToAncestor.V1Name(), root.Key)
 }
 
 // TestAViewsSpecQueryTakesOnlyItsMemo: on a view whose spec opens with its memo callout, a client
