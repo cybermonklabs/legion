@@ -75,6 +75,7 @@ import {
   freeze,
   HELP_LINES,
   KEY_REPORTS,
+  LIST_TAB_HELP_LABEL,
   MARGIN_SECTION_NAMES,
   PROPERTY_LABELS,
 } from "./page-structure";
@@ -1052,6 +1053,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   },
   /** Lets a node kept open close again (R2). */
   let_close: "Let it close",
+  /** Opens the writing box's list-key help, shared with every other writing surface. */
+  list_keyboard_help: LIST_TAB_HELP_LABEL,
   /** Says what the reader may do with their pins, which the panel lists (R14). */
   pin: "Pin",
   /** The panel's list of what the reader pinned, each a link to the pinned row (R14). */

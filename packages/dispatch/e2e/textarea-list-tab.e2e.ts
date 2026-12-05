@@ -1,3 +1,5 @@
+/** A real browser preserves native insertText undo and focus while Dispatch stores or sends
+ * the actual Markdown written in each box. */
 import { getSentMessages } from "./agents";
 import { getAsk, listComments } from "./api";
 import { barAction, openSpec, selectEditorText } from "./editor";

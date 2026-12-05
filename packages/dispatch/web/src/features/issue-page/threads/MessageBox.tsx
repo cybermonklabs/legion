@@ -183,10 +183,9 @@ export function MessageBox({
           rows={1}
           value={body}
         />
-        <p className="sr-only" id={helpId}>
+        <p className="sr-only" id={helpId} {...pageChrome}>
           {LIST_TAB_HELP}
         </p>
-        <ListTabHelp />
         <div className={pageComposer.controls}>
           <button
             className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
@@ -197,6 +196,7 @@ export function MessageBox({
             {sending ? ANSWER_LINES.sending : CONTROL_LABELS.send}
           </button>
         </div>
+        <ListTabHelp />
       </div>
       {takesNoMessage ? (
         <p className={`text-sm ${pageFailedText}`} {...pageChrome}>

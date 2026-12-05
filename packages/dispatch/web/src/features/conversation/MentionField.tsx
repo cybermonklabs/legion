@@ -17,7 +17,7 @@ import {
   useState,
 } from "react";
 
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
@@ -219,7 +219,8 @@ export function MentionField({
    *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
-  const tooltips = useTooltips();
+  const pageWords = usePageWords();
+  const tooltips = pageWords === null;
   const fieldLook =
     fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
@@ -379,6 +380,8 @@ export function MentionField({
 
   return (
     <>
+      {/* Before the field so Tab still reaches the host's existing Send control next. */}
+      <ListTabHelp />
       <label
         className={
           labelClassName ??
@@ -471,14 +474,13 @@ export function MentionField({
         </div>
       ) : null}
       {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId}>
+        <p className="sr-only" id={descriptionId} {...pageWords?.pageChrome}>
           {description}
         </p>
       )}
-      <p className="sr-only" id={listTabHelpId}>
+      <p className="sr-only" id={listTabHelpId} {...pageWords?.pageChrome}>
         {LIST_TAB_HELP}
       </p>
-      <ListTabHelp />
     </>
   );
 }

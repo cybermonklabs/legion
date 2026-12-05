@@ -4,11 +4,18 @@ import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { moveTheBox } from "../doc/readers-place";
+import { HELP_LINES } from "../issue-page/page-structure";
 
 boundBlockNesting();
 
-export const LIST_TAB_HELP =
-  "Tab indents a list item. Shift+Tab outdents it. Press Ctrl+M, then immediately Tab or Shift+Tab to leave the box. Another key or leaving the box cancels the exit. Outside a list, Tab moves focus.";
+export const LIST_TAB_HELP = [
+  HELP_LINES.list_tab_indent,
+  HELP_LINES.list_tab_outdent,
+  HELP_LINES.list_tab_exit,
+  HELP_LINES.list_tab_cancel,
+  HELP_LINES.list_tab_plain,
+].join(" ");
 
 type Block = Parameters<Transform>[0]["children"][number];
 type Item = Extract<Block, { type: "listItem" }>;
@@ -304,7 +311,7 @@ export function textareaListKey(
   const inserted = field.ownerDocument.execCommand("insertText", false, edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
-    field.scrollTop = scrollTop;
+    moveTheBox(field, scrollTop - field.scrollTop);
     event.preventDefault();
     event.stopPropagation();
   } else {

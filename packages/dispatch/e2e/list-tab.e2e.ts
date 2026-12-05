@@ -977,13 +977,16 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       await place("Tail", 4);
       await page.keyboard.press("Enter");
       await page.keyboard.press("Shift+Tab");
+      // This synchronous list snapshot asserts the outdent result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
       await expect(editor).not.toContainText("<br />");
       await expect(editor).toBeFocused();
       await page.keyboard.press("Tab");
+      // This synchronous list snapshot asserts the indent result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", "Tail"]);
       await expect(editor).toBeFocused();
       await page.keyboard.press("ControlOrMeta+z");
+      // This synchronous list snapshot asserts the undo result without choosing another test path.
       expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
       await page.keyboard.press("ControlOrMeta+z");
       expect(await listItems(editor)).toEqual(flat);

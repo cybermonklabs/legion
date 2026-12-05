@@ -468,7 +468,7 @@ export async function collapsedMarginThread(
   const toggle = page
     .getByTestId("margin-sheet")
     .locator(`[data-margin-item="${rootId}"]`)
-    .locator('button[aria-expanded="false"]');
+    .locator(':scope > button[aria-expanded="false"]');
   await expect(toggle).toBeVisible();
   return toggle;
 }
@@ -486,7 +486,7 @@ export async function openMarginThread(
   await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
-  await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
+  await expect(card.locator(':scope > button[aria-expanded="false"]')).toHaveCount(0);
   return card;
 }
 

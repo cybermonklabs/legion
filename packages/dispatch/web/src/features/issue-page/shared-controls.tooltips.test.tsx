@@ -2892,7 +2892,11 @@ test("inside NoTooltips the words come from the page's word list and carry their
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     "inside",
     (view) => {
-      const chips = [...view.container.querySelectorAll("button[aria-haspopup='dialog']")];
+      const chips = [
+        ...view.container.querySelectorAll(
+          "button[data-approval-artifact][aria-haspopup='dialog']"
+        ),
+      ];
       expect(chips.map((chip) => chip.getAttribute("data-approval-artifact"))).toEqual([
         notes.id,
         notes.id,
