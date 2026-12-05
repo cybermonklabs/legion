@@ -7,8 +7,8 @@
  *
  * The viewport disables browser anchoring and reserves its last verified scroll range while
  * following. A layout can then shrink and grow again without clamping the scroll position.
- * A scroll from the verified position only leaves the reader behind if it ends above the real
- * live end, whether or not an input event caused the scroll.
+ * A move from the verified position only leaves the reader behind if it stops short of the real
+ * live end and was not the keyboard overlay restoring the live end of an earlier layout.
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -54,6 +54,20 @@ function liveEndTop(element: HTMLElement): number {
 export function atLiveEnd(element: HTMLElement): boolean {
   const end = liveEndTop(element);
   return end === 0 || end - element.scrollTop <= END_TOLERANCE_PX;
+}
+
+/** A keyboard placement is only evidence for the next observation, not a permanent exception
+ *  for any scroll that later lands at the same offset. */
+const pendingKeyboardEnds = new WeakMap<HTMLElement, number>();
+
+/** Restore the end as the phone keyboard opens. The viewport may shrink again before the
+ *  scroll or resize callback, so give the follower the actual offset this write reached. */
+export function restoreKeyboardLiveEnd(element: HTMLElement): void {
+  const height = element.scrollHeight;
+  const before = element.scrollTop;
+  putTheBoxAt(element, height);
+  const top = element.scrollTop;
+  if (top !== before) pendingKeyboardEnds.set(element, top);
 }
 
 /** Scroll offsets and the rounded CSSOM heights can disagree by a pixel under CSS zoom.
@@ -275,6 +289,8 @@ export function useLiveFollow({
 
   const moveToLiveEnd = useCallback(
     (element: HTMLElement, reconcileShrink = false) => {
+      // Our own placement supersedes an unobserved placement by the keyboard.
+      pendingKeyboardEnds.delete(element);
       const floor = scrollFloor.current;
       let scrollHeight = element.scrollHeight;
 
@@ -310,6 +326,8 @@ export function useLiveFollow({
    */
   const observe = useCallback(
     (element: HTMLElement, source: "layout" | "resize" | "scroll" = "layout"): boolean => {
+      const keyboardTop = pendingKeyboardEnds.get(element);
+      if (keyboardTop !== undefined) pendingKeyboardEnds.delete(element);
       if (
         !inFront.current ||
         restoringDispatch.current ||
@@ -321,6 +339,12 @@ export function useLiveFollow({
       const wasFollowing = following.current;
       const observedTop = element.scrollTop;
       if (wasFollowing && observedTop === lastScrollTop.current) return true;
+      if (wasFollowing && observedTop === keyboardTop) {
+        // When scroll arrives first, reserve this position without jumping. ResizeObserver
+        // still advances to the final end and releases any extra range before paint.
+        if (source === "scroll") follow(element, observedTop);
+        return true;
+      }
 
       // Drop the reservation before comparing the new position with the real end. At that end,
       // even at zero range, there is no departure. Do not use the keyboard overlay's end

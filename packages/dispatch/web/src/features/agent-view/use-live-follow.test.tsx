@@ -6,7 +6,12 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
-import { LIVE_SCROLL_FLOOR, type LiveFollowControl, useLiveFollow } from "./use-live-follow";
+import {
+  LIVE_SCROLL_FLOOR,
+  type LiveFollowControl,
+  restoreKeyboardLiveEnd,
+  useLiveFollow,
+} from "./use-live-follow";
 
 // happy-dom has no layout engine, no ResizeObserver and no hit testing, so the harness is the
 // geometry: the viewport starts `VIEWPORT_HEIGHT` tall with its top edge at `VIEWPORT_TOP`,
@@ -445,6 +450,70 @@ test.each(["before scroll", "after scroll", "with resize before scroll"] as cons
       expect(live.position()).toBe(264);
       expect(live.atEnd()).toBe(false);
       expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
+    } finally {
+      live.stop();
+    }
+  }
+);
+
+test.each(["scroll first", "resize first"] as const)(
+  "opening the keyboard follows the final end after the overlay moved to an intermediate end: %s",
+  (order) => {
+    const live = startHarness([...SIX]);
+
+    try {
+      const viewport = live.viewport();
+      live.layout({ extraHeight: 4_360, viewportHeight: 500 });
+      live.resize(viewport);
+      expect(live.position()).toBe(4_460);
+
+      live.layout({ viewportHeight: 337 });
+      restoreKeyboardLiveEnd(viewport);
+      expect(live.position()).toBe(4_623);
+      expect(thePageLeftItThere(viewport)).toBe(true);
+      live.layout({ viewportHeight: 314 });
+
+      if (order === "scroll first") {
+        live.scroll();
+        expect(live.atEnd()).toBe(true);
+      }
+      live.resize(viewport);
+      if (order === "resize first") live.scroll();
+
+      expect(live.position()).toBe(4_646);
+      expect(live.atEnd()).toBe(true);
+      expect(live.reported().at(-1)).toBeNull();
+    } finally {
+      live.stop();
+    }
+  }
+);
+
+test.each(["scroll first", "resize first"] as const)(
+  "a reader returning to an old keyboard placement short of the live end stops following: %s",
+  (order) => {
+    const live = startHarness([...SIX]);
+
+    try {
+      const viewport = live.viewport();
+      live.layout({ viewportHeight: 250 });
+      restoreKeyboardLiveEnd(viewport);
+      expect(live.position()).toBe(350);
+
+      // The reader moved before any callback could acknowledge that placement.
+      live.scroll({ scrollTop: 300 });
+      expect(live.atEnd()).toBe(true);
+      live.layout({ extraHeight: 50 });
+      viewport.scrollTop = 350;
+      expect(thePageLeftItThere(viewport)).toBe(true);
+
+      if (order === "scroll first") live.scroll();
+      live.resize(viewport);
+      if (order === "resize first") live.scroll();
+
+      expect(live.position()).toBe(350);
+      expect(live.atEnd()).toBe(false);
+      expect(live.reported().at(-1)).toEqual({ id: "d", top: -50 });
     } finally {
       live.stop();
     }
