@@ -215,6 +215,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"doc_closed_edit_sources":    {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_retired_clients":        {RowSecurityThroughDocument, reasonThroughDocument},
 	"user_document_reads":        {RowSecurityThroughDocument, reasonThroughDocument},
+	"reference_excerpt_freshness": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
+		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and deletes it in a document's removal (refs.ForgetDocument), " +
+		"under a viewer who sees the document, so it is no machinery that only owner-run sections and the system pool touch; " +
+		"its record (refs.QueueRecordExcerpts) writes it as the owner inside the request's transaction"},
 
 	// C: through a comment.
 	"comment_mentions":        {RowSecurityThroughComment, reasonThroughComment},

@@ -1472,6 +1472,7 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/excerpts.go NextExcerptRetry #2":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
 	"refs/excerpts.go NextExcerptRetryAt #1":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
 	"refs/excerpts.go NextExcerptRetryAt #2":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
+	"refs/excerpts.go const staleExcerptDocumentsQuery #1":            {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
