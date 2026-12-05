@@ -3454,6 +3454,19 @@ them; the wait passes `--allow-none` for that run.
 
 The Go CPU record reader's harness reads captured CI records and follows Go imports in fixture modules, so changing the live Envoy module does not select `test` for this harness.
 
+## Why the search-measure step starts the runner image's PostgreSQL
+
+The step "Test the search-measure helpers" of ci-job-test.yaml's test job runs scripts/search-measure's
+tests with stand-ins for psql, Dispatch and the model gateway in every case but one, so those need no
+Postgres or external network. The one case that does need a server copies through the real psql into
+a database of its own and reads every value back, so the step starts the runner image's own
+PostgreSQL - installed there with its service disabled, and the package that carries the psql the
+case runs - and hands the case its DSN in SEARCH_MEASURE_TEST_PG_DSN. A `postgres:` service would
+start a server in every run of the job, and a container of the pinned image would cost a pull; behind
+the step's own filter (`.github/ci-gates/test.search_measure_test.py`), only a change to these helpers
+pays for the server at all. The case fails, never skips, when no server is named under
+GITHUB_ACTIONS.
+
 ## Two jobs that call one file
 
 `.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.

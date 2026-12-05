@@ -486,15 +486,9 @@ jobs:
       # check the production command, baseline comparisons and date exclusions (quality_outcome_test).
       # The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
       # The candidate tests check reading search records, filtering, row shape and uploading part (c) candidates (quality_candidates_test).
-      # Stand-ins answer for psql, Dispatch and the model gateway in every case but one, so those
-      # need no Postgres or external network. The one case that does need a server copies through
-      # the real psql into a database of its own and reads every value back, so this step starts
-      # the runner image's own PostgreSQL - installed there with its service disabled, and the
-      # package that carries the psql the case runs - and hands the case its DSN. A `postgres:`
-      # service would start a server in every run of this job, and a container of the pinned image
-      # would cost a pull; behind this step's own filter, only a change to these helpers pays for
-      # the server at all. The case fails, never skips, when no server is named under
-      # GITHUB_ACTIONS.
+      # Stand-ins answer for psql, Dispatch and the model gateway in every case but one, which
+      # copies through the real psql, so this step starts the runner image's own PostgreSQL first.
+      # why: .github/ci-notes/ci.md#why-the-search-measure-step-starts-the-runner-images-postgresql
       - name: Test the search-measure helpers
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"search_measure_test"')
         run: |
