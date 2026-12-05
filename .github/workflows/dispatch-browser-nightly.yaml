@@ -51,6 +51,10 @@ on:
         type: choice
         options: ['1', '2', '3', '4', '5']
         default: '5'
+      cost-profile:
+        description: Save the first run's Chromium CPU profiles at each setting as an artifact
+        type: boolean
+        default: false
 
 # Do not overlap the scheduled runs. A cost-only dispatch has a group per ref instead,
 # so it can measure a branch without waiting for a running nightly.
@@ -281,6 +285,10 @@ jobs:
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           LARGE_DOCUMENT_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-runs || '' }}
+          # The row's profile mode (e2e/README.md, "Large-document cost"): the cuts are
+          # attributed on this runner, not only measured on it. A profiled run also times the
+          # profiler, so its figures are no pass.
+          LARGE_DOCUMENT_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-profile && format('{0}/large-document-profile', runner.temp) || '' }}
         run: |
           export TMPDIR="$RUNNER_TEMP"
           export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
@@ -288,3 +296,10 @@ jobs:
           export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
           bunx playwright test --config e2e/playwright.config.ts --project=chromium-large-document-cost --workers=1
         working-directory: packages/dispatch
+      - name: Upload the large document's profiles
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.cost-profile }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: large-document-profile-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/large-document-profile
+          if-no-files-found: error

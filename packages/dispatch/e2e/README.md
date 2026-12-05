@@ -481,6 +481,7 @@ The row prints each phase's press count, 75th percentile, slowest press and long
 An app phase passes when the fourth smallest of its five runs' slowest presses is within 200 ms, which stands for the 75th percentile; the bare element has no pass threshold.
 Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting,
 with press timestamps, requests by method and URL path, and app React root commits.
+A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are no pass.
 
 ## The Playwright configuration
 
