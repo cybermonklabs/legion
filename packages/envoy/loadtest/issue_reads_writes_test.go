@@ -19,9 +19,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // TestThePlannedAuthorsDealTheGroupsOverTheVersionsNoReadNames holds plannedAuthors to the dealing
@@ -1019,4 +1027,291 @@ func compactJSON(t *testing.T, raw string) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+// newWritesStack is Dispatch's API in process, as the stack the writes run on, and a pool on its
+// database for the writes: a database of the test's own on $LEGION_TEST_PG_DSN's server
+// (loopTestDBAt) carrying every migration of this tree, under a document service whose
+// settlement runs 20 ms after an upload, so an uploaded ask block makes its ask as the stack's
+// settlement makes it (docs' createAskBlock), served on a test server that takes the shared agent
+// token agent-token and alice through the identity header, as the seed's read server is built
+// (seed-issue-shape's newReadServer). No block-index duty runs on it.
+func newWritesStack(t *testing.T) (*api, *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	pool, dsn := loopTestDBAt(t)
+	database, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the stack's database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the stack's database: %v", err)
+	}
+	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	if err := people.Record(ctx, "alice"); err != nil {
+		t.Fatalf("record alice: %v", err)
+	}
+	caller := identity.HeaderIdentity{People: people}
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller, Origins: text.NewOrigins(srv.URL), Settle: 20 * time.Millisecond})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
+	tokens, err := auth.ParseSharedAgentTokens("agent-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{Store: database, Identity: caller, AgentTokens: tokens, ServerURL: srv.URL,
+		Docs: documents, Events: broker})
+	if err != nil {
+		t.Fatalf("build the API's dependencies: %v", err)
+	}
+	t.Cleanup(dispatchapi.Register(mux, ctx, deps).Wait)
+	return newAPI(srv.URL, "agent-token", 4), pool
+}
+
+// writesStackIssue writes, through the stack's API, project PRJA, its issue PRJA-1 and the
+// issue's document doc-1 at version 1, as the seed leaves an issue one of whose documents the
+// writes upload the newest version of; and three comments of the issue's own, as the seed writes
+// them (the shape's own_comments less its asks' replies).
+func writesStackIssue(t *testing.T, stack *api, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	for _, write := range []struct {
+		path string
+		as   who
+		body map[string]any
+	}{
+		{"/api/v1/projects", who{person: "alice"}, map[string]any{"key": "PRJA", "name": "PRJA"}},
+		{"/api/v1/issues", who{person: "alice"}, map[string]any{"project": "PRJA", "title": "The issue the writes upload to"}},
+		{"/api/v1/issues/PRJA-1/artifacts", who{}, map[string]any{"name": "doc-1", "content": "The seed's version of the document.\n",
+			"actor": sessionActor("session-seed")}},
+	} {
+		if res := stack.call(ctx, http.MethodPost, write.path, write.as, write.body); !res.ok() {
+			t.Fatalf("POST %s: %d %s", write.path, res.status, res.body)
+		}
+	}
+	if _, err := pool.Exec(ctx, `insert into public.comments (issue_key, author, body)
+		select 'PRJA-1', '{"kind": "session", "id": "session-seed"}', 'Comment ' || n || ' on the shaped issue.' from generate_series(1, 3) n`); err != nil {
+		t.Fatalf("write the issue's own comments: %v", err)
+	}
+}
+
+// stackOpenAsk is an open ask as the stack's GET /api/v1/issues/{key} answers it, as much as the
+// writes' tests read of it.
+type stackOpenAsk struct {
+	ID      string  `json:"id"`
+	BlockID *string `json:"block_id"`
+	Author  struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Origin *struct {
+			Host string `json:"host"`
+			Cwd  string `json:"cwd"`
+		} `json:"origin"`
+	} `json:"author"`
+	Options []struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	} `json:"options"`
+	Multiple  bool      `json:"multiple"`
+	Urgency   string    `json:"urgency"`
+	CreatedAt time.Time `json:"created_at"`
+	EditedAt  *string   `json:"edited_at"`
+	Revision  int       `json:"revision"`
+	LastReply *struct {
+		Author struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"author"`
+		CreatedAt string `json:"created_at"`
+	} `json:"last_reply"`
+}
+
+// readStackIssue is PRJA-1 as the stack's GET /api/v1/issues/{key} answers it: its open asks by
+// their block (the ask's id for an ask of no block) and its comment count.
+func readStackIssue(t *testing.T, stack *api) (map[string]stackOpenAsk, int) {
+	t.Helper()
+	res := stack.call(t.Context(), http.MethodGet, "/api/v1/issues/PRJA-1", who{}, nil)
+	if !res.ok() {
+		t.Fatalf("GET /api/v1/issues/PRJA-1: %d %s", res.status, res.body)
+	}
+	var issue struct {
+		CommentCount int            `json:"comment_count"`
+		OpenAsks     []stackOpenAsk `json:"open_asks"`
+	}
+	if err := json.Unmarshal(res.body, &issue); err != nil {
+		t.Fatalf("decode GET /api/v1/issues/PRJA-1: %v", err)
+	}
+	asks := map[string]stackOpenAsk{}
+	for _, ask := range issue.OpenAsks {
+		key := ask.ID
+		if ask.BlockID != nil {
+			key = *ask.BlockID
+		}
+		asks[key] = ask
+	}
+	return asks, issue.CommentCount
+}
+
+// TestTheBlockAsksTakeTheirGroupsAuthorEditAndReplies holds writeBlockAskFacts to what the stack's
+// GET /api/v1/issues/{key} answers of an ask an uploaded ask block made whose block took a census
+// ask group, on Dispatch's API in process (newWritesStack): the writes upload doc-1's newest
+// (writeNewest), whose first ask block took a group of an author with an origin, three options,
+// multiple, high, edited, with two replies, the last by a session in the agent's turn, and whose
+// second took none; the stack's settlement makes an ask of each (writeAskStates). After the step,
+// the first block's ask answers the group's author, an edited_at after its creation and a
+// last_reply by the group's last reply actor two minutes after its creation, two of the issue's
+// three own comments made its replies, so the issue's comment count stays 3; its options,
+// multiple and urgency are the group's, as the settlement read them from its block; and the
+// second block's ask keeps the upload's author, no edit and no reply. Its negative control is the
+// read before the step: the first block's ask answers the upload's author, no edited_at and no
+// last_reply.
+func TestTheBlockAsksTakeTheirGroupsAuthorEditAndReplies(t *testing.T) {
+	stack, pool := newWritesStack(t)
+	writesStackIssue(t, stack, pool)
+	ctx := t.Context()
+	author := materialiseActor(signature{"kind": "session", "id": "string", "origin": map[string]any{"host": "string", "cwd": "string"}}, 7)
+	replier := materialiseActor(signature{"kind": "session", "id": "string"}, 8)
+	turn := "agent"
+	group := &seedAskGroup{askGroupFacts: askGroupFacts{N: 1, State: "open", Kind: "question", Block: true, Options: 3, Multiple: true,
+		Urgency: "high", Edited: true, Replies: 2, LastTurn: &turn}, Author: author, LastReply: replier}
+	shapes := []seedShape{{Key: "PRJA-1", OpenAsks: 1, OwnComments: 3, Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 2, Bytes: 1000, TextTarget: true, BlockAsks: []*seedAskGroup{group, nil}},
+	}}}
+	writes := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1",
+		Newest: writesText{Number: 2, Bytes: 900, Blocks: []writesBlock{{Type: "paragraph", Bytes: 300}, {Type: "ask", Bytes: 300}, {Type: "ask", Bytes: 300}}},
+		Asks:   []writesAsk{{State: "open"}, {State: "open"}}}}}
+	w := &issueReadsWriter{api: stack, pool: pool, shapes: shapes, writes: writes,
+		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}, askWait: 30 * time.Second}
+	for _, step := range []func(context.Context) error{w.resolveIDs, w.writeNewest, w.writeAskStates} {
+		if err := step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := readStackIssue(t, stack)
+	if grouped, held := before["t2"]; !held || grouped.Author.ID != writesActor || grouped.EditedAt != nil || grouped.LastReply != nil {
+		t.Fatalf("before the step the first block's ask is %+v (held %t), want the upload's author, no edited_at and no last_reply", grouped, held)
+	}
+	t.Logf("negative control, before the step: the first block's ask's author %s, edited_at %v, last_reply %v",
+		before["t2"].Author.ID, before["t2"].EditedAt, before["t2"].LastReply)
+
+	if err := w.writeBlockAskFacts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, comments := readStackIssue(t, stack)
+	grouped, other := after["t2"], after["t3"]
+	if grouped.Author.Kind != "session" || grouped.Author.ID != author["id"] || grouped.Author.Origin == nil ||
+		grouped.Author.Origin.Host != "host-7" || grouped.Author.Origin.Cwd != "cwd-7" {
+		t.Errorf("the first block's ask answers the author %+v (origin %+v), want the group's, %v", grouped.Author, grouped.Author.Origin, author)
+	}
+	if grouped.EditedAt == nil {
+		t.Errorf("the first block's ask answers no edited_at, want a time after its creation, %s", grouped.CreatedAt)
+	} else if edited, err := time.Parse(time.RFC3339Nano, *grouped.EditedAt); err != nil || !edited.After(grouped.CreatedAt) {
+		t.Errorf("the first block's ask answers edited_at %s (%v), created %s; want a time after its creation", *grouped.EditedAt, err, grouped.CreatedAt)
+	}
+	if reply := grouped.LastReply; reply == nil || reply.Author.ID != replier["id"] {
+		t.Errorf("the first block's ask answers the last reply %+v, want one by the group's last reply actor %v", reply, replier)
+	} else if at, err := time.Parse(time.RFC3339Nano, reply.CreatedAt); err != nil || !at.Equal(grouped.CreatedAt.Add(2*time.Minute)) {
+		t.Errorf("the first block's ask's last reply is of %s, want two minutes after its creation, %s", reply.CreatedAt, grouped.CreatedAt.Add(2*time.Minute))
+	}
+	if len(grouped.Options) != 3 || !grouped.Multiple || grouped.Urgency != "high" {
+		t.Errorf("the first block's ask offers %d options, multiple %t, urgency %q; want the group's 3, true, high", len(grouped.Options), grouped.Multiple, grouped.Urgency)
+	}
+	if other.Author.ID != writesActor || other.EditedAt != nil || other.LastReply != nil || len(other.Options) != 2 {
+		t.Errorf("the second block's ask, of no group, is %+v; want the upload's author, no edit, no reply and two options", other)
+	}
+	if comments != 3 {
+		t.Errorf("the issue answers comment_count %d, want its 3 still, two of them the ask's replies", comments)
+	}
+	var replies int
+	if err := pool.QueryRow(ctx, `select count(*) from public.comments where ask_id = $1::uuid`, grouped.ID).Scan(&replies); err != nil {
+		t.Fatal(err)
+	}
+	if replies != 2 {
+		t.Errorf("the first block's ask holds %d replies, want the group's 2", replies)
+	}
+	for name, want := range map[string]int{
+		"uploaded ask blocks' asks given their group's author":                       1,
+		"uploaded ask blocks' asks given their group's edit":                         1,
+		"uploaded ask blocks' asks' replies made of their issue's own comments":      2,
+		"uploaded ask blocks' asks' replies written past their issue's own comments": 0,
+	} {
+		if w.counts[name] != want {
+			t.Errorf("the writes count %d %s, want %d", w.counts[name], name, want)
+		}
+	}
+}
+
+// TestTheSeededItemsAreIndexedAndAsksAnswerTheirRevision holds writeItemIndex to the revision the
+// stack's GET /api/v1/issues/{key} answers of an ask the seed wrote, and to the index of the
+// comments the seed wrote, on Dispatch's API in process (newWritesStack): the seed writes an
+// item's row alone, so its block index stands as the insert trigger leaves it, a state row owed
+// with no block (for an ask at revision 0, as api's seedAskPartIndex puts it back), and no
+// block-index duty indexed it before the read, as PRJD-4's seeded open ask in full run 14 and
+// rehearsal 9, and the 137,572 items rehearsal 9's stack still owed. After the step the ask
+// answers its revision and an id of each option, and no comment and no ask is owed its index. Its
+// negative control is the read before the step: the ask answers no revision and no option id.
+func TestTheSeededItemsAreIndexedAndAsksAnswerTheirRevision(t *testing.T) {
+	stack, pool := newWritesStack(t)
+	writesStackIssue(t, stack, pool)
+	ctx := t.Context()
+	res := stack.call(ctx, http.MethodPost, "/api/v1/issues/PRJA-1/asks", who{}, map[string]any{
+		"question": "Question 1 of the shaped issue?", "options": []map[string]string{{"label": "Option 1"}, {"label": "Option 2"}},
+		"actor": sessionActor("session-seed")})
+	if !res.ok() {
+		t.Fatalf("open the ask: %d %s", res.status, res.body)
+	}
+	var opened struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(res.body, &opened); err != nil || opened.ID == "" {
+		t.Fatalf("the ask's answer names no id (%v): %s", err, res.body)
+	}
+	for _, statement := range []string{
+		`delete from public.ask_block_refs where ask_id = $1::uuid`,
+		`delete from public.ask_block_texts where ask_id = $1::uuid`,
+		`delete from public.ask_blocks where ask_id = $1::uuid`,
+		`update public.ask_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where ask_id = $1::uuid`,
+	} {
+		if _, err := pool.Exec(ctx, statement, opened.ID); err != nil {
+			t.Fatalf("leave the ask's part index as the seed leaves it: %v", err)
+		}
+	}
+	before, _ := readStackIssue(t, stack)
+	if seeded, held := before[opened.ID]; !held || seeded.Revision != 0 || len(seeded.Options) != 2 || seeded.Options[0].ID != "" {
+		t.Fatalf("before the step the seeded ask is %+v (held %t), want no revision and no option id", seeded, held)
+	}
+	t.Logf("negative control, before the step: the seeded ask answers revision %d and option ids %+v", before[opened.ID].Revision, before[opened.ID].Options)
+
+	w := &issueReadsWriter{api: stack, pool: pool, counts: map[string]int{}}
+	if err := w.writeItemIndex(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := readStackIssue(t, stack)
+	seeded := after[opened.ID]
+	if seeded.Revision < 1 || len(seeded.Options) != 2 || seeded.Options[0].ID == "" || seeded.Options[1].ID == "" {
+		t.Errorf("after the step the seeded ask answers revision %d and the options %+v, want a revision and an id of each option", seeded.Revision, seeded.Options)
+	}
+	for _, kind := range []struct{ state, item string }{{"comment_block_state", "comment"}, {"ask_block_state", "ask"}} {
+		var owed int
+		if err := pool.QueryRow(ctx, `select count(*) from public.`+kind.state+` where owed_at is not null`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if owed != 0 {
+			t.Errorf("after the step %d %ss are owed their index, want 0", owed, kind.item)
+		}
+	}
+	if got := w.counts["asks whose blocks the writes indexed"]; got != 1 {
+		t.Errorf("the writes count %d asks indexed, want 1", got)
+	}
+	if got := w.counts["comments whose blocks the writes indexed"]; got != 3 {
+		t.Errorf("the writes count %d comments indexed, want the 3 writesStackIssue wrote", got)
+	}
 }

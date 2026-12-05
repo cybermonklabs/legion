@@ -1176,6 +1176,58 @@ func TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState(t *testing.T) {
 	}
 }
 
+// TestTheUploadedDocumentKeepsTheGroupEachAskBlockTook holds markTextTargets, for an issue shape
+// with facts, to keeping on each uploaded document the census ask group each of its ask blocks
+// took (block_asks), in block order, one ask of it, with its facts and its author and last reply
+// actors, and null for a block that took none, for the writes: of doc-1's four ask blocks,
+// captured open, resolved, answered and open, the first takes the open block group (an author
+// with an origin, three options, multiple, high, edited, two replies), the second none (no
+// resolved block group), the third one ask of the answered block group of two, and the fourth
+// none (the open group's one ask is taken). The list goes into shapes.json as it is. Its negative
+// control is doc-2, whose one ask block, captured resolved, takes no group: doc-2 keeps no list.
+func TestTheUploadedDocumentKeepsTheGroupEachAskBlockTook(t *testing.T) {
+	t.Parallel()
+	author := materialiseActor(signature{"kind": "session", "id": "string", "origin": map[string]any{"host": "string", "cwd": "string"}}, 7)
+	replier := materialiseActor(signature{"kind": "session", "id": "string"}, 8)
+	turn := "agent"
+	open := seedAskGroup{askGroupFacts: askGroupFacts{N: 1, State: "open", Kind: "question", Block: true, Options: 3, Multiple: true,
+		Urgency: "high", Edited: true, Replies: 2, LastTurn: &turn}, Author: author, LastReply: replier}
+	answered := seedAskGroup{askGroupFacts: askGroupFacts{N: 2, State: "answered", Kind: "question", Block: true, Options: 2, Urgency: "med"},
+		Author: replier}
+	resolved := seedAskGroup{askGroupFacts: askGroupFacts{N: 1, State: "resolved", Kind: "question"}, Author: replier}
+	shapes := cloneShapes(t, []seedShape{{Key: "PRJA-1", OpenAsks: 1, AnsweredAsks: 2, ResolvedAsks: 1,
+		Facts: &seedIssueFacts{Asks: []seedAskGroup{open, answered, resolved}},
+		Artifacts: []seedArtifact{
+			{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 5, Bytes: 500},
+			{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Versions: 3, Bytes: 300},
+		}}})
+	ask, paragraph := writesBlock{Type: "ask", Bytes: 10}, writesBlock{Type: "paragraph", Bytes: 10}
+	writes := writesFile{Documents: []writesDocument{
+		{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Asks: []writesAsk{{State: "open"}, {State: "resolved"}, {State: "answered"}, {State: "open"}},
+			Newest: writesText{Number: 5, Bytes: 50, Blocks: []writesBlock{ask, paragraph, ask, ask, ask}}},
+		{Artifact: "doc-2", OwnerKind: "issue", Owner: "PRJA-1", Asks: []writesAsk{{State: "resolved"}},
+			Newest: writesText{Number: 3, Bytes: 20, Blocks: []writesBlock{ask, paragraph}}},
+	}}
+	if _, err := markTextTargets(shapes, writes, newPlaceholders(nil)); err != nil {
+		t.Fatal(err)
+	}
+	one := func(g seedAskGroup) *seedAskGroup {
+		g.N = 1
+		return &g
+	}
+	want := []*seedAskGroup{one(open), nil, one(answered), nil}
+	got := cloneShapes(t, shapes)[0].Artifacts
+	if !reflect.DeepEqual(got[0].BlockAsks, want) {
+		gotJSON, _ := json.Marshal(got[0].BlockAsks)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("doc-1 keeps the groups its ask blocks took as %s, want %s", gotJSON, wantJSON)
+	}
+	if got[1].BlockAsks != nil {
+		t.Errorf("doc-2, whose ask block took no group, keeps the groups %+v, want none", got[1].BlockAsks)
+	}
+	t.Logf("negative control, doc-2, whose ask block took no group: block_asks %v", got[1].BlockAsks)
+}
+
 // TestTheWritesTextHoldsTheRecordedStructure holds structuredMarkdown to the structure and the
 // size it is given: for a structure of each block type the capture records, the text it makes
 // renders, as an upload of a document stores it, to the size exactly, and reads back

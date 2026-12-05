@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,15 +12,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // writes.json is what the capture (loadgen issue-reads-capture-writes) records of production's
@@ -85,11 +90,14 @@ type writesText struct {
 }
 
 // writesBlock is one top-level block of a text: its type as the document schema names it, its
-// markdown's byte length, and a table's rows or a list's items.
+// markdown's byte length, and a table's rows or a list's items. Ask is what an ask block of the
+// writes offers, which no capture records (askOptioned): nil for every other block and for an ask
+// block that offers two options, one chosen, of low urgency.
 type writesBlock struct {
-	Type  string `json:"type"`
-	Bytes int    `json:"bytes"`
-	Rows  int    `json:"rows,omitempty"`
+	Type  string    `json:"type"`
+	Bytes int       `json:"bytes"`
+	Rows  int       `json:"rows,omitempty"`
+	Ask   *askOffer `json:"-"`
 }
 
 // writesLive is which version production's text read answered the live text to be (versionOfText):
@@ -241,12 +249,13 @@ type issueReadsWriter struct {
 	counts    map[string]int
 	// reopened is each closed issue the writes reopened before their upload steps, by the
 	// closed_at it held (reopenClosedIssues), which closeReopenedIssues sets back after
-	// writeAskStates or on failure.
+	// writeBlockAskFacts or on failure.
 	reopened map[string]time.Time
 	// uploaded is each version of the shapes an upload made, whose authors writeAuthors and whose
 	// summary and name writeSummaries set, and asked each uploaded document holding ask blocks,
 	// whose asks writeAskStates sets, which waits askWait in all for the settlement to make them,
-	// and writeLive moves to the ask blocks of a live text that is no newest version.
+	// writeBlockAskFacts gives their census groups' author, edit and replies, and writeLive moves
+	// to the ask blocks of a live text that is no newest version.
 	uploaded []uploadedVersion
 	asked    []askedDocument
 	askWait  time.Duration
@@ -262,12 +271,15 @@ type uploadedVersion struct {
 }
 
 // askedDocument is one uploaded document holding ask blocks: its stack id, the ids of its ask
-// blocks in document order, and the asks the capture read of the ask blocks at those places.
+// blocks in document order, the asks the capture read of the ask blocks at those places, and the
+// census group each of those blocks took (the shape's block_asks, null for a block that took
+// none).
 type askedDocument struct {
 	ref    artifactRef
 	id     string
 	blocks []string
 	asks   []writesAsk
+	groups []*seedAskGroup
 }
 
 // askBlocksWait is how long, in all, the writes wait for the settlement to make the asks of the
@@ -326,11 +338,12 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 // production's has one and the shape none; then what no upload can set, in the stack's database
 // (dispatch://INFRA-7290/artifact/facts-contract-md §6): each version of the shapes an upload made
 // takes the authors (writeAuthors) and the summary and the name (writeSummaries) its shape plans for
-// it, and each ask the settlement makes of an uploaded ask block the state the capture read of the
-// ask block at its place (writeAskStates); and each steps target's plan and step rows, with each
-// step's answers and rating, through the daemon's routes. Every closed issue the writes upload a
-// document of is reopened before the uploads and closed again after writeAskStates
-// (withClosedIssuesOpen).
+// it, each ask the settlement makes of an uploaded ask block the state the capture read of the
+// ask block at its place (writeAskStates), and each such ask whose block took a census ask group
+// the group's author, edit and replies (writeBlockAskFacts); and each steps target's plan and step
+// rows, with each step's answers and rating, through the daemon's routes. Every closed issue the
+// writes upload a document of is reopened before the uploads and closed again after
+// writeBlockAskFacts (withClosedIssuesOpen).
 //
 // No HTTP route leaves a document's live text other than its newest version, since every upload
 // or edit writes a version in the same transaction. So a text target whose live text production
@@ -347,7 +360,8 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 //
 // After every upload, each review of a document whose latest review production hashed takes the
 // hash of the version it names, which an upload may have written after the seed wrote the review
-// (writeReviewHashes).
+// (writeReviewHashes). Then every comment, message and ask of the stack still owed its blocks'
+// index is indexed, as the block-index duty of production's server indexes it (writeItemIndex).
 //
 // Last, every seeded artifact is read back through the stack's v2 lists into targets.json, with
 // each document the writes created that no shape holds (added). A write the server refuses ends
@@ -415,6 +429,7 @@ func runIssueReadsWrites(args []string) error {
 			{"the uploaded versions' authors", w.writeAuthors},
 			{"the uploaded versions' summaries and names", w.writeSummaries},
 			{"the uploaded ask blocks' states", w.writeAskStates},
+			{"the uploaded ask blocks' authors, edits and replies", w.writeBlockAskFacts},
 		} {
 			if err := runStep(step.what, step.run); err != nil {
 				return err
@@ -431,6 +446,7 @@ func runIssueReadsWrites(args []string) error {
 		{"the steps targets' plans and step rows", w.writeSteps},
 		{"the live states no route leaves", w.writeLive},
 		{"the hashes of the reviews of the uploaded versions", w.writeReviewHashes},
+		{"the items' block index", w.writeItemIndex},
 	} {
 		if err := runStep(step.what, step.run); err != nil {
 			return err
@@ -680,8 +696,9 @@ func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text str
 
 // writeNewest uploads each text target's newest version: text of its structure at its size, a
 // coverage target's spec with each requirement's text of the size production's coverage answers
-// it at (documentAttrs). Each one holding ask blocks is recorded (asked) with the asks the capture
-// read of them.
+// it at (documentAttrs), each ask block offering what askOptioned gives it. Each one holding ask
+// blocks is recorded (asked) with the asks the capture read of them and the census group each ask
+// block took (the shape's block_asks).
 func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 	coverage := coverageByIssue(w.writes)
 	for _, d := range w.writes.Documents {
@@ -694,7 +711,8 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 		if artifact == nil || !artifact.TextTarget {
 			return fmt.Errorf("%s is no text target of the shapes: give issue-reads-shapes writes.json (-text-targets)", ref.refKey())
 		}
-		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, askOptioned(d.Newest.Blocks, d.Asks), documentAttrs(coverage, d, artifact, "t"))
+		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, askOptioned(d.Newest.Blocks, d.Asks, artifact.BlockAsks),
+			documentAttrs(coverage, d, artifact, "t"))
 		if err != nil {
 			return fmt.Errorf("%s: %w", ref.refKey(), err)
 		}
@@ -705,27 +723,38 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 		// The ids of its ask blocks, in document order: the blocks the upload makes an ask of
 		// (docs' createAskBlock), each a directive of its own line as structuredMarkdown writes it.
 		if blocks := askBlockIDs(text); len(blocks) > 0 {
-			w.asked = append(w.asked, askedDocument{ref: ref, id: w.ids[ref], blocks: blocks, asks: d.Asks})
+			w.asked = append(w.asked, askedDocument{ref: ref, id: w.ids[ref], blocks: blocks, asks: d.Asks, groups: artifact.BlockAsks})
 		}
 	}
 	return nil
 }
 
-// askOptioned is blocks with each ask block given, in Rows, the number of options its ask selected
-// where that is two or more (the asks the capture read, in the order of the ask blocks): the ask
-// block then offers that many options and lets more than one be chosen (textBlock.markdown), so
-// setAskStates can select as many as production's answer did. An ask block whose ask selected
-// one option or none keeps its two options. Production's ask with three options selected answered
-// three where the writes' two-option block could answer two (run 13, doc-73780).
-func askOptioned(blocks []writesBlock, asks []writesAsk) []writesBlock {
+// askOptioned is blocks with each ask block given what it offers (Ask, textBlock.markdown), from
+// the census group it took (groups, the shape's block_asks, in the order of the ask blocks) and the
+// options its ask selected (asks, the capture's, in that order). A block of a group offers as many
+// options as the larger of the group's options and the selection, with multiple and urgency as the
+// group gives them (urgency low where it gives none), so its ask has the options, multiple and
+// urgency of production's and setAskStates can select as many as production's answer did. A block
+// of no group whose ask selected two or more offers that many and lets more than one be chosen:
+// production's ask with three options selected answered three where the writes' two-option block
+// could answer two (run 13, doc-73780). Any other keeps its two options, one chosen.
+func askOptioned(blocks []writesBlock, asks []writesAsk, groups []*seedAskGroup) []writesBlock {
 	out := slices.Clone(blocks)
 	place := 0
 	for index, block := range out {
 		if block.Type != "ask" {
 			continue
 		}
-		if place < len(asks) && asks[place].Selected >= 2 {
-			out[index].Rows = asks[place].Selected
+		selected := 0
+		if place < len(asks) {
+			selected = asks[place].Selected
+		}
+		switch {
+		case place < len(groups) && groups[place] != nil:
+			g := groups[place]
+			out[index].Ask = &askOffer{Options: max(g.Options, selected), Multiple: g.Multiple, Urgency: cmp.Or(g.Urgency, "low")}
+		case selected >= 2:
+			out[index].Ask = &askOffer{Options: selected, Multiple: true, Urgency: "low"}
 		}
 		place++
 	}
@@ -1250,6 +1279,203 @@ func (w *issueReadsWriter) setAskStates(ctx context.Context, d askedDocument) er
 		}
 		return nil
 	})
+}
+
+// writeBlockAskFacts gives each ask of an uploaded ask block whose block took a census ask group
+// (asked, the shape's block_asks) what the group holds of production's ask and no upload can set,
+// in the stack's database, in one transaction for each document
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6): its author, the group's author actor (the
+// upload's, the writes' session, stays where the group's is null); where the group is edited, an
+// edit a minute after the ask's creation; and the group's replies in its thread, comments of its
+// issue naming it, a minute apart after its creation, the last by the group's last reply actor in
+// the group's last turn and the rest by the writes' session in no turn, as the seed writes a
+// thread (seed-issue-shape's replyThread and queueReplies). So the read answers the ask's author,
+// its edited_at and its last_reply as production's. The census counted those replies among the
+// issue's own comments, which the seed wrote as comments of their own, since it wrote no ask to
+// hold them (own_comments less its asks' replies): each reply is one of those comments, the oldest
+// first, made the ask's, so the issue's comment count stays the census's, and a reply past them is
+// written anew. Each fact written is counted.
+func (w *issueReadsWriter) writeBlockAskFacts(ctx context.Context) error {
+	writer, err := json.Marshal(sessionActor(writesActor))
+	if err != nil {
+		return err
+	}
+	for _, d := range w.asked {
+		if !slices.ContainsFunc(d.groups, func(g *seedAskGroup) bool { return g != nil }) {
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+			for place, block := range d.blocks[:min(len(d.blocks), len(d.groups))] {
+				if g := d.groups[place]; g != nil {
+					if err := w.writeBlockAskFactsOf(ctx, tx, d.id, block, g, string(writer)); err != nil {
+						return fmt.Errorf("the ask of block %s: %w", block, err)
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("%s: %w", d.ref.refKey(), err)
+		}
+	}
+	return nil
+}
+
+// writeBlockAskFactsOf writes, in tx, what g gives the ask of block of document (writeBlockAskFacts),
+// writer the writes' session as an actor's JSON.
+func (w *issueReadsWriter) writeBlockAskFactsOf(ctx context.Context, tx pgx.Tx, document, block string, g *seedAskGroup, writer string) error {
+	var author *string
+	if g.Author != nil {
+		encoded, err := json.Marshal(g.Author)
+		if err != nil {
+			return err
+		}
+		author = new(string(encoded))
+	}
+	var ask string
+	var issue *string
+	var created time.Time
+	if err := tx.QueryRow(ctx, `
+		update public.asks set author = coalesce($3::jsonb, author),
+			edited_at = case when $4 then created_at + interval '1 minute' else edited_at end
+		where block_artifact_id = $1::uuid and block_id = $2
+		returning id::text, issue_key, created_at`, document, block, author, g.Edited).Scan(&ask, &issue, &created); err != nil {
+		return err
+	}
+	if author != nil {
+		w.counts["uploaded ask blocks' asks given their group's author"]++
+	}
+	if g.Edited {
+		w.counts["uploaded ask blocks' asks given their group's edit"]++
+	}
+	if g.Replies <= 0 {
+		return nil
+	}
+	if issue == nil {
+		return errors.New("the ask is no issue's, so its group's replies have no issue to be comments of")
+	}
+	authors, bodies, turns, ats := make([]string, g.Replies), make([]string, g.Replies), make([]*string, g.Replies), make([]time.Time, g.Replies)
+	for k := range g.Replies {
+		authors[k], bodies[k], ats[k] = writer, fmt.Sprintf("Reply %d to the ask of block %s.", k+1, block), created.Add(time.Duration(k+1)*time.Minute)
+	}
+	last := g.Replies - 1
+	turns[last] = g.LastTurn
+	if g.LastReply != nil {
+		encoded, err := json.Marshal(g.LastReply)
+		if err != nil {
+			return err
+		}
+		authors[last] = string(encoded)
+	}
+	rows, err := tx.Query(ctx, `
+		select id::text from public.comments
+		where issue_key = $1 and ask_id is null and reply_to is null and anchor is null and deleted_at is null
+		order by created_at, id limit $2`, *issue, g.Replies)
+	if err != nil {
+		return err
+	}
+	own, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	made := len(own)
+	if made > 0 {
+		if _, err := tx.Exec(ctx, `
+			update public.comments c set ask_id = $1::uuid, author = r.author::jsonb, body = r.body, turn = r.turn, created_at = r.at
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[]) r(id, author, body, turn, at)
+			where c.id = r.id::uuid`, ask, own, authors[:made], bodies[:made], turns[:made], ats[:made]); err != nil {
+			return fmt.Errorf("make the issue's own comments its replies: %w", err)
+		}
+	}
+	if made < g.Replies {
+		if _, err := tx.Exec(ctx, `
+			insert into public.comments (issue_key, author, body, ask_id, turn, created_at)
+			select $1, r.author::jsonb, r.body, $2::uuid, r.turn, r.at
+			from unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[]) r(author, body, turn, at)`,
+			*issue, ask, authors[made:], bodies[made:], turns[made:], ats[made:]); err != nil {
+			return fmt.Errorf("write its replies past the issue's own comments: %w", err)
+		}
+	}
+	w.counts["uploaded ask blocks' asks' replies made of their issue's own comments"] += made
+	w.counts["uploaded ask blocks' asks' replies written past their issue's own comments"] += g.Replies - made
+	return nil
+}
+
+// itemIndexWorkers is how many items writeItemIndex indexes at a time, and itemIndexPasses how
+// many times at most it lists the items of a kind still owed their index.
+const (
+	itemIndexWorkers = 8
+	itemIndexPasses  = 3
+)
+
+// itemIndexKinds is each item kind writeItemIndex indexes, with its block-state table and that
+// table's item column (refs' itemTables).
+var itemIndexKinds = []struct {
+	kind          refs.ItemKind
+	state, column string
+}{
+	{refs.ItemComment, "comment_block_state", "comment_id"},
+	{refs.ItemMessage, "message_block_state", "message_id"},
+	{refs.ItemAsk, "ask_block_state", "ask_id"},
+}
+
+// writeItemIndex indexes the blocks of every comment, message and ask of the stack still owed
+// that index, by the writer production's server indexes such an item with: its block-index duty's
+// (docs' ReconcileBlockIndex, refs.IndexOwedItemBlocks, each item in a transaction of its own
+// under its owner's lock). Every item of production's is indexed. A read answers an ask's
+// revision, and the id of each of its options and of its answer, only once its parts are indexed
+// (api's attachAskPartIDs; model.Ask.Revision is zero, and left out, before). The seed writes an
+// item's row alone, which the insert triggers (comments_, messages_ and asks_item_blocks_owed)
+// leave owed, and loadgen seed-finish waits for no item's index, so the stack's duty, 200 items a
+// tick oldest first, still owed 137,572 comments, messages and asks at rehearsal 9's read-back, a
+// seeded open ask of PRJD-4 among them, and would index the rest inside the timed windows; and
+// setAskStates' answers owe the asks they answer again. It indexes, itemIndexWorkers at a time,
+// every item of each kind owed when it lists them, and lists them again until none is owed; an
+// item still owed after itemIndexPasses lists fails the step. The items it indexed, and those the
+// stack's duty indexed first, are counted by kind.
+func (w *issueReadsWriter) writeItemIndex(ctx context.Context) error {
+	origins := text.NewOrigins(w.api.base)
+	for _, k := range itemIndexKinds {
+		for pass := 0; ; pass++ {
+			rows, err := w.pool.Query(ctx, `select `+k.column+`::text from public.`+k.state+` where owed_at is not null order by owed_at, `+k.column)
+			if err != nil {
+				return err
+			}
+			owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			if len(owed) == 0 {
+				break
+			}
+			if pass == itemIndexPasses {
+				return fmt.Errorf("%d %ss are still owed their blocks' index after %d passes, %s among them", len(owed), k.kind, itemIndexPasses, owed[0])
+			}
+			var indexed, before atomic.Int64
+			g, gctx := errgroup.WithContext(ctx)
+			g.SetLimit(itemIndexWorkers)
+			for _, id := range owed {
+				g.Go(func() error {
+					done, err := refs.IndexOwedItemBlocks(gctx, w.pool, refs.OwedItemBlock{Kind: k.kind, ID: id}, origins)
+					if err != nil {
+						return fmt.Errorf("index the blocks of %s %s: %w", k.kind, id, err)
+					}
+					if done {
+						indexed.Add(1)
+					} else {
+						before.Add(1)
+					}
+					return nil
+				})
+			}
+			err = g.Wait()
+			w.counts[string(k.kind)+"s whose blocks the writes indexed"] += int(indexed.Load())
+			w.counts[string(k.kind)+"s owed their blocks' index that the stack indexed first"] += int(before.Load())
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // writeSteps writes each steps target's plan and step rows through the daemon's routes, as the

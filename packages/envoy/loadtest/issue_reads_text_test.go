@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -146,13 +147,83 @@ func TestAnAskBlockOffersTheOptionsItsAskSelected(t *testing.T) {
 		blocks []writesBlock
 		want   []block
 	}{
-		{"three selected: three options, more than one choosable", askOptioned(blocks, asks), []block{{"true", 3}, {"false", 2}}},
+		{"three selected: three options, more than one choosable", askOptioned(blocks, asks, nil), []block{{"true", 3}, {"false", 2}}},
 		{"negative control, the blocks without askOptioned: two options", blocks, []block{{"false", 2}, {"false", 2}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			text, err := structuredMarkdown("PRJA-1/doc-1", 1200, row.blocks, typedIDs("t"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := pmdoc.Parse(text); err != nil {
+				t.Fatalf("the text does not parse: %v", err)
+			}
+			if got := read(text); !slices.Equal(got, row.want) {
+				t.Fatalf("ask blocks %+v, want %+v\n%s", got, row.want, text)
+			}
+		})
+	}
+}
+
+// TestAnAskBlockOffersItsGroupsOptionsMultipleAndUrgency holds the writes' ask blocks to the census
+// group each took (askOptioned, the shape's block_asks), in the text the upload stores: a block of a
+// group of three options, multiple and high urgency, whose ask selected one, offers three options,
+// lets more than one be chosen and is high; a block of a group of two options, one chosen, of
+// medium urgency, whose ask selected three, offers three, one chosen, medium; and a block of no
+// group whose ask selected one keeps its two options, one chosen, of low urgency. Its negative
+// control is the same blocks without their groups: the first offers two options, one chosen, low,
+// and the second, of a selection of three, three, more than one choosable, low.
+func TestAnAskBlockOffersItsGroupsOptionsMultipleAndUrgency(t *testing.T) {
+	t.Parallel()
+	blocks := []writesBlock{{Type: "ask", Bytes: 400}, {Type: "paragraph", Bytes: 120}, {Type: "ask", Bytes: 400}, {Type: "ask", Bytes: 400}}
+	asks := []writesAsk{{State: "open"}, {State: "answered", Selected: 3}, {State: "answered", Selected: 1}}
+	groups := []*seedAskGroup{
+		{askGroupFacts: askGroupFacts{N: 1, State: "open", Block: true, Options: 3, Multiple: true, Urgency: "high"}},
+		{askGroupFacts: askGroupFacts{N: 1, State: "answered", Block: true, Options: 2, Urgency: "med"}},
+		nil,
+	}
+	type block struct {
+		multiple, urgency string
+		options           int
+	}
+	urgency := regexp.MustCompile(`urgency="([a-z]+)"`)
+	read := func(markdown string) []block {
+		var out []block
+		for _, part := range strings.Split(markdown, ":::ask{")[1:] {
+			body, _, _ := strings.Cut(part, "\n:::")
+			b := block{multiple: "false"}
+			if strings.Contains(body, `multiple="true"`) {
+				b.multiple = "true"
+			}
+			if match := urgency.FindStringSubmatch(body); match != nil {
+				b.urgency = match[1]
+			}
+			for _, line := range strings.Split(body, "\n") {
+				if strings.HasPrefix(line, "- ") {
+					b.options++
+				}
+			}
+			out = append(out, b)
+		}
+		return out
+	}
+	for _, row := range []struct {
+		name   string
+		blocks []writesBlock
+		want   []block
+	}{
+		{"each block its group's options, multiple and urgency", askOptioned(blocks, asks, groups),
+			[]block{{"true", "high", 3}, {"false", "med", 3}, {"false", "low", 2}}},
+		{"negative control, the blocks without their groups", askOptioned(blocks, asks, nil),
+			[]block{{"false", "low", 2}, {"true", "low", 3}, {"false", "low", 2}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, err := structuredMarkdown("PRJA-1/doc-1", 1600, row.blocks, typedIDs("t"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(text) != 1600 {
+				t.Errorf("the text renders %d bytes, want 1600", len(text))
 			}
 			if _, err := pmdoc.Parse(text); err != nil {
 				t.Fatalf("the text does not parse: %v", err)

@@ -58,6 +58,15 @@ type textBlock struct {
 	filler int
 }
 
+// askOffer is what an ask block offers (textBlock.markdown): Options options, Option 1 to Option
+// n (none, a free-text ask, for 0); whether more than one may be chosen; and its urgency, one of
+// the ask block's (low, med, high, blocking).
+type askOffer struct {
+	Options  int
+	Multiple bool
+	Urgency  string
+}
+
 // blockOverhead is about how many bytes of a block of the type its syntax takes beside its
 // filler, the first guess structuredMarkdown then corrects against the rendering.
 func blockOverhead(b textBlock) int {
@@ -130,17 +139,24 @@ func (b textBlock) markdown(words *fillerWords) string {
 	}
 	if typedBlockTypes[b.Type] {
 		if b.Type == "ask" {
-			// Rows, where askOptioned set it, is how many options production's answer selected:
-			// the block offers that many and lets more than one be chosen; else two, one chosen.
-			multiple, options := "false", []string{"- Yes: " + words.text(4), "- No: " + words.text(4)}
-			if b.Rows >= 2 {
-				multiple, options = "true", nil
-				for n := range b.Rows {
+			// b.Ask, where askOptioned set it, is what the block offers; else two options, one
+			// chosen, of low urgency.
+			offer := askOffer{Urgency: "low"}
+			var options []string
+			if b.Ask == nil {
+				options = []string{"- Yes: " + words.text(4), "- No: " + words.text(4)}
+			} else {
+				offer = *b.Ask
+				for n := range offer.Options {
 					options = append(options, "- Option "+strconv.Itoa(n+1)+": "+words.text(4))
 				}
 			}
-			return ":::ask{" + b.attrs + ` multiple="` + multiple + `" urgency="low"}` + "\n" + words.text(max(b.filler, 1)) +
-				"?\n\n" + strings.Join(options, "\n") + "\n:::"
+			body := words.text(max(b.filler, 1)) + "?"
+			if len(options) > 0 {
+				body += "\n\n" + strings.Join(options, "\n")
+			}
+			return ":::ask{" + b.attrs + ` multiple="` + strconv.FormatBool(offer.Multiple) + `" urgency="` + offer.Urgency + `"}` + "\n" +
+				body + "\n:::"
 		}
 		return ":::" + b.Type + "{" + b.attrs + "}\n" + words.text(max(b.filler, 1)) + "\n:::"
 	}

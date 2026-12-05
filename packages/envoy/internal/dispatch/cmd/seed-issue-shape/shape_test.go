@@ -153,6 +153,11 @@ type Artifact struct {
 	// the versions Reads names with facts of their own, and a document's approval. nil for an
 	// artifact that gives none, whose versions are written as every version was before the facts.
 	Facts *ArtifactFacts `json:"facts,omitempty"`
+	// BlockAsks is, for a text target, the census ask group of its issue each ask block of its
+	// newest version took (null for a block that took none), which loadgen's shapes took out of
+	// the issue's facts.asks: the run's writes read it, for the block's options and its ask's
+	// author, edit and replies. The seed writes nothing of it.
+	BlockAsks json.RawMessage `json:"block_asks,omitempty"`
 }
 
 // VersionRead is one version as the census read it: its representation (markdown, or bytes with

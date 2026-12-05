@@ -106,6 +106,12 @@ type seedArtifact struct {
 	// Facts is the census's facts of the artifact, less the versions a read names with its own
 	// (netReads), where the census gives them.
 	Facts *seedArtifactFacts `json:"facts,omitempty"`
+	// BlockAsks is, for a document the writes upload, the census ask group takeBlockAsks took for
+	// each ask block of its newest version, in document order, null for a block it took none for,
+	// and none where it took no group: the writes give that block its group's options, multiple and
+	// urgency (askOptioned), and its ask the group's author, edit and replies (writeBlockAskFacts).
+	// The seed writes nothing of it.
+	BlockAsks []*seedAskGroup `json:"block_asks,omitempty"`
 }
 
 type seedRead struct {
@@ -1196,9 +1202,10 @@ func meanTimes(mean *float64, versions int) int64 {
 // An issue document's newest version holding ask blocks makes an ask of each when the writes
 // upload it (docs' createAskBlock), which the writes then set to the state captured of the ask
 // block at its place, and which the census counted among the issue's asks. So where the shape has
-// facts it seeds those asks fewer (takeBlockAsks); where it has none, as many open asks fewer, as
-// far as its open count goes, every ask block counted open. adjustments counts each ask block
-// beyond what the shape holds.
+// facts it seeds those asks fewer (takeBlockAsks), and the document keeps the group each ask block
+// took for the writes (BlockAsks); where it has none, as many open asks fewer, as far as its open
+// count goes, every ask block counted open. adjustments counts each ask block beyond what the shape
+// holds.
 func markTextTargets(shapes []seedShape, writes writesFile, ph *placeholders) (map[string]int, error) {
 	adjustments := map[string]int{}
 	at := shapeArtifacts(shapes)
@@ -1236,7 +1243,7 @@ func markTextTargets(shapes []seedShape, writes writesFile, ph *placeholders) (m
 		switch shape := issues[d.Owner]; {
 		case d.OwnerKind != "issue" || shape == nil:
 		case shape.Facts != nil:
-			takeBlockAsks(shape, d, adjustments)
+			takeBlockAsks(shape, artifact, d, adjustments)
 		default:
 			for _, block := range d.Newest.Blocks {
 				if block.Type != "ask" {
@@ -1322,24 +1329,30 @@ func addCapturedRead(a *seedArtifact, r seedRead, facts *writesVersionFacts, nex
 // takeBlockAsks takes from shape's block ask groups (asks an ask block of a document made, the
 // facts contract §4) one ask of each ask block of d, the uploaded document, in the state the
 // capture read of the ask block at its place (blockAskState), and that ask from the shape's count
-// of its state: the writes' upload makes those asks again, and the seed writes the rest. An ask
-// block no block ask group of its state holds, and captured asks that are not one for each ask
-// block, are counted in adjustments.
-func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]int) {
+// of its state: the writes' upload makes those asks again, and the seed writes the rest. a, the
+// document's artifact, keeps the group each ask block took, one ask of it, in block order and null
+// for a block that took none (BlockAsks), so the writes give that block's ask the facts production's
+// held: none where no block took a group. An ask block no block ask group of its state holds, and
+// captured asks that are not one for each ask block, are counted in adjustments.
+func takeBlockAsks(shape *seedShape, a *seedArtifact, d writesDocument, adjustments map[string]int) {
 	counts := map[string]*int{"open": &shape.OpenAsks, "answered": &shape.AnsweredAsks, "resolved": &shape.ResolvedAsks}
-	blocks := 0
+	var taken []*seedAskGroup
+	held := false
 	for _, block := range d.Newest.Blocks {
 		if block.Type != "ask" {
 			continue
 		}
-		state := blockAskState(d, blocks)
-		blocks++
+		state := blockAskState(d, len(taken))
 		groups := shape.Facts.Asks
 		at := slices.IndexFunc(groups, func(g seedAskGroup) bool { return g.Block && g.State == state })
 		if at < 0 {
 			adjustments["an uploaded ask block beyond the issue's block asks of its state (an ask more than the census)"]++
+			taken = append(taken, nil)
 			continue
 		}
+		group := groups[at]
+		group.N = 1
+		taken, held = append(taken, &group), true
 		if groups[at].N--; groups[at].N <= 0 {
 			shape.Facts.Asks = slices.Delete(groups, at, at+1)
 		}
@@ -1347,7 +1360,10 @@ func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]in
 			*count--
 		}
 	}
-	if d.Asks != nil && len(d.Asks) != blocks {
+	if held {
+		a.BlockAsks = taken
+	}
+	if d.Asks != nil && len(d.Asks) != len(taken) {
 		adjustments["an uploaded document whose captured asks are not one for each of its ask blocks"]++
 	}
 }

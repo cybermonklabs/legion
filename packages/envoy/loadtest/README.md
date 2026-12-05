@@ -3948,7 +3948,13 @@ target's, the older version's row taking the same text (its doc comment says how
 The writes then set what no upload can: each version they uploaded takes the authors its shape
 plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
 uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
-`text_bytes`, the size its uploaded text takes). A steps target's plan holds only the tasks
+`text_bytes`, the size its uploaded text takes). An ask block whose census ask group the shapes
+took (`shapes.json`'s `block_asks`) offers that group's options, `multiple` and urgency, and its
+ask then takes the group's author, its edit and its replies, made of the seed's own comments of
+the issue that the census counted as those replies. Every comment, message and ask of the stack
+still owed its blocks' index is then indexed, as production's block-index duty indexes it
+(`refs.IndexOwedItemBlocks`), so each ask's read answers its `revision` and no item is owed its
+block index when the clock starts. A steps target's plan holds only the tasks
 production's plan holds (those `writes.json` gives `planned`), and an issue with none gets no
 plan. After every upload, each review of a document whose latest review production hashed takes
 the hash of the version it names (the update trigger's `backfill`), and a latest review left
