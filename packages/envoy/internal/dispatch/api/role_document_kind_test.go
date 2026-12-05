@@ -9,10 +9,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -42,7 +46,10 @@ type roleArtifactRead struct {
 // versions still readable; and a plan review of a plan that is not a document goes from 201 to 409
 // NOT_PLAN_DOCUMENT, naming its kind. The plan the conversion starts from is the shape
 // dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
-// review approving its version 1.
+// review approving its version 1. Each conversion runs on an issue that has not converted, where
+// the document's row holds its role, and on a converted issue, where the document is the role's
+// query node and its row holds none (R16 of dispatch://INFRA-1253): the outcome is held there
+// through the role the API answers and the issue's queries (requireRolePlayed).
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -58,10 +65,14 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 				refuseFilesUnderRoleNames(t, api, nil)
 			})
 			t.Run("a plan stored as a file becomes a document", func(t *testing.T) {
-				convertAPlanStoredAsAFile(t, api)
+				for _, kind := range roleIssueKinds {
+					t.Run(kind.name, func(t *testing.T) { convertAPlanStoredAsAFile(t, api, kind.converted) })
+				}
 			})
 			t.Run("a Verification document stored as a picture becomes a document", func(t *testing.T) {
-				convertAVerificationDocumentStoredAsAPicture(t, api)
+				for _, kind := range roleIssueKinds {
+					t.Run(kind.name, func(t *testing.T) { convertAVerificationDocumentStoredAsAPicture(t, api, kind.converted) })
+				}
 			})
 		})
 	}
@@ -138,11 +149,14 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 // convertAPlanStoredAsAFile seeds an issue's plan-md as BET-1328's was stored, refuses a plan
 // review of it, and then stores a Markdown upload under plan.md as its next version, which makes
 // it the issue's plan: its version 1 still reads as the file it was, its later writes and its plan
-// review are a document's, and the coverage read counts its plan task.
-func convertAPlanStoredAsAFile(t *testing.T, api string) {
+// review are a document's, and the coverage read counts its plan task. The issue is converted
+// where convertedIssue says so, and else held unconverted (holdUnlessConverted).
+func convertAPlanStoredAsAFile(t *testing.T, api string, convertedIssue bool) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	holdUnlessConverted(t, database, convertedIssue)
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
+	requireIssueKind(t, database, issue.Key, convertedIssue)
 	uploads := api + "/issues/" + issue.Key + "/artifacts"
 	planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
 	const planType = "text/plain; charset=utf-8"
@@ -175,6 +189,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	if artifact := decodeBody[roleArtifactRead](t, read); read.Code != http.StatusOK || artifact.Kind != "doc" || artifact.Role != model.ArtifactRolePlan {
 		t.Fatalf("the plan reads status=%d body=%s; want kind doc and role plan", read.Code, read.Body.String())
 	}
+	requireRolePlayed(t, handler, database, issue.Key, plan, model.ArtifactRolePlan, convertedIssue)
 	if api == "/api/v2" {
 		// The row's facts of its newest version are the Markdown's, and it counts the file's.
 		facts := newestVersionFactsOf(t, decodeBody[map[string]json.RawMessage](t, read))
@@ -251,11 +266,15 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 
 // convertAVerificationDocumentStoredAsAPicture seeds an issue's verification-md as a picture, with
 // no review, and stores a Markdown upload under verification.md as its next version, which makes
-// it the issue's Verification document; its version 1 is still served as the picture it was.
-func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
+// it the issue's Verification document; its version 1 is still served as the picture it was. The
+// issue is converted where convertedIssue says so, and else held unconverted
+// (holdUnlessConverted).
+func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string, convertedIssue bool) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	holdUnlessConverted(t, database, convertedIssue)
 	issue := createInteractionIssue(t, handler, "ROLE", "A Verification document stored as a picture", roleDocumentSpec)
+	requireIssueKind(t, database, issue.Key, convertedIssue)
 	picture := pngBytes("the Verification document, drawn")
 	verification := seedRoleDocumentAsFile(t, database, issue.Key, "verification.md", "image", "image/png", picture)
 
@@ -271,6 +290,7 @@ func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 		t.Fatalf("a Markdown upload under verification.md onto the picture: status=%d body=%s; want 201 version 2 of %s, "+
 			"the issue's Verification document", converted.Code, converted.Body.String(), verification)
 	}
+	requireRolePlayed(t, handler, database, issue.Key, verification, model.ArtifactRoleVerification, convertedIssue)
 	requireEarlierFileVersion(t, handler, verification, issue.Key, "verification-md", "image/png", picture)
 }
 
@@ -307,28 +327,122 @@ func seedRoleDocumentAsFile(t *testing.T, database *store.Store, issueKey, name,
 	return id
 }
 
+// roleIssueKinds are the two kinds of issue a role's file is converted on, each a subtest of its
+// own: one that has not converted, whose documents hold their roles in their artifacts rows as
+// `main` writes them, and one born converted, whose role documents are query nodes and whose rows
+// hold none (R16 of dispatch://INFRA-1253).
+var roleIssueKinds = []struct {
+	name      string
+	converted bool
+}{{"on an issue that has not converted", false}, {"on a converted issue", true}}
+
+// holdUnlessConverted holds every issue the test creates from here on unconverted
+// (holdIssuesUnconverted) unless converted, where the test's server, which reads no other live
+// process, creates each born converted (fleetServesIssueRoom).
+func holdUnlessConverted(t *testing.T, database *store.Store, converted bool) {
+	t.Helper()
+	if !converted {
+		holdIssuesUnconverted(t, database)
+	}
+}
+
+// requireIssueKind fails t unless issueKey holds a tree (issueTreeOf) exactly where converted.
+func requireIssueKind(t *testing.T, database *store.Store, issueKey string, converted bool) {
+	t.Helper()
+	if tree, err := issueTreeOf(context.Background(), database.Pool, issueKey); err != nil || (tree != "") != converted {
+		t.Fatalf("issue %s holds the tree %q (%v), want it converted %t", issueKey, tree, err, converted)
+	}
+}
+
+// requireRolePlayed holds artifactID, a file or an image of issueKey that a Markdown upload made a
+// document, to playing role where its issue keeps a role. On an issue that has not converted, its
+// artifacts row holds role, as `main` writes it (R15 of dispatch://INFRA-4071). On a converted
+// issue its row holds none (R16 of dispatch://INFRA-1253): its node is the query node of role, the
+// issue read's queries name it as that query, and the role census of converted issues reads no row
+// (requireRoleCensusReadsZero). Each caller holds the role the API answers of it.
+func requireRolePlayed(t *testing.T, handler http.Handler, database *store.Store, issueKey, artifactID, role string, converted bool) {
+	t.Helper()
+	ctx := context.Background()
+	var column *string
+	var queryNode bool
+	if err := database.Pool.QueryRow(ctx, `
+		select a.role, exists (select 1 from graph_nodes n where `+graphstore.QueryNodeSQL("n", "a")+`
+			and n.attributes->>'`+graphstore.AttributeQuery+`' = $2)
+		from artifacts a where a.id = $1`, artifactID, role).Scan(&column, &queryNode); err != nil {
+		t.Fatalf("read the role and the node of %s: %v", artifactID, err)
+	}
+	if !converted {
+		if column == nil || *column != role {
+			t.Fatalf("the artifacts row of %s on %s, an issue that has not converted, holds the role %v, want %s", artifactID, issueKey, column, role)
+		}
+		return
+	}
+	if column != nil || !queryNode {
+		t.Fatalf("the artifacts row of %s on the converted issue %s holds the role %v and its node is the %s query node %t; want no role and the query node",
+			artifactID, issueKey, column, role, queryNode)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey, nil, "alice")
+	queries := decodeBody[struct {
+		Queries []issueQuery `json:"queries"`
+	}](t, read).Queries
+	if read.Code != http.StatusOK || !slices.ContainsFunc(queries, func(query issueQuery) bool {
+		return query.Query == role && query.ArtifactID == artifactID
+	}) {
+		t.Fatalf("the issue read of %s: status=%d queries %+v; want %s as its %s query", issueKey, read.Code, queries, artifactID, role)
+	}
+	requireRoleCensusReadsZero(t, database)
+}
+
+// requireRoleCensusReadsZero takes the store census over database (storeCensus) and fails unless
+// its role census of converted issues (converted_artifact_roles, R16 of dispatch://INFRA-1253)
+// reads no row and no difference: no artifacts row of a converted issue holds a role.
+func requireRoleCensusReadsZero(t *testing.T, database *store.Store) {
+	t.Helper()
+	if kind := censusKindOf(t, storeCensus(t, database), "converted_artifact_roles"); kind.Rows != 0 || kind.RowDifferences != 0 {
+		t.Fatalf("the role census of converted issues reads %d rows and %d differences, want none: %+v", kind.Rows, kind.RowDifferences, kind.ReportedRows)
+	}
+}
+
+// requireArtifactCensusAgrees takes the store census over database (storeCensus) and fails unless
+// its kind artifact, every artifacts row against its node - a file's or an image's newest bytes
+// against the values its node holds now among them - read rows and nodes and no difference in
+// either direction, what naming when it was taken.
+func requireArtifactCensusAgrees(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	if kind := censusKindOf(t, storeCensus(t, database), graphstore.KindArtifact); kind.Rows == 0 || kind.Nodes == 0 || kind.RowDifferences != 0 || kind.NodeDifferences != 0 {
+		t.Fatalf("%s the artifact census reads %d rows and %d nodes, %d row differences %+v and %d node differences %+v; want rows and nodes and no difference",
+			what, kind.Rows, kind.Nodes, kind.RowDifferences, kind.ReportedRows, kind.NodeDifferences, kind.ReportedNodes)
+	}
+}
+
 // approveTheFileByPlanReview records a plan review approving version 1 of artifactID through
 // docs.QueueReview, as the plan review route did of BET-1328's plan while it was a file.
 func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, artifactID string) {
 	t.Helper()
+	recordApprovalOfVersionOne(t, database, deps, artifactID, docs.ReviewKindPlanReview, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+}
+
+// recordApprovalOfVersionOne records actor's review of kind approving version 1 of artifactID
+// through docs.QueueReview, in a transaction of its own, as a review route records one.
+func recordApprovalOfVersionOne(t *testing.T, database *store.Store, deps Deps, artifactID, kind string, actor model.Actor) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the plan review: %v", err)
+		t.Fatalf("begin the review of %s: %v", artifactID, err)
 	}
 	defer tx.Rollback(ctx)
 	artifact, err := loadArtifactRowByID(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the plan: %v", err)
+		t.Fatalf("read %s: %v", artifactID, err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
-			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil, nil, func(model.ArtifactReview, model.Event) {})
+		return docs.QueueReview(b, deps.Events, artifact, 1, "approved", kind, actor, nil, nil, func(model.ArtifactReview, model.Event) {})
 	}); err != nil {
-		t.Fatalf("record the plan review of the file: %v", err)
+		t.Fatalf("record the %s review approving version 1 of %s: %v", kind, artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the plan review: %v", err)
+		t.Fatalf("commit the review of %s: %v", artifactID, err)
 	}
 }
 
@@ -337,13 +451,24 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // (noteUnguardedReplacement): envoy_dispatch_document_replacements_unguarded_total is the signal
 // for bringing back the refusal of a replacement that names no token (unguarded_replacements.go).
 // The upload that then replaces the document the conversion made, naming no token, is such a
-// replacement, and counts and logs one (#4775).
+// replacement, and counts and logs one (#4775). It holds on an issue that has not converted and on
+// a converted one (roleIssueKinds), one after the other, each on a server and a counter of its own.
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, kind := range roleIssueKinds {
+		t.Run(kind.name, func(t *testing.T) { countRoleFileConversionReplacements(t, kind.converted) })
+	}
+}
+
+// countRoleFileConversionReplacements is TestARoleFilesConversionCountsNoUnguardedReplacement on
+// an issue converted where convertedIssue says so, and else held unconverted (holdUnlessConverted).
+func countRoleFileConversionReplacements(t *testing.T, convertedIssue bool) {
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)
+	holdUnlessConverted(t, database, convertedIssue)
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
+	requireIssueKind(t, database, issue.Key, convertedIssue)
 	seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {
 		t.Helper()
@@ -372,4 +497,160 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	counted(0, "the conversion")
 	upload("a replacement of the converted plan that names no token", markdown+"\nThe plan's second draft.\n")
 	counted(1, "the replacement that names no token")
+}
+
+// A file's node states the bytes of its newest version as values (graphstore.ArtifactBytes, R16
+// of dispatch://INFRA-1253), which a document's node holds none of, so the conversion of a role's
+// file into its document retracts each in the transaction that converts it
+// (docs.QueueConvertedDocument), on an issue that has not converted and on a converted one. The
+// file is stored as an upload of this build leaves one: its row, its version 1 and its node with
+// its part_of, its bytes and its artifact_nodes row (seedFileNode). The artifact census, which reads
+// a file's row with its newest bytes and a document's with none against the values its node holds
+// now, agrees before the conversion and after it, and the node holds none of the three values. `main`
+// states no bytes on an artifact's node, so its conversion leaves none: the values are this tree's.
+func TestARoleFilesConversionRetractsTheBytesItsNodeStates(t *testing.T) {
+	t.Parallel()
+	for _, kind := range roleIssueKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+			holdUnlessConverted(t, database, kind.converted)
+			issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file with its node", roleDocumentSpec)
+			requireIssueKind(t, database, issue.Key, kind.converted)
+			planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
+			const planType = "text/plain; charset=utf-8"
+			plan := seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", planType, planText)
+			refKey := seedFileNode(t, database, issue.Key, plan, "ROLE", planType, planText)
+			requireArtifactCensusAgrees(t, database, "before the conversion")
+
+			converted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+				"name": "plan.md", "content": "# Plan\n\n" + planTaskServing("t1", "dispatch://"+issue.Key+"/spec#b-r1"),
+			}, "alice")
+			answer := decodeBody[uploadedArtifact](t, converted)
+			if converted.Code != http.StatusCreated || answer.Artifact.ID != plan || answer.Artifact.Kind != "doc" || answer.Artifact.Role != model.ArtifactRolePlan || answer.Version.Number != 2 {
+				t.Fatalf("a Markdown upload under plan.md onto the file with its node: status=%d body=%s; want 201 version 2 of %s, the issue's plan",
+					converted.Code, converted.Body.String(), plan)
+			}
+			for _, attribute := range []string{graphstore.AttributeMIME, graphstore.AttributeSize, graphstore.AttributeSHA256} {
+				if value, held, err := graphstore.CurrentValue(context.Background(), database.Pool, graphstore.KindArtifact, refKey, attribute); err != nil || held {
+					t.Errorf("the node %s of the converted plan holds %s %q (%v), want none: a document's node states no bytes", refKey, attribute, value, err)
+				}
+			}
+			requireArtifactCensusAgrees(t, database, "after the conversion")
+			requireRolePlayed(t, handler, database, issue.Key, plan, model.ArtifactRolePlan, kind.converted)
+		})
+	}
+}
+
+// An upload under a role document's name that finds the role's document a release before this one
+// left with no role repairs it (storeArtifact). On an issue that has not converted the repair
+// writes the role its slug gives it into its row; on a converted issue, whose rows hold no role
+// (R16 of dispatch://INFRA-1253, the architect's decision dispatch://INFRA-1253/comment/e8082ad2-279a-4e57-8c0c-2f541453315d),
+// it makes the document the role's query node, which the issue read's queries name, its row
+// holding no role and the role census of converted issues reading none (requireRolePlayed). The
+// document is stored by SQL as that release stores one: a row of kind doc at verification-md with
+// no role, and its version 1.
+//
+// Where alice approved that version 1, the upload stores its text again. On an issue that has not
+// converted her approval carries by its text to version 2, as on every markdown document
+// (docs.CarryUploadedApproval, restoresApprovedText): a carried review of version 2 stands and the
+// document reads approved. On a converted issue the document is a query document from the version
+// the repair writes, whose approval stands by its query's record alone (R14's hash gate, textCarries):
+// nothing is carried, her review of version 1 is its one review, and the approval reads stale at
+// version 2, whose query version holds a definition version 1 does not.
+func TestAnUploadUnderARoleNameRepairsTheRoleLessDocumentThere(t *testing.T) {
+	t.Parallel()
+	const written = "# Verification\n\nWritten by the release before.\n"
+	for _, kind := range roleIssueKinds {
+		for _, approval := range []struct {
+			name     string
+			approved bool
+		}{{"with no approval", false}, {"with an approval of its version 1", true}} {
+			t.Run(kind.name+" "+approval.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database, deps := newTestServer(t, testServerOptions{})
+				holdUnlessConverted(t, database, kind.converted)
+				issue := createInteractionIssue(t, handler, "ROLE", "A Verification document a roll left with no role", roleDocumentSpec)
+				requireIssueKind(t, database, issue.Key, kind.converted)
+				var verification string
+				if err := database.Pool.QueryRow(context.Background(), `
+					insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+					select key, project_key, 'verification-md', 'verification.md', 'doc', '{"kind":"user","id":"alice"}' from issues where key = $1
+					returning id::text`, issue.Key).Scan(&verification); err != nil {
+					t.Fatalf("store a role-less verification.md on %s: %v", issue.Key, err)
+				}
+				seedExec(t, database, "the role-less verification.md's version 1", `
+					insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')`, verification, written)
+				content := checkServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")
+				if approval.approved {
+					recordApprovalOfVersionOne(t, database, deps, verification, docs.ReviewKindPerson, model.Actor{Kind: "user", ID: "alice"})
+					content = written
+				}
+
+				repaired := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+					"name": "verification.md", "content": content,
+				}, "alice")
+				answer := decodeBody[uploadedArtifact](t, repaired)
+				if repaired.Code != http.StatusCreated || answer.Artifact.ID != verification || answer.Artifact.Kind != "doc" ||
+					answer.Artifact.Role != model.ArtifactRoleVerification || answer.Version.Number != 2 {
+					t.Fatalf("a Markdown upload under verification.md onto the role-less document: status=%d body=%s; want 201 version 2 of %s, the issue's Verification document",
+						repaired.Code, repaired.Body.String(), verification)
+				}
+				requireRolePlayed(t, handler, database, issue.Key, verification, model.ArtifactRoleVerification, kind.converted)
+				if !approval.approved {
+					return
+				}
+				reviews := listReviews(t, handler, verification)
+				carried := slices.ContainsFunc(reviews, func(review model.ArtifactReview) bool {
+					return review.Version == 2 && review.State == "approved" && review.CarriedFromVersion != nil && *review.CarriedFromVersion == 1
+				})
+				read := readApproval(t, handler, verification)
+				if kind.converted {
+					if len(reviews) != 1 || reviews[0].Version != 1 || read.Approval == nil || read.Approval.State != "stale" ||
+						read.Approval.LatestVersion != 2 || read.Approval.Version == nil || *read.Approval.Version != 1 {
+						t.Fatalf("the repaired Verification query document holds the reviews %+v and reads the approval %+v; want alice's review of version 1 alone, "+
+							"carried by no text, and its approval stale at version 2", reviews, read.Approval)
+					}
+					return
+				}
+				if !carried || read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != 2 ||
+					read.Approval.Version == nil || *read.Approval.Version != 2 {
+					t.Fatalf("the repaired Verification document holds the reviews %+v and reads the approval %+v; want alice's approval of version 1 carried by its text to version 2, approved",
+						reviews, read.Approval)
+				}
+			})
+		}
+	}
+}
+
+// seedFileNode states, through the store's writer, the node an upload of this build gives the file
+// artifactID of issueKey (docs.QueueNewArtifact): a document's node in project, its part_of the
+// issue and the bytes of its version 1, content stored under contentType (graphstore.ArtifactBytes),
+// named on its artifact_nodes row, with its head rows. It answers the node's address.
+func seedFileNode(t *testing.T, database *store.Store, issueKey, artifactID, project, contentType string, content []byte) string {
+	t.Helper()
+	ctx := context.Background()
+	var refKey string
+	var createdAt time.Time
+	if err := database.Pool.QueryRow(ctx, `select ref_key, created_at from artifacts where id = $1::uuid`, artifactID).Scan(&refKey, &createdAt); err != nil {
+		t.Fatalf("read the file %s: %v", artifactID, err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	node := graphstore.ArtifactNode(refKey, project, "", alice, createdAt)
+	facts := graphstore.ArtifactBytes([]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, issueKey, alice, createdAt)},
+		refKey, contentType, int64(len(content)), files.SHA256(content), alice, createdAt)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueWrite(b, []graphstore.Node{node}, facts)
+			b.Queue("name the seeded file's node", `
+				insert into artifact_nodes (artifact_id, node_kind, node_address) values ($1::uuid, $2, $3)
+			`, artifactID, graphstore.KindArtifact, refKey)
+			graphstore.QueueHeads(b, graphstore.HeadsOf([]graphstore.Node{node}, facts))
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("store the node of the file %s (%s): %v", artifactID, refKey, err)
+	}
+	return refKey
 }

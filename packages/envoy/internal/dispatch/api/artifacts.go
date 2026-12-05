@@ -980,31 +980,44 @@ func (s *server) storeArtifact(
 	} else if artifact.Kind != kind {
 		// A Markdown upload under the name of an issue's role document that an earlier upload
 		// stored as a file or an image - before fileUnderRoleNameRefusal, or from a client that
-		// typed the upload by its path - makes it that document, as its next version: the reader
-		// that finds the document by its slug already reads it as the plan or the Verification
-		// document. One statement sets both columns, since artifacts_role_is_an_issue_document
-		// holds a role to a document. The file's versions keep their rows, and a reader of a
-		// version decides by what that version stores (serveArtifactVersion). Every other change
-		// of kind is refused: a document never becomes a file, an artifact at any other slug keeps
-		// its kind, and a write with no content makes no document of one that exists.
+		// typed the upload by its path - makes it that document, as its next version (R15 of
+		// dispatch://INFRA-4071). On an issue that has not converted, the reader that finds the
+		// document by its slug already reads it as the plan or the Verification document, and one
+		// statement sets both columns, since artifacts_role_is_an_issue_document holds a role to a
+		// document. On a converted issue the document is the role's query node and its row holds no
+		// role (R16 of dispatch://INFRA-1253), as a new document of that name is (the create above):
+		// its node becomes the query node, and it joins the issue's room. The file's versions keep
+		// their rows, and a reader of a version decides by what that version stores
+		// (serveArtifactVersion). Every other change of kind is refused: a document never becomes a
+		// file, an artifact at any other slug keeps its kind, and a write with no content makes no
+		// document of one that exists.
 		role := documentRole(target, kind, artifact.Slug)
 		if role == nil || input.blank {
 			s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
 			return
 		}
-		// The update is a write: queued here, ahead of the
-		// version's, and run in the write phase, so the read phase - the seed's parse and render
-		// among it - holds no transaction id. The read phase reads the new kind and role off the
-		// row in hand, as it reads the role repair's below. The document service's reads before the
-		// write phase read the stored row as the file it still is, so the conversion is registered
-		// on the ledger with the band the document's blocks take (docs.Ledger.RegisterConversion),
-		// which those reads take in place of the row: the room its version is indexed in, the
-		// document itself, and where its blocks rank and hang.
-		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *role); err != nil {
+		column, query := role, ""
+		joining := issueRoom != "" && documentJoinsIssueRoom(artifact.Slug)
+		if joining {
+			column, query = nil, *role
+		}
+		// The update and the node's write are queued here, ahead of the version's, and run in the
+		// write phase, so the read phase - the seed's parse and render among it - holds no
+		// transaction id. The document service's reads before the write phase take the row as the
+		// conversion leaves it from the ledger (docs.QueueConvertedDocument), and this route reads
+		// the new kind and role off the row in hand, as it reads the role repair's below: the role
+		// the row's column holds, or the query its node is of.
+		if documentNode, err = docs.QueueConvertedDocument(r.Context(), ledger, artifact, column, query, actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		ledger.RegisterConversion(artifact.ID, refs.DocumentBand(artifact.IssueKey, kind, artifact.Primary, role, artifact.Slug))
+		if joining {
+			if err := queueIssueRoomJoin(r.Context(), tx, ledger, issueRoom, artifact.ID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			artifact.Room, artifact.Fragment = issueRoom, artifact.ID
+		}
 		artifact.Kind, artifact.Role = kind, *role
 		converted = true
 	} else if input.blank {
@@ -1019,10 +1032,21 @@ func (s *server) storeArtifact(
 	// within the owner, so at most one row per issue can take either role and the partial unique
 	// index artifacts_issue_role holds. The repair is a write like every other this route makes:
 	// it is queued here and runs in the write phase, and the row in hand carries the role from
-	// here on, so the reads that follow it in this transaction read the role it writes.
+	// here on, so the reads that follow it in this transaction read the role it writes. On a
+	// converted issue the repair writes no role (R16 of dispatch://INFRA-1253): the document is
+	// made the role's query node, as a conversion makes a file of that name
+	// (docs.QueueConvertedDocument), and the row in hand carries the role the node then answers.
+	// Its text stays in the room it is edited in: a document holding text and blocks moves into
+	// the issue's room only by the issue conversion, which moves its blocks with it (R6), and its
+	// blocks already hang under the issue by its slug (refs.DocumentBandSQL).
 	if !created && artifact.Role == "" {
 		if role := documentRole(target, artifact.Kind, artifact.Slug); role != nil {
-			if err := queueExec(ledger, `
+			if issueRoom != "" {
+				if documentNode, err = docs.QueueConvertedDocument(r.Context(), ledger, artifact, nil, *role, actor); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			} else if err := queueExec(ledger, `
 				update artifacts set role = $2 where id = $1 and role is null
 			`, artifact.ID, *role); err != nil {
 				s.writeHandlerError(w, r, err)

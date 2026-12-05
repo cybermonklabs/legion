@@ -911,11 +911,9 @@ func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index r
 // scope, band and issue; and the document's ref_key, from its address as this transaction leaves
 // it (addressOfDocument). Where that version is the one this transaction queued and has not
 // written, which no read of the table answers yet, its authors are the queued row's, and the
-// scope and band of a document this transaction creates are its registered address's
-// (Ledger.RegisterPendingArtifact, refs.DocumentAddress.Band), and the band of a file or an image
-// this transaction makes a document, whose row reads as the file until the write phase, is the one
-// the conversion registered (Ledger.RegisterConversion); else everything is read from the stored
-// rows (refs.ReadIndexedVersion).
+// scope and band of a document this transaction creates, or makes its issue's document of a role,
+// are its registered address's (Ledger.RegisterPendingArtifact, refs.DocumentAddress.Band); else
+// everything is read from the stored rows (refs.ReadIndexedVersion).
 func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, versions refs.Versions) (refs.IndexedVersion, error) {
 	address, err := addressOfDocument(ctx, tx, artifactID)
 	if err != nil {
@@ -939,9 +937,6 @@ func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, version
 				return refs.IndexedVersion{}, err
 			}
 			record.Project, record.Parties, record.Band = stored.Project, stored.Parties, stored.Band
-			if band, converted := ledger.convertedBand(artifactID); converted {
-				record.Band = band
-			}
 			return record, nil
 		}
 	}

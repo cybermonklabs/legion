@@ -3980,15 +3980,14 @@ var joinedRoomLayoutStatement = `
 
 // indexedRoom is the room artifactID's document is edited in and that room's layout, as the
 // reference indexing of a version tx writes reads them (IndexDocumentReferences, indexVersion).
-// A document tx creates (Ledger.RegisterPendingArtifact) has no artifacts row a read before tx's
+// A document tx creates, or makes its issue's document of a role
+// (Ledger.RegisterPendingArtifact), has no artifacts row of such a document a read before tx's
 // write phase can see, so its room is the ledger's: the issue room tx joins it to
 // (Ledger.RegisterPendingRoom), else the document itself, since a document_rooms row names an
-// artifacts row and every writer of one for a document its own transaction creates records it
-// there. A file or an image tx makes a document (Ledger.RegisterConversion) reads as the file it
-// was until tx's write phase, so readDocumentRoom, which reads a document or a tree alone, finds no
-// row of it; its room is the document itself, since no document_rooms row names a file. Every
-// other document's room is the stored one (readDocumentRoom). Where tx joins a document it creates
-// to the room, the layout holds that document in its place (joinedRoomLayoutStatement).
+// artifacts row and every writer of one for a document its own transaction creates or makes one
+// records it there. Every other document's room is the stored one (readDocumentRoom). Where tx
+// joins such a document to the room, the layout holds that document in its place
+// (joinedRoomLayoutStatement).
 func indexedRoom(ctx context.Context, tx pgx.Tx, artifactID string) (string, roomLayout, error) {
 	ledger := ledgerFrom(ctx)
 	room, layout := artifactID, roomLayout(nil)
@@ -3996,7 +3995,7 @@ func indexedRoom(ctx context.Context, tx pgx.Tx, artifactID string) (string, roo
 		if joined, ok := ledger.roomOf(artifactID); ok {
 			room = string(joined)
 		}
-	} else if _, converted := ledger.convertedBand(artifactID); !converted {
+	} else {
 		read, err := readDocumentRoom(ctx, tx, artifactID)
 		if err != nil {
 			return "", nil, err

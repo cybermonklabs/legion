@@ -317,9 +317,16 @@ var queryDocumentStatement = `
 // the approval standing, and one whose record moved leaves it stale whatever its text holds. The
 // one carry such a document takes on a write is the conversion's own (issueConversion.finish), and
 // the first pass of a version approved before its record's digest stood moves that approval onto
-// the digest at the same version (carryFirstStated). A document this transaction creates holds no
-// approval, so the read is of stored rows alone; it runs once an approval is known to stand.
+// the digest at the same version (carryFirstStated). A document whose node this transaction writes
+// as a query node (Ledger.RegisterPendingArtifact's query) is one already: a new document of a
+// converted issue, which holds no approval, and a document an upload makes its converted issue's
+// document of a role (QueueConvertedDocument), whose approval is the hash gate's from the version
+// that makes it so, though its stored node reads otherwise until the write phase. Every other
+// document is read from its stored rows; the read runs once an approval is known to stand.
 func textCarries(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	if ledgerFrom(ctx).pendingQuery(artifactID) != "" {
+		return false, nil
+	}
 	var query bool
 	if err := tx.QueryRow(ctx, queryDocumentStatement, artifactID).Scan(&query); err != nil {
 		return false, fmt.Errorf("read whether %s is a query document of a converted issue: %w", artifactID, err)

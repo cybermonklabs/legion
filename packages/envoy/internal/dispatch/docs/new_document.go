@@ -262,6 +262,115 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	})
 }
 
+// QueueConvertedDocument queues, on ledger, what makes artifact its issue's document of a role
+// (model.RoleDocumentSlugs) where its upload finds it at that role's slug playing none (api's
+// storeArtifact): the conversion of a file or an image there into that document, which an upload
+// of Markdown under its name makes (R15 of dispatch://INFRA-4071), or, on a converted issue, the
+// repair of a document there that a release before this one left with no role. It queues the
+// update of a file's or an image's row to kind doc, holding role where role is not nil, and records
+// the address the row leaves for the reads this transaction makes before its write phase, which
+// would read the stored row as it was (RegisterPendingArtifact): the room its version is indexed
+// in, the band its blocks rank and hang in, and whether its versions are query versions.
+//
+// query is "" on an issue that has not converted, where the row takes role in its column. On a
+// converted issue it is the role's query and role is nil: a converted issue's rows hold no role
+// (R16 of dispatch://INFRA-1253), and the document is that query's node, as an upload of a new
+// document of the role's name makes it (QueueNewArtifact's row.Query). Its node is written a
+// query node (graphstore.QueryNode) with its part_of the issue, and its artifacts row is named on
+// artifact_nodes where nothing names it yet. A file's or an image's node states the bytes of its
+// newest version as values (graphstore.ArtifactBytes), which a document's node holds none of, so
+// each it holds now (artifactBytesStatement) is retracted beside, on either kind of issue: the
+// artifact census reads a document's row against a node with none. Both are dated at the store's
+// time for the address (graphstore.StatementTime), read under the issue's owner lock the caller
+// holds, and returned for the caller's event (graphstore.QueueCaused). A ref_key past the store's
+// address bound is no node of it (graphstore.AddressFits), and nothing is written of it. The
+// caller joins a converted file to the issue's room (api's queueIssueRoomJoin), as it joins a new
+// document; a document a release before left keeps the room its text is edited in.
+func QueueConvertedDocument(ctx context.Context, ledger *Ledger, artifact model.Artifact, role *string, query string, who model.Actor) (graphstore.Uncaused, error) {
+	if ledger == nil || ledger.tx == nil {
+		return graphstore.Uncaused{}, errUnjoined
+	}
+	file := artifact.Kind != "doc"
+	if file {
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			b.Queue("", `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, role)
+			return nil
+		}); err != nil {
+			return graphstore.Uncaused{}, err
+		}
+	}
+	var documentNode graphstore.Uncaused
+	if graphstore.AddressFits(artifact.RefKey) {
+		var held [][2]string
+		if file {
+			rows, err := ledger.tx.Query(ctx, artifactBytesStatement, graphstore.KindArtifact, artifact.RefKey, artifactBytesAttributes)
+			if err != nil {
+				return graphstore.Uncaused{}, fmt.Errorf("read the bytes the node of %s states: %w", artifact.RefKey, err)
+			}
+			if held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+				var value [2]string
+				err := row.Scan(&value[0], &value[1])
+				return value, err
+			}); err != nil {
+				return graphstore.Uncaused{}, fmt.Errorf("read the bytes the node of %s states: %w", artifact.RefKey, err)
+			}
+		}
+		writesNode := query != "" && artifact.IssueKey != nil
+		if writesNode || len(held) > 0 {
+			at, err := graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
+			if err != nil {
+				return graphstore.Uncaused{}, err
+			}
+			tuples := make([]graphstore.Tuple, 0, len(held)+1)
+			for _, value := range held {
+				tuples = append(tuples, graphstore.Tuple{
+					FromKind: graphstore.KindArtifact, FromID: artifact.RefKey, Kind: value[0],
+					ToKind: graphstore.KindValue, ToID: value[1],
+					At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: false,
+				})
+			}
+			var nodes []graphstore.Node
+			if writesNode {
+				node := graphstore.QueryNode(artifact.RefKey, artifact.Project, query, who, at)
+				node.Changed = true
+				nodes = []graphstore.Node{node}
+				tuples = graphstore.AttributeFacts(append(tuples, graphstore.ArtifactPartOf(artifact.RefKey, *artifact.IssueKey, who, at)), node)
+			}
+			documentNode = graphstore.PlanUncaused(nodes, tuples)
+			if writesNode {
+				if err := ledger.Queue(func(b *store.WriteBatch) error {
+					graphstore.QueueNodes(b, documentNode)
+					b.Queue("", `
+						insert into artifact_nodes (artifact_id, node_kind, node_address) values ($1, $2, $3)
+						on conflict (artifact_id) do nothing
+					`, artifact.ID, graphstore.KindArtifact, artifact.RefKey)
+					return nil
+				}); err != nil {
+					return graphstore.Uncaused{}, err
+				}
+			}
+		}
+	}
+	ledger.RegisterPendingArtifact(artifact.ID, refs.DocumentAddress{
+		RefKey: artifact.RefKey, IssueKey: stringOf(artifact.IssueKey),
+		Ref:     refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, "doc", artifact.Primary),
+		Project: artifact.Project, Session: stringOf(artifact.SessionID),
+		Band: refs.DocumentBand(artifact.IssueKey, "doc", artifact.Primary, role, artifact.Slug),
+	}, query)
+	return documentNode, nil
+}
+
+// artifactBytesAttributes are the values the node of an image or a file states of its bytes
+// (graphstore.ArtifactBytes), which a document's node states none of.
+var artifactBytesAttributes = []string{graphstore.AttributeMIME, graphstore.AttributeSize, graphstore.AttributeSHA256}
+
+// artifactBytesStatement reads, of the node $1/$2, each value of the attributes $3 it holds now:
+// the newest tuple under each name, while that tuple asserts (graphstore.CurrentValue, read for
+// all of them in one statement), as the attribute's name and its value.
+var artifactBytesStatement = `select kind, to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.kind, t.to_id, t.asserted`,
+	`t.from_kind = $1 and t.from_id = $2 and t.kind = any($3::text[]) and t.to_kind = '`+graphstore.KindValue+`'`) + `) held
+	where asserted`
+
 func stringOf(value *string) string {
 	if value == nil {
 		return ""

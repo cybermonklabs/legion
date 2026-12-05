@@ -1137,19 +1137,18 @@ func madeQueryVersion(held, defined, queued bool, owner graphstore.VersionOwner,
 // readCovered reads, through tx, which of versions, versions a pass of the ledger's transaction
 // stated (recordStatedVersions), render from the tree and which query's record covers each
 // (rendersFrom), before that transaction's write phase sends its first batch. A document the
-// transaction creates is read off the address it was registered under (RegisterPendingArtifact),
-// whose row no statement reads before the batch writes it: the store holds no version of it and no
-// node, so each of its versions is one the transaction queued, whose owner is a query node where
-// the node the transaction writes of the document is one (pendingQuery), as ReadVersionOwner reads
-// it. Every other document's versions are read in one statement (statedDocumentsStatement), which
-// reads a version this transaction queued as one whose row the store does not hold yet; none runs
-// where versions names no stored document. The band it reads is the one a read after the batch
-// would: the columns a band is decided by - the issue, the kind, is_primary, the role and the slug
-// - are written with the row, and of the two writes of them a write phase makes later, an upload's
-// repair of a role left null (api's storeArtifact) writes the role the row's slug already gives it
-// (refs.DocumentBandSQL), and an upload's conversion of a file or an image into a document, which
-// sets its kind and its role, registered the band it leaves (RegisterConversion), which is read in
-// place of the stored one. The owner it reads of a version the transaction queued is the
+// transaction creates, or makes its issue's document of a role, is read off the address it was
+// registered under (RegisterPendingArtifact), whose row as such a document no statement reads
+// before the batch writes it: each of its versions a pass states is one the transaction queued,
+// the version the write that made it so writes, whose owner is a query node where the node the
+// transaction writes of the document is one (pendingQuery), as ReadVersionOwner reads it. Every
+// other document's versions are read in one statement (statedDocumentsStatement), which reads a
+// version this transaction queued as one whose row the store does not hold yet; none runs where
+// versions names no stored document. The band it reads is the one a read after the batch would:
+// the columns a band is decided by - the issue, the kind, is_primary, the role and the slug - are
+// written with the row, and the one write of one of them a write phase makes later, an upload's
+// repair of a role left null (api's storeArtifact), writes the role the row's slug already gives it
+// (refs.DocumentBandSQL). The owner it reads of a version the transaction queued is the
 // one the store holds before the batch, which is the one that version's writer read in the read
 // phase (ReadVersionOwner), and so the one its node takes. A version of a stored document is this
 // build's writer's where the transaction queued it or it holds its version_renders row
@@ -1188,9 +1187,6 @@ func (l *Ledger) readCovered(ctx context.Context, tx pgx.Tx, versions []statedVe
 		var owner graphstore.VersionOwner
 		if err := rows.Scan(append([]any{&version.artifactID, &version.number, &issue, &band, &query, &held, &defined, &stored, &rendered}, owner.Targets()...)...); err != nil {
 			return nil, fmt.Errorf("read which query's record covers the versions the passes stated: %w", err)
-		}
-		if converted, registered := l.convertedBand(version.artifactID); registered {
-			band = string(converted)
 		}
 		if of, renders := rendersFrom(issue, band, query, madeQueryVersion(held, defined, !stored, owner, version.number), !stored || rendered); renders {
 			covered[version] = of

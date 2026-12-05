@@ -132,18 +132,16 @@ type Ledger struct {
 	batch       *store.WriteBatch
 	afterWrites []WriteStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
-	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
-	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
-	// indexing its own new issue's spec cites before either exists (refs.Pending). queries holds,
-	// by the id of each of those artifacts rows whose node this transaction writes as a query node
-	// (graphstore.QueryNode), that node's query, which the nodes of its versions read
-	// (ReadVersionOwner) and which names the record that covers its versions (readCovered).
+	// written yet, or makes its issue's document of a role and has not written as one yet, by
+	// artifact id (RegisterPendingArtifact), and issues the key of each issues row it creates and
+	// has not written yet (RegisterPendingIssue): the two rows a write indexing its own new issue's
+	// spec cites before either exists (refs.Pending). queries holds, by the id of each of those
+	// artifacts rows whose node this transaction writes as a query node (graphstore.QueryNode),
+	// that node's query, which the nodes of its versions read (ReadVersionOwner) and which names
+	// the record that covers its versions (readCovered).
 	artifacts map[string]refs.DocumentAddress
 	queries   map[string]string
 	issues    map[string]struct{}
-	// conversions holds, by the id of each stored file or image this transaction makes a document
-	// (RegisterConversion), the band that document's blocks rank in once its row reads as one.
-	conversions map[string]byte
 	// rooms holds, per room whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[roomID]*pendingRoom
@@ -798,13 +796,16 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 }
 
 // RegisterPendingArtifact records address as the address of artifactID, an artifacts row this
-// transaction creates and has not written yet: its insert is queued with the transaction's other
-// writes, or runs later in its write phase, while the document's own work names the artifact's id
-// from the start, so a read of the document's address here takes it from the ledger rather than
-// from the row (addressOfDocument). The caller records the address the queued insert writes
-// (refs.DocumentAddress), and query, the query of the node it writes of the document where that
-// node is a query node (graphstore.QueryNode), "" where it is none: a query makes each version of
-// the document a query version (ReadVersionOwner), whose record that query's is (readCovered).
+// transaction creates and has not written yet, or one it makes its issue's document of a role
+// (QueueConvertedDocument) - a file or an image made that document, or a role-less document made
+// that role's query node - and has not written as one yet: its insert, its update or its node is
+// queued with the transaction's other writes, or runs later in its write phase, while the
+// document's own work names the artifact's id from the start, so a read of the document's address
+// here takes it from the ledger rather than from the row (addressOfDocument), which holds no such
+// document yet. The caller records the address the queued write leaves (refs.DocumentAddress), and
+// query, the query of the node it writes of the document where that node is a query node
+// (graphstore.QueryNode), "" where it is none: a query makes each version of the document a query
+// version (ReadVersionOwner), whose record that query's is (readCovered).
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress, query string) {
 	if l.artifacts == nil {
 		l.artifacts = make(map[string]refs.DocumentAddress)
@@ -879,35 +880,11 @@ func (l *Ledger) pendingQuery(id string) string {
 	return l.queries[id]
 }
 
-// RegisterConversion records that this transaction makes artifactID, an issue's stored file or
-// image, a document of band (refs.DocumentBand): an upload's conversion of a role file (api's
-// storeArtifact, R15 of dispatch://INFRA-4071). The update that sets the row's kind and role is
-// queued for the write phase, so a read before then reads the row as the file it was. The reads
-// the version write of the document makes before then take the row as the conversion leaves it
-// from here instead: its room, the document itself, since no document_rooms row names a file
-// (indexedRoom), and its band, which decides where its blocks rank and hang (indexedVersionOf)
-// and whether its version renders from the tree (readCovered).
-func (l *Ledger) RegisterConversion(artifactID string, band byte) {
-	if l.conversions == nil {
-		l.conversions = make(map[string]byte, 1)
-	}
-	l.conversions[artifactID] = band
-}
-
-// convertedBand is the band this transaction makes artifactID a document of (RegisterConversion),
-// and whether it makes it one.
-func (l *Ledger) convertedBand(artifactID string) (byte, bool) {
-	if l == nil {
-		return 0, false
-	}
-	band, converted := l.conversions[artifactID]
-	return band, converted
-}
-
 // PendingRoom is the issue room the document of ref_key refKey is edited in, where this
-// transaction creates the document (RegisterPendingArtifact) and joins it to the room
-// (RegisterPendingRoom): an issue born converted's spec, whose tree the transaction creates too,
-// and an upload's Verification document or plan, which joins the stored tree of a converted issue.
+// transaction creates the document, or makes it one (RegisterPendingArtifact), and joins it to the
+// room (RegisterPendingRoom): an issue born converted's spec, whose tree the transaction creates
+// too, and an upload's Verification document or plan, new or made from a file or an image of its
+// name, which joins the stored tree of a converted issue.
 func (l *Ledger) PendingRoom(refKey string) (string, bool) {
 	id, _, pending := l.PendingArtifact(refKey)
 	if !pending {

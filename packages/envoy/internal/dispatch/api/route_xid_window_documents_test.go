@@ -80,10 +80,17 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	},
 	// A Markdown upload under the name of a role document the issue holds as a picture makes it
 	// that document (storeArtifact): the conversion's update joins the version's batch, so the
-	// seed's parse and render of the large spec run before the window opens.
+	// seed's parse and render of the large spec run before the window opens. On an issue that has
+	// not converted the update writes the role into the row; on a converted issue the document is
+	// the role's query node, whose node write, artifact_nodes row and room join join that batch too
+	// (docs.QueueConvertedDocument, queueIssueRoomJoin), as a new Verification document's do.
 	{
-		name: "the upload converting a picture into its role's document", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md (storeArtifact, SeedText)",
-		ready: readyConvertingUpload, window: storetest.XidBatchedWindow,
+		name: "the upload converting a picture into its role's document on an issue that has not converted", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md, an issue that has not converted (storeArtifact, docs.QueueConvertedDocument, SeedText)",
+		ready: readyConvertingUpload(false), window: storetest.XidBatchedWindow,
+	},
+	{
+		name: "the upload converting a picture into its role's document on a converted issue", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md, a converted issue (storeArtifact, docs.QueueConvertedDocument, queueIssueRoomJoin, SeedText)",
+		ready: readyConvertingUpload(true), window: storetest.XidBatchedWindow,
 	},
 	// A version written under an open approval request moves the request to it
 	// (docs.MoveApprovalAsk): the rewording's reads - its references' plan, its parts' plan and
@@ -244,31 +251,48 @@ func readyProjectDocumentUpload(t *testing.T, base routeFixture) lockedItemWrite
 
 // readyConvertingUpload drives POST /api/v1/issues/{key}/artifacts storing the harness's large spec
 // under verification.md, which the issue holds as a picture: the upload makes the picture the
-// issue's Verification document, as its version 2 (storeArtifact's conversion, then SeedText).
-func readyConvertingUpload(t *testing.T, base routeFixture) lockedItemWrite {
-	t.Helper()
-	fixture := base.issue(t, "Converting upload")
-	picture := seedRoleDocumentAsFile(t, fixture.database, fixture.issueKey, "verification.md", "image", "image/png",
-		pngBytes("the Verification document, drawn"))
-	return fixture.routeWrite(t, "the Verification document the picture becomes",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/artifacts", map[string]any{
-				"name": "verification.md", "content": base.spec,
-			}, "alice")
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("upload the Verification document onto the picture: status=%d body=%s", answer.Code, answer.Body.String())
-			}
-			uploaded := decodeBody[uploadedArtifact](t, answer)
-			if uploaded.Artifact.ID != picture || uploaded.Artifact.Kind != "doc" || uploaded.Version.Number != 2 {
-				t.Fatalf("the upload wrote version %d of %s, a %s, want version 2 of %s, the issue's Verification document",
-					uploaded.Version.Number, uploaded.Artifact.ID, uploaded.Artifact.Kind, picture)
-			}
-			if converted := fixture.rowCount(t, `select count(*) from artifacts where id = $1 and kind = 'doc' and role = 'verification'`, picture); converted != 1 {
-				t.Fatalf("the picture %s is not the issue's Verification document after the upload", picture)
-			}
-		})
+// issue's Verification document, as its version 2 (storeArtifact's conversion, then SeedText). The
+// issue is born converted, or, where not converted, created beside a process of the release before
+// (holdUnlessConverted): there the document's row holds its role, as `main` writes it, and on a
+// converted issue it holds none and the document is the issue's Verification query node, its
+// role answered from it (requireRolePlayed, R16 of dispatch://INFRA-1253).
+func readyConvertingUpload(converted bool) func(*testing.T, routeFixture) lockedItemWrite {
+	return func(t *testing.T, base routeFixture) lockedItemWrite {
+		t.Helper()
+		handler, database, deps := newTestServer(t, base.options)
+		holdUnlessConverted(t, database, converted)
+		issue := createInteractionIssue(t, handler, "LOCK", "Converting upload", base.spec)
+		requireIssueKind(t, database, issue.Key, converted)
+		fixture := itemRowFixture{handler: handler, database: database, deps: deps, issueKey: issue.Key, artifactID: issue.PrimaryArtifactID}
+		picture := seedRoleDocumentAsFile(t, fixture.database, fixture.issueKey, "verification.md", "image", "image/png",
+			pngBytes("the Verification document, drawn"))
+		return fixture.routeWrite(t, "the Verification document the picture becomes",
+			func(handler http.Handler) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/artifacts", map[string]any{
+					"name": "verification.md", "content": base.spec,
+				}, "alice")
+			},
+			func(t *testing.T, answer *httptest.ResponseRecorder) {
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("upload the Verification document onto the picture: status=%d body=%s", answer.Code, answer.Body.String())
+				}
+				uploaded := decodeBody[uploadedArtifact](t, answer)
+				if uploaded.Artifact.ID != picture || uploaded.Artifact.Kind != "doc" || uploaded.Artifact.Role != model.ArtifactRoleVerification || uploaded.Version.Number != 2 {
+					t.Fatalf("the upload wrote version %d of %s, a %s playing %q, want version 2 of %s, the issue's Verification document",
+						uploaded.Version.Number, uploaded.Artifact.ID, uploaded.Artifact.Kind, uploaded.Artifact.Role, picture)
+				}
+				if !converted {
+					if documents := fixture.rowCount(t, `select count(*) from artifacts where id = $1 and kind = 'doc' and role = 'verification'`, picture); documents != 1 {
+						t.Fatalf("the picture %s is not the issue's Verification document after the upload", picture)
+					}
+					return
+				}
+				if documents := fixture.rowCount(t, `select count(*) from artifacts where id = $1 and kind = 'doc'`, picture); documents != 1 {
+					t.Fatalf("the picture %s is no document after the upload", picture)
+				}
+				requireRolePlayed(t, fixture.handler, fixture.database, fixture.issueKey, picture, model.ArtifactRoleVerification, true)
+			})
+	}
 }
 
 // readyAgentArtifactUpload drives POST /api/v1/agents/{session_id}/artifacts naming a file the
