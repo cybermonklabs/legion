@@ -27,12 +27,16 @@ const (
 )
 
 // The rollback file's way back of the release whose request on a closed issue starts one next
-// change is the block the migration's header carries, line for line. An edit to either side alone
-// fails here: a line changed in the rollback file and not in the header would otherwise never reach
-// the test that runs the header's block.
+// change is the block the migration's header carries, line for line, and its entry links that
+// section. An edit to either side alone fails here: a line changed in the rollback file and not in
+// the header would otherwise never reach the test that runs the header's block.
 func TestTheRequestAskerWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *testing.T) {
-	name := "the header of " + migrationNames(t, requestAskerVersion)[0]
+	migration := migrationNames(t, requestAskerVersion)[0]
+	name := "the header of " + migration
 	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, requestAskerVersion, name), Name: name, Label: "the header",
 		Why: "the store's tests run the header's block and an operator the rollback file's"},
 		requestAskerWayBackSection, requestAskerWayBackMark)
+	if err := entryLinkIn(shippedPages(t), migration, requestAskerWayBackSection); err != nil {
+		t.Error(err)
+	}
 }
