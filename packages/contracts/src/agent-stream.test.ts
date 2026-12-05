@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 
+import stop from "../fixtures/agent-stream-stop.json";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   capAgentStreamText,
+  isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamInterrupt,
+  parseAgentStreamInterruptAnswer,
 } from "./agent-stream";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
@@ -74,3 +78,22 @@ test("stream text cap bounds oversized input that already ends with the marker",
   expect(first).toBe("z".repeat(limit) + AGENT_STREAM_TRUNCATION_SUFFIX);
   expect(capAgentStreamText(first, limit)).toBe(first);
 });
+
+// The Go readers use the same rows, including values at and just past the wire limits.
+for (const { name, valid, value } of stop.turnFrames) {
+  test(`turn frame: ${name}`, () => {
+    expect(isAgentStreamTurnFrame(value)).toBe(valid);
+  });
+}
+
+for (const { name, valid, value } of stop.interrupts) {
+  test(`interrupt: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterrupt(value)).toEqual(valid ? value : null);
+  });
+}
+
+for (const { name, valid, value } of stop.interruptAnswers) {
+  test(`interrupt answer: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
+  });
+}

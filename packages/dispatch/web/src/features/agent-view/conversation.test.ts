@@ -4,11 +4,14 @@ import type {
   AgentStreamFrame,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+
+import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
   type AgentStreamContextFrame,
@@ -48,6 +51,38 @@ function message(
 }
 
 describe("the live conversation", () => {
+  test("a turn frame fills the turn slot by the newest seq", () => {
+    const running = {
+      kind: "turn",
+      running: true,
+      seq: 4,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const idle = {
+      kind: "turn",
+      running: false,
+      seq: 5,
+      stoppable: true,
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const thread = applyFrame(EMPTY_CONVERSATION, message(1, "a1", 50, "Still here", false));
+    const first = applyFrame(thread, running);
+    expect(first.turn).toEqual(running);
+    const ended = applyFrame(first, idle);
+    expect(ended.turn).toEqual(idle);
+    expect(applyFrame(ended, running)).toBe(ended);
+    expect(ended.messages).toBe(thread.messages);
+  });
+
+  test("each invalid turn frame of fixtures/agent-stream-stop.json is dropped and the thread is unchanged", () => {
+    const thread = applyFrame(EMPTY_CONVERSATION, message(1, "a1", 50, "Still here", false));
+    for (const { name, valid, value } of stop.turnFrames) {
+      if (!valid) expect(applyFrame(thread, value), name).toBe(thread);
+    }
+  });
+
   test("a snapshot that lost its race never overwrites a newer one", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(2, "a50", 50, "Hello there", false),

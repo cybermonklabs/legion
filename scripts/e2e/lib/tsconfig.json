@@ -6,7 +6,7 @@
     "jsx": "preserve",
     "paths": {
       "@legion/contracts": ["../../../packages/contracts/src/index.ts"],
-      "@playwright/test": ["../../../packages/dispatch/node_modules/@playwright/test/index.d.ts"]
+      "@playwright/test": ["../../../packages/dispatch/node_modules/@playwright/test"]
     },
     "strict": true,
     "noEmit": true,
