@@ -1,10 +1,13 @@
 kind: Fixed
 body: |-
-  When a batch of the outbox finds NATS lost and its record then finds the publisher hold
-  another's, the process now gives the hold up for NATS lost. Before, the turn ended as a lost
-  hold: the process logged `lost the publisher hold` and not `released the publisher hold ...
-  reason="NATS lost"`, and its next take of the hold did not check the NATS connection first.
-  This occurred when the database was slow after the connection went silent.
+  When a batch of the outbox finds NATS lost and its record then fails or finds the publisher
+  hold another's, the process now gives the hold up for NATS lost at once, and still logs the
+  record's error. Before, a record that found the hold another's ended the turn as a lost hold.
+  A record that failed (at its 5 s timeout, for example) ended the scan as failed: the process
+  kept the hold, and its turn ended later, as a lost hold when the hold was lost first. A turn
+  that ended as a lost hold logged `lost the publisher hold` and not `released the publisher
+  hold ... reason="NATS lost"`, and the process's next take of the hold did not check the NATS
+  connection first. This occurred when the database was slow after the connection went silent.
 time: 2026-12-03T19:09:50Z
 custom:
     Issue: INFRA-7445

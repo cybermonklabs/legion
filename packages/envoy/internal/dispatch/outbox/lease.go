@@ -692,13 +692,13 @@ type scanEnd struct {
 // another process is not held by a send waiting out a connection that will not come back; each
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. A batch that lost NATS is read as that even when a record
-// of it found the hold another's, which fences it too, so the scan reports NATS lost and serve
-// ends the turn on it whatever else the scan found (Outbox.serve). It returns why it stopped,
-// once every batch it started has returned, each fenced by the hold's deadline itself. A wake it
-// took and did not use is given back (signal), so the scan serve starts next sees it. Every batch
-// that sent anything is logged as a sent batch with this process's instance, the span of event
-// ids it sent, how many events it sent at least one envelope of (sent) and how many it marked
-// published (published).
+// of it then failed, whose error the scan logs all the same, or found the hold another's, which
+// fences it too, so the scan reports NATS lost and serve ends the turn on it whatever else the
+// scan found (Outbox.serve). It returns why it stopped, once every batch it started has
+// returned, each fenced by the hold's deadline itself. A wake it took and did not use is given
+// back (signal), so the scan serve starts next sees it. Every batch that sent anything is logged
+// as a sent batch with this process's instance, the span of event ids it sent, how many events
+// it sent at least one envelope of (sent) and how many it marked published (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -753,20 +753,21 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
+			// A batch this scan ended, or the process's stop ended, reports that end and not a
+			// failure of its own.
+			if ran.err != nil && batches.Err() == nil {
+				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
+				end.failed = true
+			}
 			switch {
-			case ran.err != nil:
-				// A batch this scan ended, or the process's stop ended, reports that end and not
-				// a failure of its own.
-				if batches.Err() == nil {
-					slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
-					end.failed = true
-				}
-				stop = true
-				endBatches()
-			// Before fenced: a batch that found NATS lost is NATS lost, whatever a record of it
-			// found (Outbox.serve).
+			// Before a failure and before fenced: a batch that found NATS lost is NATS lost,
+			// whatever a record of it found after, a failure logged above included
+			// (Outbox.serve).
 			case batch.natsLost:
 				end.natsLost, stop = true, true
+				endBatches()
+			case ran.err != nil:
+				stop = true
 				endBatches()
 			case batch.fenced:
 				end.fenced, stop = true, true
