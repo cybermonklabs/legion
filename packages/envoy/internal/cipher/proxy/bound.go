@@ -1,9 +1,8 @@
 // packages/envoy/internal/cipher/proxy/bound.go
 // One request on a bound host: the proxyrules.Request it is read as, the one (name, slot) pair of
 // the grant it is handled for, the real value behind that pair, the decision and the swap
-// (proxyrules.Decide and proxyrules.Rewrite, which decide and swap everything here, with a private
-// project's Slack check beside them for a Limited name, slack.go), what goes upstream, and the
-// line the call logs.
+// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token
+// and for a Limited name's Slack channels), what goes upstream, and the line the call logs.
 package proxy
 
 import (
@@ -26,6 +25,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -245,6 +245,49 @@ func (s *Server) DropName(name string) {
 		held.drop(name)
 	}
 	s.dropAccess(name)
+}
+
+// boundResult belongs to one forwarded call. The transport records the service's status
+// before a conditional response can replace it. The body reader finishes the cache result
+// before serveBound writes the call's line.
+type boundResult struct {
+	upstreamStatus int
+	cache          string
+}
+
+type boundStatusTransport struct {
+	base   http.RoundTripper
+	result *boundResult
+}
+
+func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if answer != nil {
+		t.result.upstreamStatus = answer.StatusCode
+	}
+	return answer, err
+}
+
+// connectionHeaders belong to one connection, not to the forwarded representation.
+// ReverseProxy removes them from requests and responses before forwarding.
+var connectionHeaders = []string{
+	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+	"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+// removeConnectionHeaders removes the fixed connection fields and each field
+// nominated by Connection.
+func removeConnectionHeaders(header http.Header) {
+	for _, value := range header.Values("Connection") {
+		for name := range strings.SplitSeq(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				header.Del(name)
+			}
+		}
+	}
+	for _, name := range connectionHeaders {
+		header.Del(name)
+	}
 }
 
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
@@ -477,6 +520,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
+		(request.ConnectHost != s.gitHubAPIHost ||
+			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
+			!proxyrules.PathUnder("/app", request)) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
+			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
+		return
+	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
 		// another way mints, signs or exchanges what it carries, which slackPostAllowed has no
@@ -665,6 +716,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
+	result := &boundResult{}
+	transport = &boundStatusTransport{base: transport, result: result}
+	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
+		result.cache = "none"
+		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -710,12 +767,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		},
-		// The one thing read of an answer is whether it has a body at all (statusWriter.whole).
-		// It is streamed back as it came otherwise: nothing of it is read, buffered or
-		// decompressed, because this design changes no answer from an API service - what it
-		// guards is what leaves, not what comes back. The one change is the two headers that
-		// say the answer is the service's and not the proxy's own (ownAnswer): the service's own
-		// Cipher-Proxy-Code goes, so a service cannot pass for the proxy.
+		// Answers stream to the command. The GitHub transport alone retains a bounded
+		// candidate while it streams, or replaces our 304 with the validated cached body.
+		// These headers distinguish the service's answer from the proxy's own refusal.
 		ModifyResponse: func(answer *http.Response) error {
 			if !toCommand.start() {
 				// The watcher ended the call between the service's answer and here, so
@@ -753,7 +807,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if refusedByCut {
 		return
 	}
-	s.log.Info(callMessage, s.callFields(id, info.callFor(chosen), r, served.status, "")...)
+	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+	if result.upstreamStatus != 0 {
+		fields = append(fields, "upstream_status", result.upstreamStatus)
+	}
+	if result.cache != "" {
+		fields = append(fields, "cache", result.cache)
+	}
+	s.log.Info(callMessage, fields...)
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well

@@ -1,7 +1,8 @@
-/** The collapsed project filters and the compact composer a margin ask draws. The row reads
+/** @stack stub
+ *  The collapsed project filters and the compact composer a margin ask draws. The row reads
  *  only what the page draws from one fixed answer, so it runs against typed answers from the
- *  builders in `e2e/stub/answers/` rather than against a harness (packages/dispatch/README.md,
- *  "The stubbed layer").
+ *  builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  Two rows of this family stayed in `polish.e2e.ts`, each with its reason written there.
  */

@@ -1,7 +1,8 @@
-/** Tilde runs of different lengths, read in a past version of the spec: the tree the server read
+/** @stack stub
+ *  Tilde runs of different lengths, read in a past version of the spec: the tree the server read
  *  that version's markdown into, drawn by the engine from one fixed answer, so it runs against
  *  typed answers from the builders in `e2e/stub/answers/`
- *  (packages/dispatch/README.md, "The stubbed layer").
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { expectParagraphReadings } from "./editor";
@@ -22,7 +23,8 @@ import { stubbed } from "./stub/stub-test";
 //
 // What the row reads is the version the server already stored, so it runs against typed answers
 // from the builders in `e2e/stub/answers/` rather than against a harness
-// (packages/dispatch/README.md, "The stubbed layer"); its state is `states/strikethrough.ts`.
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state is
+// `states/strikethrough.ts`.
 
 const entry = fixture("strikethrough-run-lengths");
 

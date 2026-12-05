@@ -34,6 +34,7 @@ import (
 // reserve; the ask then ends with the decision's budget, the kept row is read with a spent context,
 // and the session kept not held is refused as a decision past its budget.
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
+	// Not parallel: its two connects must each be decided inside decideBudget less the hold gate's read reserve, a wall-clock budget that parallel load breaks
 	st := storetest.Open(t)
 	served, held := newSession(t, "ses_kept_served", 15*time.Minute), newSession(t, "ses_kept_held", 15*time.Minute)
 	served.answer.Person, held.answer.Person = "ada@example.com", "bob@example.com"

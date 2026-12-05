@@ -1,13 +1,14 @@
-/** What the application shell draws when its own assets fail to download, and what it reserves
+/** @stack stub
+ *  What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
  *  Every row here is about the page: a chunk the browser could not download, a `whoami` the server
  *  refuses, a sidebar taller than the viewport, the gutter a route with no margin takes. None of
  *  it is a claim about what the server computes, so each runs against typed answers from the
- *  builders in `e2e/stub/answers/` rather than against a harness (packages/dispatch/README.md,
- *  "The stubbed layer"). Three of them take no `scene`: their page reaches the API only for the
- *  refusal of `whoami` that the server's fault point makes, or never, because the entry chunk
- *  never loads.
+ *  builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of them take no `scene`:
+ *  their page reaches the API only for the refusal of `whoami` that the server's fault point
+ *  makes, or never, because the entry chunk never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */

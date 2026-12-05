@@ -16,8 +16,10 @@
 #     the unreachable server, and the daemon's outbox holds unfinished step records. The three
 #     ended records must appear within the outbox's longest backoff and one lease after Dispatch
 #     restarts on the same database. Then the merge runs, with the merger's start reading the
-#     design approval from Dispatch. The issue reaches done, and the ended merge record must
-#     appear within the same bound after the merge.
+#     design approval from Dispatch. The merge closes nothing by itself: the issue waits in
+#     verifying for the read of its checks, which closes it, done, since the project runs no
+#     production check and the issue has no check to wait for. The ended merge record must appear
+#     within the same bound after the merge.
 #   - walk-to-done-with-one-failed-review: `dispatch steps --issue <KEY>` prints the header
 #     `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, and one
 #     line for each run (steps 1 to 5, the review and the implementing and testing before it twice,

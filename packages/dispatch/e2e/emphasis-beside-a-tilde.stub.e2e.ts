@@ -1,7 +1,8 @@
-/** An asterisk beside a tilde, read in a past version of the spec: the tree the server read that
+/** @stack stub
+ *  An asterisk beside a tilde, read in a past version of the spec: the tree the server read that
  *  version's markdown into, which the page draws from one fixed answer, so it runs against typed
  *  answers from the builders in `e2e/stub/answers/`
- *  (packages/dispatch/README.md, "The stubbed layer").
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { expectParagraphReadings } from "./editor";
@@ -22,7 +23,7 @@ import { stubbed } from "./stub/stub-test";
 //
 // What the row reads is the version the server already stored, so it runs against typed answers
 // from the builders in `e2e/stub/answers/` rather than against a harness
-// (packages/dispatch/README.md, "The stubbed layer"); its state is
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state is
 // `states/emphasis-beside-a-tilde.ts`.
 
 const entry = fixture("emphasis-beside-a-tilde");

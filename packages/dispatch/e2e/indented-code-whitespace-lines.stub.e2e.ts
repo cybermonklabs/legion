@@ -1,7 +1,8 @@
-/** An indented code block's whitespace-only lines, read in a past version of the spec: the tree
+/** @stack stub
+ *  An indented code block's whitespace-only lines, read in a past version of the spec: the tree
  *  the server read that version's markdown into, drawn by the engine from one fixed answer, so it
  *  runs against typed answers from the builders in `e2e/stub/answers/`
- *  (packages/dispatch/README.md, "The stubbed layer").
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect, type Locator } from "@playwright/test";
 
@@ -30,7 +31,7 @@ import { stubbed } from "./stub/stub-test";
 //
 // What the row reads is the version the server already stored, so it runs against typed answers
 // from the builders in `e2e/stub/answers/` rather than against a harness
-// (packages/dispatch/README.md, "The stubbed layer"); its state is
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); its state is
 // `states/indented-code-whitespace-lines.ts`.
 
 const test = stubbed<PastVersionScene>();

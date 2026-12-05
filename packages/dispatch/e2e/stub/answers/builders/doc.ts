@@ -9,12 +9,12 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type * as ProofHeadless from "@legion/proof-editor/headless";
+import { Y } from "@legion/proof-editor/sync-wire";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
-import * as Y from "yjs";
 
 import shippedBlockSchemaJson from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with {
   type: "json",

@@ -2,11 +2,11 @@
  *  answerer (`e2e/stub/answers/sockets.ts`) held against captured Hocuspocus / Yjs frames from the
  *  real server (plan D10, section 5 "Doc frames"). */
 import { describe, expect, test } from "bun:test";
+import { Y } from "@legion/proof-editor/sync-wire";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
-import * as Y from "yjs";
 
 import {
   buildDocState,

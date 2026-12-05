@@ -14,8 +14,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveServerFrame } from "@legion/contracts";
+import { Y } from "@legion/proof-editor/sync-wire";
 import * as encoding from "lib0/encoding";
-import * as Y from "yjs";
 
 import shippedBlockSchemaJson from "../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with {
   type: "json",
