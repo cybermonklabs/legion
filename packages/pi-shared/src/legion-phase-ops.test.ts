@@ -340,6 +340,29 @@ test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the
   expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
 });
 
+// The daemon refuses an implementer's completion whose open pull request stands at another head
+// HANDOFF_NO_PULL_REQUEST, naming jj commands that stand on that head or carry the pull request to
+// the pushed commit, each run in the completing task's working copy and on its branch
+// (`implementationPullRequest` in packages/daemon/internal/api/handoff.go, through
+// Options.WorkingCopyArg): `"$LEGION_WORKSPACE"` and `legion/<issue>` are those of the task that
+// holds the issue's own branch alone, and a task on a branch of its own works in its own copy. The
+// description's remedy names the same three commands over the task's copy and branch.
+test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's working copy on the task's branch", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf("HANDOFF_NO_PULL_REQUEST: ");
+  expect(opens, "the description names no HANDOFF_NO_PULL_REQUEST remedy").toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
+  expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
+    "jj -R <copy> git fetch",
+    "jj -R <copy> new <branch>@origin",
+    "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
+  ]);
+  expect(clause).toContain(
+    "`<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
+      '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch'
+  );
+});
+
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
   const { ops, routes } = runtime();
   const refusals = [
