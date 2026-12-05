@@ -474,19 +474,17 @@ func (h *harness) relaunch(token claim.Token) string {
 	return h.bootToken(token)
 }
 
+// stored is token's claim as the store holds it, whatever claim project it is written under.
 func (h *harness) stored(token claim.Token) supervise.Claim {
 	h.t.Helper()
-	claims, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+	c, found, err := h.store.ReadClaim(h.ctx, token)
 	if err != nil {
-		h.t.Fatalf("read the claims: %v", err)
+		h.t.Fatalf("read claim %s: %v", token, err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		h.t.Fatalf("the store holds no claim %s", token)
 	}
-	h.t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // recordIssue writes a workflow issue, as admission would have.

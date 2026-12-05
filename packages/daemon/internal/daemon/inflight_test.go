@@ -537,8 +537,7 @@ func bootSwept(t *testing.T, logs *syncBuffer) {
 	})
 }
 
-// storedClaim is token's claim as the store holds it, as the next boot reads it: among the claims
-// of the claim project token names, which the daemon writes each claim of its project under.
+// storedClaim is token's claim as the store holds it, as the next boot reads it.
 func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -547,27 +546,14 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.EveryClaimOfProject(ctx, claimProjectOf(t, token))
+	c, found, err := st.ReadClaim(ctx, token)
 	if err != nil {
-		t.Fatalf("read the claims: %v", err)
+		t.Fatalf("read claim %s: %v", token, err)
 	}
-	return storedOf(t, claims, token)
-}
-
-// claimProjectOf is the project token token spells, the claim project its claim is stored under:
-// an issue's agent's (claim.Token.Project) or the controller's (claim.ControllerToken).
-func claimProjectOf(t testing.TB, token claim.Token) string {
-	t.Helper()
-	if project, ok := token.Project(); ok {
-		return project
+	if !found {
+		t.Fatalf("the store holds no claim %s", token)
 	}
-	if project, ok := strings.CutPrefix(string(token), "legion-"); ok {
-		if project, ok = strings.CutSuffix(project, "-controller"); ok && claim.ControllerToken(project) == token {
-			return project
-		}
-	}
-	t.Fatalf("%s is no claim token of a project", token)
-	return ""
+	return c
 }
 
 // storedOf is token's claim among the stored claims.
