@@ -803,6 +803,17 @@ check "exits 1" "$(is "$status" 1)"
 check "flags the attempt loop of the action's script around bun test" \
   "$(contains "$out" "^FAIL:test-retry	attempt-loop	\.github/actions/check/check\.sh${colon}2	.*bun test")"
 
+echo "case: a test retry is detected when its counter is not named attempt"
+root=$(fixture retry-counter)
+cat > "$root/.github/scripts/retry.sh" <<'SH'
+#!/usr/bin/env bash
+for retry in 1 2 3; do
+  go test ./... && break
+done
+SH
+run_tool "$root" retries
+check "rejects the loop that repeats go test after failure" "$(is "$status" 1)"
+
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
 # ---------------------------------------------------------------------------
