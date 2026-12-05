@@ -603,8 +603,9 @@ async function runSharedCodexOwner(
   )
   let standby: ChildProcess | undefined
   let creatingStandby: Promise<void> | undefined
+  let idleExit = false
   const provisionStandby = (): Promise<void> => {
-    if (standbyFor !== undefined || standby !== undefined) return Promise.resolve()
+    if ((standbyFor !== undefined && !idleExit) || standby !== undefined) return Promise.resolve()
     creatingStandby ??= (async () => {
       if (await hasStandbyServer(serversDirectory, owner)) return
       if (processStarted(codexPid) !== started) return
@@ -628,13 +629,18 @@ async function runSharedCodexOwner(
   let shutdownStandby: Promise<boolean> | undefined
   const findShutdownStandby = async (): Promise<boolean> => {
     await markCodexServerStopping(serversDirectory, owner)
-    if (!signal.aborted || processStarted(codexPid) !== started || !sharedAppServer(codexPid))
+    if (
+      (!signal.aborted && !idleExit) ||
+      processStarted(codexPid) !== started ||
+      !sharedAppServer(codexPid)
+    )
       return false
     if (await hasStandbyServer(serversDirectory, owner)) return true
-    if (standbyFor !== undefined) return false
+    if (standbyFor !== undefined && !idleExit) return false
 
-    // SessionStart may have written a sibling's record between our last scan and Codex closing
-    // this MCP server. Its hook saw this process as owner, so we must arrange its successor.
+    // The stopping marker must precede this final scan: a hook that already saw us accepting
+    // left its record for this scan; a later hook sees the marker and prepares a successor.
+    // An idle standby must also replace itself when that earlier hook wrote a new thread.
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
     if (live.size < 2 && [...live.keys()].every((thread) => threads.has(thread))) return false
     await provisionStandby()
@@ -714,6 +720,7 @@ async function runSharedCodexOwner(
           }
         }
         if (standbyFor !== undefined && state.live.size === 0 && threads.size === 0) {
+          idleExit = true
           await cleanup
           return
         }

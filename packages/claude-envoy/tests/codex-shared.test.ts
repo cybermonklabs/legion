@@ -16,9 +16,11 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { z } from "zod"
+import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import {
   markSharedCodexThreadEnded,
   processStarted,
+  recordSharedCodexRegistration,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
@@ -81,7 +83,13 @@ function childrenOf(parent: number): number[] {
  * reading the shell's standard input as Codex keeps each server's MCP pipe open, against a stand-in
  * listener and NATS hub.
  */
-async function startSharedAppServer(servers: number) {
+async function startSharedAppServer(
+  servers: number,
+  options: {
+    readonly standby?: boolean
+    readonly beforeDeregister?: (session: string) => Promise<void>
+  } = {},
+) {
   const root = makeDirectory()
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
@@ -117,10 +125,12 @@ async function startSharedAppServer(servers: number) {
         })
       }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+        const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
         deregistrations.push({
           instance: url.searchParams.get("client_instance_id"),
-          session: decodeURIComponent(url.pathname.slice("/v1/sessions/".length)),
+          session,
         })
+        await options.beforeDeregister?.(session)
         return new Response(null, { status: 200 })
       }
       return Response.json({ error: "not found" }, { status: 404 })
@@ -141,7 +151,9 @@ async function startSharedAppServer(servers: number) {
     [
       "sh",
       "-c",
-      'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      options.standby === true
+        ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+        : 'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" "$3" --host codex <&3 & i=$((i + 1)); done; wait',
       "app-server",
       String(servers),
       process.execPath,
@@ -211,6 +223,13 @@ async function startSharedAppServer(servers: number) {
   /** Loads thread `thread` again, as `SessionStart` with `source: "resume"` does: a new load. */
   const load = (thread: string, directory: string): Promise<void> =>
     record(thread, directory, "resume")
+  /** A registration a previous owner left, for the successor's client-instance guarded cleanup. */
+  const leaveRegistration = (thread: string, instance: string): Promise<void> =>
+    recordSharedCodexRegistration(
+      join(threads, `${thread}.json`),
+      generations.get(thread) ?? "",
+      instance,
+    )
   /** Each `codex queue` call's arguments. */
   const queued = (): string[][] => {
     let text = ""
@@ -275,6 +294,7 @@ async function startSharedAppServer(servers: number) {
     end,
     hub,
     live,
+    leaveRegistration,
     load,
     queued,
     record,
@@ -284,6 +304,7 @@ async function startSharedAppServer(servers: number) {
     send,
     serversDirectory,
     serversInOrder,
+    startStandby: () => app.stdin.write(`${started}\n`),
   }
 }
 
@@ -490,13 +511,85 @@ describe("under Codex's shared app server", () => {
         run.hub.subscribed.filter((each) => each === deliverSubject(B)).length === 2,
       "thread B's relay subject on the next server",
     )
-    expect(
-      await callSharedCodexTool(
+    const whoami = () =>
+      callSharedCodexTool(
         run.serversDirectory,
         { args: {}, name: "envoy_whoami", thread: B },
         AbortSignal.timeout(PROCESS_WAIT_MS),
-      ),
-    ).toMatchObject({ session_id: B })
+      )
+    await waitFor(
+      () =>
+        whoami().then(
+          () => true,
+          () => false,
+        ),
+      "thread B's runtime on the next server to answer",
+      run.describeState,
+      PROCESS_WAIT_MS,
+    )
+    expect(await whoami()).toMatchObject({ session_id: B })
+  })
+
+  test("a first prompt recorded after an idle standby's empty scan is registered by its successor", async () => {
+    const clearing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let held = false
+    const run = await startSharedAppServer(0, {
+      standby: true,
+      beforeDeregister: async (session) => {
+        if (session !== A || held) return
+        held = true
+        clearing.resolve()
+        await release.promise
+      },
+    })
+    try {
+      const previousInstance = "a".repeat(32)
+      await run.record(A, "alpha")
+      await run.leaveRegistration(A, previousInstance)
+      await run.end(A)
+      run.startStandby()
+      // No runtime was started for A. Its old registration's DELETE holds the idle owner's
+      // cleanup after its empty scan, precisely where a first prompt could be missed.
+      await clearing.promise
+      await run.record(B, "beta")
+      // SessionStart writes the record before this check. Seeing this owner, it starts no helper.
+      const departing = await acceptingCodexOwner(run.serversDirectory)
+      expect(departing).toBeDefined()
+      release.resolve()
+      await waitFor(
+        async () => run.live(B),
+        "the late first prompt registered by a successor",
+        run.describeState,
+        10_000,
+      )
+      await until(
+        run,
+        () => !run.serversInOrder().includes(departing?.pid ?? 0),
+        "the idle standby's entry removed",
+      )
+      const whoami = () =>
+        callSharedCodexTool(
+          run.serversDirectory,
+          { args: {}, name: "envoy_whoami", thread: B },
+          AbortSignal.timeout(10_000),
+        )
+      await waitFor(
+        () =>
+          whoami().then(
+            () => true,
+            () => false,
+          ),
+        "the late first prompt's runtime to answer",
+        run.describeState,
+        10_000,
+      )
+      expect(await whoami()).toMatchObject({ session_id: B })
+      // A replacement must keep the newly live runtime, not clean it as an ended registration.
+      expect(run.deregistrations).toEqual([{ instance: previousInstance, session: A }])
+    } finally {
+      release.resolve()
+    }
   })
 })
 
