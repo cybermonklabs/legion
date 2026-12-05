@@ -1605,7 +1605,7 @@ func fillTable(t *builder) {
 		StateRegistered, StateReady, StateIdle)
 	t.row(onSuspend, "a suspension of a claim in a turn is held for that turn's end, since stopping the agent now would cut its turn off, unless no process stands behind the claim: that one is suspended here",
 		holdSuspension, []ClaimState{StateSuspended}, StateWorking)
-	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake waits over no process: that one is suspended here", holdSuspendUntilReady,
+	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake, or its wait out of the hour of its failed launches, waits over no process: that one is suspended here", holdSuspendUntilReady,
 		[]ClaimState{StateSuspended}, StateLaunching, StateShimConnected)
 	t.row(onSuspend, "already suspended: an operator's suspend takes the suspension over", suspendedAgain, nil, StateSuspended)
 	t.ignore(onSuspend, notRegistered,
@@ -3377,8 +3377,10 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// episode they measure ended when this agent came up (Claim.PendingCause,
 	// Claim.LastStartFailure). A start failure kept past it would read, on a claim launching
 	// again later, as the reason it is not running now (dispatch://INFRA-5463).
-	// The start failure's time goes with it (Claim.LastStartFailureAt).
+	// The start failure's time goes with it (Claim.LastStartFailureAt), and so does the hour of
+	// failed launches the count stands beside (Claim.LaunchFailureTimes).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
+	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
@@ -3599,6 +3601,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
+		// A retry a person or the controller asks starts the hour of the claim's failed launches
+		// over as well; the workflow's own, which a start row makes of every failed claim it meets
+		// however often that claim fails, leaves it, so the claim waits out that hour all the same
+		// (Claim.LaunchFailureTimes, launchFailuresFull, dispatch://INFRA-8048 R3).
+		if _, asked := ev.(RequestAskedRetry); asked {
+			m.clearLaunchFailures()
+		}
 	})
 }
 

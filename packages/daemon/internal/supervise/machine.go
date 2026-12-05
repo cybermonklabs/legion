@@ -352,6 +352,18 @@ type Claim struct {
 	Enrollment *Enrollment
 	State      ClaimState
 	Budgets    Budgets
+	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
+	// within the last launchFailureWindow was charged, oldest first, and at most
+	// launch_failure_limit of them: the window a claim's launches are held to
+	// (dispatch://INFRA-8048 R3). A claim whose window holds the limit is launched no more until
+	// the oldest of them is an hour old (launchFailuresFull, waitOutLaunchFailures). It goes where
+	// Budgets.LaunchFailures goes at the agent's ready (ready, dropOutlivedRelaunch) and at a retry
+	// a person or the controller asks (RequestAskedRetry), and nowhere else: the workflow's own
+	// retry of a failed claim, which starts the budget over, leaves it, which is what kept
+	// infra-898-reviewer launching 39 times in one hour on 2026-12-05 with a limit of 20. It is
+	// persisted (claims.launch_failure_times), so a daemon restart reads the window the daemon
+	// before it left.
+	LaunchFailureTimes []time.Time
 	// Failure is the reason a terminally failed claim could not continue. It is cleared before a
 	// retry and persisted so a daemon restart can report the same failure to the workflow.
 	Failure string
@@ -2770,6 +2782,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {
 		return err
 	}
+	// A retry a person or the controller asks of a claim that waits out the hour of its failed
+	// launches is that hour's reset, which the launching row would refuse (retryHeldLaunch). No
+	// wake was dropped above for it: such a claim holds none.
+	if decided, err := m.retryHeldLaunch(ctx, ev); decided {
+		if m.refusal == nil {
+			err = errors.Join(err, m.settle(ctx))
+		}
+		return err
+	}
 	k := key{m.claim.State, kindOf(ev)}
 	r, ok := table[k]
 	if !ok {
@@ -3552,12 +3573,17 @@ func StoredClaim(c Claim) Claim {
 // launch the project pause's gate holds is no such wake: it has no moment to run and waits in no
 // pacing (wake.pause), so it is published as none. Nor is a launch waiting for its issue pod's
 // start (wake.park): it has no moment either, and the daemon's state does not show that wait
-// (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
+// (dispatch://INFRA-5297's decision; the start and load-end lines are its record). A launch held
+// for its claim's failed launches (waitOutLaunchFailures) is published as a wake of its own kind,
+// WakeLaunchHeld, with the moment the hold ends (publishedView.until), which nothing moves: it is
+// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
+	} else if m.waitsOutLaunchFailures() {
+		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
 	m.view.Store(view)
 }
@@ -3574,19 +3600,22 @@ func (m *Machine) pacedWake() *wake {
 
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
-// holds none (wake.place).
+// holds none (wake.place); for a launch held for its claim's failed launches, the moment that hold
+// ends (until), the zero time for every other view.
 type publishedView struct {
 	ClaimView
 	place *wakepace.Place
+	until time.Time
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero
 // time for a wake that holds no place. A place the pacer has let out since the publish is a wake
 // about to run, not one that waits, so it is named at the moment it was let out until the
-// decision that runs it publishes again.
+// decision that runs it publishes again. A launch held for its claim's failed launches holds no
+// place and is named at the moment its hold ends.
 func (p *publishedView) due() time.Time {
 	if p.place == nil {
-		return time.Time{}
+		return p.until
 	}
 	return p.place.Estimate()
 }
@@ -3625,10 +3654,10 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree and the refresh gate's reclaimCredit; the sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
-// sections there are now.
+// ReadProcess, Retree, ForgetLaunchFailures and the refresh gate's reclaimCredit; the sections
+// that take mu without it are Claim, OnDurableState, Wait, compaction and the two goroutine tails
+// in delivery.go and secrets.go. It is that rule a section added later has to keep, rather than
+// this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -4116,7 +4145,14 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // pause's let-out (runWake, podStartDue) — after a try that failed, before the next
 // (launchTries), and here, where a retry relaunchLater armed comes back over a claim left
 // launching with no process (the probe interval's, the session store's, the pod round's, the
-// lifecycle check's, a failed read's, a rebuild's).
+// lifecycle check's, a failed read's, a rebuild's, the hour of its failed launches').
+//
+// A claim whose launches failed launch_failure_limit times within the hour is held here, past the
+// two checks above and before the wake gate, so the launch takes no turn of the pacing and is
+// raised again once the oldest of those failures is an hour old (launchFailuresFull,
+// waitOutLaunchFailures, dispatch://INFRA-8048 R3). Every launch reaches it — a death's relaunch,
+// a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
+// around the budget's own failure launches such a claim inside that hour.
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
 	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
 	if err := m.checkLaunch(ctx); err != nil {
@@ -4124,6 +4160,9 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 	}
 	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
 		return err
+	}
+	if until, full := m.launchFailuresFull(); full {
+		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -4434,6 +4473,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
 		if spent {
 			return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+		}
+		// The launch tries itself again in this loop rather than at a turn of the pacing, so the
+		// hour of the claim's failed launches is read here as launchAfter reads it for every other
+		// launch: a try that fills it is the last, and the launch waits out the hour
+		// (waitOutLaunchFailures). The process this launch let go is stopped already, above.
+		if until, full := m.launchFailuresFull(); full {
+			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
 		}
 		l.charged = true
 		// A charged failure ends whatever wait this launch retried: a refusal on the next try is
@@ -7115,6 +7161,7 @@ func copyClaim(c Claim) Claim {
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
+	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
 	c.EndedWork = c.EndedWork.clone()
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)

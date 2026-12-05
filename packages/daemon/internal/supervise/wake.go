@@ -29,11 +29,13 @@ import (
 )
 
 // WakeKind is which of the daemon's paced lanes a wake is in, and the whole of what the line that
-// wake writes says it was (wakeRan, WakeRanFields). The three below are every lane the daemon has
-// named — `launch`, `plugin-refresh` and `catch-up` — and each of them draws from the one limiter
-// the daemon builds (internal/wakepace, openSupervision in internal/daemon), because what an
-// Anthropic organization's per-minute uncached-input cap counts is the context a woken session
-// reads, not whether the daemon started a process for it.
+// wake writes says it was (wakeRan, WakeRanFields). The first three below are every lane the
+// daemon has named — `launch`, `plugin-refresh` and `catch-up` — and each of them draws from the
+// one limiter the daemon builds (internal/wakepace, openSupervision in internal/daemon), because
+// what an Anthropic organization's per-minute uncached-input cap counts is the context a woken
+// session reads, not whether the daemon started a process for it. The fourth, `launch-held`, is a
+// launch held out of that limiter for its claim's failed launches, which the views name beside
+// them so a reader sees that launch wait (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
 // other decision of this package raises, and the relaunch the stale-plugin refresh lane raises,
@@ -80,10 +82,21 @@ const (
 	// one, and it is the one kind here that starts no process; it is declared beside the other
 	// two so that the daemon's lanes are named in one place.
 	WakeCatchUp WakeKind = "catch-up"
+	// WakeLaunchHeld is no lane of the pacing: it is a launch the daemon holds out of the pacing
+	// because its claim's launches failed launch_failure_limit times within the hour
+	// (waitOutLaunchFailures, dispatch://INFRA-8048 R3). No machine parks a wake of it; the view
+	// names it for the claim the hold waits over (publish), with the moment the hold ends, which
+	// is the moment its launch is raised again and no estimate of the pacing's, so a reader of the
+	// state is told that the claim waits and until when, where it would otherwise read a launching
+	// claim with no wake and no reason. The launch it holds starts a process (StartsProcess), so a
+	// delivery the daemon's outbox holds for that launch waits for its end as it waits for a paced
+	// turn (internal/daemon's wakeForDelivery).
+	WakeLaunchHeld WakeKind = "launch-held"
 )
 
-// StartsProcess is whether a wake of this kind brings a role process up: the launch and the
-// stale-plugin refresh's relaunch, and not the outbox's catch-up, which wakes a session that is
+// StartsProcess is whether a wake of this kind brings a role process up: the launch, the
+// stale-plugin refresh's relaunch and the launch held for its claim's failed launches, and not
+// the outbox's catch-up, which wakes a session that is
 // already running. It is the question every decision about a waiting wake really asks, and each
 // of them asks it here rather than naming a kind — the delivery held back from a process a wake
 // is about to let go (sendPending), the observations and the probe that wake stands in for
@@ -100,7 +113,7 @@ const (
 // It is exported for those last two readers, which are in internal/api and internal/daemon;
 // nothing outside this package writes a kind.
 func StartsProcess(kind WakeKind) bool {
-	return kind == WakeLaunch || kind == WakePluginRefresh
+	return kind == WakeLaunch || kind == WakePluginRefresh || kind == WakeLaunchHeld
 }
 
 // WakePace is the pace the daemon lets the wakes it causes out at — in this package, every role
@@ -862,7 +875,8 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // agent's ready would have set the launch failures to 0 (ready), and the process the claim keeps is
 // that healthy launch. So where the kept agent is already up, having said it is ready (ready,
 // working or idle, no state of unready), the drop sets the launch failures to 0 as that ready
-// would, and touches no other count. It reads no raise: whichever raise charged the
+// would, with the hour of them it keeps beside (Claim.LaunchFailureTimes), and touches no other
+// count. It reads no raise: whichever raise charged the
 // death's launch failure — the one that parked this wake, or an earlier one whose wake a restart
 // lost or whose turn the lifecycle recheck refused, its charge kept in memory or in the store
 // (deathLaunchFailureCharged) — and whatever the claim counted before the death, the count reads
@@ -895,6 +909,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 	m.wake = nil
 	if !slices.Contains(unready, m.claim.State) {
 		m.claim.Budgets.LaunchFailures = 0
+		m.clearLaunchFailures()
 	}
 	if m.claim.PendingCause == CauseDied && Charges(m.processOutcome(runtime.OutcomeProcessDied)) {
 		m.claim.PendingCause = ""

@@ -1,0 +1,355 @@
+package supervise
+
+// dispatch://INFRA-8048 R3, check c-failure-limit: a claim whose launches end before ready
+// launch_failure_limit times within the hour is launched no more in that hour, and takes no turn of
+// either queue of the wake pacing, until the hour has passed or a retry a person or the controller
+// asks starts its count over. A launch that reaches ready clears the count. A launch a suspension
+// or the daemon's stop cancels, and an end the charge policy exempts (Charges), adds nothing.
+//
+// On 2026-12-05 infra-898-reviewer, whose role-init failed at every launch, launched 28, 39 and 25
+// times in the 16Z, 17Z and 18Z hours against a limit of 20. Its launch budget ran out and failed
+// the claim three times, and each time the next attempt of its start row, which the outbox retried
+// every minute because its delivery was refused, retried the failed claim (the outbox's
+// RequestRetry), and that retry started the budget over. The first row below is that walk.
+//
+// The negative control is a launch that never reached ready counted nowhere but the budget the
+// workflow's retry starts over (chargeLaunch recording no time): the first row then fails at the
+// 21st launch, which the retry makes at once.
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+)
+
+// failureLimit is INFRA's launch_failure_limit on 2026-12-05.
+const failureLimit = 20
+
+// windowLimits sets a machine's launch failure limit to failureLimit.
+func windowLimits(d *Deps) { d.Limits.LaunchFailures = failureLimit }
+
+// windowHarnessOf is a harness over c, which the store holds, whose launch budget runs out at
+// failureLimit, paced at the shipped rate where paced is set.
+func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if paced {
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+	}
+	windowLimits(&h.deps)
+	h.token = c.Token
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}
+
+// failBeforeReady ends the launch the claim records before its agent is ready, its process found
+// gone, and lets the pacing's next turn come, which a relaunch of that end takes.
+func failBeforeReady(h *harness) {
+	h.t.Helper()
+	h.observe(runtime.Gone)
+	h.advance(wakeInterval + wakePart)
+}
+
+// wantWaitingOutTheHour fails unless the claim was asked to start starts times, waits launching
+// with no process and no failure, holds no place in either queue of the pacing, and its view names
+// the held launch due at until, the moment the hold ends.
+func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
+	h.t.Helper()
+	h.wantStarts(h.token, starts)
+	for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+		if c.State != StateLaunching || c.Locator != nil {
+			h.t.Fatalf("%s is %s over %+v, want launching with no process while it waits out the hour", whose, c.State, c.Locator)
+		}
+	}
+	h.wantNoFailure()
+	if held := h.m.View().WakeWaiting; held == nil || held.Kind != WakeLaunchHeld || !held.At.Equal(until) {
+		h.t.Fatalf("the claim's view names wake %+v, want a %s wake due at %s", held, WakeLaunchHeld, until)
+	}
+	if first, second := h.deps.WakePace.Pacer.Lengths(); first != 0 || second != 0 {
+		h.t.Fatalf("the pacing's queues hold %d and %d places, want none: the claim takes no turn of either", first, second)
+	}
+}
+
+// failedWithinTheHour is a claim failed at the limit whose last failures failed launches were
+// charged one a minute up to a minute ago, as the store holds it.
+func failedWithinTheHour(failures int) Claim {
+	c := queuedClaim()
+	c.State, c.Generation = StateFailed, failureLimit
+	c.Budgets.LaunchFailures = failureLimit
+	c.Failure, c.FailureCause, c.FailedAt = "launch failures ran out", CauseDied, epoch
+	for i := range failures {
+		c.LaunchFailureTimes = append(c.LaunchFailureTimes, epoch.Add(time.Duration(i-failures)*time.Minute))
+	}
+	return c
+}
+
+func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
+	t.Run("the launches that end before ready within the hour hold the next one until the hour has passed", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), true)
+		h.launch()
+		first := h.clock.Now()
+		for launch := 1; launch < failureLimit; launch++ {
+			failBeforeReady(h)
+			h.wantStarts(h.token, launch+1)
+		}
+		h.observe(runtime.Gone)
+		h.wantState(StateFailed)
+		h.wantStarts(h.token, failureLimit)
+
+		// The workflow's retry of the failed claim — the start row infra-898-reviewer's outbox
+		// retried every minute — starts the budget over and launches nothing: the hour of the
+		// first failure has not passed.
+		h.advance(time.Minute)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+		h.wantBudgets(Budgets{})
+
+		h.advance(first.Add(time.Hour - time.Second).Sub(h.clock.Now()))
+		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+
+		h.advance(time.Second)
+		h.wantStarts(h.token, failureLimit+1)
+		h.wantState(StateLaunching)
+
+		// The 21st launch fails as well. The budget the retry started over counts one, but the
+		// hour ending now holds the limit again, the second failure's to the 21st, so the claim
+		// waits rather than failing, until the second failure is an hour old.
+		second := first.Add(wakeInterval + wakePart)
+		h.observe(runtime.Gone)
+		wantWaitingOutTheHour(h, failureLimit+1, second.Add(time.Hour))
+		h.wantBudgets(Budgets{LaunchFailures: 1})
+
+		h.advance(second.Add(time.Hour - time.Millisecond).Sub(h.clock.Now()))
+		wantWaitingOutTheHour(h, failureLimit+1, second.Add(time.Hour))
+		h.advance(time.Millisecond)
+		h.wantStarts(h.token, failureLimit+2)
+	})
+
+	t.Run("a controller's retry of the failed claim launches it at once with its count started over", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), true)
+		h.launch()
+		for launch := 1; launch < failureLimit; launch++ {
+			failBeforeReady(h)
+		}
+		h.observe(runtime.Gone)
+		h.wantState(StateFailed)
+
+		h.advance(time.Minute)
+		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+
+		h.wantStarts(h.token, failureLimit+1)
+		h.wantBudgets(Budgets{})
+		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the retried claim counts the failed launches %v, want none", times)
+		}
+		failBeforeReady(h)
+		h.wantStarts(h.token, failureLimit+2)
+	})
+
+	t.Run("a controller's retry of a claim that waits out the hour launches it at once with its count started over", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{})
+		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the retried claim counts the failed launches %v, want none", times)
+		}
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 {
+			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
+		}
+	})
+
+	// The API's retry of a failed phase worker empties the window before it restarts the phase,
+	// whose start reaches the claim as the workflow's retry (internal/api's retryStart). Where that
+	// retry held the claim since the API read it failed, the hold ends with the window.
+	t.Run("a person's retry that empties the window of a claim the workflow's retry holds launches it", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		if err := h.m.ForgetLaunchFailures(h.ctx, SuspendedByOperator); err != nil {
+			t.Fatalf("empty the window: %v", err)
+		}
+		h.advance(0)
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 {
+			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
+		}
+		if wake := h.m.View().WakeWaiting; wake != nil && wake.Kind == WakeLaunchHeld {
+			t.Fatalf("the claim's view names the wake %+v, want no launch held", wake)
+		}
+	})
+
+	t.Run("a person's retry that empties the window of a failed claim lets the workflow's retry launch it", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		if err := h.m.ForgetLaunchFailures(h.ctx, SuspendedByOperator); err != nil {
+			t.Fatalf("empty the window: %v", err)
+		}
+		h.wantState(StateFailed)
+		if stored := h.store.load(h.token); len(stored.LaunchFailureTimes) != 0 {
+			t.Fatalf("the store counts the failed launches %v, want none", stored.LaunchFailureTimes)
+		}
+
+		h.must(RequestRetry{Claim: h.token})
+
+		h.wantStarts(h.token, 1)
+		h.wantState(StateLaunching)
+	})
+
+	t.Run("a suspension of a claim that waits out the hour suspends it at once", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		h.must(RequestRetry{Claim: h.token})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+
+		h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the issue", By: SuspendedByOperator})
+
+		h.wantState(StateSuspended)
+		if stored := h.store.load(h.token); stored.State != StateSuspended {
+			t.Fatalf("the store holds the claim %s, want it suspended", stored.State)
+		}
+		h.advance(time.Hour)
+		h.wantStarts(h.token, 0)
+	})
+
+	// A start the runtime refuses is tried again in the launch's own loop, at no turn of the
+	// pacing, so the hour is read there too: the refusal that fills it is the last try.
+	t.Run("a launch the runtime refuses is tried no more once the hour holds the limit", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit-1), false)
+		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
+
+		if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, errBoom) {
+			t.Fatalf("the retry answered %v, want the runtime's refusal of its one try", err)
+		}
+
+		h.wantCalls("Spawn", 1)
+		h.wantState(StateLaunching)
+		h.wantNoFailure()
+		h.wantBudgets(Budgets{LaunchFailures: 1})
+		if times := h.claim().LaunchFailureTimes; len(times) != failureLimit {
+			t.Fatalf("the claim counts the failed launches %v, want %d", times, failureLimit)
+		}
+		// The oldest of the twenty was charged 19 minutes before the retry, so the hold lasts 41.
+		h.advance(41*time.Minute - time.Second)
+		h.wantCalls("Spawn", 1)
+		h.advance(time.Second)
+		h.wantCalls("Spawn", 2)
+	})
+
+	t.Run("a launch that reaches ready clears the count", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), true)
+		h.launch()
+		for launch := 1; launch < failureLimit; launch++ {
+			failBeforeReady(h)
+		}
+		h.connect()
+		h.register()
+		h.ready()
+		if times := h.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the ready claim counts the failed launches %v, want none", times)
+		}
+
+		failBeforeReady(h)
+
+		h.wantStarts(h.token, failureLimit+1)
+		if times := h.claim().LaunchFailureTimes; len(times) != 1 {
+			t.Fatalf("the claim counts the failed launches %v after the ready, want the one death since", times)
+		}
+	})
+
+	t.Run("a launch a suspension cancels adds nothing", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), false)
+		h.launch()
+		started, cut := make(chan struct{}), make(chan error, 1)
+		h.rt.OnSpawn = func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			cut <- ctx.Err()
+			return ctx.Err()
+		}
+		dying := make(chan error, 1)
+		go func() {
+			dying <- h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
+		}()
+		<-started
+		suspended := make(chan error, 1)
+		go func() {
+			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+		}()
+		if err := <-cut; err == nil {
+			t.Fatal("the relaunch ran to completion, want it cut short by the suspension")
+		}
+		<-dying
+		if err := <-suspended; err != nil {
+			t.Fatalf("the suspend answered %v, want the claim suspended", err)
+		}
+		h.rt.OnSpawn = nil
+
+		h.wantState(StateSuspended)
+		h.wantBudgets(Budgets{LaunchFailures: 1})
+		if times := h.claim().LaunchFailureTimes; len(times) != 1 {
+			t.Fatalf("the claim counts the failed launches %v, want the one death and not the relaunch the suspension cut short", times)
+		}
+	})
+
+	t.Run("a launch the daemon's stop cancels adds nothing", func(t *testing.T) {
+		h := windowHarnessOf(t, queuedClaim(), false)
+		h.launch()
+		started := make(chan struct{})
+		h.rt.OnSpawn = func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		stopping, stop := context.WithCancel(h.ctx)
+		dying := make(chan error, 1)
+		go func() {
+			dying <- h.m.Handle(stopping, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
+		}()
+		<-started
+		stop()
+		if err := <-dying; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the relaunch the stop cut short answered %v, want its context's cancellation", err)
+		}
+		h.m.Wait()
+		h.rt.OnSpawn = nil
+
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{LaunchFailures: 1})
+		if times := h.claim().LaunchFailureTimes; len(times) != 1 {
+			t.Fatalf("the claim counts the failed launches %v, want the one death and not the relaunch the stop cut short", times)
+		}
+	})
+
+	t.Run("an end the charge policy exempts adds nothing", func(t *testing.T) {
+		r := newByIDRig(t, byIDQueued(0), func(h *harness) {
+			olderLauncher(h)
+			windowLimits(&h.deps)
+		})
+		r.startByAgentLookup()
+
+		r.observe(runtime.Gone)
+
+		if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
+			t.Fatalf("the end was logged %d times by %q, want once: an end the policy charges nothing", len(ends), unchargedEndLine)
+		}
+		r.wantBudgets(Budgets{})
+		if times := r.claim().LaunchFailureTimes; len(times) != 0 {
+			t.Fatalf("the claim counts the failed launches %v, want none for an end the policy exempts", times)
+		}
+	})
+}

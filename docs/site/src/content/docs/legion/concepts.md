@@ -1023,6 +1023,21 @@ the daemon starts the child's architect again, with fresh budgets, at the child'
 start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
+**A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
+each launch failure it counts. A claim with `launch_failure_limit` failed launches within the last
+hour is not launched again until the oldest of them is an hour old, and it takes no turn of the
+wake pacing while it waits, so a role that cannot start takes no turns from the roles that can.
+The workflow's own retry of the failed claim, such as the one a start makes every minute while its
+task cannot be delivered, starts the launch budget over but launches nothing inside that hour. The
+claim waits `launching` with no process, and the daemon logs one WARN line, `supervise: this
+claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
+`limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.
+`legion state` shows the claim's wake as `launch-held`, due at that moment. Only the agent's ready,
+or a retry by a person or the controller (`legion claims retry`, or the controller's retry or fresh
+session), clears the count: such a retry launches the claim at once, a phase worker too, whose
+retry starts its phase again. The project controller's own claim is never held this way: its
+keeper spaces out its own retries.
+
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
 was stale, its prompt retirements ran out, or a provider error ended its turn — with the sentence

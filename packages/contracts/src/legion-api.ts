@@ -819,9 +819,12 @@ const legionHeldOutboxRow = z.object({
  * about to start, and `plugin-refresh`, the relaunch of a process whose plugin speaks an earlier
  * contract than the daemon's, which the stale-plugin lane's own gate admits (contract 73), both
  * held in the claim's machine and lost with a restart, which raises the wave again through its own
- * paths; and
+ * paths;
  * `catch-up`, the notice a start writes to an architect already running in place of a launch,
- * whose outbox row stands held while its place waits in the queue. `kind` is an unconstrained
+ * whose outbox row stands held while its place waits in the queue; and `launch-held`, a launch the
+ * daemon holds out of the pacing because its claim's launches failed `launch_failure_limit` times
+ * within the hour (dispatch://INFRA-8048), which holds no place and whose `dueAt` is the moment
+ * that hold ends rather than an estimate. `kind` is an unconstrained
  * string, so a lane a later daemon names is read rather than refused. `dueAt` is required: the
  * controller's `read_state` summary names the earliest of them (`pi-legion/src/tools.ts`), and
  * the daemon writes it on every wake. The rest is optional, since no plugin code reads it

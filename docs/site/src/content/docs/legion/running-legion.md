@@ -1066,7 +1066,11 @@ What each part is for:
   so a deployment that wants fewer notices raises the number, to 596 at most),
   `review_round_cap` (3),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
-  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
+  bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
+  more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
+  workflow retries, unless the agent comes up ready or a person or the controller retries the
+  claim ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
@@ -1959,21 +1963,25 @@ Closing the terminal leaves the project without one, and the daemon logs
   `none` ([The project's repositories](#the-projects-repositories)).
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and each by claim token with the kind of wake
-  it is — `launch`, a role process about to start; `plugin-refresh`, the relaunch of a session
-  whose plugin speaks an earlier daemon contract, which the daemon replaces at that one wake and
-  asks nothing of first; `catch-up`, the notice a start writes to an
-  architect that is already running — and the pacing's estimate, at the read, of the moment it
-  lets that wake out, by its place in the queues (`wakes waiting: 2 —
+  (`worker_wakes_per_minute`, above), or the daemon holds a launch out of it: how many wait, and
+  each by claim token with the kind of wake it is — `launch`, a role process about to start;
+  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
+  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
+  writes to an architect that is already running; `launch-held`, a launch held out of the pacing
+  because its claim's launches failed `launch_failure_limit` times within the hour — and the
+  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
+  (`wakes waiting: 2 —
   legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later.
-  Nothing waits outside a restart, a re-admission or a stale-plugin wave, which is why an
+  moves it later. A `launch-held` wake holds no place: its `due` is the moment the oldest of those
+  failures is an hour old, when the daemon launches the claim again, and a retry by a person or
+  the controller (`legion claims retry`) launches the claim sooner.
+  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` on it is the pacing's
-  estimate of when the last of that wave goes.
+  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
+  the pacing's estimate of when the last of that wave goes.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2072,8 +2080,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   `strandedClaims` ([A tree does not move after a restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
   `role`, `kind` and `dueAt`, the pacing's estimate, at the read, of the moment it lets the wake
-  out, which a later read can name earlier or later; an array, never null, and empty at every
-  moment outside a wave),
+  out, which a later read can name earlier or later; for a `launch-held` wake, a launch held out
+  of the pacing because its claim's launches failed `launch_failure_limit` times within the hour,
+  `dueAt` is the moment that hold ends; an array, never null, and empty at every moment outside a
+  wave or a hold),
   `repositories` (`live`, one entry for each repository the project's live records name, sorted:
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,
