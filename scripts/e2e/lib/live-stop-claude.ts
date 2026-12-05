@@ -836,7 +836,11 @@ export class ClaudeHost {
     record(this.trace, "attribution", JSON.stringify({ id, uuid: event.uuid, literal }));
   }
 
-  /** The final native answer after this exact Send, followed by its own normal turn end. */
+  /**
+   * The native answer to this exact Send that carries the token, in a turn that ends normally.
+   * The token may be in any assistant row of that turn, since the model can write it before
+   * its tool calls.
+   */
   async answered(
     literal: string,
     token: string,
@@ -862,9 +866,14 @@ export class ClaudeHost {
       const assistant = rows
         .slice(userAt + 1)
         .reverse()
-        .find((row) => row.type === "assistant" && row.sessionId === this.id);
-      const reply = contentText(assistant?.message?.content);
-      if (!assistant?.uuid || !reply.includes(token)) return undefined;
+        .find(
+          (row) =>
+            row.type === "assistant" &&
+            row.sessionId === this.id &&
+            contentText(row.message?.content).includes(token)
+        );
+      if (!assistant?.uuid) return undefined;
+      const reply = contentText(assistant.message?.content);
       const events = this.events.slice(eventsFrom);
       const appendedAt = events.findIndex(
         ({ event }) => event.kind === "append" && event.uuid === assistant.uuid
