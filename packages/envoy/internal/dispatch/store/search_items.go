@@ -24,7 +24,8 @@ import (
 // (RebuildSearchItemsTerms, RefillSearchItems). The release before's worker drains the queue alone
 // (DrainSearchItemsQueue) and writes no statistics. All of them write from the same per-kind read
 // (searchItemSources), compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write
-// through the same upsert.
+// through the same upsert, which also writes the measurement branch's O3 projection of the table
+// (search_items_bm25, writeSearchItemsBM25).
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -354,7 +355,9 @@ const upsertSearchItemsQuery = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search, excluded.title_lexemes)`
 
-// upsertSearchItems writes items and answers how many rows it inserted or changed.
+// upsertSearchItems writes items and answers how many rows it inserted or changed. It writes the
+// items' rows of the O3 projection from the same arrays in the same transaction
+// (writeSearchItemsBM25), so every writer of search_items keeps the projection beside it.
 func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
@@ -382,7 +385,70 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
 	}
+	if err := writeSearchItemsBM25(ctx, tx, kinds, ids, projectKeys, nodeKinds, nodeIDs, texts); err != nil {
+		return 0, err
+	}
 	return tag.RowsAffected(), nil
+}
+
+// search_items_bm25 (migration 20261205191306) is the projection of search_items that option O3
+// of dispatch://INFRA-7302's S1 ranks present search's keyword list by (api/search.go,
+// searchKeywordBM25), on this measurement branch alone: one row for each row of search_items that
+// has a project, in its project's partition, with the row's text as the content pg_textsearch's
+// bm25 index tokenizes and counted, whether the item's node is not reserved for its author, the
+// predicate of that partial index. It holds no row of no project. Every writer of search_items
+// keeps it in the same transaction, under the lock they all take (lockSearchItemsQuery): the
+// upsert (upsertSearchItems, which the worker's batch, the queue drain, the fill and the refill
+// write through), the delete of what is gone (deleteSearchItemsQuery) and the emptying for a reset
+// log (searchItemsEmptyQuery).
+const (
+	// ensureSearchItemsBM25PartitionsQuery makes the partition of each project of $1 that has none
+	// (search_items_bm25_partition), before the batch's rows are routed to it: a project made since
+	// the migration has none until the first batch that writes one of its items.
+	ensureSearchItemsBM25PartitionsQuery = `
+	select public.search_items_bm25_partition(p.project_key)
+	  from (select distinct u.project_key from unnest($1::text[]) as u (project_key) where u.project_key is not null) p`
+	// upsertSearchItemsBM25Query writes the projection's row of each item a source read: $1 to $6
+	// are its kind, id, project_key, node_kind, node_id and text. counted is read now from
+	// graph_nodes, as the term statistics read it (countSearchItemsQuery), so an item whose
+	// visibility alone changed, whose row of search_items the upsert leaves as it is, still moves
+	// its counted here. A row is rewritten only where its counted or its content differs, so a
+	// change of another column of search_items (an author, a written time, a name) rewrites nothing
+	// here. An item whose project changed, or that has none now, loses its row of the other
+	// partition (moved); one of no project writes none.
+	upsertSearchItemsBM25Query = `
+	with u as (
+	  select u.kind, u.id, u.project_key, u.text,
+	         not exists (select from public.graph_nodes g
+	                      where g.kind = u.node_kind and g.id = u.node_id and g.visibility = 'author') as counted
+	    from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+	         as u (kind, id, project_key, node_kind, node_id, text)
+	),
+	moved as (
+	  delete from public.search_items_bm25 b
+	   using u
+	   where b.kind = u.kind and b.id = u.id and b.project_key is distinct from u.project_key
+	)
+	insert into public.search_items_bm25 as b (kind, id, project_key, counted, content)
+	select u.kind, u.id, u.project_key, u.counted, u.text
+	  from u
+	 where u.project_key is not null
+	on conflict (kind, id, project_key) do update
+	   set counted = excluded.counted, content = excluded.content
+	 where (b.counted, b.content) is distinct from (excluded.counted, excluded.content)`
+)
+
+// writeSearchItemsBM25 writes the O3 projection's rows of the items whose columns upsertSearchItems
+// holds in its arrays (upsertSearchItemsBM25Query), in tx, which holds the shared lock, making
+// first the partition of each of their projects that has none.
+func writeSearchItemsBM25(ctx context.Context, tx pgx.Tx, kinds, ids []string, projectKeys []*string, nodeKinds, nodeIDs, texts []string) error {
+	if _, err := tx.Exec(ctx, ensureSearchItemsBM25PartitionsQuery, projectKeys); err != nil {
+		return fmt.Errorf("make the O3 projection's partitions of %d search items: %w", len(kinds), err)
+	}
+	if _, err := tx.Exec(ctx, upsertSearchItemsBM25Query, kinds, ids, projectKeys, nodeKinds, nodeIDs, texts); err != nil {
+		return fmt.Errorf("write the O3 projection of %d search items: %w", len(kinds), err)
+	}
+	return nil
 }
 
 // lockSearchItemsQuery is the one lock every writer of search_items takes before it reads, held
@@ -432,8 +498,14 @@ const drainSearchItemsQueueQuery = `
 
 // deleteSearchItemsQuery deletes the rows of the items a batch claimed and no source read:
 // items deleted, and items no longer searched (a document turned image, a message whose issue
-// went).
+// went). It deletes their rows of the O3 projection too, from whichever partition holds them
+// (projected); the count the statement answers is search_items' alone.
 const deleteSearchItemsQuery = `
+	with projected as (
+	  delete from public.search_items_bm25 b
+	   using unnest($1::text[], $2::text[]) as gone (kind, id)
+	   where b.kind = gone.kind and b.id = gone.id
+	)
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
 	 where s.kind = gone.kind and s.id = gone.id`

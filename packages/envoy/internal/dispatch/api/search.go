@@ -152,13 +152,15 @@ const (
 // whole of the duplication between the two queries. It is the measurement list of
 // dispatch://INFRA-7302's S1 (branch legion/INFRA-7302-ranking, never merged into the issue's
 // branch): each ranking option measured on it changes rank and nothing else. rank scores a row by
-// its vector, searchColumn: search's own statements pass searchKeywordBM25, which reads the term
-// statistics the list writes ahead of its matches for a statement that binds its reader
-// (searchKeywordStatistics). Every arm carries 'keyword' as its own list column, which the shared
-// fused CTE reads to tell this list's rows from the meaning list's; in the keyword-only query it
-// is the only value the column ever takes. Every arm carries q's three filters (searchRowFilters)
-// in the arm itself, so a filtered search reads its own matches as deep as any other search
-// reads, rather than a page of unfiltered ones with the rest struck out.
+// its vector, searchColumn (searchVectorRank). Search's own statements rank the list by
+// searchKeywordBM25 instead (option O3, searchScoredLegs), which scores a row of search_items by
+// pg_textsearch's BM25 in its project's partition of the O3 projection (search_items_bm25),
+// through what the list writes ahead of its matches for a statement that binds its acting
+// credential (searchKeywordBM25Query). Every arm carries 'keyword' as its own
+// list column, which the shared fused CTE reads to tell this list's rows from the meaning list's;
+// in the keyword-only query it is the only value the column ever takes. Every arm carries q's
+// three filters (searchRowFilters) in the arm itself, so a filtered search reads its own matches as
+// deep as any other search reads, rather than a page of unfiltered ones with the rest struck out.
 //
 // The list opens with search_matches: every row of the table whose vector matches q.tsq, of the
 // kinds the statement ranks and of the projects it names (searchProjectScope over the row's own
@@ -200,11 +202,18 @@ const (
 // Postgres casts names.
 //
 // Every match is of the one project $2 names, or of every project where $2 is empty, and every
-// arm keeps a date window of its start alone, and the list writes no term statistics, for a rank
-// that reads none. buildSearchKeywordLegs also supports multiple projects, an end to the date
-// window, an explicit kind set, and the statistics of the reader a statement binds.
+// arm keeps a date window of its start alone, and the list writes nothing ahead of its matches,
+// for a rank that reads nothing there. buildSearchKeywordLegs also supports multiple projects, an
+// end to the date window, an explicit kind set, and what the O3 score of a statement that binds an
+// acting credential reads.
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0, 0)
+	return buildSearchKeywordLegs(searchVectorRank(rank), searchOneProject, searchSince, 0, 0)
+}
+
+// searchVectorRank is rank, a rank of a row by its search vector, as buildSearchKeywordLegs takes
+// a rank: of the row of search_items whose alias it is passed, by that row's search column.
+func searchVectorRank(rank func(searchColumn string) string) func(row string) string {
+	return func(row string) string { return rank(row + ".search") }
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
@@ -239,23 +248,26 @@ const (
 )
 
 // buildSearchKeywordLegs emits search_matches (searchKeywordLegs) and the arms admitted by kinds,
-// for the given project and date scope. The kinds the arms leave out are left out of
-// search_matches too, so a search of one kind materializes none of another kind's matches. Where
-// seen is a statement's parameter of the acting credential, it emits before search_matches the
-// term statistics of the reader the statement binds after it (searchKeywordStatistics, over
-// searchSees(seen) and the same project scope), which searchKeywordBM25 reads; where seen is 0, it
-// emits none, for a rank that reads none.
-func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds, seen int) string {
+// for the given project and date scope. rank is the rank of a row of search_items by the alias
+// the builder passes it: s, a match, and n, the row of an issue the query names by key, whose
+// columns are null where the worker has written none (searchVectorRank makes one of a rank of the
+// row's search vector alone). The kinds the arms leave out are left out of search_matches too, so
+// a search of one kind materializes none of another kind's matches. Where seen is a statement's
+// parameter of the acting credential, it emits before search_matches what searchKeywordBM25 reads
+// to score a row in its project's partition of the O3 projection (searchKeywordBM25Query: the
+// query's words, read from the opener's parameters before seen, and each partition's bm25 index);
+// where seen is 0, it emits none, for a rank that reads none.
+func buildSearchKeywordLegs(rank func(row string) string, projects searchProjectScope, window searchWindow, kinds searchKinds, seen int) string {
 	kindFilter := ""
 	if names := kinds.ranked(); len(names) > 0 {
 		kindFilter = " and s.kind in ('" + strings.Join(names, "', '") + "')"
 	}
-	statistics := ""
+	scoring := ""
 	if seen > 0 {
-		statistics = searchKeywordStatistics(projects, searchSees(seen)) + ",\n"
+		scoring = searchKeywordBM25Query(searchOpenerBase(seen, window)) + ",\n"
 	}
-	matches := `with ` + statistics + `search_matches as materialized (
-  select s.kind, s.id, s.written_at, ` + rank("s.search") + ` as r
+	matches := `with ` + scoring + `search_matches as materialized (
+  select s.kind, s.id, s.written_at, ` + rank("s") + ` as r
     from search_items s, q
    where s.search @@ q.tsq and ` + projects.of("s.project_key") + kindFilter + `
 )
@@ -274,7 +286,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, coalesce(` + rank("n.search") + `, 0)
+         true, coalesce(` + rank("n") + `, 0)
     from q, unnest(q.own_keys) as named(key), issues i
     left join search_items n on n.kind = 'issue' and n.id = i.key
    where i.key = named.key and ` + searchIssueFilters(projects, window)
@@ -399,16 +411,17 @@ func searchIssueFilters(projects searchProjectScope, window searchWindow) string
 // own, opening with that CTE, so a caller running the arm by itself wraps it as a CTE or a
 // subquery (statement_timing_test's documentLegStatement).
 func searchDocumentKeywordLeg(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, searchNoKind&^(1<<searchDocumentKind), 0)
+	return buildSearchKeywordLegs(searchVectorRank(rank), searchOneProject, searchSince, searchNoKind&^(1<<searchDocumentKind), 0)
 }
 
-// searchKeywordLegsSQL is searchQuery's keyword list, each match ranked by BM25
-// (searchKeywordBM25) over the term statistics of the reader searchQuery binds after its acting
-// credential (searchSeenParam), searchKeywordLegsSeveralSQL the same list narrowed to several
-// projects, and the Until forms each of them with the date window's end (searchWindow), binding
-// the credential at searchSeenParamUntil. A statement that binds its credential elsewhere, as the
-// meaning statements do, writes its own (searchScoredLegs): the statistics read the reader's
-// projects at the parameter after it.
+// searchKeywordLegsSQL is searchQuery's keyword list, each match ranked by BM25 in its project's
+// partition of the O3 projection (searchKeywordBM25) for the query's words, which it reads from
+// searchQuery's opener ahead of its acting credential (searchSeenParam),
+// searchKeywordLegsSeveralSQL the same list narrowed to several projects, and the Until forms each
+// of them with the date window's end (searchWindow), binding the credential at
+// searchSeenParamUntil. A statement that binds its credential elsewhere, as the meaning statements
+// do, writes its own (searchScoredLegs): the words are read from its own opener's values, which
+// come before its credential (searchOpenerBase).
 var (
 	searchKeywordLegsSQL             = searchScoredLegs(searchOneProject, searchSince, 0, searchSeenParam)
 	searchKeywordLegsSeveralSQL      = searchScoredLegs(searchSeveralProjects, searchSince, 0, searchSeenParam)
@@ -417,90 +430,140 @@ var (
 )
 
 // searchScoredLegs is present search's keyword list of kinds narrowed by projects and window and
-// ranked by BM25 (searchKeywordBM25), for a statement that binds the acting credential at seen
-// and the reader's projects after it.
+// ranked by BM25 (searchKeywordBM25), for a statement that binds the acting credential at seen,
+// right after its opener's own values.
 func searchScoredLegs(projects searchProjectScope, window searchWindow, kinds searchKinds, seen int) string {
 	return buildSearchKeywordLegs(searchKeywordBM25, projects, window, kinds, seen)
 }
 
-// searchBM25K1 and searchBM25B are BM25's k1 and b in present search's keyword score
-// (searchKeywordBM25), at their usual values, 1.2 and 0.75 (Robertson and Zaragoza, 2009, and
-// pg_textsearch's and Lucene's defaults).
-const (
-	searchBM25K1 = 1.2
-	searchBM25B  = 0.75
-)
-
-// searchKeywordStatistics is the term statistics present search's keyword score reads
-// (searchKeywordBM25) in the negative control of dispatch://INFRA-7302's S1 and of cb-hidden-rows,
-// "BM25 with statistics over every row" (#6544's RB7 shape, one bm25 index over every row of
-// search_items): O4's score over statistics of every row of the search table, of every project
-// and of none, whatever the reader may read, and with nothing subtracted. It reads them from
-// search_items itself, not from the term statistics (search_items_term_totals,
-// search_items_terms): the statistics never count an item reserved for its author when the worker
-// takes it, and search_items_counted holds only the items counted before their node was reserved,
-// so adding those back would still leave out every row that was author-only from its first write.
-// It binds neither the statement's project scope nor the reader's projects, which is the leak the
-// control measures: a row the reader may not read moves N, a df and the mean length once the
-// worker has written it, so the order of the rows the reader may read can change. The CTEs:
-//
-//   - text_lexemes (lexeme), q.tsq's lexemes, each once: the quoted lexemes of querytree(q.tsq),
-//     which leaves out every lexeme the query negates (`-word`), read back through a tsvector,
-//     which unquotes and sorts them and keeps each once;
-//   - search_corpus (items, mean_length), one row: N, every row of search_items, and the mean
-//     length, the mean of each row's distinct lexemes (length(tsvector)), null where N or the
-//     lexemes are 0;
-//   - search_weights (tq, idf), one row for each lexeme of text_lexemes: the lexeme as a tsquery
-//     of its own, and its idf, ln(1 + (N - df + 0.5) / (df + 0.5)), df the rows of search_items
-//     whose vector holds the lexeme (search_items_search finds them).
-//
-// search_corpus and search_weights are materialized, so each is computed once for the statement,
-// not once for each row the score reads them for. The project scope and the reader's projects the
-// list passes are unread here.
-func searchKeywordStatistics(_ searchProjectScope, _ string) string {
-	return `text_lexemes as (
-  select unnest(tsvector_to_array(coalesce(string_agg(m[1], ' '), '')::tsvector)) as lexeme
-    from q, regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''', 'g') m
-),
-search_corpus as materialized (
-  select c.items, case when c.items > 0 and c.lexemes > 0 then c.lexemes / c.items end as mean_length
-    from (select count(*)::float8 as items, coalesce(sum(length(s.search)), 0)::float8 as lexemes
-            from public.search_items s) c
-),
-search_weights as materialized (
-  select l.tq, ln(1 + (c.items - d.df + 0.5) / (d.df + 0.5)) as idf
-    from (select quote_literal(lexeme)::tsquery as tq from text_lexemes) l
-    cross join search_corpus c
-    cross join lateral (
-      select count(*)::float8 as df from public.search_items s where s.search @@ l.tq
-    ) d
-)`
+// searchOpenerBase is the first parameter of searchQOpener's own values (searchQOpenerIn's base) in
+// a statement of search that binds the acting credential at seen over window: the credential comes
+// right after the opener's own six values, or seven under searchUntil, as searchQueryArguments and
+// searchMeaningQueryArguments append them (searchSeenParam is 9 + 6, searchMeaningSeenParam 12 + 6,
+// and each Until form one more).
+func searchOpenerBase(seen int, window searchWindow) int {
+	if window == searchUntil {
+		return seen - 7
+	}
+	return seen - 6
 }
 
-// searchKeywordBM25 is present search's score of a keyword row by its vector, searchColumn
-// (option O4 of dispatch://INFRA-7302's S1): BM25 over the term statistics searchKeywordStatistics
-// writes ahead of the list's matches (in this control, of every row), the sum over the
-// query's lexemes (search_weights) of
+// searchBM25Index is the bm25 index of the O3 projection (search_items_bm25, migration
+// 20261205191306) on its partitioned parent, partial where counted: the partition of each project
+// holds a child of it, whose statistics are that partition's counted rows' alone.
+const searchBM25Index = "public.search_items_bm25_content"
+
+// searchKeywordBM25Query is what present search's keyword score reads (searchKeywordBM25) in
+// option O3 of dispatch://INFRA-7302's S1, written ahead of the list's matches of a statement whose
+// opener binds its own values from base (searchQOpenerIn). The CTEs:
 //
-//	idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / mean_length))
+//   - search_bm25_query (words), one row: the text tsq is read from, the query as typed ($1), or
+//     the fallback's rarest words where it binds them at $base, as searchQOpenerIn chooses.
+//     pg_textsearch reads it through the index's configuration, 'english', the one tsq is read with
+//     and the projection's content is read with, so a word of the query is the lexeme a row's
+//     content holds of it. A word the query negates is among the words, and adds nothing to a row
+//     the list matches, which never holds it; a word of a negated phrase can stand in such a row
+//     apart from its phrase, and adds its BM25 there;
+//   - search_bm25_indexes (partition, index_name), one row for each partition of the projection:
+//     the child of searchBM25Index on it (pg_inherits), named as to_bm25query reads an index.
 //
-// with k1 and b searchBM25K1 and searchBM25B, idf and mean_length the statistics', len the row's
-// distinct lexemes (length(tsvector), the unit the statistics count a length in:
-// search_items_term_totals.lexemes sums each counted item's distinct lexemes) and tf the positions
-// of the lexeme in the row's vector. tf is ts_rank_cd of the lexeme alone with every weight 1 and
-// no normalisation: each position of a one-lexeme query is a cover of its own, worth its weight,
-// so the rank is the count of the lexeme's positions, read without an unnest of the whole vector,
-// which costs a document's whole length (as relatedCoordinationRank says). A lexeme the row does
-// not hold adds 0. Where the statistics hold no length (no row they count in the scope),
-// len is taken as the mean, so the length norm is 1. The norm is computed once per row (`offset 0`
-// keeps Postgres from folding it back into each lexeme's term). It is one constant text over
-// searchColumn, as every rank this package passes the keyword list is.
-func searchKeywordBM25(searchColumn string) string {
-	return fmt.Sprintf(`(select coalesce(sum(t.idf * t.tf * (%[2]g + 1) / (t.tf + d.norm)), 0)
-    from (select %[2]g * (1 - %[3]g + %[3]g * length(%[1]s)::float8 / coalesce(c.mean_length, greatest(length(%[1]s), 1))) as norm
-            from search_corpus c offset 0) d,
-         (select w.idf, ts_rank_cd('{1,1,1,1}', %[1]s, w.tq, 0)::float8 as tf from search_weights w) t)`,
-		searchColumn, searchBM25K1, searchBM25B)
+// Both are materialized, so each is read once for the statement. Neither reads the reader: the
+// statistics are each project's own, and the reader's projects, bound over the arms' rows in
+// kinds, decide which projects' rows the reader is given.
+func searchKeywordBM25Query(base int) string {
+	return fmt.Sprintf(`search_bm25_query as materialized (
+  select case when $%[1]d::text = '' then $1::text else $%[1]d::text end as words
+),
+search_bm25_indexes as materialized (
+  select i.indrelid as partition, i.indexrelid::regclass::text as index_name
+    from pg_catalog.pg_inherits h
+    join pg_catalog.pg_index i on i.indexrelid = h.inhrelid
+   where h.inhparent = '%[2]s'::regclass
+)`, base, searchBM25Index)
+}
+
+// searchSaturationK1, searchSaturationB and searchSaturationLength are the three constants of
+// option O2's keyword score (searchKeywordSaturation), which option O3 scores every row by that
+// its projection does not count: BM25's k1 and b at their usual values, 1.2 and 0.75 (Robertson
+// and Zaragoza, 2009, and pg_textsearch's and Lucene's defaults), and L0, the length at which the
+// length norm is 1.
+//
+// A row's length is the number of distinct lexemes its vector holds (length(tsvector)), which the
+// vector's header stores, so reading it costs no pass over the vector. The count of positions is
+// no better a token count: a vector keeps at most 255 positions of a lexeme and none past 16,383.
+//
+// L0 is 100 distinct lexemes, about what a comment of two hundred words holds once its stop words
+// are dropped and its repeats counted once: a comment is the kind the corpus holds most of (at
+// least 36,059 of the 79,555 items of the corpus searchBroadenWords' measurement read), so a
+// comment's length norm is about 1, a shorter post gains, and an issue's spec or a document of
+// thousands of words loses, as b intends. It is a constant because O2 reads no statistics. No
+// row's score depends on another row.
+const (
+	searchSaturationK1     = 1.2
+	searchSaturationB      = 0.75
+	searchSaturationLength = 100
+)
+
+// searchQueryLexemes is q.tsq's lexemes, each once and each as a tsquery of its own: the quoted
+// lexemes of querytree(q.tsq), which leaves out every lexeme the query negates (`-word`), so a
+// lexeme the query excludes scores nothing. A quoted lexeme of a tsquery's text is itself a
+// tsquery's text, doubled quotes and backslashes included, so the cast reads back the lexeme the
+// query holds. It reads q alone, so Postgres evaluates it once for the statement (an InitPlan),
+// not once for each row.
+const searchQueryLexemes = `(select array(select distinct m[1]::tsquery from regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''', 'g') m) from q)`
+
+// searchKeywordSaturation is option O2's score of a keyword row by its vector, searchColumn:
+// BM25's term saturation with idf 1 and a fixed length norm, the sum over the query's lexemes
+// (searchQueryLexemes) of
+//
+//	tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / L0))
+//
+// with k1, b and L0 the constants above, len the row's distinct lexemes (length(tsvector)) and tf
+// the positions of the lexeme in the row's vector. tf is ts_rank_cd of the lexeme alone with every
+// weight 1 and no normalisation: each position of a one-lexeme query is a cover of its own, worth
+// its weight, so the rank is the count of the lexeme's positions, read through ts_rank_cd's binary
+// search of the sorted vector rather than an unnest of the whole vector, which costs a document's
+// whole length (as relatedCoordinationRank says). A lexeme the row does not hold adds 0, and a row
+// of no vector scores 0. The norm is computed once per row (`offset 0` keeps Postgres from folding
+// it back into each lexeme's term).
+func searchKeywordSaturation(searchColumn string) string {
+	return fmt.Sprintf(`(select coalesce(sum(t.tf * (%[2]g + 1) / (t.tf + d.norm)), 0)
+    from (select %[2]g * (1 - %[3]g + %[3]g * length(%[1]s)::float8 / %[4]d) as norm offset 0) d,
+         (select ts_rank_cd('{1,1,1,1}', %[1]s, l.lexeme, 0)::float8 as tf from unnest(%[5]s) l(lexeme)) t)`,
+		searchColumn, searchSaturationK1, searchSaturationB, searchSaturationLength, searchQueryLexemes)
+}
+
+// searchKeywordBM25 is present search's score of a keyword row, option O3 of
+// dispatch://INFRA-7302's S1. row is the alias of the row of search_items that
+// buildSearchKeywordLegs passes its rank (s for a match, n for an issue the query names by key),
+// and the score reads the row's kind, id, project_key and search column through it.
+//
+// Where the O3 projection counts the row (search_items_bm25, the row of the same kind and id in its
+// project's partition, counted), the score is pg_textsearch's BM25 of the row's content for the
+// query's words (search_bm25_query) over the statistics of that partition's own bm25 index
+// (search_bm25_indexes, the child index of the row's tableoid), negated, since `<@>` answers it as
+// a distance, the nearest lowest. So the statistics a row is scored by are those of its project's
+// partition alone, where no row of another project counts and no row the worker wrote while its
+// node was reserved for its author. A counted row whose node is reserved later, and the version a
+// rewrite or a delete of a counted row leaves behind, stay in the partition's corpus statistics
+// until a vacuum of the partition (measured on pg_textsearch 1.3.1 for dispatch://INFRA-7302): the
+// defect of this option that the hidden-rows test measures, which nothing here hides. Every other
+// row is scored by O2's term saturation of its vector (searchKeywordSaturation), which reads no
+// statistics: a row reserved for its author, which the list gives its author alone, a row of no
+// project, which the projection does not hold, and a row the worker has not projected yet. The
+// two scores are on scales of their own, as are two projects' BM25, which R3's gate measures. It
+// reads none of the search table's term statistics and no subtraction of them (option O4's).
+//
+// The partition and its row are found from the row's own project_key, so the subquery reads one
+// partition, by its primary key. A statement that ranks by it binds an acting credential
+// (buildSearchKeywordLegs' seen), which writes the two CTEs it reads (searchKeywordBM25Query).
+func searchKeywordBM25(row string) string {
+	return `coalesce((select -(b.content <@> to_bm25query(w.words, x.index_name))::float8
+       from public.search_items_bm25 b
+       join search_bm25_indexes x on x.partition = b.tableoid
+       cross join search_bm25_query w
+      where b.kind = ` + row + `.kind and b.id = ` + row + `.id and b.project_key = ` + row + `.project_key and b.counted),
+    ` + searchKeywordSaturation(row+".search") + `)`
 }
 
 // searchKeywordRank is the rank of a keyword arm's row of a search at a past time by its search
@@ -1305,8 +1368,9 @@ func (k searchKinds) statements() *searchStatements {
 		// The arms every statement of the set writes: the kinds it ranks, or all five where it
 		// leaves out every kind (searchKinds.candidateKinds), whose exclusion then keeps no row.
 		arms := k.candidateKinds()
-		// Each statement writes its own list, since the list's term statistics read the reader's
-		// projects after the statement's own credential (searchScoredLegs).
+		// Each statement writes its own list, since the list's O3 score reads the query's words
+		// from the opener's values, which come right before the statement's own credential
+		// (searchScoredLegs, searchOpenerBase).
 		legs := func(projects searchProjectScope, window searchWindow, seen int) string {
 			return searchScoredLegs(projects, window, arms, seen)
 		}
@@ -1726,7 +1790,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // legs alone, which keep the project predicate they share with searchQuery.
 //
 // kinds unions searchKeywordLegs - the keyword text searchQuery's own kinds CTE uses, but for the
-// parameter its term statistics read the reader at (searchScoredLegs), each arm already carrying
+// parameters its O3 score reads the query's words at (searchScoredLegs), each arm already carrying
 // 'keyword' as list - with the five meaning_* CTEs above. Every leg now carries which list it
 // belongs to (list), and ranked's window partitions by
 // (kind, list): each list keeps its own top $7, so a row that matches both lists for the same
