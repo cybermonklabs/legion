@@ -2839,6 +2839,9 @@ TOOL_BUN_BYTE_STEP = "Change the last byte of the installed Bun"
 TOOL_WATCH_STEP = "Start the machine watch over every faulted install"
 # Both jobs name their report step alike, so one constant cites it in both gates.
 TOOL_REPORT_STEP = "Report what this job ran on"
+# Both jobs name their wait step alike too: the step that holds the job on its runner until
+# ci-images has filled the tool copy (.github/scripts/wait-in-place.sh).
+TOOL_WAIT_STEP = "Wait in place for ci-images"
 # The step of the tool-fallback-arm job the reads below cite, beside the fault step that job
 # shares with the one above: the reading of the Bun this runner holds, which the rig makes
 # against the bun-linux-aarch64 row.

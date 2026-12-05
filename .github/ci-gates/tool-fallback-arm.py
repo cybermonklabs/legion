@@ -37,9 +37,8 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
                                           "front of GitHub's release assets"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback-arm', TOOL_ARM_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback-arm', TOOL_REPORT_STEP)} runs it again"),
-    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback-arm', 'Wait in place for ci-images')} runs it, "
-                                         "which holds this job on its runner until ci-images has filled the "
-                                         "tool copy"),
-    (".github/scripts/gh-read.sh", f"{at('tool-fallback-arm', 'Wait in place for ci-images')}: "
-                                   "wait-in-place.sh makes every read of GitHub through its gh_read_conditional"),
+    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback-arm', TOOL_WAIT_STEP)} runs it, which holds this "
+                                         "job on its runner until ci-images has filled the tool copy"),
+    (".github/scripts/gh-read.sh", f"{at('tool-fallback-arm', TOOL_WAIT_STEP)}: wait-in-place.sh makes every "
+                                   "read of GitHub through its gh_read_conditional"),
 ))

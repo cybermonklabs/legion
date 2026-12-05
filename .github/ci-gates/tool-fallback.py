@@ -55,8 +55,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                      ".github/actions/setup-bun installs the Bun it pins"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback', TOOL_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback', TOOL_REPORT_STEP)} runs it again"),
-    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback', 'Wait in place for ci-images')} runs it, which "
-                                         "holds this job on its runner until ci-images has filled the tool copy"),
-    (".github/scripts/gh-read.sh", f"{at('tool-fallback', 'Wait in place for ci-images')}: wait-in-place.sh "
-                                   "makes every read of GitHub through its gh_read_conditional"),
+    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback', TOOL_WAIT_STEP)} runs it, which holds this job "
+                                         "on its runner until ci-images has filled the tool copy"),
+    (".github/scripts/gh-read.sh", f"{at('tool-fallback', TOOL_WAIT_STEP)}: wait-in-place.sh makes every read "
+                                   "of GitHub through its gh_read_conditional"),
 ))
