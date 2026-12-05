@@ -1,9 +1,10 @@
+import type { SearchIndex } from "./own-work-search-index";
 import { type Case, type Kind, validateCase } from "./own-work-search-model";
-import type { Comment, Sources } from "./own-work-search-sources";
+import { commentsAsSubmitted } from "./own-work-search-replay";
+import type { Comment } from "./own-work-search-sources";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 type ReviewerKind = Extract<Kind, "own-work-1" | "own-work-2">;
-type Suggestion = Comment & { original_start_line?: number | null; side?: string };
 
 /** A format-patch for exactly the replacement GitHub attaches to the original line range. */
 export function recordedSuggestionPatch(
@@ -59,9 +60,10 @@ export function recordedSuggestionPatch(
 }
 
 /** A replacement comes from the review itself, not from a generated defect. The other
- * findings must point to files the replacement did not modify. */
+ * findings must point to files the replacement did not modify. Each finding is a comment as it read
+ * when its review was submitted, so it is matched with its comment as it read then. */
 export async function reviewerVariant(
-  sources: Sources,
+  search: SearchIndex,
   original: Case,
   remaining: Readonly<Partial<Record<ReviewerKind, number>>>,
   onUnavailable: (message: string) => void,
@@ -75,9 +77,21 @@ export async function reviewerVariant(
     evidence.findings.length < 2
   )
     return undefined;
-  const comments = await sources.githubPages<Suggestion>(
-    `pulls/${original.world.pull.number}/comments?per_page=100`
-  );
+  const { number } = original.world.pull;
+  const reviewId = Number(/#pullrequestreview-(\d+)$/.exec(evidence.review)?.[1]);
+  const review = (await search.reviews(number)).find((row) => row.id === reviewId);
+  if (!review) {
+    onUnavailable(`Reviewer variant of ${original.id}: GitHub did not return ${evidence.review}.`);
+    return undefined;
+  }
+  const rows = await search.comments(number);
+  let comments: Comment[];
+  try {
+    comments = await commentsAsSubmitted(search, rows, review);
+  } catch (error) {
+    onUnavailable(`Reviewer variant of ${original.id}: ${String(error)}`);
+    return undefined;
+  }
   for (const [index, finding] of evidence.findings.entries()) {
     if (recordedFinding !== undefined && recordedFinding !== index + 1) continue;
     const findings = evidence.findings.filter((_, i) => i !== index);
@@ -99,7 +113,7 @@ export async function reviewerVariant(
     const endpoint = `contents/${finding.path.split("/").map(encodeURIComponent).join("/")}?ref=${original.commit}`;
     let content: { type: string; encoding: string; content: string };
     try {
-      content = await sources.gh(endpoint);
+      content = await search.sources.gh(endpoint);
     } catch (error) {
       if (!(error instanceof Error) || !/\bHTTP (404|422)\b/.test(error.message)) throw error;
       onUnavailable(

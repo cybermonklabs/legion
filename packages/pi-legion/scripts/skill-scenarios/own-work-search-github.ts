@@ -279,12 +279,34 @@ const appSettings: Record<string, true> = {
   updated_at: true,
 };
 
+// What names an account, whatever its profile says.
+const accountNames: Record<string, true> = { login: true, id: true, node_id: true };
+
+/** An account by its login and ids. GitHub gives its profile (its type, whether it is a site admin,
+ * its avatar and its links) as it is at the time of the read. */
+export function accountAtCut(account: unknown) {
+  if (typeof account !== "object" || account === null) return account;
+  return Object.fromEntries(
+    Object.entries(account).filter(([key]) => Object.hasOwn(accountNames, key))
+  );
+}
+
+/** A GitHub App as a check run or comment names it at the cut: without its settings, and with its
+ * owner by login and ids. */
+export function appAtCut(app: Record<string, unknown>) {
+  const atCut = Object.fromEntries(
+    Object.entries(app).filter(([key]) => !Object.hasOwn(appSettings, key))
+  );
+  if ("owner" in atCut) atCut.owner = accountAtCut(atCut.owner);
+  return atCut;
+}
+
 /** The check runs of a head as they stood at the cut. A run started after the cut is left out, and
  * so is a run not yet started at the time of the read: GitHub moves a queued run's start time to
  * when it starts, after the read and so after the cut. A run that had not completed by the cut is
  * in progress, with no conclusion and no output yet, whether it completed after the cut or is still
- * running at the time of the read. A run's App is served without its settings. */
-export function runsAtCut(runs: readonly CheckRun[], cut: number): CheckRun[] {
+ * running at the time of the read. A run's App is served as `appAtCut` gives it. */
+function runsAtCut(runs: readonly CheckRun[], cut: number): CheckRun[] {
   return runs.flatMap((run) => {
     if (
       !run.started_at ||
@@ -292,11 +314,7 @@ export function runsAtCut(runs: readonly CheckRun[], cut: number): CheckRun[] {
       (run.status !== "in_progress" && run.status !== "completed")
     )
       return [];
-    const app =
-      run.app &&
-      Object.fromEntries(
-        Object.entries(run.app).filter(([key]) => !Object.hasOwn(appSettings, key))
-      );
+    const app = run.app && appAtCut(run.app);
     const atCut = app ? { ...run, app } : run;
     if (run.completed_at && Date.parse(run.completed_at) <= cut) return [atCut];
     return [
@@ -311,6 +329,25 @@ export function runsAtCut(runs: readonly CheckRun[], cut: number): CheckRun[] {
       },
     ];
   });
+}
+
+/** Every check run of a head as it stood at the cut, from every page of GitHub's answer; GitHub's
+ * refusal where it refuses the read. */
+export async function checkRunsAtCut(
+  index: SearchIndex,
+  head: string,
+  at: string
+): Promise<GitHubAnswer<CheckRun[]>> {
+  const answer = await index.githubObjectPages<{ check_runs: CheckRun[] }>(
+    `commits/${head}/check-runs?filter=all&per_page=100`
+  );
+  if (!("value" in answer)) return answer;
+  return {
+    value: runsAtCut(
+      answer.value.flatMap((page) => page.check_runs),
+      Date.parse(at)
+    ),
+  };
 }
 
 /** The case's own pull request as each check run of its head named it at the cut, with the head
@@ -377,9 +414,7 @@ export async function githubReads(
     await Promise.all([
       recorded.rules ?? index.githubItems<Rule>(`rules/branches/${encodedBase}?per_page=100`),
       recorded.protection ?? branchAtCut(index, base, turn.at),
-      index.githubObjectPages<{ check_runs: CheckRun[] }>(
-        `commits/${head}/check-runs?filter=all&per_page=100`
-      ),
+      checkRunsAtCut(index, head, turn.at),
       index.githubPages<Status>(`commits/${head}/statuses?per_page=100`),
       index
         .githubMedia(compare, "application/vnd.github.diff")
@@ -398,12 +433,7 @@ export async function githubReads(
   if (!protection) return undefined;
   const pulls = pullsAtCut(details, events, { pull, baseCommit, cut });
   const runs =
-    "value" in checkRuns
-      ? runsAtCut(
-          checkRuns.value.flatMap((page) => page.check_runs),
-          cut
-        ).map((run) => ({ ...run, pull_requests: pulls }))
-      : [];
+    "value" in checkRuns ? checkRuns.value.map((run) => ({ ...run, pull_requests: pulls })) : [];
   const statuses =
     "value" in commitStatuses
       ? commitStatuses.value.filter((status) => Date.parse(status.created_at) <= cut)

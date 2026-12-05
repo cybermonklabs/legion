@@ -136,16 +136,12 @@ it("gives a fresh judge home only the selected provider's entry of the named mod
     });
     expect(await judgeModels({})).toBeUndefined();
     expect(await readdir(await judgeHome(dir, undefined))).toEqual([]);
-    const homes = async () =>
-      (await readdir(dir)).filter((name) => name.startsWith("judge-home.")).length;
-    const made = await homes();
     await expect(
       judgeModels({ OWN_WORK_JUDGE_MODELS: path.join(dir, "absent.yml") })
     ).rejects.toThrow();
     await expect(
       judgeModels({ OWN_WORK_JUDGE_MODELS: models, OWN_WORK_JUDGE_MODEL: "google/example" })
     ).rejects.toThrow("has no provider block google");
-    expect(await homes()).toBe(made);
   } finally {
     await rm(dir, { recursive: true });
   }

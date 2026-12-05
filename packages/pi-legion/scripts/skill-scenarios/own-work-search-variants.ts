@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { reviewerVariant } from "./own-work-review-variants";
-import { type CheckRun, runsAtCut } from "./own-work-search-github";
+import { checkRunsAtCut } from "./own-work-search-github";
 import {
   historicalCheckPath,
   type SearchIndex,
@@ -40,15 +40,10 @@ type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
 /** Every check run at the head as it stood at the cut, through the paged read the replay serves
  * them from: a CI variant binds a check only to a job the case shows. */
 export async function checkRunsAt(index: SearchIndex, head: string, at: string) {
-  const answer = await index.githubObjectPages<{ check_runs: CheckRun[] }>(
-    `commits/${head}/check-runs?filter=all&per_page=100`
-  );
+  const answer = await checkRunsAtCut(index, head, at);
   if ("failure" in answer)
     throw new Error(`check runs of ${head}: ${answer.failure.stderr.trim()}`);
-  return runsAtCut(
-    answer.value.flatMap((page) => page.check_runs),
-    Date.parse(at)
-  );
+  return answer.value;
 }
 
 const negativeControlText = (run: string) =>
@@ -273,7 +268,7 @@ export async function rebuildVariant(
   const suggestion = /^suggestion-([1-9]\d*)$/.exec(row.mutation ?? "")?.[1];
   if (!suggestion || (row.kind !== "own-work-1" && row.kind !== "own-work-2")) return undefined;
   const variant = await reviewerVariant(
-    index.sources,
+    index,
     original,
     { [row.kind]: 1 },
     note,
@@ -364,7 +359,7 @@ export async function synthesizeVariants(
     )
       continue;
     const original = validateCase(JSON.parse(await readFile(source.file, "utf8")) as Case);
-    const variant = await reviewerVariant(index.sources, original, remaining, (message) =>
+    const variant = await reviewerVariant(index, original, remaining, (message) =>
       note("reviewer-variant", message)
     );
     if (!variant) continue;
