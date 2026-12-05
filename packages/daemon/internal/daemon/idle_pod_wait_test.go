@@ -18,11 +18,20 @@ import (
 // pods.StartWaitsForPodPrefix, and it is due again in an hour.
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	t.Helper()
+	r.startWaitsForPodClaim(t, role, "")
+}
+
+// startWaitsForPodClaim is startWaitsForPod for a start whose row names the claim named, "" for
+// none. A named claim runs in its own slot (claim.Token.Slot), which can be no role's
+// (`implementer-2`).
+func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named claim.Token) {
+	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
-		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1), 1,
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1,
+			'claim', nullif($5::text, ''))), 1,
 			now() + interval '1 hour', $4, now())`,
 		r.issue.Key, r.issue.Tree, string(role),
-		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1"); err != nil {
+		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1", string(named)); err != nil {
 		t.Fatalf("queue the waiting start of %s: %v", role, err)
 	}
 }
@@ -119,6 +128,62 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 			t.Errorf("a pass over a pod no start waits for queued %d pod-wait-held notices, want none", len(notices))
 		}
 	})
+}
+
+// The notice of a held suspension that keeps a waiting pod says what the pod was made without or
+// before, as the notice of a held update round says it (podMadeList): a start in a slot the pod
+// lacks, the second implementer's `implementer-2`, by that slot; a start whose role the pod lacks
+// by its role, in the words the notice has always had; and both where both wait. The rig's
+// runtime reads no lack, so the notice reads a start in a slot that is not its role's own as a
+// lacked slot. The control is the notice saying of every wait that the pod was made before the
+// deployment defined its roles, which says the pod lacks the role implementer, which it holds.
+func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const slot = "implementer-2, the slot of the claim's agent"
+	for _, tc := range []struct {
+		name    string
+		second  bool
+		checker bool
+		want    []string
+		not     string
+	}{
+		{name: "the pod lacks the slot of a claim's agent", second: true,
+			want: []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
+			not:  "before the deployment defined"},
+		{name: "the pod lacks a role", checker: true,
+			want: []string{"checker of LEGION-208 cannot start.", "was made before the deployment defined checker, and no role runs in it."},
+			not:  "the slot of the claim's agent"},
+		{name: "the pod lacks a slot and a role", second: true, checker: true,
+			want: []string{"implementer, checker of LEGION-208 cannot start.",
+				"was made without " + slot + ", and before the deployment defined checker, and no role runs in it."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.w.records = rig.issues
+			rig.suspendedByOperator(t)
+			if tc.second {
+				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
+			}
+			if tc.checker {
+				rig.startWaitsForPod(t, "checker")
+			}
+
+			rig.w.releaseUnownedPods(ctx)
+			notices := podWaitHeldNotices(t, rig)
+			if len(notices) != 1 {
+				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(notices[0], want) {
+					t.Errorf("the notice's reason %q does not say %q", notices[0], want)
+				}
+			}
+			if tc.not != "" && strings.Contains(notices[0], tc.not) {
+				t.Errorf("the notice's reason %q says %q, want it not to", notices[0], tc.not)
+			}
+		})
+	}
 }
 
 // refusePodHolds has pool's database refuse every new hold streak (pod_holds), as a store that

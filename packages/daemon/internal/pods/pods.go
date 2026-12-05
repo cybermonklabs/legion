@@ -220,6 +220,15 @@ type IdlePhase struct {
 	StepTask string
 }
 
+// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
+// view reads it: Role is the role of its step, and Slot the slot its claim runs in
+// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
+// (`implementer-2`, `implementer-3`) are two starts.
+type PodWaitingStart struct {
+	Role claim.Role
+	Slot claim.Agent
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
@@ -237,7 +246,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
 // (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
 // each other, and both import this package.
@@ -417,14 +426,16 @@ type IdleView struct {
 	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
 	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
 	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads
+	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads
 	// only whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
+	// order their rows were queued (PodWaitingStart): built before the deployment defined their role
+	// or without their claim's slot, or, for a start on a task's own branch, by a daemon whose shim
+	// cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds). Only the pod's update
+	// round or its release lets them start. The release of a pod no claim owns reads them for its
+	// notice of a held wait, which names whether the pod lacks a start's role or its slot.
+	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in

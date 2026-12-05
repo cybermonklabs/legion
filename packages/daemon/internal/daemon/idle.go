@@ -399,7 +399,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	}
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	var waiting []claim.Role
+	var waiting []pods.PodWaitingStart
 	var heldFor string
 	var byOperator, byController []string
 	podUID := w.runningPod(issue)
@@ -435,7 +435,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 			since, found := view.QuietSince()
 			quiet = found && now.Sub(since) >= w.idlePeriod
 			holding = view.Holding
-			waiting, heldFor = view.StartsWaitingForPod, view.HeldFor
+			waiting, heldFor = view.WaitingStarts, view.HeldFor
 			byOperator, byController = heldSuspensions(view)
 			if !decision.Release {
 				return store.IdleReleaseMark{}, nil
@@ -469,8 +469,9 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		// would write.
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
-			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiting[0],
-				Reason: podWaitHeldWords(issue, waiting, byOperator, byController, w.idlePeriod)}
+			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
+			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
+				Reason: podWaitHeldWords(issue, waiters, byOperator, byController, w.idlePeriod)}
 			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
 				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
 					"issue", issue, "hold", decision.Hold.String(), "error", err)
@@ -526,16 +527,37 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 	return byOperator, byController
 }
 
-// podWaitHeldWords is what the controller is told of the roles waiting, whose start waits for
-// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
-// words. It names each claim by who suspended it: the operator (byOperator) or the controller
-// (byController).
-func podWaitHeldWords(issue string, waiting []claim.Role, byOperator, byController []string, idle time.Duration) string {
-	names := make([]string, len(waiting))
-	for i, role := range waiting {
-		names[i] = string(role)
+// unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
+// (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
+// (podMadeList). The lack is the one the runtime reads of the live pod (runtime.IssuePodRoles),
+// where that pod is still pod or the runtime cannot say which pod it holds (pod is ""). Where the
+// runtime reads no lack, a start in a slot that is not its role's own lacks its slot, and any
+// other start lacks its role.
+func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
+	podRoles, reads := rt.(runtime.IssuePodRoles)
+	waiters := make([]podWaiter, 0, len(waiting))
+	for _, start := range waiting {
+		lack := runtime.PodLack{Role: true}
+		if start.Slot != "" && start.Slot != claim.Agent(start.Role) {
+			lack = runtime.PodLack{Slot: true}
+		}
+		if reads {
+			if live, read := podRoles.PodLacks(issue, start.Slot, start.Role); (pod == "" || live == pod) && read.Any() {
+				lack = read
+			}
+		}
+		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack})
 	}
-	roles := strings.Join(names, ", ")
+	return waiters
+}
+
+// podWaitHeldWords is what the controller is told of waiters, the waits whose start waits for
+// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
+// words: their roles, each once (waiterRoles), and what the pod was made without or before
+// (podMadeList). It names each claim by who suspended it: the operator (byOperator) or the
+// controller (byController).
+func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
+	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""
 	if len(byOperator) > 0 {
 		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
@@ -543,10 +565,10 @@ func podWaitHeldWords(issue string, waiting []claim.Role, byOperator, byControll
 	if len(byController) > 0 {
 		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
 	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made before the deployment defined %s, and no role runs in it. "+
+	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
 		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
-		roles, issue, issue, roles, int(idle.Minutes()), held, roles)
+		roles, issue, issue, podMadeList(waiters), int(idle.Minutes()), held, roles)
 }
 
 // closeLeftPods finishes the close of each pod whose issue left the workflow while its tree runs
