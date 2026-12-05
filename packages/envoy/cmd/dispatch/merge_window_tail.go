@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -20,15 +17,16 @@ import (
 // of a repository's merge queue that comes when a queue cap first applies to it
 // (mergewindow.TailRemovals), printed from the window's facts in the database DATABASE_URL names,
 // read once, in one read-only transaction, with the repository's cap as
-// DISPATCH_MERGE_WINDOW_QUEUE_CAPS sets it. It prints when the queue and GitHub were last read and
-// when it read them, the queue's length and its cap, the entries GitHub builds a merge group for,
-// front first, the entries to take out of the queue, tail first, each by its place and pull
-// request, and how to dequeue them. It writes nothing and dequeues nothing: a role dequeues what it
-// lists, reading each entry again before its dequeue and stopping at the first that is no longer
-// QUEUED behind every entry being built. Exit 0 when it lists, the list empty included; 1 when the
-// plan lists nothing (no cap, GitHub or the queue not read, an entry's state not recorded, or the
-// recorded order not GitHub's), when a setting it reads is refused, or when the database cannot be
-// read; 2 on a usage error.
+// DISPATCH_MERGE_WINDOW_QUEUE_CAPS sets it (delivery.ReadWindowTail, the read GET
+// /api/v1/merge-window/repos/{owner}/{name}/tail answers too). It prints when the queue and GitHub
+// were last read and when it read them, the queue's length and its cap, the entries GitHub builds a
+// merge group for, front first, the entries to take out of the queue, tail first, each by its place
+// and pull request, and how to dequeue them (writeWindowTail). It writes nothing and dequeues
+// nothing: a role dequeues what it lists, reading each entry again before its dequeue and stopping
+// at the first that is no longer QUEUED behind every entry being built. Exit 0 when it lists, the
+// list empty included; 1 when the plan lists nothing (no cap, GitHub or the queue not read, an
+// entry's state not recorded, or the recorded order not GitHub's), when a setting it reads is
+// refused, or when the database cannot be read; 2 on a usage error.
 func mergeWindowTail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	if len(args) != 1 {
 		fmt.Fprintln(errOut, "merge-window-tail: name one repository, as owner/name: envoy-dispatch merge-window-tail <owner/name>")
@@ -64,49 +62,49 @@ func mergeWindowTail(ctx context.Context, args []string, env settingValues, out,
 		return 1
 	}
 	defer conn.Close(ctx)
-	// One snapshot of the database for every query of the one read, and no write.
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	tail, err := delivery.ReadWindowTail(ctx, conn, repo, caps, time.Now())
 	if err != nil {
-		fmt.Fprintf(errOut, "merge-window-tail: open the read-only transaction: %v\n", err)
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
 		return 1
 	}
-	defer tx.Rollback(ctx)
-	now := time.Now()
-	read, err := delivery.ReadWindow(ctx, tx, repo)
-	if err != nil {
-		fmt.Fprintf(errOut, "merge-window-tail: read the window of %s: %v\n", repo, err)
+	writeWindowTail(out, tail)
+	if tail.Refused != "" {
 		return 1
 	}
-	snapshot := caps.Apply(mergewindow.BuildSnapshot(delivery.WindowSnapshotInput(read, repo), now))
+	return 0
+}
+
+// writeWindowTail writes tail as the command prints it: when the queue and GitHub were read and
+// when the plan was made, then why it lists nothing, or the queue's length and its cap, the entries
+// being built, the entries to remove, and how to dequeue them.
+func writeWindowTail(out io.Writer, tail delivery.WindowTail) {
 	queueRead, gitHubRead := "not read yet", "not yet"
-	if read.QueueReadAt != nil {
-		queueRead = "read at " + read.QueueReadAt.UTC().Format(time.RFC3339)
+	if tail.QueueReadAt != nil {
+		queueRead = "read at " + tail.QueueReadAt.UTC().Format(time.RFC3339)
 	}
-	if read.Repository != nil {
-		gitHubRead = "at " + read.Repository.ReadAt.UTC().Format(time.RFC3339)
+	if tail.GitHubReadAt != nil {
+		gitHubRead = "at " + tail.GitHubReadAt.UTC().Format(time.RFC3339)
 	}
 	fmt.Fprintf(out, "merge-window-tail %s: the merge queue as %s, GitHub last read completely %s, this plan made at %s\n",
-		repo, queueRead, gitHubRead, now.UTC().Format(time.RFC3339))
-	plan := mergewindow.TailRemovals(snapshot)
-	if plan.Refused != "" {
-		fmt.Fprintf(out, "merge-window-tail %s: lists nothing: %s\n", repo, plan.Refused)
-		return 1
+		tail.Repo, queueRead, gitHubRead, tail.MadeAt.UTC().Format(time.RFC3339))
+	if tail.Refused != "" {
+		fmt.Fprintf(out, "merge-window-tail %s: lists nothing: %s\n", tail.Repo, tail.Refused)
+		return
 	}
-	entries := fmt.Sprintf("%d entries", len(snapshot.Queue))
-	if len(snapshot.Queue) == 1 {
+	entries := fmt.Sprintf("%d entries", tail.QueueEntries)
+	if tail.QueueEntries == 1 {
 		entries = "1 entry"
 	}
-	fmt.Fprintf(out, "the queue holds %s and its cap is %d\n", entries, snapshot.QueueCap)
-	writeQueuePlaces(out, "merge groups being built, front first:", plan.Building)
-	writeQueuePlaces(out, "remove, tail first:", plan.Remove)
+	fmt.Fprintf(out, "the queue holds %s and its cap is %d\n", entries, tail.QueueCap)
+	writeQueuePlaces(out, "merge groups being built, front first:", tail.Building)
+	writeQueuePlaces(out, "remove, tail first:", tail.Remove)
 	fmt.Fprintln(out, "before each dequeue, read that entry again: dequeue it only while it is still QUEUED and behind every entry being built; else stop, and run merge-window-tail again")
-	return 0
 }
 
 // writeQueuePlaces writes heading and each of places on a line of its own, with its pull request,
 // its state and its head commit, the merge group GitHub builds for it, or "none" beside the
 // heading where there is no place.
-func writeQueuePlaces(out io.Writer, heading string, places []mergewindow.QueuePlace) {
+func writeQueuePlaces(out io.Writer, heading string, places []delivery.TailEntry) {
 	if len(places) == 0 {
 		fmt.Fprintln(out, heading, "none")
 		return

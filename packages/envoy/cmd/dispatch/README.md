@@ -1047,6 +1047,8 @@ It writes nothing and dequeues nothing: a role runs it once per repository after
 GitHub starts building entries while the removal runs, so before each dequeue the role reads that entry again, and dequeues it only while it is still `QUEUED` and behind every entry that is not; otherwise it stops and runs `merge-window-tail` again for a new plan.
 The command prints that line under its list.
 It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no cap, GitHub not read within 15 minutes, the queue not read, an entry whose state was not recorded, or a recorded order that is not GitHub's positions), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
+`GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, from the same read at the repository's cap in the process that answers (`delivery.ReadWindowTail`), to any authenticated caller, a read-only token included, and writes nothing (Routes, below).
+A plan that lists nothing is a `200` whose `refused` says why, and a repository the window does not serve in that process is `404 NOT_FOUND`.
 
 ## CI reconcile
 
@@ -7006,6 +7008,14 @@ Each item below names a path with its method and identity, then its purpose.
   `counts` is then four numbers the pass's one log line carries: `rest_requests` (the line's `requests`), `records`, `heads`, and `heads_known` (the line's `heads_unread`, the heads it took up: those an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not).
   `state` is `running`, `complete`, `deadline`, `rate_limit`, `cancelled` (its process shut down under the pass) or `ended_without_completing`, the last being a process killed between a pass's start and its end.
   A deployment that has run no pass answers `[]`.
+
+- `/api/v1/merge-window/repos/{owner}/{name}/tail` (GET; cookie, trusted header, or bearer)
+
+  The one removal of a queue's tail (Merge window, above) that `envoy-dispatch merge-window-tail` prints, for a repository the merge window serves in the process that answers, `{owner}/{name}` read in lower case, at its cap there, from one read in one read-only transaction:
+  `{repo, queue_read_at, github_read_at, made_at, queue_entries, queue_cap, refused, building, remove}`, each entry of `building` (front first) and of `remove` (tail first, the order to dequeue them in) `{place, number, head, group, state, against_held}`.
+  `queue_read_at` and `github_read_at` are `null` where no read is recorded, `queue_cap` is 0 where the repository has no cap, and `number` is 0 for an entry GitHub names no pull request for.
+  A plan that lists nothing is `200`, with `refused` saying why and `[]` for both lists; a repository the window does not serve there is `404 NOT_FOUND`, naming it.
+  It writes nothing, and any authenticated caller may read it, a read-only token included.
 
 - `/api/v1/settings/project-default-assignees` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 

@@ -20,7 +20,8 @@ var windowIssuesQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowStore is what LoadWindowSnapshot reads from: a store that opens transactions, a pool's.
+// windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
+// transactions, a pool or a connection.
 type windowStore interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }

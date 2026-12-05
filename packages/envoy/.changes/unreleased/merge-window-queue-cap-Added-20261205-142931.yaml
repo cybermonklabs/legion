@@ -26,7 +26,12 @@ body: |-
   and the admission list, each entry with its rank, readiness and reason. The read-only
   `envoy-dispatch merge-window-tail <owner/name>` prints the one removal of a queue's tail when a
   cap first applies: every entry behind the hindmost one GitHub builds a merge group for (any state
-  but `QUEUED`), tail first, with its place and its state, and how to dequeue them.
+  but `QUEUED`), tail first, with its place and its state, and how to dequeue them. The read-only
+  route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan to any
+  authenticated caller, a read-only token included, at the repository's cap in the process that
+  answers: `{repo, queue_read_at, github_read_at, made_at, queue_entries, queue_cap, refused,
+  building, remove}`, a plan that lists nothing a 200 with `refused` set, and a repository the
+  window does not serve there 404 `NOT_FOUND`.
 time: 2026-12-05T14:29:31Z
 custom:
     Issue: merge-window-queue-cap

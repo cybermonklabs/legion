@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -124,5 +131,118 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	}
 	if code, stdout, stderr = runTail(env, "acme/widgets"); code != 1 || !strings.Contains(stdout, "lists nothing: the merge queue of acme/widgets not read") {
 		t.Fatalf("merge-window-tail with the queue not read: exit %d, stdout %q, stderr %q; want exit 1 saying the queue was not read", code, stdout, stderr)
+	}
+}
+
+// GET /api/v1/merge-window/repos/{owner}/{name}/tail serves the plan `envoy-dispatch
+// merge-window-tail` prints. One database is seeded as TestMergeWindowTailPrintsThePlanFromTheDatabase
+// seeds it, and the command and the router main builds read it under the same repository settings,
+// the router given the window's repositories and their caps as main gives them. The command's own
+// writer renders the route's answer into the command's output, line for line, but the moment each
+// made its plan: for a plan that lists, with an entry being built and entries to remove, one that
+// GitHub names no pull request for and one put in against a held verdict among them, and for a
+// repository with no cap, whose plan lists nothing, saying why as the command does, with [] for both
+// lists. A repository the window does not serve is 404 NOT_FOUND, naming it.
+func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
+		`, read); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_window_queues (repo, read_at, entries) values ('acme/widgets', $1,
+			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"}, {"number": 8, "head": "head-8", "position": 2, "state": "QUEUED"},
+			  {"position": 3, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true}]')`, read); err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]string{
+		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+	}
+	env := maps.Clone(settings)
+	env["DATABASE_URL"] = database.Pool.Config().ConnString()
+	boot := resolveWith(t, settings)
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
+
+	for _, row := range []struct {
+		name, repo, path string
+		exit             int
+		lists            bool
+	}{
+		{name: "a plan that lists", repo: "acme/widgets", path: "Acme/Widgets", exit: 0, lists: true},
+		{name: "a plan that lists nothing", repo: "acme/gadgets", path: "acme/gadgets", exit: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, stdout, stderr := runTail(env, row.repo)
+			if code != row.exit || stderr != "" {
+				t.Fatalf("merge-window-tail %s: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", row.repo, code, stdout, stderr, row.exit)
+			}
+			response := getTail(handler, row.path)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET the tail of %s: %d %s, want 200", row.path, response.Code, response.Body.String())
+			}
+			var tail delivery.WindowTail
+			if err := json.Unmarshal(response.Body.Bytes(), &tail); err != nil {
+				t.Fatalf("decode the tail of %s: %v: %s", row.path, err, response.Body.String())
+			}
+			if lists := tail.Refused == "" && len(tail.Building) > 0 && len(tail.Remove) > 0; lists != row.lists {
+				t.Errorf("the tail of %s = %+v; want a plan that lists both entries being built and entries to remove: %t", row.path, tail, row.lists)
+			}
+			if body := response.Body.String(); !row.lists && (!strings.Contains(body, `"building":[]`) || !strings.Contains(body, `"remove":[]`)) {
+				t.Errorf("the tail of %s, which lists nothing, answered %s; want [] for building and remove", row.path, response.Body.String())
+			}
+			var rendered bytes.Buffer
+			writeWindowTail(&rendered, tail)
+			requireSamePlan(t, stdout, rendered.String())
+		})
+	}
+
+	response := getTail(handler, "acme/other")
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || !strings.Contains(refusal.Error, "acme/other") {
+		t.Errorf("GET the tail of acme/other, which the window does not serve: %d %s (%v); want 404 NOT_FOUND naming acme/other", response.Code, response.Body.String(), err)
+	}
+}
+
+// getTail is GET /api/v1/merge-window/repos/<repo>/tail on handler with the shared agent token.
+func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/merge-window/repos/"+repo+"/tail", nil)
+	request.Header.Set("Authorization", "Bearer agent-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// planMadeAt is the moment a plan's first line says it was made, which the command and the route
+// each take from a clock of their own.
+var planMadeAt = regexp.MustCompile(`this plan made at \S+$`)
+
+// requireSamePlan fails t for each line where route, the text the command's writer renders from
+// the route's answer, differs from command, the command's output, but the moment the first line
+// says the plan was made.
+func requireSamePlan(t *testing.T, command, route string) {
+	t.Helper()
+	commandLines, routeLines := strings.Split(command, "\n"), strings.Split(route, "\n")
+	for _, lines := range [][]string{commandLines, routeLines} {
+		lines[0] = planMadeAt.ReplaceAllLiteralString(lines[0], "this plan made at <its own clock>")
+	}
+	for k := range max(len(commandLines), len(routeLines)) {
+		var printed, served string
+		if k < len(commandLines) {
+			printed = commandLines[k]
+		}
+		if k < len(routeLines) {
+			served = routeLines[k]
+		}
+		if printed != served {
+			t.Errorf("line %d: the command printed %q, and the route's plan renders %q", k+1, printed, served)
+		}
 	}
 }
