@@ -41,8 +41,22 @@ run_tool() {
   set -e
 }
 
-# has_text <text> <fixed string>: true/false for check, matching fixed text.
-has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
+# with_sl [args...]: the Python program on stdin, run with step-limits.py loaded as the module `sl` and the
+# arguments as sys.argv[1:]. Loading the module writes no bytecode beside it.
+with_sl() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("step_limits", sys.argv[1])
+sl = importlib.util.module_from_spec(spec)
+sys.modules["step_limits"] = sl
+spec.loader.exec_module(sl)
+program = sys.stdin.read()
+sys.argv = sys.argv[1:]
+exec(compile(program, "<stdin>", "exec"), {"sl": sl, "__name__": "__main__"})
+' "$tool" "$@"
+}
 
 echo "case: each in rule and each out rule gives its disposition"
 root=$(fixture all-rules)
@@ -196,6 +210,63 @@ run_tool "$root" list
 check "exits 0" "$(is "$status" 0)"
 check "second-checkout action is followed and classed in" "$(contains "$out" '^in:action:install-tool:fetch:read:call:ci_tools_fetch	.*	Base tool install	')"
 
+echo "case: a fetch in a heredoc an interpreter runs makes its step in, and one in a data heredoc does not"
+root=$(fixture heredocs)
+cat > "$root/.github/scripts/read-label.sh" <<'SH'
+#!/usr/bin/env bash
+PYTHONDONTWRITEBYTECODE=1 python3 - "$1" <<'PY'
+import sys
+import urllib.request
+urllib.request.urlopen(sys.argv[1])
+PY
+SH
+cat > "$root/.github/scripts/write-help.sh" <<'SH'
+#!/usr/bin/env bash
+cat > help.txt <<EOF
+Read it again with curl -fsSL https://example.com/help
+EOF
+SH
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Heredocs
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Read the label
+        run: .github/scripts/read-label.sh https://example.com/label
+      - name: Write the help
+        run: .github/scripts/write-help.sh
+YAML
+run_tool "$root" list
+check "the step whose script hands python3 a program that reads the network is in" \
+  "$(contains "$out" '^in:script:\.github/scripts/read-label\.sh:fetch:unmapped	.*	Read the label	')"
+check "the step whose script writes a heredoc that names curl is work" "$(contains "$out" '^work	.*	Write the help$')"
+
+echo 'case: a here-string or a <<NAME inside quotes starts no heredoc'
+root=$(fixture no-heredoc)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Not heredocs
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: After a here-string
+        run: |
+          tr a b <<< foo
+          curl -fsSL https://example.com/a -o a
+      - name: After an output delimiter
+        run: |
+          echo "notes<<NOTES" >> "$GITHUB_OUTPUT"
+          curl -fsSL https://example.com/b -o b
+YAML
+run_tool "$root" list
+check "the line after a here-string is read" "$(contains "$out" '^in:fetch:unmapped	.*	After a here-string	')"
+check "the line after a quoted <<NAME is read" "$(contains "$out" '^in:fetch:unmapped	.*	After an output delimiter	')"
+
 echo "case: a step with no limit fails check"
 root=$(fixture no-limit)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -213,6 +284,48 @@ run_tool "$root" check
 check "exits 1" "$(is "$status" 1)"
 check "names the step with no limit" "$(has_text "$out" "Checkout tree")"
 check "says no limit" "$(has_text "$out" "no limit")"
+
+echo "case: a step whose only limit is its command's bound fails check"
+root=$(fixture bound-only)
+cat > "$root/.github/scripts/install-frozen-bun.sh" <<'SH'
+#!/usr/bin/env bash
+bun install --frozen-lockfile
+SH
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Frozen install
+        run: .github/scripts/install-frozen-bun.sh 90
+YAML
+run_tool "$root" list
+check "list prints the command's bound" "$(contains "$out" '	Frozen install	limit=bound:4m(200s)	job=15m$')"
+run_tool "$root" check
+check "check exits 1" "$(is "$status" 1)"
+check "it names the step as one with no limit, its command's bound none of its own" \
+  "$(has_text "$out" "(Frozen install) [.github/workflows/ci.yaml::build::run:.github/scripts/install-frozen-bun.sh 90::1]: no limit (job limit 15m); its command's bound (install-frozen-bun.sh 90) is none of its own")"
+
+echo "case: a timeout-minutes of 0 is no limit"
+root=$(fixture zero-limit)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout tree
+        timeout-minutes: 0
+        uses: actions/checkout@v4
+YAML
+run_tool "$root" check
+check "check exits 1" "$(is "$status" 1)"
+check "it refuses the 0" "$(has_text "$out" "(Checkout tree) [.github/workflows/ci.yaml::build::uses:actions/checkout::1]: step timeout-minutes is unresolved")"
 
 echo "case: an 11-minute limit in a 10-minute job fails check"
 root=$(fixture over-job-limit)
@@ -453,6 +566,24 @@ run_tool "$root" fetches
 check "exits 1" "$(is "$status" 1)"
 check "reports git -c ls-remote" "$(has_text "$out" "git -c core.sshCommand=true ls-remote")"
 
+echo 'case: a `git clone` of a remote into a local path fails fetches'
+root=$(fixture clone-into-path)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          git clone --branch main "$remote" /tmp/dir
+          git clone /srv/mirror.git /tmp/copy
+YAML
+run_tool "$root" fetches
+check "exits 1" "$(is "$status" 1)"
+check "fails on the clone of the remote" "$(contains "$out" '^FAIL:unmapped	.*	git clone --branch main "\$remote" /tmp/dir$')"
+check "classes the clone of a local path as local" "$(contains "$out" '^no-network:local-clone	.*	git clone /srv/mirror\.git /tmp/copy$')"
+
 echo "case: a subcommand of a listed client that no rule maps fails fetches"
 root=$(fixture unmapped-subcommand)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -468,8 +599,8 @@ jobs:
 YAML
 run_tool "$root" fetches
 check "exits 1" "$(is "$status" 1)"
-check "fails on crane blob" "$(has_text "$out" "crane blob ghcr.io/example/img")"
-check "fails on oras pull" "$(has_text "$out" "oras pull ghcr.io/example/img")"
+check "fails on crane blob" "$(contains "$out" '^FAIL:unmapped	.*	crane blob ghcr\.io/example/img')"
+check "fails on oras pull" "$(contains "$out" '^FAIL:unmapped	.*	oras pull ghcr\.io/example/img')"
 
 echo "case: a client named in an argument array is found"
 root=$(fixture arg-array)
@@ -616,7 +747,25 @@ jobs:
 YAML
 run_tool "$root" bun-installs
 check "exits 0" "$(is "$status" 0)"
-check "classes as lockfile-only" "$(has_text "$out" "lockfile-only")"
+check "classes as lockfile-only" "$(contains "$out" "^lockfile-only	\.github/workflows/ci\.yaml${colon}[0-9]*	- run: bun install --lockfile-only$")"
+
+echo "case: bun-installs reads nothing Python cached under __pycache__"
+root=$(fixture pycache)
+mkdir -p "$root/.github/scripts/__pycache__"
+printf 'bun install --frozen-lockfile\n' > "$root/.github/scripts/__pycache__/helper.cpython-313.pyc"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
+YAML
+run_tool "$root" bun-installs
+check "exits 0" "$(is "$status" 0)"
+check "lists nothing of the cache" "$(is "$(has_text "$out" "__pycache__")" false)"
+check "and counts no install" "$(contains "$out" '^# 0 unwrapped frozen bun installs (0 total)$')"
 
 echo "case: a retry around a test fails retries"
 root=$(fixture retry-test)
@@ -639,6 +788,20 @@ run_tool "$root" retries
 check "exits 1" "$(is "$status" 1)"
 check "flags attempt loop around go test" "$(contains "$out" '^FAIL:test-retry	attempt-loop	.*go test')"
 check "flags gh_read around bun test" "$(contains "$out" '^FAIL:test-retry	gh_read	.*bun test')"
+
+echo "case: a retry around a test in an action's script fails retries"
+root=$(fixture retry-action-script)
+mkdir -p "$root/.github/actions/check"
+cat > "$root/.github/actions/check/check.sh" <<'SH'
+#!/usr/bin/env bash
+for attempt in 1 2 3; do
+  bun test && break
+done
+SH
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the attempt loop of the action's script around bun test" \
+  "$(contains "$out" "^FAIL:test-retry	attempt-loop	\.github/actions/check/check\.sh${colon}2	.*bun test")"
 
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
@@ -681,6 +844,63 @@ echo "case: a step that runs release-push.sh is in"
 check "release.yaml step running release-push.sh is in" \
   "$(contains "$real_list" '^in:script:\.github/scripts/release-push\.sh:.*	\.github/workflows/release\.yaml::')"
 
+echo "case: a step that runs check-pr-text.sh is in through its own git reads"
+check "pr-title's step is in through check-pr-text.sh's gh_read calls" \
+  "$(contains "$real_list" '^in:script:\.github/scripts/check-pr-text\.sh:fetch:read:call:gh_read	\.github/workflows/pr-title\.yaml::')"
+
+echo "case: ci-images' package check is in through the program check-ci-images.sh hands python3"
+check "its step is in through the program's registry reads" \
+  "$(contains "$real_list" '^in:script:\.github/scripts/check-ci-images\.sh:fetch:read:impl:registry_read_py	\.github/workflows/ci-job-ci-images\.yaml::ci-images::run:\.github/scripts/check-ci-images\.sh package::1	')"
+
+echo "case: e2e.yaml's Install tmux is held to the job limits of the legs that install tmux"
+# Each leg as select-e2e-proofs.sh writes it: a row of .github/e2e-scripts.json, its apt words joined.
+legs_of() {
+  python3 - "$repo_root/.github/e2e-scripts.json" "$1" <<'PY'
+import json
+import sys
+
+rows = json.load(open(sys.argv[1], encoding="utf-8"))["hosted"]
+chosen = {"tmux": lambda apt: "tmux" in apt.split(), "others": lambda apt: apt not in ("", "tmux")}[sys.argv[2]]
+print(",".join(f"{m}m" for m in sorted({row["timeout_minutes"] for row in rows if chosen(" ".join(row["apt"]))})))
+PY
+}
+tmux_legs=$(legs_of tmux)
+check "Install tmux, on contains(matrix.apt, 'tmux'), is held to $tmux_legs" \
+  "$(contains "$real_list" "^in:action:install-tmux:.*	\.github/workflows/e2e\.yaml::proof::uses:\./\.github/actions/install-tmux::1	Install tmux	limit=[^	]*	job=$tmux_legs$")"
+apt_legs=$(legs_of others)
+check "the apt step, on matrix.apt != '' && matrix.apt != 'tmux', is held to $apt_legs" \
+  "$(contains "$real_list" "^in:run:apt-get	\.github/workflows/e2e\.yaml::proof::.*	Install this proof's packages	limit=[^	]*	job=$apt_legs$")"
+
+echo "case: a step that fetches through ci_tools_fetch is bounded by a ladder for each source it can try"
+ladders=$(with_sl "$repo_root/.github/ci-tools.yaml" <<'PY'
+import sys
+
+import yaml
+
+tools = {row["name"]: row for row in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["tools"]}
+print(sorted({row["max_time"] for row in tools.values()}) == [sl.CI_TOOLS_MAX_TIME])
+ladder = 130 + tools["crane"]["max_time"]
+for uses, inputs, ladders in (("./.github/actions/install-crane", None, 2), ("./base/.github/actions/install-jj", None, 3),
+                              ("./.github/actions/install-model-tools", {"java": "false"}, 4),
+                              ("./.github/actions/install-model-tools", {"java": "true"}, 8)):
+    bound = sl.match_bound(uses, "", inputs)
+    print(bound.bound_seconds == ladders * ladder and bound.case == "other work")
+bun = sl.match_bound("./.github/actions/setup-bun", "")
+print(bun.bound_seconds == ladder and bun.case == "other work")
+stage = sl.match_bound("", ".github/scripts/ci-tools-proof.sh stage")
+print(stage.bound_seconds == 19 * ladder and stage.case == "other work")
+PY
+)
+check "every row of .github/ci-tools.yaml has the max_time the bounds are sized by" "$(is "$(sed -n 1p <<<"$ladders")" True)"
+check "install-crane: its row's primary and second source, each 130 s and the row's max_time" \
+  "$(is "$(sed -n 2p <<<"$ladders")" True)"
+check "install-jj from a second checkout: the mise row's two sources and the jj row's second" \
+  "$(is "$(sed -n 3p <<<"$ladders")" True)"
+check "install-model-tools: two rows of two sources, and four with java" "$(is "$(sed -n 4,5p <<<"$ladders" | sort -u)" True)"
+check "setup-bun: npm's ladder alone, oven-sh/setup-bun's own retry being the step's other work" \
+  "$(is "$(sed -n 6p <<<"$ladders")" True)"
+check "ci-tools-proof.sh stage: 19 ladders over its 11 rows" "$(is "$(sed -n 7p <<<"$ladders")" True)"
+
 echo "case: a script reached through source is followed"
 root=$(fixture sourced-script)
 cat > "$root/.github/scripts/lib-fetch.sh" <<'SH'
@@ -707,8 +927,6 @@ jobs:
 YAML
 run_tool "$root" list
 check "sourced helper makes calling step in" "$(contains "$out" '^in:script:\.github/scripts/lib-fetch\.sh:fetch:read:call:ci_tools_fetch	.*	Run entry	')"
-check "on real tree check-pr-text.sh sources gh-read.sh and is in" \
-  "$(contains "$real_list" '^in:script:\.github/scripts/check-pr-text\.sh:.*	\.github/workflows/pr-title\.yaml::')"
 
 echo "case: a test file is not followed"
 root=$(fixture ignore-test-file)
@@ -764,16 +982,23 @@ check "names browser-image.yaml crane manifest" \
 echo "case: a bare buildx imagetools inspect fails fetches"
 check "names release-envoy-listener.yaml buildx imagetools inspect" \
   "$(contains "$parent_fetches" "^FAIL:unmapped	\.github/workflows/release-envoy-listener\.yaml${colon}[0-9][0-9]*	.*docker buildx imagetools inspect")"
+
+echo "case: at the head, the five files those controls name hold no unmapped fetch line"
+run_tool "$repo_root" fetches
+for file in dispatch-browser ci-job-daemon-go image-candidate release-envoy-listener browser-image; do
+  check "fetches at the head names no unmapped line of $file.yaml" \
+    "$(is "$(contains "$out" "^FAIL:unmapped	\.github/workflows/$file\.yaml${colon}")" false)"
+done
+check "and maps image-candidate.yaml's skopeo read, which c49a397a left unmapped" \
+  "$(contains "$out" "^read:impl:skopeo-inspect	\.github/workflows/image-candidate\.yaml${colon}[0-9]*	")"
+
 echo "case: the real tree at the parent fails check"
 run_tool "$parent_root" check
 check "check exits 1 at c49a397a" "$(is "$status" 1)"
-envoy_go=".github/workflows/ci-job-envoy-go.yaml"
 for job in envoy-go-legs envoy-go-alone envoy-go-natslive; do
   check "names Pull test container images of job $job in the envoy-go file" \
-    "$(has_text "$out" "$envoy_go#$job")"
+    "$(contains "$out" "^FAIL: \.github/workflows/ci-job-envoy-go\.yaml#$job step [0-9]* (Pull test container images) \[")"
 done
-check "names Pull test container images display name" \
-  "$(has_text "$out" "(Pull test container images)")"
 
 # ---------------------------------------------------------------------------
 # The second paths: pairs at the head, at c49a397a, and on trees changed from either
@@ -999,6 +1224,7 @@ ap.add_argument("--files", action="append", default=[], help="the reading's --fi
 ap.add_argument("--heads", default=None, help="the files at each head, in place of the fixtures' heads/")
 ap.add_argument("--unread", action="append", default=[], help="a file a page of whose runs stayed unread")
 ap.add_argument("--no-log", action="append", default=[], help="a job whose log the cache does not hold")
+ap.add_argument("--listed", action="append", default=[], help="a file of the reading whose window held no run")
 ap.add_argument("runs", nargs="*", type=int)
 args = ap.parse_args()
 
@@ -1035,7 +1261,7 @@ for run_id in args.runs:
     run = json.loads((fixtures / "runs" / f"{run_id}.json").read_text())
     run["file"] = Path(run["path"]).name
     runs[run_id] = run
-tops = sorted({run["file"] for run in runs.values()} or {Path(n).name for n in args.files})
+tops = sorted(({run["file"] for run in runs.values()} | set(args.listed)) or {Path(n).name for n in args.files})
 called = sorted({p.name for run in runs.values() for p in workflows(run["head_sha"])} - set(tops))
 files = {name: sl.ReadFile(name, True, [], [], [name]) for name in tops}
 files.update({name: sl.ReadFile(name, False, [], tops, tops) for name in called})
@@ -1155,18 +1381,7 @@ tree_copy() {
 }
 
 # calc <python expression over the module sl>: prints its value.
-calc() {
-  python3 - "$tool" "$1" <<'PY'
-import importlib.util
-import sys
-
-spec = importlib.util.spec_from_file_location("step_limits", sys.argv[1])
-sl = importlib.util.module_from_spec(spec)
-sys.modules["step_limits"] = sl
-spec.loader.exec_module(sl)
-print(eval(sys.argv[2], {"sl": sl}))
-PY
-}
+calc() { with_sl "$1" <<<'import sys; print(eval(sys.argv[1], {"sl": sl}))'; }
 
 echo "case: the GraphQL steps equal the REST steps of each fixture job"
 compared=$(python3 - "$fixtures" <<'PY'
@@ -1264,6 +1479,54 @@ check "the 4-s install of job 144833580061 is printed as unknown" \
 check "and is not used: the step waits for the 30-day read" "$(is "$(cell ci.yaml changes 7 limit_minutes)" pending)"
 check "its log was asked for once" "$(is "$gh_calls" "api -i --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144833580061/logs")"
 
+echo "case: a continue-on-error step whose eight longest samples failed takes the longest one its log keeps"
+longest=$(with_sl <<'PY'
+from datetime import datetime, timezone
+
+t = datetime(2026, 12, 4, tzinfo=timezone.utc)
+
+
+class Logs:
+    """Each job's log by its id: job 10's holds no error, every other job's holds one."""
+    read = []
+
+    def verdict(self, s):
+        self.read.append(s.job)
+        return ("kept", "") if s.job == 10 else ("dropped", "its log holds ##[error]")
+
+
+samples = sl._Samples()
+for job, seconds in [(job, 200 + job) for job in range(1, 10)] + [(10, 40), (11, 30)]:
+    samples.add(sl.Sample("k", "leaf", seconds, "SUCCESS", True, 1, job, 8, "", t, t, "run:x", ""))
+logs, events = Logs(), []
+got = samples.longest(logs, events)
+print(*((got.job, got.seconds) if got else ("none", "none")), len(events), *logs.read)
+PY
+)
+check "it takes job 10's 40 s, past the nine longer ones its logs dropped, and reads no log after it" \
+  "$(is "$longest" "10 40 9 9 8 7 6 5 4 3 2 1 10")"
+
+echo "case: a REST answer of 200 that is no JSON is named as such"
+mkdir -p "$work/bin-200"
+cat > "$work/bin-200/gh" <<'SH'
+#!/usr/bin/env bash
+printf 'HTTP/2.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>a sign-in page</html>'
+SH
+chmod +x "$work/bin-200/gh"
+said=$(PATH="$work/bin-200:$PATH" with_sl "$work/rest-cache" <<'PY'
+import sys
+from pathlib import Path
+
+sl.ATTEMPTS = 1
+try:
+    sl.ActionsReader(Path(sys.argv[1]), lambda message: None).rest("repos/o/r/actions/runs/1", "runs", {})
+except sl.Unread as refused:
+    print(refused)
+PY
+)
+check "the call is refused with the 200 and what its answer is" \
+  "$(is "$said" "HTTP 200 and an answer that is no JSON on repos/o/r/actions/runs/1, 1 tries")"
+
 echo "case: the post and service steps move no pairing"
 make_cache race 7 47255381305
 limits_of "$fixtures/heads/$h_race" race
@@ -1286,6 +1549,7 @@ check "limits counts the copy once" "$(contains "$out" '^# joined 1 runs .*, 1 j
 echo "case: a job of a workflow called twice gives its sample to its leaf once"
 make_cache lanes 7 47336879925
 limits_of "$fixtures/heads/$h_lanes" lanes
+lanes_out=$out
 check "job 145070187774 gives daemon-go-race-legs' Install tmux one sample" \
   "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 samples)" 1)"
 check "of 9 s, on leg 4" \
@@ -1295,6 +1559,7 @@ check "its name resolves through both calls" "$(contains "$out" '^# unresolved j
 echo "case: a renamed step takes its runs through the alias table"
 make_cache renamed 7 46971203955 47255381305 47336879925
 limits_of "$fixtures/head-60502d9f" renamed
+renamed_out=$out
 check "install-frozen-bun.sh 90 takes the 86-s bun install of job 143792159756" \
   "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_seconds)/$(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_job)" 86/143792159756)"
 check "its row names the alias row" \
@@ -1313,11 +1578,20 @@ check "and counted, alone: the steps after it still pair" "$(contains "$out" '^#
 check "its step is not read as one with no successful run" "$(is "$(cell codeql.yaml analyze 3 fallback)" unmatched)"
 check "limits exits 1 while a step's runs are unknown" "$(is "$status" 1)"
 
+echo "case: a step whose only records are unmatched, in the 30-day reading, is unmatched"
+make_cache unmatched-30 7 --heads "$renamed_heads" --listed codeql.yaml
+make_cache unmatched-30 30 --heads "$renamed_heads" --files codeql.yaml 47270552711
+limits_of "$renamed_heads/$h_codeql" unmatched-30
+check "its step is not read as one with no successful run" "$(is "$(cell codeql.yaml analyze 3 fallback)" unmatched)"
+check "the 30-day reading's record is printed" \
+  "$(contains "$out" "^# unmatched: \.github/workflows/codeql\.yaml#analyze: run 47270552711 job 144831857155 step 4 'Initialize CodeQL' against its file's step 'Initialise CodeQL' (1 records)$")"
+check "limits exits 1 while its runs are unknown" "$(is "$status" 1)"
+
 echo "case: 1.5 times the longest, rounded up to a whole minute"
 check "a 38-s longest gives 2" "$(is "$(calc 'sl.rule_limit(38, 360).final')" 2)"
 check "a 405-s longest gives 11" "$(is "$(calc 'sl.rule_limit(405, 360).final')" 11)"
 check "1.5 x 405 s is 10.125 minutes, rounded up to 11" "$(is "$(calc '(sl.rule_limit(405, 360).raw, sl.rule_limit(405, 360).rounded)')" "(10.125, 11)")"
-limits_of "$fixtures/heads/$h_lanes" lanes
+out=$lanes_out
 check "a fixture row of 38 s shows its arithmetic and 2" \
   "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 arithmetic)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 limit_minutes)" "1.5 × 38 s/2")"
 
@@ -1350,7 +1624,7 @@ check "Install zsh, on the harness leg alone, is held to its 140 minutes" \
   "$(is "$(cell dispatch-unit-repeat.yaml repeat 4 job_limit)" 140)"
 
 echo "case: the 30-day rule"
-make_cache thirty 7 47255381305
+cp -a "$work/race" "$work/thirty"
 limits_of "$fixtures/heads/$h_lanes" thirty
 check "Install tmux, with no successful run in 7 days, waits for the 30-day read" \
   "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)" pending)"
@@ -1365,7 +1639,7 @@ check "it is named" "$(contains "$out" '^# named 30-day: \.github/workflows/ci-j
 check "limits exits 0 once every row has its limit" "$(is "$status" 0)"
 
 echo "case: the step-kind rule"
-make_cache kind 7 47255381305
+cp -a "$work/race" "$work/kind"
 make_cache kind 30 --files ci-job-daemon-go.yaml
 limits_of "$fixtures/heads/$h_race" kind
 check "Install tmux, with no successful run in 30 days, takes its kind's 38 s from the spec's table" \
@@ -1411,7 +1685,7 @@ check "install-frozen-bun.sh 90 alone is bounded by 2 x (90 + 5) + 10 = 200 s" \
   "$(is "$(calc 'sl.match_bound("", ".github/scripts/install-frozen-bun.sh 90").bound_seconds, sl.match_bound("", ".github/scripts/install-frozen-bun.sh 90").case')" "(200, 'alone')")"
 check "which gives 4 minutes" "$(is "$(calc 'sl.bounded_limit(200, "alone", 86, 360, 90).final')" 4)"
 check "whatever its longest run" "$(is "$(calc 'sl.bounded_limit(200, "alone", 5000, 360, 90).final')" 4)"
-limits_of "$fixtures/head-60502d9f" renamed
+out=$renamed_out
 check "the wrapper's row at the head is 4, its 86-s run beside it" \
   "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 limit_minutes) $(cell ci-job-claude-envoy.yaml claude-envoy 4 rule) $(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_seconds)" "4 bounded alone 86")"
 
@@ -1421,18 +1695,26 @@ check "install-zsh, 2 x 22 s and 34 s, gives 2" "$(is "$(calc 'sl.bounded_limit(
 check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).arithmetic')" "44 s + 1.5 × 34 s")"
 
 echo "case: a step whose bound does not fit below its job's limit less 1 takes smaller bounds that fit"
-check "install-frozen-bun.sh 90 in a 4-minute job takes 3" "$(is "$(calc 'sl.bounded_limit(200, "alone", None, 4, 90).final')" 3)"
+check "install-frozen-bun.sh 150 in a 6-minute job takes 5" "$(is "$(calc 'sl.bounded_limit(320, "alone", None, 6, 150).final')" 5)"
 check "named with its bounds before and after, and its job's limit unchanged" \
-  "$(contains "$(calc 'sl.bounded_limit(200, "alone", None, 4, 90).note')" 'install-frozen-bun.sh 90 (200 s) does not fit below .*: it takes install-frozen-bun.sh 80 (180 s); the job.s limit stays 4 (D11)$')"
-check "where no bound keeps a second attempt, the step goes to the architect" \
+  "$(contains "$(calc 'sl.bounded_limit(320, "alone", None, 6, 150).note')" 'install-frozen-bun.sh 150 (320 s) does not fit below .*: it takes install-frozen-bun.sh 140 (300 s); the job.s limit stays 6, since no job.s limit rises$')"
+check "install-omp's 190 s and its 31-s run, in a 4-minute job, take bounds of at most 133 s and 3 minutes" \
+  "$(is "$(calc 'sl.bounded_limit(190, "other work", 31, 4, minimum=120).final, sl.bounded_limit(190, "other work", 31, 4, minimum=120).note')" "(3, \"bounds of 190 s does not fit below the job's limit less 1 (3 min): it takes bounds of at most 133 s; the job's limit stays 4, since no job's limit rises\")")"
+
+echo "case: a smaller bound that keeps no second attempt goes to the architect"
+check "install-frozen-bun.sh 90 in a 4-minute job would take 80, below the 90 s its controls proved" \
+  "$(contains "$(calc 'sl.bounded_limit(200, "alone", None, 4, 90).note')" 'install-frozen-bun.sh 90 (200 s) does not fit below .*, and a bound below install-frozen-bun.sh 90 (200 s) keeps no second attempt: it goes to the architect before it changes; the job.s limit stays 4, since no job.s limit rises$')"
+check "install-omp in a 3-minute job would keep 73 s, below one attempt of 60 s and a second" \
+  "$(contains "$(calc 'sl.bounded_limit(190, "other work", 31, 3, minimum=120).note')" ', and a bound below 120 s keeps no second attempt: it goes to the architect')"
+check "and so does any bound in a 1-minute job" \
   "$(contains "$(calc 'sl.bounded_limit(200, "alone", None, 1, 90).note')" 'goes to the architect')"
 small_job=$(tree_copy small-job "$fixtures/head-60502d9f")
 sed -i 's/^    timeout-minutes: 12 #/    timeout-minutes: 4 #/' "$small_job/head-60502d9f/.github/workflows/ci-job-claude-envoy.yaml"
 limits_of "$small_job/head-60502d9f" renamed
-check "the wrapper's row in a 4-minute job is 3, its job's limit 4" \
+check "the wrapper's row in a 4-minute job is clamped to 3, its job's limit 4" \
   "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 limit_minutes)/$(cell ci-job-claude-envoy.yaml claude-envoy 4 job_limit)" 3/4)"
-check "and named with its smaller bounds" \
-  "$(contains "$out" '^# named bounded: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 .*it takes install-frozen-bun\.sh 80 (180 s)')"
+check "and named for the architect" \
+  "$(contains "$out" '^# named bounded: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 .*keeps no second attempt: it goes to the architect')"
 
 echo "case: audit names the step that ran past its limit"
 make_cache audit 0.5 --end 2026-12-04T12:00:00Z --files ci.yaml 47255381305 47269265955
