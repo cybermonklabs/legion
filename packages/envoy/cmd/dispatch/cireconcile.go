@@ -88,18 +88,23 @@ func (r *registeredInstance) get() string {
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
 // id rather than be handed it. counted is the process's one count of its calls to GitHub, which
-// the pass's client counts on for the rate reading (nil counts none).
+// the pass's client counts on for the rate reading (nil counts none). conditional is the process's
+// one store of the answers its GitHub clients keep for their conditional reads
+// (githubapp.ConditionalReads), which the pass's client keeps its answers in beside the API's and
+// the redelivery sweep's (nil gives the client a store of its own).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}

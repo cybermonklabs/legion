@@ -61,11 +61,13 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 }
 
 // ListIssueCommentsSince reads every page of comments GitHub lists since the given time.
-// The caller supplies an ordinary installation read token.
+// The caller supplies an ordinary installation read token. Its reads are never conditional on an
+// answer the client kept (unconditional): it pages by the Link header, which a 304 does not carry.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
+	ctx = unconditional(ctx)
 	target := c.base + issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339)) + "&per_page=100"
 	scope, authorization := c.TokenScope(token), "Bearer "+token
 	var comments []IssueComment

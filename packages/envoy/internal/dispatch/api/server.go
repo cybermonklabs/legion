@@ -400,6 +400,10 @@ type DepsInput struct {
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter) and the rate reading reports; nil counts none.
 	GitHubRate *githubrate.Counter
+	// GitHubConditional is the process's one store of the answers its GitHub clients keep for
+	// their conditional reads, which the GitHub client keeps its answers in
+	// (githubapp.WithConditionalReads); nil gives the client a store of its own.
+	GitHubConditional *githubapp.ConditionalReads
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
 	BrokerTokens *ciphertoken.Verifier
@@ -502,10 +506,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
-	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
-	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
-	// the App and each installation, not this process.
-	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
+	// The GitHub client counts its calls on the process's one Counter for the rate reading, keeps
+	// the answers of its conditional reads in the process's one store, which holds every client's
+	// to one bound, and obeys and records the rate limits every process shares
+	// (github_rate_limits): GitHub budgets the App and each installation, not this process.
+	githubOptions := []githubapp.Option{
+		githubapp.WithRateCounter(input.GitHubRate),
+		githubapp.WithConditionalReads(input.GitHubConditional),
+	}
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
 	}

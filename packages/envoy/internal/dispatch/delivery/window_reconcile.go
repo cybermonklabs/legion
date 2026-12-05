@@ -619,11 +619,13 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 				return cached.required, nil
 			}
 			// The page may no longer stand alone. Discard the validator and read once
-			// without it, so this pass can discover and read the rest.
+			// without it, so this pass can discover and read the rest. ReadConditionalWithin
+			// with no etag is an unconditional read: a Read would be made conditional on the
+			// client's kept answer, whose Link a 304 cannot bring up to date.
 			r.rulesMu.Lock()
 			delete(r.rulesCache, repo.full)
 			r.rulesMu.Unlock()
-			body, status, header, err = r.github.Read(ctx, token, path)
+			body, status, header, err = r.github.ReadConditionalWithin(ctx, token, path, "", 1<<20)
 			if err != nil {
 				return nil, err
 			}

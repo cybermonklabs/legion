@@ -39,11 +39,14 @@ type Delivery struct {
 // cursor from page to page and stops at the first attempt older than since. GitHub keeps three
 // days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
 // *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request.
+// listing: the sweep uses it to check a shared rate limit before every request. Its reads are never
+// conditional on an answer the client kept (unconditional): it pages by the Link header, which a
+// 304 does not carry.
 func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
+	ctx = unconditional(ctx)
 	var listed []Delivery
 	target := c.base + "/app/hook/deliveries?per_page=100"
 	for target != "" {

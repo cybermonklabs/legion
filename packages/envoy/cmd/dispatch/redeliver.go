@@ -33,13 +33,17 @@ const redeliveryPace = time.Second
 // skipped and logged as failed. Its App client and its own backoff obey the GitHub rate limits
 // every process shares, in the database's github_rate_limits. The client counts no call for the
 // rate reading: every call the sweep makes is the App's JWT's, which GitHub charges to no
-// installation.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+// installation. conditional is the process's one store of the answers its GitHub clients keep for
+// their conditional reads (githubapp.ConditionalReads), which the sweep's client keeps its answers
+// in beside the API's and the CI reconcile's; nil gives the client a store of its own, as the
+// operator command (redeliverWebhooks), a process with one client, passes.
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int,
+	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -123,7 +127,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

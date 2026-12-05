@@ -837,6 +837,11 @@ func main() {
 	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
+	// The process's one store of the answers its GitHub clients keep for their conditional reads
+	// (githubapp.ConditionalReads), which all three App clients of the process keep theirs in: the
+	// API's, the CI reconcile's and the webhook redelivery sweep's. One store holds the process's
+	// answers to one bound, ConditionalReadsLimit, where a store each would hold them to three.
+	gitHubConditional := githubapp.NewConditionalReads(githubapp.ConditionalReadsLimit)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -867,6 +872,9 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
+	// The API's GitHub client keeps its conditional reads in the process's one store, beside the
+	// CI reconcile's and the redelivery sweep's (gitHubConditional).
+	built.GitHubConditional = gitHubConditional
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
 	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
@@ -1455,7 +1463,7 @@ func main() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, gitHubConditional)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -1499,7 +1507,7 @@ func main() {
 	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
 	// serving path. Passing it as a defer argument would capture zero during boot.
 	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, gitHubConditional, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)

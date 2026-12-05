@@ -57,9 +57,12 @@ const objectsPerPage = 100
 // readConditionalRepositoryJSON is readRepositoryJSON made conditional: it sends the ETag the
 // caller remembered from this path's last answer and returns the answer's own ETag beside the
 // body, with 304 Not Modified handled, since the caller reads that status itself. It reads
-// within PollResponseLimit rather than responseLimit.
+// within PollResponseLimit rather than responseLimit. An empty etag leaves the condition to the
+// client, as Read does (ConditionalReads): the commit listings page by whether a page came back
+// full, never by GitHub's Link header, so a kept answer serves them. That is why it does not read
+// through ReadConditionalWithin, whose reads are never conditional on a kept answer.
 func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
-	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, PollResponseLimit)
+	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, PollResponseLimit)
 	if err != nil {
 		return nil, status, "", err
 	}

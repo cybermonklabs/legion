@@ -89,17 +89,18 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // verify requests first, since a listener holds a settlement on each.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses,
-// unconditionally (readWhole) -- writes what it read by the record's own rules (record), and then
-// writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before the GitHub
-// read and is never read again after it, whatever the request's key holds by then, so an answer
-// reaches only requests written before the read began. A read that fails, a listing that does not
-// end within maxPages, and a write that does not land leave VerifiedRev as it was: only a complete
-// answer counts, an empty one included. A status listing GitHub refuses costs the answer the
-// head's statuses alone. A head GitHub still runs a check suite of with runs in it is written but
-// not answered (runningSuite). An answered request is deleted only where the key still holds it
-// at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next
-// pass.
+// and its check suites, and of its commit statuses where the token holds Commit statuses, each
+// page conditional on its last answer's ETag, so a page GitHub has not changed is answered from
+// the client's kept answer (readWhole) -- writes what it read by the record's own rules (record),
+// and then writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before
+// the GitHub read and is never read again after it, whatever the request's key holds by then, so
+// an answer reaches only requests written before the read began. A read that fails, a listing
+// that does not end within maxPages, and a write that does not land leave VerifiedRev as it was:
+// only a complete answer counts, an empty one included. A status listing GitHub refuses costs the
+// answer the head's statuses alone. A head GitHub still runs a check suite of with runs in it is
+// written but not answered (runningSuite). An answered request is deleted only where the key still
+// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
+// the next pass.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own

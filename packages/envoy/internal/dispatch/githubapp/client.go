@@ -438,6 +438,11 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
+	// conditional keeps the answers GitHub gave this client's GETs, so each repeated GET is
+	// conditional on the ETag of its last answer (ConditionalReads, conditionalTransport): the
+	// process's one store where WithConditionalReads gave one, and one of the client's own
+	// otherwise.
+	conditional *ConditionalReads
 	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
 	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
@@ -550,7 +555,11 @@ const installationsCacheTTL = 10 * time.Minute
 // when app is nil or carries no private key — the caller keeps the nil client
 // and methods answer ErrNoAppKey — and an error only for a malformed key, so
 // a misconfigured deployment fails at boot. base overrides the GitHub API
-// origin (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
+// origin (DISPATCH_GITHUB_API_BASE); empty means api.github.com. Every
+// client makes each repeated GET conditional on the ETag of its last answer
+// (ConditionalReads), keeping the answers in the store WithConditionalReads
+// gives it, which a process shares between its clients, or else in one of
+// its own at ConditionalReadsLimit.
 func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app == nil || app.PEM == "" {
 		return nil, nil
@@ -577,8 +586,15 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
-	// Both observers wrap the transport of a copy, so neither changes a client a caller passed.
-	// The request observer sees each redirect and the HTTP status before send reads the body.
+	if c.conditional == nil {
+		c.conditional = NewConditionalReads(ConditionalReadsLimit)
+	}
+	// The layers wrap the transport of a copy, so none changes a client a caller passed. The
+	// conditional reads are outermost, so the request observer and the rate counter below them see
+	// each request as it is sent, with the If-None-Match the conditional reads put on it, and each
+	// answer as GitHub gave it, a 304 as a 304: the observer counts it as one, and the rate counter
+	// counts no 304, since GitHub charges nothing for one (ConditionalReads). The request observer
+	// sees each redirect and the HTTP status before send reads the body.
 	observed := *c.http
 	transport := cmp.Or(observed.Transport, http.DefaultTransport)
 	if c.rate != nil {
@@ -588,10 +604,14 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if endpoint, err := url.Parse(c.base); err == nil {
 		prefix = endpoint.EscapedPath()
 	}
-	observed.Transport = requestObserverTransport{client: c, base: transport, prefix: prefix}
+	observed.Transport = conditionalTransport{
+		reads: c.conditional,
+		base:  requestObserverTransport{client: c, base: transport, prefix: prefix},
+	}
 	c.http = &observed
 	// ArtifactZip's one round trip goes through the same transport, so the rate counter and the
-	// request observer see its requests too.
+	// request observer see its requests too. The conditional reads keep neither of its answers:
+	// GitHub's is a redirect, not a 200, and storage's request carries no scope (fromStorage).
 	c.oneTrip = &roundTrip{transport: observed.Transport}
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -966,25 +986,38 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 
 // Read performs GET path (an API path with its query, under the API origin) with an
 // installation token, returning GitHub's complete answer when it fits within the response limit.
+// The read is conditional on the ETag of the last answer the client kept for path
+// (ConditionalReads): GitHub's 304 comes back as that answer, status 200 and all, so the caller
+// never sees a 304. A 304 carries no Link, so a caller that pages by GitHub's Link header reads
+// with ReadConditionalWithin instead, which is never conditional on a kept answer.
 func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
 
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
-// large answer; a body past limit is a *ResponseTooLargeError.
+// large answer; a body past limit is a *ResponseTooLargeError. It is conditional as Read is.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, "", nil, limit)
 }
 
-// ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
-// answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
-// costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an
-// error. An empty etag sends no If-None-Match header, which is an unconditional read.
+// ReadConditionalWithin is the GET ReadWithin makes, for a caller that keeps its own validators
+// and reads GitHub's Link header: the merge window's rules read and the GitHub proxy
+// (internal/dispatch/githubapi).
+// A non-empty etag, the ETag the caller remembered from this URL's last answer, is sent as
+// If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which costs none of the
+// rate limit; a 304 is a status the caller reads, with an empty body, never an error. An empty
+// etag sends none, and the read is unconditional. The client's conditional reads leave its
+// requests alone whatever etag it passes (unconditional): they add no ETag of an answer they kept
+// and keep none of its answers, since a 304 carries no Link, and a kept answer's Link can be out
+// of date for a page whose body has not changed (ConditionalReads).
 func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
+	return c.request(unconditional(ctx), c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1346,9 +1379,13 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // request performs one API call under scope asking for the accept media type and returns its
 // complete body when it fits within limit, status and headers. Token mints and repository writes,
 // including check-run creates and updates, can carry a body. GraphQL sends its query through
-// send directly. A non-empty
-// ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
-// answer has not changed and charges no rate limit; an empty one sends no such header.
+// send directly. A non-empty ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304
+// Not Modified when its answer has not changed and charges no rate limit, and the caller reads
+// that 304 itself. An empty one leaves the condition to the client: a GET under a scope is sent
+// with the ETag of the last answer the client kept for it, and a 304 to that comes back as the
+// kept answer, status 200 and all (ConditionalReads), so such a caller never sees a 304. A read
+// whose ctx is marked unconditional, as each reader that pages by GitHub's Link header marks its
+// own (unconditional), is sent as it is, whatever ifNoneMatch says.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
 // http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
@@ -1416,8 +1453,9 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	// A concurrent mint can prune this token after its expiry while the request is in flight.
 	// Keep the installation that sent it, so a late refusal still holds the right scope.
 	scope := c.TokenScope(token)
-	// No scope, so send obeys no shared limit; the limit the answer names is kept under the
-	// token's own scope below.
+	// No scope, so send obeys no shared limit, and the client keeps none of its answers, so each
+	// read is a whole read whose counter headers are GitHub's of that moment (conditionalScopeKey);
+	// the limit the answer names is kept under the token's own scope below.
 	body, status, header, err := c.send(ctx, c.http, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err
@@ -1548,6 +1586,12 @@ func requestEndpoint(route string) (template string, installation int64) {
 // for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
 // transport, and follows GitHub's redirect itself.
 //
+// Every request it builds carries scope on its context (conditionalScopeKey), which the client's
+// conditional reads key a GET's answer by, the empty scope of ReadPastHold and of a token this
+// client did not mint included, so a GET under no scope is never made conditional, whatever its
+// caller's context carried. A non-empty ifNoneMatch is the caller's own If-None-Match, which the
+// conditional reads leave alone.
+//
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
@@ -1565,6 +1609,7 @@ func (c *Client) send(ctx context.Context, via doer, scope, method, target, auth
 	}
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
+	bounded = context.WithValue(bounded, conditionalScopeKey{}, scope)
 	request, err := http.NewRequestWithContext(bounded, method, target, body)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))

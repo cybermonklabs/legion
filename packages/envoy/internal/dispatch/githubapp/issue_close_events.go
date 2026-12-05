@@ -24,11 +24,14 @@ const issueCloseEventPageLimit = 10
 // NewestIssueCloseEventSince returns the newest close event at or after since that match accepts.
 // The caller supplies an ordinary installation read token. The first request finds the last page;
 // the search then walks backwards until it finds a match, reaches an older event or runs out of
-// pages. It refuses if it would read more than ten pages in total.
+// pages. It refuses if it would read more than ten pages in total. Its reads are never conditional
+// on an answer the client kept (unconditional): it pages by the Link header, which a 304 does not
+// carry.
 func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, repo string, number int, since time.Time, match func(IssueEvent) bool) (IssueEvent, bool, error) {
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
 	}
+	ctx = unconditional(ctx)
 	scope, authorization := c.TokenScope(token), "Bearer "+token
 	pages := 0
 	readPage := func(target string) ([]byte, string, error) {

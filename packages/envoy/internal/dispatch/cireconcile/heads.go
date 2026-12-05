@@ -76,10 +76,13 @@ func (h pullHead) repository() string {
 var errTooManyPages = fmt.Errorf("the listing did not end within %d pages", maxPages)
 
 // readList reads one listing of a head whole: page 1, and while the last page read came back full,
-// the page after it. It stops at the first page that is not full. Every read is unconditional: a
-// head is read when an event or a listener says its record may be behind GitHub, which is the one
-// thing an ETag kept from an earlier read could not say. It counts each request among the REST
-// reads of c, which the pace is left between.
+// the page after it. It stops at the first page that is not full. Every read of a head is still
+// made when an event or a listener says the head's record may be behind GitHub, which is the one
+// thing an ETag kept from an earlier read could not say. It passes no ETag of its own: the client
+// makes each page's read conditional on the ETag of that page's last answer (githubapp's
+// ConditionalReads), so a head GitHub has not changed costs a 304, which GitHub charges no
+// rate-limit point for, and the read answers what that page last answered. It counts each request
+// among the REST reads of c, which the pace is left between.
 func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) (githubapp.ObjectPage, error)) ([]object, error) {
 	var items []object
 	for number := 1; number <= maxPages; number++ {
