@@ -29,7 +29,7 @@ import { closedPort } from "./outside-edge-refusals-fixtures";
 
 // On tmpfs: the afterEach that removes a row's directories has Bun's 5 s for a hook, and on the
 // shared disk one removal of a row's ~30 entries was measured at up to 17.5 s (median 2 ms, 30
-// trials, load ~1500), against at most 16 ms on /dev/shm. A row here holds at most 5 runs of about
+// trials, load ~1500), against at most 16 ms on /dev/shm. A row here holds at most 6 runs of about
 // 40 entries each, so 8 MiB leaves room for 8 runs sharing the host.
 const scratch = temporaryDirectories("outside-agent-public", {
   root: memoryRoot({ need: 8 * 2 ** 20 }),
@@ -272,19 +272,28 @@ exit 0
 describe.skipIf(skipWithout("bash", "bun"))(
   "the public leg's own judgments, against stand-ins",
   () => {
+    // P9 runs the reach check OUTSIDE_PATH_REACH names, which this repository does not hold, with
+    // the Dispatch edge origin and the target list: unset, it reads UNKNOWN and names the variable;
+    // the check's exit 0 reads PASS, and its control, exit 1, reads FAIL. No other row reads P9's
+    // inputs, so three of the runs below carry them.
     test(
-      "P6, P7 and P10 pass only on the edge's own refusals, and T5's agent part only when every later trade is refused and the socket open at the refusal closes 4401 or 4403",
+      "P6, P7 and P10 pass only on the edge's own refusals, P9 reads the reach check's exit and UNKNOWN with OUTSIDE_PATH_REACH unset, and T5's agent part only when every later trade is refused and the socket open at the refusal closes 4401 or 4403",
       async () => {
         const [pass, crossing, early, dropped, unread, closedBefore] = await Promise.all([
-          publicStandInRun({ trades: [true, false, false], holdCode: 4401 }),
+          publicStandInRun({
+            trades: [true, false, false],
+            holdCode: 4401,
+            reach: { status: 0, line: "PASS: every target is unreachable from this device" },
+          }),
           publicStandInRun({
             trades: [true, false, true],
             holdCode: 4401,
             foreignSend: { status: 200, code: null, detail: null },
             approve: { status: 403, code: "FORBIDDEN", detail: "refused" },
             livePublish: { status: 200, code: null, detail: null },
+            reach: { status: 1, line: "FAIL: hub answered on 127.0.0.1" },
           }),
-          publicStandInRun({ trades: [false] }),
+          publicStandInRun({ trades: [false], reach: "unset" }),
           publicStandInRun({ trades: [true, false, false], holdCode: 1006 }),
           publicStandInRun({ trades: [true, false, null], holdCode: 4401 }),
           publicStandInRun({
@@ -301,6 +310,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
             P5: "PASS",
             P6: "PASS",
             P7: "PASS",
+            P9: "PASS",
             P10: "PASS",
             "T5-agent": "PASS",
           },
@@ -309,25 +319,34 @@ describe.skipIf(skipWithout("bash", "bun"))(
         expect(passed.get("P6")?.got).toContain(
           "foreign_listed=no foreign_send=refused sub=refused"
         );
+        expect(passed.get("P9")?.got).toMatch(
+          /^PASS: every target is unreachable from this device origin=http:\/\/127\.0\.0\.1:\d+ targets=\/\S+\/targets\.txt$/
+        );
         expect(passed.get("T5-agent")?.got).toContain("closed 4401");
         expect(passed.get("T5-agent")?.got).toMatch(/last_answered_at=\d+ /);
 
         // The control of those PASSes: the edge accepts a send to the session outside the project,
         // refuses the approve for another reason than its scope, takes a publish of the session's
-        // live view, and answers a trade after the first refusal.
+        // live view and answers a trade after the first refusal, and the reach check exits 1.
         expect({ verdicts: verdictsOf(crossing.stdout), stdout: crossing.stdout }).toMatchObject({
-          verdicts: { P6: "FAIL", P7: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
+          verdicts: { P6: "FAIL", P7: "FAIL", P9: "FAIL", P10: "FAIL", "T5-agent": "FAIL" },
         });
         const crossed = rowsOf(crossing.stdout);
         expect(crossed.get("P6")?.got).toContain("foreign_send=accepted sub=refused");
         expect(crossed.get("P7")?.got).toContain(
           "approve answered 403 FORBIDDEN, not OAUTH_SCOPE_REQUIRED"
         );
+        expect(crossed.get("P9")?.got).toStartWith("FAIL: hub answered on 127.0.0.1");
         expect(crossed.get("P10")?.got).toContain(
           "publish agentstream.omp-session-1.frames answered 200"
         );
         expect(crossed.get("T5-agent")?.got).toContain("a trade was answered");
         expect(crossing.code).toBe(1);
+
+        // `early` has the target list and no OUTSIDE_PATH_REACH.
+        expect({ p9: rowsOf(early.stdout).get("P9"), stdout: early.stdout }).toMatchObject({
+          p9: { got: "OUTSIDE_PATH_REACH is unset", verdict: "UNKNOWN" },
+        });
 
         // A removal before any socket opened leaves the socket part unread, not failed; a close with
         // no edge code says nothing of the removal; and a later trade with no readable answer is
@@ -440,41 +459,6 @@ describe.skipIf(skipWithout("bash", "bun"))(
         );
       },
       rowLimit("publicT5Diagnostic")
-    );
-
-    // P9 runs the reach check OUTSIDE_PATH_REACH names, which this repository does not hold, with
-    // the Dispatch edge origin and the target list. Unset, P9 reads UNKNOWN and names it; the
-    // check's exit 0 reads PASS, and its control, the same check's exit 1, reads FAIL.
-    test(
-      "P9 reads the exit of the reach check OUTSIDE_PATH_REACH names, and UNKNOWN naming the variable when it is unset",
-      async () => {
-        const [unset, passes, fails] = await Promise.all([
-          publicStandInRun({ trades: [false], reach: "unset" }),
-          publicStandInRun({
-            trades: [false],
-            reach: { status: 0, line: "PASS: every target is unreachable from this device" },
-          }),
-          publicStandInRun({
-            trades: [false],
-            reach: { status: 1, line: "FAIL: hub answered on 127.0.0.1" },
-          }),
-        ]);
-        expect({ p9: rowsOf(unset.stdout).get("P9"), stdout: unset.stdout }).toMatchObject({
-          p9: { got: "OUTSIDE_PATH_REACH is unset", verdict: "UNKNOWN" },
-        });
-        expect({ p9: rowsOf(passes.stdout).get("P9"), stdout: passes.stdout }).toMatchObject({
-          p9: { verdict: "PASS" },
-        });
-        expect(rowsOf(passes.stdout).get("P9")?.got).toMatch(
-          /^PASS: every target is unreachable from this device origin=http:\/\/127\.0\.0\.1:\d+ targets=\/\S+\/targets\.txt$/
-        );
-        expect({ p9: rowsOf(fails.stdout).get("P9"), stdout: fails.stdout }).toMatchObject({
-          p9: { verdict: "FAIL" },
-        });
-        expect(rowsOf(fails.stdout).get("P9")?.got).toStartWith("FAIL: hub answered on 127.0.0.1");
-      },
-      // The three runs at once, each a bounded child under the public leg's own bound.
-      rowLimit({ atOnce: ["publicRun", "publicRun", "publicRun"] })
     );
   }
 );
