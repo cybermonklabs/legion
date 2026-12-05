@@ -3426,9 +3426,10 @@ func (p MergeForwardMessage) readMerge() string {
 // records the pull request only where GitHub shows it open (dispatch://INFRA-5910 D3): a merge or a
 // close the clear deleted is the earlier run's, and does not come back. Every other read, a new
 // link's, a link change's, a refused link's again or an event's of a pull request the record holds
-// no row of, carries none and records what GitHub shows, save a read of a link the clear's read
-// marked (PullRequestLink.ClearedRead), which records nothing of a pull request GitHub shows
-// merged or closed either. The executor carries it onto the read's fact
+// no row of, carries none and records what GitHub shows, save a read of a link marked read with
+// nothing recorded (PullRequestLink.ClearedRead), which records nothing of a pull request GitHub
+// shows merged or closed either, and a read of a pull request GitHub merged or closed before the
+// issue's run began, which records nothing of it (D6). The executor carries it onto the read's fact
 // (intake.PullRequestLinkReadDone.Cleared). It is left out where false, so a read that is not a
 // clear's is written as before. No earlier release decodes the kind at all, and the way back of
 // 20261204192929 deletes every row of it, so the key needs no way back of its own.

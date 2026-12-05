@@ -138,18 +138,25 @@ func (s *Postgres) MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx
 	tag, err := tx.Exec(ctx, `update pull_request_links set cleared_read = true where lower(repo) = lower($1) and number = $2 and not cleared_read`,
 		repo, number)
 	if err != nil {
-		return fmt.Errorf("mark the link of %s#%d read by a clear's read: %w", repo, number, err)
+		return fmt.Errorf("mark the link of %s#%d read with nothing recorded: %w", repo, number, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
 }
 
-func (s *Postgres) UnmarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	tag, err := tx.Exec(ctx, `update pull_request_links set cleared_read = false where lower(repo) = lower($1) and number = $2 and cleared_read`,
-		repo, number)
-	if err != nil {
-		return fmt.Errorf("take the mark of a clear's read off the link of %s#%d: %w", repo, number, err)
+func (s *Postgres) ClearLinkedPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error {
+	const selects = "issue = $1 and lower(repo) = lower($2) and number = $3"
+	describe := fmt.Sprintf("clear pull request %s#%d of %s, which its link's read found merged or closed before the run began", repo, number, issue)
+	var held bool
+	if err := tx.QueryRow(ctx, "select exists (select 1 from pull_requests where "+selects+")", issue, repo, number).Scan(&held); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
+	if !held {
+		return nil
+	}
+	if err := s.clearPullRequests(ctx, tx, selects, describe, "", 0, issue, repo, number); err != nil {
+		return err
+	}
+	noteIssueWrite(ctx, issue)
 	return nil
 }

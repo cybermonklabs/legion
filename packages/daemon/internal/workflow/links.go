@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -174,8 +175,9 @@ func (e *Engine) linkOf(ctx context.Context, tx pgx.Tx, repo string, number int)
 // link queues (linkAdded), and the read can ask GitHub before the merge or the close and land after
 // its event, its answer then recording the pull request as it stood before. The read queued here
 // asks after the event, so its answer records what GitHub holds (pullRequestLinkRead), and a merge
-// is told and checked then as its event would have done, save of a link a clear's read marked
-// (record.PullRequestLink.ClearedRead), whose read records no merge or close (D3). A pull request
+// is told and checked then as its event would have done, save of a link marked read with nothing
+// recorded (record.PullRequestLink.ClearedRead), and of a pull request GitHub merged or closed
+// before the issue's run began, whose read records no merge or close (D3, D6). A pull request
 // no issue links, and a link refused as a fork's or another issue's, whose read records nothing,
 // queue nothing; and so does a pull request the record holds a row of under either name of its pair
 // (linkedRow) that the event's read of its issue's pull request did not take (ownPullRequest),
@@ -371,23 +373,30 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // of the notice that told it, and records it: a pull request the record holds no row of yet as a
 // new row of the issue, at the state, head, branch and base GitHub showed, and one it holds already
 // through the facts a webhook of it would apply (linkReadOf), so each fence of a late or repeated
-// fact holds for a read too. A new row GitHub shows merged is written as
-// it stood before its merge, open at its head, and the merge then applies through the merge's own
-// handler (linkReadOf, merged), so the first read of a link whose pull request merged before it
-// records the merge, its commit and GitHub's merge time, as the merge's event would, and tells the
+// fact holds for a read too. A new row GitHub shows merged is written as it stood before its merge,
+// open at its head, and the merge then applies through the merge's own handler (linkReadOf,
+// merged), so the first read of a link whose pull request GitHub merged in the run, before that
+// read, records the merge, its commit and GitHub's merge time, as the merge's event would, and tells the
 // architect (mergedNotOwn); the move of the issue's merge weighs that merge by that time
-// (keepMergeOfRun, checkMergeAtLeave), and a merge event delivered after the read finds the row merged and does
-// nothing again. The read a clear of the issue's generation queued (fact.Cleared, rereadLinks)
-// records a pull request the record holds no row of only where GitHub shows it open (D3): one
-// GitHub shows merged or closed is the earlier run's, whose clear deleted its row, so the read
-// records nothing of it, marks the link read (record.PullRequestLink.ClearedRead), after which the
-// link holds nothing of the merge (setHolds), and judges the wait of the merge again. Every later read of a
-// link so marked, the boot's and a link change's among them, records nothing of its pull request
-// either while GitHub shows it merged or closed, so what the clear deleted does not come back; the
-// first that finds it open, after a reopen, takes the mark off and records it as any read records
-// an open pull request. A link removed and added again is a new link, with no mark, whose read
-// records what GitHub shows (D2). A row the clear kept, an open one, is read as every read reads
-// it (linkReadOf).
+// (keepMergeOfRun, checkMergeAtLeave), and a merge event delivered after the read finds the row
+// merged and does nothing again.
+//
+// A pull request that GitHub merged or closed before the issue's run began is no part of that run
+// (D6, earlierRunCause): the read records nothing of it, marks the link read
+// (record.PullRequestLink.ClearedRead), after which the link holds nothing of the close
+// (setHolds), and judges the wait of the merge again. Of a pull request the record holds no row
+// of, the read a clear of the issue's generation queued (fact.Cleared, rereadLinks) is such a read
+// wherever GitHub shows it merged or closed, since the clear deleted its row with the earlier run
+// (D3), and so is every later read of a link so marked, the boot's and a link change's among them,
+// so what the clear deleted does not come back. Any other read of a pull request the record holds
+// no row of, or holds open (a row a clear kept, whose merge or close no fact brought since), is one
+// where GitHub made the merge or the close before the run began, by the rule by which a leave
+// counts a merge (changedInRun): the read of a link removed and added again, a new link with no
+// mark, included. An open row so read goes as a clear takes a row
+// (record.Store.ClearLinkedPullRequest), so it holds no close for ever. A read that finds the pull
+// request open records it as any read does, a link so marked included, whose mark weighs nothing
+// while the record holds a row of its pull request (setHolds) and goes at the next clear. A row
+// the record holds merged or closed is read as every read reads it (linkReadOf).
 func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (intake.Result, error) {
 	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -439,10 +448,25 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 	}
-	if link.ClearedRead && fact.State == record.PullRequestOpen {
-		if err := e.store.UnmarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
-			return intake.Result{}, err
+	earlier, err := e.earlierRunCause(ctx, tx, *issue, *link, fact, recorded)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if earlier != "" {
+		if recorded != nil {
+			if err := e.store.ClearLinkedPullRequest(ctx, tx, issue.Key, recorded.Repo, recorded.Number); err != nil {
+				return intake.Result{}, err
+			}
 		}
+		if !link.ClearedRead {
+			if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		e.logOnCommit(ctx, "workflow: a read of a linked pull request that merged or closed before this run began records nothing of it",
+			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA, "cause", earlier, "rowCleared", recorded != nil)
+		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, %s before this run began, is read with nothing recorded", name, fact.State))
+		return intake.Result{}, err
 	}
 	if recorded != nil {
 		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
@@ -450,17 +474,6 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
-	}
-	if (fact.Cleared || link.ClearedRead) && fact.State != record.PullRequestOpen {
-		if !link.ClearedRead {
-			if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		e.logOnCommit(ctx, "workflow: a read of a linked pull request that merged or closed in an earlier run records nothing of it",
-			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA, "clearsRead", fact.Cleared)
-		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, of an earlier run, is read %s", name, fact.State))
-		return intake.Result{}, err
 	}
 	// The row keeps GitHub's own spelling of the repository where the read showed it (the head's, in
 	// the repository itself), not the lowercased one Dispatch's link carries: GitHub intake hears a
@@ -485,6 +498,84 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	}
 	_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
 	return intake.Result{}, err
+}
+
+// earlierRunCause says why fact, a read of link, a link of issue that the issue takes as linked,
+// records nothing of the pull request it read, "" where the read records it as every read does
+// (pullRequestLinkRead): a pull request that GitHub merged or closed before issue's run began is no
+// part of that run (dispatch://INFRA-5910 D6). A pull request GitHub shows open is read as every
+// read reads it, and so is one the record holds merged or closed, whose read applies what its
+// facts would (linkReadOf). Of a pull request the record holds no row of, the read a clear of the
+// issue's generation queued (fact.Cleared, rereadLinks) records nothing that GitHub shows merged or
+// closed, since the clear deleted its row with the earlier run (D3), and so does every later read
+// of a link marked read with nothing recorded (record.PullRequestLink.ClearedRead). Any other read
+// of one the record holds no row of, or holds open (a row a clear kept, whose merge or close no
+// fact brought since), records nothing where GitHub made the merge or the close before the run
+// began, by the rule by which a leave counts a merge (changedInRun), at the time GitHub made it
+// (linkReadChangedAt) and with the own the leave passes (ownOfLinkRead).
+func (e *Engine) earlierRunCause(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink,
+	fact intake.PullRequestLinkReadDone, recorded *record.PullRequest) (string, error) {
+	switch {
+	case fact.State == record.PullRequestOpen || recorded != nil && recorded.State != record.PullRequestOpen:
+		return "", nil
+	case recorded == nil && fact.Cleared:
+		return "the read a clear of the issue's generation queued", nil
+	case recorded == nil && link.ClearedRead:
+		return "a link read before with nothing recorded", nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return "", err
+	}
+	own, err := e.ownOfLinkRead(ctx, tx, issue, fact, recorded)
+	if err != nil || changedInRun(linkReadChangedAt(fact), own, issue, run) {
+		return "", err
+	}
+	return fmt.Sprintf("GitHub %s it before the run began", fact.State), nil
+}
+
+// linkReadChangedAt is when GitHub made the change that fact, a read of a link that found its pull
+// request merged or closed, found: GitHub's merge time of a merge (MergedAt), its close time of a
+// close (ClosedAt), and where the fact carries neither, GitHub's updated_at, which no merge or close
+// is later than, so it places the change before a run only where it is itself before the run's
+// start (changedInRun); zero where the fact carries none of them. It invents no time.
+func linkReadChangedAt(fact intake.PullRequestLinkReadDone) time.Time {
+	at := fact.MergedAt
+	if fact.State == record.PullRequestClosed {
+		at = fact.ClosedAt
+	}
+	if at.IsZero() {
+		return fact.UpdatedAt
+	}
+	return at
+}
+
+// ownOfLinkRead says whether the pull request fact reads, a pull request issue links, is the
+// issue's own as a leave takes it (checkMergeAtLeave, record.Store.MergePullRequestRow) and as its
+// merge's own handler does (merged): the own pull request of the task that merges, linked or not
+// (ownOfTask, on the scope of its branch, pullRequestScopeIn). recorded is the row the record holds
+// of it, nil for none; a pull request the record holds no row of is the own where it stands on the
+// branch that task holds in the issue's repository (record.StoredPlan.HoldsBranch, the issue's own
+// branch for a run with no plan rows), where its read would record it as that task's.
+func (e *Engine) ownOfLinkRead(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.PullRequestLinkReadDone,
+	recorded *record.PullRequest) (bool, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	if recorded == nil {
+		pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch}
+		if !stored.HoldsBranch(issue, pr.Repo, pr.Branch) {
+			return false, nil
+		}
+		s, err := pullRequestScopeIn(issue, stored, pr)
+		return err == nil && s.walk.Merges, err
+	}
+	s, err := pullRequestScopeIn(issue, stored, *recorded)
+	if err != nil || !s.walk.Merges {
+		return false, err
+	}
+	return e.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), *recorded)
 }
 
 // linkReadOf applies fact, the read of a linked pull request the record holds as recorded, as the
@@ -616,9 +707,10 @@ func (h heldLink) named() string {
 // whose pull request Legion cannot read or see merge (decision 8). A pull request of a task that
 // the issue does not link holds nothing here, and neither does a merged or a closed pull request,
 // which the architect left closed (D5), nor a link refused as a fork's or another issue's, which
-// takes its pull request into no set, nor a link the read a clear queued found merged or closed
+// takes its pull request into no set, nor a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) while the record holds no row of its pull request: its read
-// is done, and the merge or the close the clear deleted is the earlier run's (D3). It is the one
+// is done, and the merge or the close it found is no part of the run, one the clear deleted with
+// the earlier run (D3) or one GitHub made before the run began (D6). It is the one
 // statement of which links hold a close, a read of the store alone under the deployment's renames
 // (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine:
 // the move into verifying asks it (closeMerged), and so does the close in verifying, whose

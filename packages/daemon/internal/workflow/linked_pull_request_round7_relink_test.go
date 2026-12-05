@@ -10,18 +10,21 @@ import (
 )
 
 // The issue's own merge that GitHub made before the run began counts for no leave of that run
-// (dispatch://INFRA-5910 D6, v16), also where a link the person removes and adds again records it
-// once more (decision dispatch://INFRA-5910/comment/8ab5708d-fe20-45ad-b097-165781bcf5ef: such a
-// link is a new link, and its read records what GitHub shows). LEGION-209 starts its run with its
-// own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while #43 is open,
-// which opens no check, and GitHub then merges #43. A person sets LEGION-209 back to todo: its next
-// run clears the merged row, and the read of the link that the clear queues records nothing of
-// it. The new run starts its first phase. A person then removes the link of #43 in Dispatch and
-// adds it again, and the read of the new link records #43 merged, as GitHub shows it. A person
-// sets LEGION-209 done with no merge in the new run: no check opens.
+// (dispatch://INFRA-5910 D6, v16), also where a person removes the link and adds it again: such a
+// link is a new link, and its read records nothing of a pull request GitHub merged before the run
+// began (decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64, in place of
+// 8ab5708d's "its read records what GitHub shows" for such a pull request). LEGION-209 starts its
+// run with its own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while
+// #43 is open, which opens no check, and GitHub then merges #43. A person sets LEGION-209 back to
+// todo: its next run clears the merged row, and the read of the link that the clear queues records
+// nothing of it. The new run starts its first phase. A person then removes the link of #43 in
+// Dispatch and adds it again, and the read of the new link records nothing of #43 either, since
+// GitHub merged it before the run began. A person sets LEGION-209 done with no merge in the new
+// run: no check opens.
 //
-// The fault it catches: a leave that counts the issue's own merge whenever GitHub made it
-// (checkMergeAtLeave), under which the done opens the check of a merge made before the run began.
+// The faults it catches: a read of the new link that records the merge GitHub made before the run
+// began, and a leave that counts the issue's own merge whenever GitHub made it (checkMergeAtLeave),
+// under which the done opens the check of a merge made before the run began.
 func TestARelinkedMergeOfAnEarlierRunOpensNoCheck(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -72,8 +75,8 @@ func TestARelinkedMergeOfAnEarlierRunOpensNoCheck(t *testing.T) {
 	again := read
 	again.Cleared = false
 	mustSpend(t, "the read of the new link of #43", r.apply("read-43-relinked", again))
-	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr == nil || pr.State != record.PullRequestMerged {
-		t.Fatalf("premise: after the read of the new link of #43 the record holds %+v, want #43 merged: a link added again is a new link, whose read records what GitHub shows", pr)
+	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr != nil {
+		t.Fatalf("premise: after the read of the new link of #43 the record holds %+v, want nothing: GitHub merged #43 before the run began", pr)
 	}
 
 	r.at(5 * time.Hour)

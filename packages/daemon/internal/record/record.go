@@ -2615,17 +2615,19 @@ const (
 //
 // Refused is why the daemon took the link into no set of pull requests, "" (LinkRefusedNone) for a
 // link it took (LinkRefusal). ToldAt is when a notice to the issue's architect named the link, nil
-// while none did, so each link is told once. ClearedRead is whether the read a clear of the issue's
-// generation queued (the workflow's rereadLinks) found the pull request merged or closed, as the
-// clear left it, and so recorded nothing of it (dispatch://INFRA-5910 D3): the link is read, and,
-// while the record holds no row of its pull request, holds nothing of the issue's close (the
-// workflow's setHolds). No later read of a link so marked, the boot's or a link change's, records
-// its pull request while GitHub shows it merged or closed, and the first read that finds it open
-// takes the mark off and records it (the workflow's pullRequestLinkRead). A link that stays across
-// a replacement keeps all three, and a link removed and added again is a new link, written with no
-// mark; a new generation of the issue clears ToldAt and ClearedRead and keeps the link
-// (Store.ClearGeneration), since the links are Dispatch's and outlive a run, and the read the
-// clear queues is owed until it lands.
+// while none did, so each link is told once. ClearedRead is whether a read of the link recorded
+// nothing of its pull request, which GitHub showed merged or closed, as no part of the issue's run
+// (the workflow's pullRequestLinkRead): the read a clear of the issue's generation queued (the
+// workflow's rereadLinks) that found the pull request as the clear left it (dispatch://INFRA-5910
+// D3), or a read of a pull request GitHub merged or closed before the run began (D6). The link is
+// read, and, while the record holds no row of its pull request, holds nothing of the issue's close
+// (the workflow's setHolds). No later read of a link so marked, the boot's or a link change's,
+// records its pull request while GitHub shows it merged or closed; the first read that finds it
+// open records it, and the mark weighs nothing while the record holds that row. A link that stays
+// across a replacement keeps all three, and a link removed and added again is a new link, written
+// with no mark; a new generation of the issue, and a next change, clear ToldAt and ClearedRead and
+// keep the link (Store.ClearGeneration, Store.ClearChangeGeneration), since the links are
+// Dispatch's and outlive a run, and the read the clear queues is owed until it lands.
 type PullRequestLink struct {
 	Issue       string
 	Repo        string
@@ -3690,6 +3692,16 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ClearLinkedPullRequest deletes issue's row of the pull request number of repo, repo compared
+	// without case, as a clear deletes a row (clearPullRequests): its clock is kept in
+	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
+	// it remembers of its settled heads goes with it. It is the read of a link that finds a pull
+	// request the record holds open merged or closed before the issue's run began, which is no part
+	// of that run (the workflow's pullRequestLinkRead, dispatch://INFRA-5910 D6): the row is open,
+	// so no merge of it is saved as the issue's snapshot. It names issue among the writes of ctx
+	// (fact_writes.go) where it deleted a row; a pull request the record holds no row of for issue
+	// deletes nothing and keeps no mark.
+	ClearLinkedPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
 	// ReplacePullRequestLinks writes links as the whole of issue's links to pull requests
 	// (PullRequestLink): a link of issue that links does not name goes, and each of links stays or
 	// is written, its Issue, Refused, ToldAt and ClearedRead ignored. A link that stays keeps its
@@ -3711,13 +3723,13 @@ type Store interface {
 	// does not hold writes nothing.
 	SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo string, number int, at *time.Time) error
 	SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error
-	// MarkPullRequestLinkClearedRead marks the link of the pull request number of repo read by the
-	// read a clear queued, which recorded nothing of its pull request (PullRequestLink.ClearedRead),
-	// and UnmarkPullRequestLinkClearedRead takes that mark off, at a later read that finds the pull
-	// request open; a link the record does not hold writes nothing. A new generation's clear takes
-	// the mark off too (ClearGeneration).
+	// MarkPullRequestLinkClearedRead marks the link of the pull request number of repo read with
+	// nothing recorded of its pull request (PullRequestLink.ClearedRead): by the read a clear queued,
+	// or by a read of a pull request GitHub merged or closed before the issue's run began; a link the
+	// record does not hold writes nothing. A new generation's clear and a next change's take the
+	// mark off (ClearGeneration, ClearChangeGeneration), and a link written anew, or moved to another
+	// issue, carries none (ReplacePullRequestLinks).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	UnmarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which

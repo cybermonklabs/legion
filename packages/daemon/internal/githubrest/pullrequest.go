@@ -11,9 +11,9 @@ import (
 // PullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in GET
 // /pulls: its number, state (open or closed), page, body, base branch and repository, head branch,
 // commit and the repository the head lives in (nil when GitHub no longer has it, a deleted fork),
-// when it last changed, whether and when it merged and its merge commit, and its nullable, lazily
-// computed `mergeable`, which the list leaves out, as it leaves out `merged` (merged_at says it
-// there).
+// when it last changed, when it closed (closed_at, nil while it is open; a merge closes it too),
+// whether and when it merged and its merge commit, and its nullable, lazily computed `mergeable`,
+// which the list leaves out, as it leaves out `merged` (merged_at says it there).
 type PullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -29,6 +29,7 @@ type PullRequest struct {
 		Repo *Repo  `json:"repo"`
 	} `json:"head"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+	ClosedAt       *time.Time `json:"closed_at"`
 	Mergeable      *bool      `json:"mergeable"`
 	Merged         bool       `json:"merged"`
 	MergedAt       *time.Time `json:"merged_at"`

@@ -214,9 +214,9 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 // request merged in the run before: it starts its run with its own #43 open and links it, a person
 // sets it done, GitHub then merges #43, and a person sets it back to todo. Its next run clears the
 // merged row, and the read of the link the clear queued records nothing of it; the run starts its
-// first phase. A person then removes the link of #43 and adds it again, whose read records #43
-// merged, as GitHub shows it (decision
-// dispatch://INFRA-5910/comment/8ab5708d-fe20-45ad-b097-165781bcf5ef). It answers when GitHub made
+// first phase. A person then removes the link of #43 and adds it again, whose read records nothing
+// of #43 either, since GitHub merged it before the run began (decision
+// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). It answers when GitHub made
 // that merge, before the run began. The rig's clock stands at 4:30 past retroOpened.
 func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	t.Helper()
@@ -249,16 +249,18 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	again := read
 	again.Cleared = false
 	mustSpend(t, "the read of the new link of #43", r.apply("read-43-relinked", again))
-	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr == nil || pr.State != record.PullRequestMerged {
-		t.Fatalf("premise: after the read of the new link of #43 the record holds %+v, want #43 merged", pr)
+	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr != nil {
+		t.Fatalf("premise: after the read of the new link of #43 the record holds %+v, want nothing: GitHub merged #43 before the run began", pr)
 	}
 	return merge
 }
 
-// earlierRunToldOnce fails the test unless LEGION-209's architect was told, after after, of #43's
-// merge as one of an earlier run exactly once (`pr-merged`, naming sjawhar/legion#43, that it merged
-// before the run began and moves nothing).
-func earlierRunToldOnce(t *testing.T, pool *pgxpool.Pool, after string) {
+// earlierRunTold fails the test unless LEGION-209's architect was told, by after, of #43's merge as
+// one of an earlier run (`pr-merged`, naming sjawhar/legion#43, that it merged before the run began
+// and moves nothing) want times: once where a fact of the run brought that merge, at that merge's
+// own fact, and never where none did, as no read of a link records a merge GitHub made before the
+// run began.
+func earlierRunTold(t *testing.T, pool *pgxpool.Pool, after string, want int) {
 	t.Helper()
 	var told []record.Notice
 	for _, notice := range noticesOf(t, pool, "LEGION-209", "pr-merged") {
@@ -266,57 +268,112 @@ func earlierRunToldOnce(t *testing.T, pool *pgxpool.Pool, after string) {
 			told = append(told, notice)
 		}
 	}
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "sjawhar/legion#43") || !strings.Contains(told[0].Reason, "moves LEGION-209 nowhere") {
-		t.Fatalf("after %s the pr-merged notices of LEGION-209 of a merge of an earlier run are %+v, want one naming sjawhar/legion#43 that says it moves nothing", after, told)
+	if len(told) != want {
+		t.Fatalf("after %s the pr-merged notices of LEGION-209 of a merge of an earlier run are %+v, want %d", after, told, want)
+	}
+	for _, notice := range told {
+		if !strings.Contains(notice.Reason, "sjawhar/legion#43") || !strings.Contains(notice.Reason, "moves LEGION-209 nowhere") {
+			t.Fatalf("after %s LEGION-209's architect was told %q, want a notice naming sjawhar/legion#43 that says it moves nothing", after, notice.Reason)
+		}
 	}
 }
 
 // The issue's own merge that GitHub made before the run began is no merge of that run
 // (dispatch://INFRA-5910 D6): it moves the issue into no verifying, so no read there opens the check
-// of a merge of an earlier run, and the architect is told once, at the merge's own fact, that it is
-// one and moves nothing (D4). LEGION-209's next run records its own #43, merged in the run before,
-// through a link removed and added again (relinkedEarlierRunMerge). The run then reaches merging:
-// LEGION-209 stays there, waiting for a merge of its run, the read of its checks opens nothing, and
-// neither that move nor the boot's sweep tells the architect again.
+// of a merge of an earlier run. Two rows bring LEGION-209's next run its own #43, merged at 11:00 in
+// the run before, which began at 13:00:
+//
+//   - a link removed and added again (relinkedEarlierRunMerge): its read records nothing of #43, and
+//     the run opens its own #44 on legion/LEGION-209; the architect is told nothing of #43;
+//   - a merge event of a row the clear kept open: a person sets LEGION-209 done while #43 is open,
+//     GitHub merges it and its event does not reach the daemon then, and a person sets LEGION-209
+//     back to todo, whose clear keeps #43's open row; the next run begins, and #43's merge event,
+//     delivered late, records the merge, of which the architect is told once, at that event.
+//
+// The run then reaches merging: LEGION-209 stays there, waiting for a merge of its run, the read of
+// its checks opens nothing, and neither that move nor the boot's sweep tells the architect again.
 //
 // The faults it catches: a move into verifying at a merge that counts for no leave of the run
 // (closeMerged with keepMergeOfRun finding none), under which the issue waits in verifying on the
-// earlier run's snapshot and the read there opens the check of #43; and a merge that moves nothing
-// and says nothing of why, or says it again at each pass that takes a merge in hand.
+// earlier run's snapshot and the read there opens the check of #43; a read that records the merge
+// of an earlier run, which tells the architect of it; and a merge that moves nothing and says
+// nothing of why, or says it again at each pass that takes a merge in hand.
 func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
-	r := newRetroRig(t)
-	merge := relinkedEarlierRunMerge(t, r)
-	earlierRunToldOnce(t, r.pool, "the read of the new link of #43")
+	for _, tc := range []struct {
+		name string
+		// told is how many times the architect is told of #43's merge as one of an earlier run.
+		told int
+		// drive starts LEGION-209's next run with #43 of the run before as the row answers, and
+		// answers when GitHub merged #43.
+		drive func(t *testing.T, r *retroRig) time.Time
+	}{
+		{name: "a link removed and added again", told: 0, drive: func(t *testing.T, r *retroRig) time.Time {
+			merge := relinkedEarlierRunMerge(t, r)
+			earlierRunTold(t, r.pool, "the read of the new link of #43", 0)
+			mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
+				Base: "main", HeadSHA: "head-44", UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
+			return merge
+		}},
+		{name: "a merge event of a row the clear kept open", told: 1, drive: func(t *testing.T, r *retroRig) time.Time {
+			r.root(t, phase.Implementing)
+			r.member(t, child, "LEGION-208", phase.Admitted, 43)
+			firstStep(t, r.pool, r.engine, child)
+			r.at(time.Hour)
+			r.person(t, child, "done")
+			r.at(3 * time.Hour)
+			r.person(t, child, "todo")
+			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen {
+				t.Fatalf("premise: after the next run's clear #43 is %+v, want its open row kept", pr)
+			}
+			r.at(4 * time.Hour)
+			firstStep(t, r.pool, r.engine, child)
+			merge := retroOpened.Add(2 * time.Hour)
+			r.at(4*time.Hour + 20*time.Minute)
+			mustSpend(t, "the merge event of #43, delivered late", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43,
+				MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged {
+				t.Fatalf("premise: after its merge event #43 is %+v, want it merged", pr)
+			}
+			earlierRunTold(t, r.pool, "the merge event of #43", 1)
+			return merge
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			merge := tc.drive(t, r)
 
-	r.walkTo(t, child, phase.Retro)
-	r.at(5 * time.Hour)
-	move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	if got := issueAt(t, r.pool, child); got != phase.Merging {
-		t.Fatalf("after %s's run reached merging it stands in %s, want merging: GitHub merged #43 at %s, before the run began", child, got, merge.Format(time.RFC3339))
+			r.walkTo(t, child, phase.Retro)
+			r.at(5 * time.Hour)
+			move(t, r.pool, r.engine, child, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+			if got := issueAt(t, r.pool, child); got != phase.Merging {
+				t.Fatalf("after %s's run reached merging it stands in %s, want merging: GitHub merged #43 at %s, before the run began", child, got, merge.Format(time.RFC3339))
+			}
+			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("after the read of %s's checks its check = %+v, want none: GitHub merged #43 before the run began", child, check)
+			}
+			sweepInTx(t, r.pool, r.engine)
+			if got := issueAt(t, r.pool, child); got != phase.Merging {
+				t.Fatalf("after the boot's sweep %s stands in %s, want merging", child, got)
+			}
+			earlierRunTold(t, r.pool, "the move into merging and the boot's sweep", tc.told)
+		})
 	}
-	r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
-	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after the read of %s's checks its check = %+v, want none: GitHub merged #43 before the run began", child, check)
-	}
-	sweepInTx(t, r.pool, r.engine)
-	if got := issueAt(t, r.pool, child); got != phase.Merging {
-		t.Fatalf("after the boot's sweep %s stands in %s, want merging", child, got)
-	}
-	earlierRunToldOnce(t, r.pool, "the move into merging and the boot's sweep")
 }
 
-// A child whose next run recorded its own merge of the run before through a link removed and added
+// A child whose next run read its own merge of the run before through a link removed and added
 // again has merged nothing in its run, so its owning architect's done on it stands, as on a child
 // that merged nothing (dispatch://INFRA-5910 D6, the rule of the issue's own merge at a leave;
 // mergedThisGeneration): the child leaves the workflow, and its leave opens no check of that earlier
-// merge. LEGION-209's next run records #43, merged in the run before (relinkedEarlierRunMerge), and
-// the root's architect then writes done on it.
+// merge. LEGION-209's next run reads #43, merged in the run before, and records nothing of it
+// (relinkedEarlierRunMerge), and the root's architect then writes done on it.
 //
-// The fault it catches: a reading of the child's merged own row as this run's merge, under which
-// the architect's done is set back as on a child whose checks close it, and the child waits on a
-// merge its run never made.
+// The faults it catches: a read that records the child's merge of the run before, and a reading of
+// such a merged own row as this run's merge, under which the architect's done is set back as on a
+// child whose checks close it, and the child waits on a merge its run never made.
 func TestAnArchitectsDoneOnAChildWithARelinkedEarlierRunMergeStands(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -340,19 +397,22 @@ func TestAnArchitectsDoneOnAChildWithARelinkedEarlierRunMergeStands(t *testing.T
 	}
 }
 
-// A link the read a clear queued marked, its pull request closed in the run before
-// (record.PullRequestLink.ClearedRead, D3), is read again as any link once a read finds the pull
-// request open (dispatch://INFRA-5910/comment/512298e9-4147-4624-81b8-6838d96cd4c7): that read
-// records the row, takes the mark off, and the open pull request holds the issue's close again; its
-// later merge is recorded as any merge. LEGION-209 links acme/deploy#6990 in its run, a person sets
-// it done, and #6990 closes unmerged. A person sets LEGION-209 back to todo: the clear's read finds
-// #6990 closed, records nothing and marks the link. The next run starts, and a read finds #6990
-// reopened. The run reaches merging and its own #43 merges: #6990 holds the close. #6990 then merges,
-// which moves LEGION-209 into verifying at #6990's merge, made last.
+// A link marked read with nothing recorded (record.PullRequestLink.ClearedRead), its pull request
+// closed in the run before (D3), is read again as any link once a read finds the pull request open
+// (dispatch://INFRA-5910/comment/512298e9-4147-4624-81b8-6838d96cd4c7): that read records the row,
+// and the open pull request holds the issue's close again; its merge, which a later read of the
+// link is the one to see (the boot's, or a link change's), is recorded as any merge, and the close
+// goes on at it. LEGION-209 links acme/deploy#6990 in its run, a person sets it done, and #6990
+// closes unmerged. A person sets LEGION-209 back to todo: the clear's read finds #6990 closed,
+// records nothing and marks the link. The next run starts, and a read finds #6990 reopened. The run
+// reaches merging and its own #43 merges: #6990 holds the close. GitHub then merges #6990, and the
+// daemon hears it from a later read of the link, which moves LEGION-209 into verifying at #6990's
+// merge, made last.
 //
-// The faults it catches: a read that keeps the mark of the clear's read on a pull request it finds
-// open, under which the open pull request holds no close and its merge is suppressed as the earlier
-// run's, and a mark the read takes off with no row recorded.
+// The faults it catches: a read that records nothing of a pull request it finds open on a link so
+// marked, under which the open pull request holds no close; and a later read of such a link that
+// still takes it for the earlier run's, under which its merge is suppressed and the close waits on
+// a row recorded open for ever.
 func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -391,9 +451,6 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen || !pr.Linked || pr.Issue != child {
 		t.Fatalf("after a read finds %s open the record holds %+v, want it open, linked by %s", linkedPR, pr, child)
 	}
-	if links := storedLinks(t, r.pool, child); len(links) != 1 || links[0].ClearedRead {
-		t.Fatalf("after a read finds %s open the links of %s are %+v, want it with no mark of the clear's read", linkedPR, child, links)
-	}
 
 	r.walkTo(t, child, phase.Merging)
 	r.at(4*time.Hour + 30*time.Minute)
@@ -402,10 +459,9 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	stillOpen(t, r.pool, child, phase.Merging, "the merge of #43 while "+linkedPR+" is open")
 	holdToldOnce(t, r.pool, child, linkedPR, "the merge of #43 while "+linkedPR+" is open")
 
-	r.at(5 * time.Hour)
-	merged := deployMerged
-	merged.MergedAt = retroOpened.Add(5 * time.Hour)
-	mustSpend(t, "the merge of "+linkedPR, r.apply("merged-6990", merged))
+	r.at(5*time.Hour + 10*time.Minute)
+	mustSpend(t, "a later read of "+linkedPR+", which sees its merge", r.apply("read-6990-merged",
+		mergedDeployRead(child, retroOpened.Add(5*time.Hour), retroOpened.Add(5*time.Hour+time.Minute))))
 	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-6990" {
 		t.Fatalf("after its merge %s is %+v, want it merged at merge-6990", linkedPR, pr)
 	}

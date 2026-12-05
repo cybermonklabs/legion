@@ -684,11 +684,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	// The issue's own merge that GitHub made before its run began, which only a link removed and
-	// added again records once more (dispatch://INFRA-5910/comment/8ab5708d-fe20-45ad-b097-165781bcf5ef),
-	// is no merge of the run (madeInRun, own; dispatch://INFRA-5910 D6): it writes no merge snapshot,
-	// moves the issue nowhere (closeMerged refuses it too, with no notice, at the entry into merging
-	// and at the boot's sweep), and the architect is told once, here, at the merge's own fact (D4).
+	// The issue's own merge that GitHub made before its run began, which no read of a link records
+	// (earlierRunCause, dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) but a
+	// merge event GitHub delivers late, of a row the record holds open, brings here, is no merge of
+	// the run (madeInRun, own; dispatch://INFRA-5910 D6): it writes no merge snapshot, moves the
+	// issue nowhere (closeMerged refuses it too, with no notice, at the entry into merging and at the
+	// boot's sweep), and the architect is told once, here, at the merge's own fact (D4).
 	if s.walk.Merges {
 		run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -1016,10 +1017,10 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // in the run, a linked one included, applied breaking a tie, D6), so the stored wait, each read of
 // the checks and the production check verifying opens (openCheckAtRead) are of that merge. Where
 // no merge of the set counts for the run (madeInRun), as where the issue's own merged before the
-// run began and a link removed and added again recorded it
-// (dispatch://INFRA-5910/comment/8ab5708d-fe20-45ad-b097-165781bcf5ef), nothing of the run has
-// merged: the issue stays where it stands, waiting for a merge of its run as it waits with none,
-// and no read in verifying opens the check of the earlier run's merge.
+// run began and a merge event GitHub delivered late recorded it on a row the record held open (no
+// read of a link records such a merge, earlierRunCause), nothing of the run has merged: the issue
+// stays where it stands, waiting for a merge of its run as it waits with none, and no read in
+// verifying opens the check of the earlier run's merge.
 //
 // In a tree that does not linger the move is the table's: the merge's row into verifying, where
 // the close waits for anything, which is every merge, since no read of the checks made before it

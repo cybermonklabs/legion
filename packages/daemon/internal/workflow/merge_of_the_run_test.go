@@ -102,14 +102,16 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 // acme/deploy#6990, which GitHub merges during that run; the first read of the link records the
 // merge. A person moves LEGION-209 to the backlog, which opens no check, and back to todo: its next
 // run clears the merged row. This test applies an ordinary read before the clear's queued read
-// marks the link, so the ordinary read records the old merge again. A later read of a marked link
-// must leave that merge unrecorded; TestABootReadBringsBackNoClearedMerge covers that case.
-// A person then sets LEGION-209 done with no merge in the new run, once after the new run started
-// its first phase and once before it did: no check opens.
+// marks the link, and that read records nothing of the old merge either: GitHub made it before the
+// next run began, and a run not yet at its first phase counts no merge of a linked pull request
+// (decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). A later read of
+// a marked link leaves that merge unrecorded too; TestABootReadBringsBackNoClearedMerge covers that
+// case. A person then sets LEGION-209 done with no merge in the new run, once after the new run
+// started its first phase and once before it did: no check opens.
 //
-// The fault it catches: a leave that counts each merge of the set the record holds, under which a
-// read of the link after the re-entry that is not the clear's hands the leave the merge of the run
-// before, and its check opens.
+// The faults it catches: a read of the link after the re-entry that is not the clear's and records
+// the merge of the run before, and a leave that counts each merge of the set the record holds,
+// under which that merge is handed to the leave, and its check opens.
 func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -154,8 +156,8 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 				firstStep(t, r.pool, r.engine, child)
 			}
 			mustSpend(t, "the read of "+linkedPR+" again", r.apply("read-6990-again", read))
-			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged {
-				t.Fatalf("premise: after its read again %s is %+v, want it merged", linkedPR, pr)
+			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr != nil {
+				t.Fatalf("premise: after its read again %s is %+v, want nothing recorded: GitHub merged it in the run before", linkedPR, pr)
 			}
 
 			r.at(5 * time.Hour)

@@ -1562,7 +1562,8 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // otherwise; a HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
 // branch (Branch), which the decoder's index of the links takes at the read's commit
 // (Consumers.SetLinkHead); its base; its merge commit (MergeSHA) and GitHub's merge time
-// (MergedAt, its merged_at), only where it merged; its page (URL); and GitHub's updated_at.
+// (MergedAt, its merged_at), only where it merged; GitHub's close time (ClosedAt, its closed_at),
+// only where it closed unmerged; its page (URL); and GitHub's updated_at.
 // NotFound is a read GitHub answered 404 (record.LinkRefusedUnreadable). Unserved is why the
 // daemon read nothing: Repo fails the checks the daemon makes of a recorded repository
 // (record.LinkRefusedUnserved), and it names the App that is not installed on it, as the
@@ -1570,14 +1571,16 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
 // request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
 // earlier run (dispatch://INFRA-5910 D3). The outbox's executor sets it from its row, and every
-// other read leaves it false and records what GitHub shows, save a read of a link the clear's read
-// marked (record.PullRequestLink.ClearedRead), which records the pull request only where GitHub
-// shows it open too. The
-// workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
-// request, or holds the link refused, and moves no phase of its own. The outbox's executor of
-// record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact
-// carries the reads the boot made (DaemonBooted.Links). Like every fact, it applies under the one
-// fact lock (ApplyFact, SerializeFacts).
+// other read leaves it false and records what GitHub shows, save two. A read of a link marked
+// read with nothing recorded (record.PullRequestLink.ClearedRead) records the pull request only
+// where GitHub shows it open too. A read of a pull request that GitHub merged or closed before the
+// issue's run began records nothing of it (D6): MergedAt or ClosedAt says when, and where the fact
+// carries neither, UpdatedAt, which no merge or close is later than, says it only where it is
+// before the run began. The workflow's handler applies it (workflow's pullRequestLinkRead): it
+// records the linked pull request, or holds the link refused, and moves no phase of its own. The
+// outbox's executor of record.PullRequestLinkRead applies it for a link read after the link came,
+// and the boot's fact carries the reads the boot made (DaemonBooted.Links). Like every fact, it
+// applies under the one fact lock (ApplyFact, SerializeFacts).
 type PullRequestLinkReadDone struct {
 	Issue     string
 	Repo      string
@@ -1590,6 +1593,7 @@ type PullRequestLinkReadDone struct {
 	Base      string
 	MergeSHA  string
 	MergedAt  time.Time
+	ClosedAt  time.Time
 	URL       string
 	UpdatedAt time.Time
 	NotFound  bool
@@ -1608,7 +1612,9 @@ func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, t
 // decides first (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
 // only for a merge: GitHub's merge_commit_sha of an open pull request names its test merge, which
 // is no merge. The merge time is GitHub's merged_at, which a merge event carries too
-// (PullRequestMerged.MergedAt), so the read records it as the merge's event would.
+// (PullRequestMerged.MergedAt), so the read records it as the merge's event would. The close time,
+// GitHub's closed_at, is kept only for a pull request closed unmerged, the one change whose time
+// it is: a merge's is its merged_at.
 func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
 	state := record.PullRequestClosed
 	switch {
@@ -1619,11 +1625,14 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	}
 	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
 		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt}
-	if state == record.PullRequestMerged {
+	switch {
+	case state == record.PullRequestMerged:
 		fact.MergeSHA = pull.MergeCommitSHA
 		if pull.MergedAt != nil {
 			fact.MergedAt = pull.MergedAt.UTC()
 		}
+	case state == record.PullRequestClosed && pull.ClosedAt != nil:
+		fact.ClosedAt = pull.ClosedAt.UTC()
 	}
 	return fact, fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
 }

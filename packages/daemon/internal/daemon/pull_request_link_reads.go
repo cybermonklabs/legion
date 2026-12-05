@@ -193,8 +193,9 @@ func unservedOnce(check func(context.Context, ghrepo.Repository) (string, error)
 // link removed and added again, whose pull request nothing changed, is read and applied afresh.
 // The fact carries the row's mark of a clear's read (record.PullRequestLinkRead.Cleared), under
 // which the workflow records the pull request only where GitHub shows it open. The workflow records
-// the pull request, or holds the link refused (unserved, unreadable, a fork's, another issue's),
-// and judges the issue's close again. Once the fact has committed the decoder's index takes the
+// the pull request, save one GitHub merged or closed before the issue's run began, which it records
+// nothing of, or holds the link refused (unserved, unreadable, a fork's, another issue's), and
+// judges the issue's close again. Once the fact has committed the decoder's index takes the
 // pull request's head branch (linkHead), so a push of that branch is decoded as the push of a
 // linked pull request. A failed read is the row's error, which the outbox tries again on its
 // backoff.

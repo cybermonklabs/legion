@@ -55,13 +55,14 @@
 -- the pull request for another issue ('other-issue'), its repository fails the checks the daemon
 -- makes of a recorded repository ('unserved'), or GitHub answered 404 for it ('unreadable').
 -- told_at is when a notice to the issue's architect named the link, null while none did.
--- cleared_read is whether the read a new generation's clear queued found the pull request merged
--- or closed, as the clear left it, and so recorded nothing of it: the link is read, and while the
--- record holds no row of its pull request it holds nothing of the issue's close
--- (record.PullRequestLink.ClearedRead). The rows go with their issue (on delete cascade), and a new
--- generation keeps them and clears told_at and cleared_read: the links are Dispatch's and outlive
--- a run. The record reads whether a pull request is linked at each read and stores it on no
--- pull_requests row (record.PullRequest.Linked).
+-- cleared_read is whether a read of the link recorded nothing of its pull request, which GitHub
+-- showed merged or closed: the read a new generation's clear queued, which found it as the clear
+-- left it, or a read of a pull request GitHub merged or closed before the issue's run began. The
+-- link is read, and while the record holds no row of its pull request it holds nothing of the
+-- issue's close (record.PullRequestLink.ClearedRead). The rows go with their issue (on delete
+-- cascade), and a new generation keeps them and clears told_at and cleared_read: the links are
+-- Dispatch's and outlive a run. The record reads whether a pull request is linked at each read and
+-- stores it on no pull_requests row (record.PullRequest.Linked).
 --
 -- 20261203030347 replaced the outbox's check constraint with the table outbox_kinds and a foreign
 -- key from outbox.kind to it, so this migration inserts its two new kinds into outbox_kinds and
