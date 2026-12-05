@@ -231,7 +231,19 @@ function renderShellAt(
   return queryClient;
 }
 
-afterEach(() => {
+// The issue page stands under the shell on every row that draws an issue route, and its sidebar
+// holds the Review group's place with a line that says it is loading until what stands above the
+// group has settled: a quiet window of its own on a timer (`features/issue/IssueSidebarGroups.tsx`,
+// `useSettledAboveIt`, 200 ms). A row that ends before that window closes - and the rows here end
+// on the shell's own landmarks, in about 140 ms - leaves the state it sets to land in whichever
+// row runs next, outside act, which fails that row (about one run in three, each time a different
+// row). So each row waits here for the group's settled state, the controls in place of that line,
+// before it ends. A row that draws no issue page draws no group and waits for nothing.
+afterEach(async () => {
+  await waitFor(() => {
+    const group = screen.queryByTestId("issue-review");
+    if (group !== null) expect(group.querySelector("[data-approval-loading]")).toBeNull();
+  });
   cleanup();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
