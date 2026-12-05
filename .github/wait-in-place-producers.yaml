@@ -1,0 +1,8 @@
+# The producers each job of .github/workflows/ci.yaml waits for in place, rather than through
+# `needs:`: `<job id>: [<producer job id>, ...]`, every id a job id of ci.yaml.
+#
+# Readers: rule 28 of .github/scripts/check-ci-filters.sh, which holds each entry to the
+# WAIT_IN_PLACE_PRODUCERS its job's wait steps name, and the workflows group of
+# .github/scripts/wait-in-place.test.sh, which holds it to the fallbacks' wait steps.
+tool-fallback: [ci-images]
+tool-fallback-arm: [ci-images]

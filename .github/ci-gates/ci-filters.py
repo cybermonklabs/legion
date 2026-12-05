@@ -44,6 +44,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
+    (".github/wait-in-place-producers.yaml", "`.github/scripts/ci_workflow_rules.py#PRODUCERS_FILE` names the file "
+                                             "rule 28 holds to each job's wait steps"),
     (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "
                                           "ci_filter_coverage.main() runs"),
     (".github/scripts/workflow_paths.py", "ci_filter_coverage.py reads filters through it, and "

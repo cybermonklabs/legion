@@ -561,6 +561,20 @@
 #      of the job the check names, so such a check never gets a result; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
+#  28. a job of ci.yaml whose wait steps - each step of it, or of a job of the workflow it calls
+#      that runs under it, whose env: sets WAIT_IN_PLACE_PRODUCERS, space-separated job ids of
+#      ci.yaml - name other producers than .github/wait-in-place-producers.yaml's entry for it,
+#      naming the job, both lists and the file: a wait step without its entry, or an entry
+#      without its step, leaves the file naming other producers than the job waits for. Also a
+#      key or a producer of the file that is no job id of ci.yaml (a browser leg of
+#      dispatch-browser.yaml waits for binaries and dashboard, jobs of that file, sets no
+#      WAIT_IN_PLACE_PRODUCERS and has no entry), an entry that is not a list of job ids, a key
+#      with an empty list, and a file that is missing, that the YAML parser refuses or that holds
+#      no mapping (an empty one is `{}`); a job that names a producer of its entry in its
+#      `needs:` too, naming the job and the producer, since GitHub starts it only once
+#      that producer has ended and its wait step waits for nothing; and an entry for changes or
+#      for a ci-ok job (ci-ok, or an id that opens with ci-ok), which decide the run and wait for
+#      nothing (ci_workflow_rules.check_wait_producers).
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -779,10 +793,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25 and
-# 27 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25,
+# 27 and 28 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
 # itself, the merge-group one and the ci-results one reading .github/workflows itself, the
-# ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
+# ci-results one .dispatch/spec too, the producers one the producers file too; ci_report_rule.py: rule 26, given
 # the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the

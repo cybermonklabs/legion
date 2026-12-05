@@ -14,6 +14,8 @@ GATE = harness("wait_in_place_test", "Test wait-in-place producer rule",
     (".github/workflows/ci.yaml", "the inventory checks producer needs, caller conditions and validated-replacement bindings"),
     (".github/workflows/ci-job-tool-fallback.yaml", "the inventory reads its wait, setup order, limits and guards"),
     (".github/workflows/ci-job-tool-fallback-arm.yaml", "the inventory reads its wait, setup order, limits and guards"),
+    (".github/wait-in-place-producers.yaml", "the workflows group's producers file case holds it to the fallbacks' wait steps, "
+                                             "and the report group's S31 and S37 (c) read it"),
     (".github/actions/ci-ok-report/action.yml", "the inventory checks upstream once the report action declares that input"),
     (f"{SCRIPTS}/dispatch-browser-fetch-artifact.sh", "S4 and S43 execute this real download script through workflow run bodies"),
     (f"{SCRIPTS}/dispatch-browser-shard-suite.sh", "S43 reads the real invocation and substitutes only its expensive suite with an argument recorder"),
