@@ -103,7 +103,7 @@ func TestTaskCopiesLive(t *testing.T) {
 		l.dispatch.base, l.cfg.Project, liveRepo, example, conflict, l.cfg.DispatchURL)
 	l.announce()
 	l.check("two-tasks-two-copies", func() {
-		l.walkOn(example, false)
+		l.startWalk(example, false)
 		l.twoTasksTwoCopies()
 	})
 	l.check("d-starts-from-the-join", func() {
@@ -111,7 +111,7 @@ func TestTaskCopiesLive(t *testing.T) {
 		l.dStartsFromTheJoin()
 	})
 	l.check("join-conflict-repaired", func() {
-		l.walkOn(conflict, true)
+		l.startWalk(conflict, true)
 		l.joinConflictRepaired()
 	})
 	l.check("one-pod", l.onePod)
@@ -144,15 +144,15 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 	return &taskCopiesLive{liveTasksRun: run}
 }
 
-// twoTasksTwoCopies is the check two-tasks-two-copies, on the example plan (exampleNeeds,
-// exampleSteps): once the gate opens, a's and b's first steps are taken by two agents, each in a
-// turn at one time; a's task names the issue's own working copy, on legion/<KEY>, and b's the one
-// of legion/<KEY>.b, which the adoption of that branch made (inCopy): two directories. Each
+// twoTasksTwoCopies is the check two-tasks-two-copies, on the spec's example plan (examplePlan):
+// once the gate opens, a's and b's first steps are taken by two agents, each in a turn at one
+// time; a's task names the issue's own working copy, on legion/<KEY>, and b's the one of
+// legion/<KEY>.b, which the adoption of that branch made (inCopy): two directories. Each
 // implementer then commits in the directory its task names.
 func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.t.Helper()
 	ref := l.blockRef
-	l.givePlanText(l.controlled("no-needs", l.examplePlan(),
+	l.givePlanText(l.controlled("no-needs", l.planText(examplePlan),
 		`{#c needs="`+ref("b")+`" `, `{#c `, `{#e needs="`+ref("d")+`" `, `{#e needs="`+ref("b")+` `+ref("d")+`" `))
 	if l.control == "rows-deleted" {
 		l.deletePlanRows()
@@ -172,10 +172,10 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		}
 	}
 	a, b := l.told["a"], l.told["b"]
-	if want := (toldCopy{branch: claim.IssueBranch(l.key), dir: l.issueDir()}); a != want {
+	if want := l.copyFor(claim.IssueBranch(l.key), claim.RoleImplementer); a != want {
 		l.t.Fatalf("task a's first step was told the working copy %+v, want the issue's own, %+v", a, want)
 	}
-	if branch := claim.TaskBranch(l.key, "b"); b != (toldCopy{branch: branch, dir: l.taskDir(branch)}) {
+	if branch := claim.TaskBranch(l.key, "b"); b != l.copyFor(branch, claim.RoleImplementer) {
 		l.t.Fatalf("task b's first step was told the working copy %+v, want its own, on %s in %s", b, branch, l.taskDir(branch))
 	}
 	l.inCopy("a", a)
@@ -187,7 +187,7 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		starts["a"].agent.token, a.dir, a.branch, starts["b"].agent.token, b.dir, b.branch)
 	for _, task := range []string{"a", "b"} {
 		step, _ := taskStepOf(starts[task].prompt)
-		l.implement(starts[task].agent, step)
+		l.workStep(starts[task].agent, step)
 		l.committedInItsCopy(task)
 	}
 	l.note("a's and b's implementers each committed in the directory its task names and pushed %s and %s", l.lasts["a"], l.lasts["b"])
@@ -268,7 +268,7 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 // from it.
 func (l *taskCopiesLive) joinConflictRepaired() {
 	l.t.Helper()
-	l.givePlanText(l.examplePlan())
+	l.giveTasksPlan(examplePlan)
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
 	c, d := l.walkUntil("the first step of task d", func(step taskStep) bool { return step.task == "d" && step.place == 1 })
