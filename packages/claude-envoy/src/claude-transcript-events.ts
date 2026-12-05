@@ -1,4 +1,5 @@
-import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
+import { win32 } from "node:path"
+import { AGENT_STREAM_LIMITS, capAgentStreamText, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
   AgentStreamEvent,
@@ -15,8 +16,8 @@ const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // Native kinds are short identifiers, not paths, display names, or markup.
 const ATTACHMENT_KIND = /^[a-z][a-z0-9_]{0,63}$/
 
-// Claude Code 2.1.311's non-conversation and retired records, protected snapshots,
-// and synthetic tool or image-path companions. poll_events has no saved public rendering.
+// Keep native-only projections here too: raw mod copies must stay private.
+// The other entries are non-conversation records, protected snapshots, or synthetic companions.
 const PRIVATE_ATTACHMENTS: Readonly<Record<string, true>> = {
   advisor_stripped: true,
   already_read_file: true,
@@ -113,6 +114,78 @@ function fields(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object"
     ? (value as Record<string, unknown>)
     : undefined
+}
+
+/** Native mention renderings narrate tool calls with absolute paths. Read only public fields. */
+function nativeMentionText(
+  type: "file" | "directory",
+  attachment: Record<string, unknown>,
+): string {
+  const { partChars } = AGENT_STREAM_LIMITS
+  const displayPath = attachment["displayPath"]
+  // Keep path.relative's ../ names. Without a cwd, only an absolute fallback's basename is public.
+  const path =
+    typeof displayPath === "string" && displayPath !== ""
+      ? displayPath
+      : attachment[type === "file" ? "filename" : "path"]
+  let name = ""
+  if (typeof path === "string") {
+    if (win32.isAbsolute(path)) name = win32.parse(path).base
+    else if (!/^(?:~(?:[\\/]|$)|[a-z][a-z0-9+.-]*:)/i.test(path)) name = path
+  }
+  let text = capAgentStreamText(name, partChars)
+  if (text.length > partChars) return text
+  const append = (value: string): boolean => {
+    // Bound each input before concatenation, and stop walking cells when the output is cut.
+    text = capAgentStreamText(
+      `${text}${text === "" ? "" : "\n"}${value.slice(0, partChars + 1)}`,
+      partChars,
+    )
+    return text.length <= partChars
+  }
+  if (type === "directory") {
+    const listing = attachment["content"]
+    append(typeof listing === "string" ? listing || "[empty directory]" : "[directory]")
+    return text
+  }
+  // In 2.1.311 zHe checks overTokenLimit && fBe() before even using a saved rendering.
+  // The journal does not record that gate, so neither raw content nor rendered words prove admission.
+  if (attachment["overTokenLimit"] === true) {
+    append("File contents omitted. The record does not confirm whether they reached the model.")
+    return text
+  }
+  const content = fields(attachment["content"])
+  const file = fields(content?.["file"])
+  switch (content?.["type"]) {
+    case "text": {
+      const body = file?.["content"]
+      append(typeof body === "string" ? body || "[empty file]" : "[file]")
+      break
+    }
+    case "image":
+      append(PICTURE_PLACEHOLDER)
+      break
+    case "notebook":
+      if (!append("[notebook]")) break
+      for (const rawCell of items(file?.["cells"])) {
+        const cell = fields(rawCell)
+        const source = cell?.["source"]
+        if (typeof source === "string" && source !== "" && !append(source)) return text
+        for (const rawOutput of items(cell?.["outputs"])) {
+          const output = fields(rawOutput)
+          const body = output?.["text"]
+          if (typeof body === "string" && body !== "" && !append(body)) return text
+          if (output?.["image"] !== undefined && !append(PICTURE_PLACEHOLDER)) return text
+        }
+      }
+      break
+    case "pdf":
+      append("[pdf]")
+      break
+    default:
+      append("[file]")
+  }
+  return text
 }
 
 /** Claude's recorded rendering is an array of string or text-only message bodies (qbs / Xbs). */
@@ -303,6 +376,20 @@ function readEvent(
       ...base,
       origin: "Claude Code poll_events",
       content: "Claude Code saved no words for this event.",
+    }
+  }
+  if (type === "prefix_delta") {
+    return {
+      ...base,
+      origin: "Claude Code prefix_delta",
+      content: "The request prefix or system prompt changed.",
+    }
+  }
+  if (type === "file" || type === "directory") {
+    return {
+      ...base,
+      origin: `Claude Code ${type} context`,
+      content: nativeMentionText(type, attachment),
     }
   }
   // The admitted queue delivery is already projected by the mod, with the person's attribution.

@@ -1085,6 +1085,13 @@ test("Claude projects public attachment text once in live and replay order", asy
         `The user @-mentioned ${publicMentions.join(", ")}${mentionSuffix}`,
       ],
       [1_000, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
+      [
+        1_000,
+        "e:prefix",
+        "Claude Code prefix_delta:",
+        "The request prefix or system prompt changed.",
+      ],
+      [1_000, "e:tool-snapshot", "Claude Code file context:", "[file]"],
       [1_000, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
       [1_000, "e:exact", "Claude Code exact_context:", exact],
       [
@@ -1114,6 +1121,315 @@ test("Claude projects public attachment text once in live and replay order", asy
       hookCommand,
     ]) {
       expect(wire).not.toContain(JSON.stringify(secret).slice(1, -1))
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects native mention content once in live and JSON replay order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const privatePath = "/private/native-mention/absolute-metadata"
+  const privateFields = "private-native-mention-fields"
+  const imageBytes = "private-native-image-base64"
+  const pdfBytes = "private-native-pdf-base64"
+  const notebookBytes = "private-native-notebook-image-data"
+  const prefixWords = "private-native-prefix-system-prompt-words"
+  const unconfirmed = "unconfirmed-over-token-limit-file-contents"
+  const narrated = `Called the Read tool: ${privatePath}\n${privateFields}`
+  const native = (id: string, attachment: Record<string, unknown>, rendered = narrated) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment,
+      rendered: [{ content: rendered }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const file = native("file", {
+    content: {
+      file: {
+        content: "Public file words.\nSecond line.",
+        filePath: privatePath,
+        numLines: 2,
+        startLine: 1,
+        totalLines: 2,
+        extra: privateFields,
+      },
+      type: "text",
+    },
+    displayPath: "docs/notes.md",
+    filename: privatePath,
+    type: "file",
+  })
+  await writeFile(path, file)
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:file"),
+      "the initial native file context",
+    )
+    await appendFile(
+      path,
+      [
+        native("directory", {
+          content: "alpha.ts\nbeta.ts",
+          displayPath: "../shared",
+          path: privatePath,
+          type: "directory",
+        }),
+        native("image", {
+          content: {
+            file: { base64: imageBytes, filePath: privatePath, type: "image/png" },
+            type: "image",
+          },
+          displayPath: "pictures/chart.png",
+          filename: privatePath,
+          type: "file",
+        }),
+        native("notebook", {
+          content: {
+            file: {
+              cells: [
+                { cellType: "markdown", cell_id: privateFields, source: "# Results" },
+                {
+                  cellType: "code",
+                  cell_id: privateFields,
+                  language: "python",
+                  outputs: [
+                    { output_type: "stream", text: "2" },
+                    { image: { image_data: notebookBytes, media_type: "image/png" } },
+                    { extra: privateFields },
+                  ],
+                  source: "print(2)",
+                },
+              ],
+              filePath: privatePath,
+              extra: privateFields,
+            },
+            type: "notebook",
+          },
+          displayPath: "../notebooks/results.ipynb",
+          filename: privatePath,
+          type: "file",
+        }),
+        native("pdf", {
+          content: {
+            file: { base64: pdfBytes, filePath: privatePath, originalSize: 123 },
+            type: "pdf",
+          },
+          displayPath: "docs/report.pdf",
+          filename: privatePath,
+          type: "file",
+        }),
+        // zHe's token guard precedes its saved-rendering branch, so even this rendering proves nothing.
+        native(
+          "over-limit",
+          {
+            content: { file: { content: unconfirmed, filePath: privatePath }, type: "text" },
+            displayPath: "../large.txt",
+            filename: privatePath,
+            overTokenLimit: true,
+            type: "file",
+          },
+          unconfirmed,
+        ),
+        // Claude Code 2.1.311 producer: bytes [251104250, 251106300), I5t -> prefix_delta.
+        native("prefix", { text: prefixWords, type: "prefix_delta" }, prefixWords),
+        native("image-paths", { paths: [privatePath], type: "inlined_image_paths" }),
+        file,
+        native("after", { text: "Following context.", type: "model" }, "Following context."),
+      ].join(""),
+    )
+    for (const name of ["file", "directory", "prefix_delta", "inlined_image_paths"]) {
+      live.mod.push({
+        ...prompt(`mod-${name}`, privateFields),
+        at: 1_000,
+        door: "delivery",
+        message: { content: [{ text: privateFields, type: "text" }], name, type: "attachment" },
+        origin: { kind: "engine" },
+      })
+    }
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:after"),
+      "the native mention context and following row",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.native-mentions")
+    const replay = live.answered("_INBOX.native-mentions")?.frames ?? []
+    const messages = conversation(replay)
+    expect(conversation(live.frames(SESSION))).toEqual(messages)
+    expect(
+      messages.map(({ id, parts }) => [id, ...parts.map((part) => "text" in part && part.text)]),
+    ).toEqual([
+      ["e:file", "Claude Code file context:", "docs/notes.md\nPublic file words.\nSecond line."],
+      ["e:directory", "Claude Code directory context:", "../shared\nalpha.ts\nbeta.ts"],
+      ["e:image", "Claude Code file context:", "pictures/chart.png\n[image]"],
+      [
+        "e:notebook",
+        "Claude Code file context:",
+        "../notebooks/results.ipynb\n[notebook]\n# Results\nprint(2)\n2\n[image]",
+      ],
+      ["e:pdf", "Claude Code file context:", "docs/report.pdf\n[pdf]"],
+      [
+        "e:over-limit",
+        "Claude Code file context:",
+        "../large.txt\nFile contents omitted. The record does not confirm whether they reached the model.",
+      ],
+      ["e:prefix", "Claude Code prefix_delta:", "The request prefix or system prompt changed."],
+      ["e:after", "Claude Code model identity:", "Following context."],
+    ])
+    const reloaded = running(undefined, SESSION, {
+      now: () => 1_001,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await reloaded.control(SESSION, watchRequest)
+      await waitFor(
+        async () => conversation(reloaded.frames(SESSION)).some(({ id }) => id === "e:after"),
+        "the reloaded mention journal",
+      )
+      await reloaded.control(SESSION, replayRequest, "_INBOX.reloaded-mentions")
+      const restored = reloaded.answered("_INBOX.reloaded-mentions")?.frames ?? []
+      expect(conversation(restored)).toEqual(messages)
+      const wire = JSON.stringify([live.frames(SESSION), replay, restored])
+      for (const secret of [
+        privatePath,
+        privateFields,
+        imageBytes,
+        pdfBytes,
+        notebookBytes,
+        prefixWords,
+        unconfirmed,
+        narrated,
+      ]) {
+        expect(wire).not.toContain(secret)
+      }
+    } finally {
+      reloaded.runner.stop()
+      reloaded.mod.close()
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects native mention names with basename fallbacks and capped bodies", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const privatePath = "/private/native-fallback/metadata"
+  const names = [
+    [undefined, "metadata"],
+    ["", "metadata"],
+    [privatePath, "metadata"],
+    ["/", ""],
+    ["~", ""],
+    ["~/private", ""],
+    ["\\", ""],
+    ["\\private\\file", "file"],
+    ["\\\\server\\private\\file", "file"],
+    ["C:\\private\\file", "file"],
+    ["C:/private/file", "file"],
+    ["C:private", ""],
+    ["C:/", ""],
+    ["file:", ""],
+    ["file:///private/file", ""],
+    ["https://private.example/file", ""],
+    ["/private/fallback-file", "fallback-file"],
+    ["/private/fallback-directory", "fallback-directory"],
+  ] as const
+  const native = (id: string, attachment: Record<string, unknown>) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment: { filename: privatePath, path: privatePath, ...attachment },
+      rendered: [{ content: `Private narration of ${privatePath}` }],
+      type: "attachment",
+    })
+  const { partChars } = AGENT_STREAM_LIMITS
+  const prefix = "../large.txt\n"
+  const beforePair = "x".repeat(partChars - prefix.length - 1)
+  const cappedText = `${prefix}${beforePair}${AGENT_STREAM_TRUNCATION_SUFFIX}`
+  const directoryPrefix = "../listing\n"
+  const listing = "entry\n".repeat(partChars)
+  const notebookPrefix = "large.ipynb\n[notebook]\n"
+  const cell = "a".repeat(partChars - notebookPrefix.length)
+  await writeFile(
+    path,
+    names
+      .map(([displayPath], index) =>
+        native(`name-${index}`, {
+          content:
+            index % 2 === 0
+              ? { file: { content: "Public words.", filePath: privatePath }, type: "text" }
+              : "Public words.",
+          displayPath,
+          type: index % 2 === 0 ? "file" : "directory",
+        }),
+      )
+      .join("") +
+      native("large-text", {
+        content: { file: { content: `${beforePair}🚀cut-file-tail` }, type: "text" },
+        displayPath: "../large.txt",
+        type: "file",
+      }) +
+      native("large-directory", {
+        content: listing,
+        displayPath: "../listing",
+        type: "directory",
+      }) +
+      native("large-notebook", {
+        content: {
+          file: { cells: [{ source: cell }, { source: "cut-notebook-tail" }] },
+          type: "notebook",
+        },
+        displayPath: "large.ipynb",
+        type: "file",
+      }) +
+      native("empty-file", {
+        content: { file: { content: "" }, type: "text" },
+        displayPath: "empty.txt",
+        type: "file",
+      }) +
+      native("empty-directory", { content: "", displayPath: "empty", type: "directory" }),
+  )
+  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:empty-directory"),
+      "the bounded native mentions",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.mention-bounds")
+    const replay = live.answered("_INBOX.mention-bounds")?.frames ?? []
+    const messages = conversation(replay)
+    expect(conversation(live.frames(SESSION))).toEqual(messages)
+    const bodies = messages.map(({ parts }) =>
+      parts
+        .slice(1)
+        .map((part) => "text" in part && part.text)
+        .join("\n"),
+    )
+    expect(bodies).toEqual([
+      ...names.map(([, name]) => `${name === "" ? "" : `${name}\n`}Public words.`),
+      cappedText,
+      directoryPrefix +
+        listing.slice(0, partChars - directoryPrefix.length) +
+        AGENT_STREAM_TRUNCATION_SUFFIX,
+      notebookPrefix + cell + AGENT_STREAM_TRUNCATION_SUFFIX,
+      "empty.txt\n[empty file]",
+      "empty\n[empty directory]",
+    ])
+    for (const body of bodies) {
+      expect(body.length).toBeLessThanOrEqual(partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length)
+    }
+    const wire = JSON.stringify([live.frames(SESSION), replay])
+    for (const secret of [privatePath, "Private narration", "cut-file-tail", "cut-notebook-tail"]) {
+      expect(wire).not.toContain(secret)
     }
   } finally {
     live.runner.stop()
