@@ -79,7 +79,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // one, then each frame the session publishes, and an ended frame should the view fall behind
 // (behind), or the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.natsExit
+	return running
 }
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
