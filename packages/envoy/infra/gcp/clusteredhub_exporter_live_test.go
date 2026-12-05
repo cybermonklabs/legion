@@ -51,12 +51,12 @@ var exporterConsumerMetrics = []string{
 	"nats_consumer_num_redelivered", "nats_consumer_num_waiting",
 }
 
-// The hub's scrape keeps the consumer series of the OSS Verify find-index runner's consumers
-// alone, each without its description, and every other series as served, on every render: the
+// The hub's scrape keeps the consumer series of the OSS Verify find-index runner's one consumer
+// alone, without its description, and every other series as served, on every render: the
 // exporter runs the chart's -jsz=all, which serves a series of each JetStream consumer named by it,
-// and the hub's PodMonitoring drops each at the scrape but those of ossv-find-builder and
-// ossv-find-test, whose consumer_desc it removes (the PodMonitoring in clusteredhub_kube.go has why
-// the exporter keeps -jsz=all, and the three rules).
+// and the hub's PodMonitoring drops each at the scrape but those of ossv-find-builder, whose
+// consumer_desc it removes (the PodMonitoring in clusteredhub_kube.go has why the exporter
+// keeps -jsz=all, and the three rules).
 //
 // For the hub with privateProjects and without, the test runs the exporter with the arguments the
 // rendered chart gives it against a nats-server holding a stream with a byte limit and two durable

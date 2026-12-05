@@ -66,6 +66,33 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	return jsreadHub{server: server, url: url, js: js, registry: registry}
 }
 
+// connectsAs connects a service presenting the platform token of account, with its inbox prefix
+// set to inbox, and requires the hub to have admitted it as name (/connz).
+func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
+	t.Helper()
+	conn := connectService(t, h.url, hourLong(account), inbox)
+	cid, err := conn.GetClientID()
+	require.NoError(t, err)
+	require.Equal(t, name, authorizedUser(t, h.server, cid))
+	return conn
+}
+
+// refusesUnlisted requires the hub to refuse a connection presenting the platform token of
+// account, with its inbox prefix set to inbox, and its auth service to count that refusal
+// service_not_listed.
+func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
+	t.Helper()
+	option, _ := natscred.Service(hourLong(account))
+	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err == nil {
+		nc.Close()
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted %s with no entry of its kind listed", account)
+	testwait.Eventually(t, account+"'s refusal counted "+labelServiceNotListed, func() bool {
+		return refusedFor(t, h.registry, labelServiceNotListed) == 1
+	})
+}
+
 // authorizedUser is the user server authorized its open client connection cid as, which for a
 // connection the auth service admitted is the name its decision gave: nats-server sets the
 // connection's user to the callout's user name, and /connz?auth=1 reports it (natscred's test of
@@ -106,10 +133,7 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 
 	t.Run("listed", func(t *testing.T) {
 		hub := startJSReadHub(t, listed)
-		reader := connectService(t, hub.url, hourLong(jsreadAccount), natsgrant.JSReadInbox)
-		cid, err := reader.GetClientID()
-		require.NoError(t, err)
-		require.Equal(t, "jsread/"+jsreadAccount, authorizedUser(t, hub.server, cid))
+		reader := hub.connectsAs(t, jsreadAccount, natsgrant.JSReadInbox, "jsread/"+jsreadAccount)
 
 		js, err := jetstream.New(reader.Conn)
 		require.NoError(t, err)
@@ -227,15 +251,6 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 	})
 
 	t.Run("control: the jsread entry left out of BROKER_NATS_SERVICES", func(t *testing.T) {
-		hub := startJSReadHub(t, nil)
-		option, _ := natscred.Service(hourLong(jsreadAccount))
-		nc, err := nats.Connect(hub.url, option, nats.CustomInboxPrefix(natsgrant.JSReadInbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
-		if err == nil {
-			nc.Close()
-		}
-		require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the reader with no jsread entry listed")
-		testwait.Eventually(t, "the reader's refusal counted "+labelServiceNotListed, func() bool {
-			return refusedFor(t, hub.registry, labelServiceNotListed) == 1
-		})
+		startJSReadHub(t, nil).refusesUnlisted(t, jsreadAccount, natsgrant.JSReadInbox)
 	})
 }

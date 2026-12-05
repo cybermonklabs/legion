@@ -14,34 +14,33 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The hub's scrape keeps the nats_consumer_ series of the OSS Verify find-index runner's two
-// consumers alone: for each of ossv-find-builder and ossv-find-test, nats_consumer_num_pending and
+// The hub's scrape keeps the nats_consumer_ series of the OSS Verify find-index runner's one
+// consumer alone: for ossv-find-builder, nats_consumer_num_pending and
 // nats_consumer_num_ack_pending, which an alert reads, are kept with every label the exporter
 // served but consumer_desc, and without the rules' mark, __tmp_kept_consumer. The series of every
-// other consumer are dropped: a name that only begins or ends with one of the two, one that holds
-// one of them beside a ";", another name, and an empty or absent consumer_name. The stream's
-// series, which carry no consumer label, are kept as served.
+// other consumer are dropped: ossv-find-test, which an earlier contract kept beside it, a name
+// that only begins or ends with ossv-find-builder, one that holds it beside a ";", another name,
+// and an empty or absent consumer_name. The stream's series, which carry no consumer label, are
+// kept as served.
 //
 // The test applies the PodMonitoring's metricRelabeling, as the hub registers it, to written
 // series of the exporter's shape. The control applies the single drop the hub registered before,
-// of every series named nats_consumer_.+, to the same series: it keeps none of the two consumers'
+// of every series named nats_consumer_.+, to the same series: it keeps none of the consumer's
 // series, so the test sees what the three rules change.
 // TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender applies the same rules to
 // what the exporter serves.
 func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
 	podMonitoring, rules := hubMetricRelabeling(t, runClusteredHub(t, clusteredArgs()))
-	findIndex := []string{"ossv-find-builder", "ossv-find-test"}
+	const findIndex = "ossv-find-builder"
 	pending := []string{"nats_consumer_num_pending", "nats_consumer_num_ack_pending"}
 	var served, keptConsumers, stream []promSeries
-	for _, consumer := range findIndex {
-		for _, metric := range pending {
-			s := notificationConsumerSeries(metric, consumer)
-			served = append(served, s)
-			keptConsumers = append(keptConsumers, withoutDescription(s))
-		}
+	for _, metric := range pending {
+		s := notificationConsumerSeries(metric, findIndex)
+		served = append(served, s)
+		keptConsumers = append(keptConsumers, withoutDescription(s))
 	}
 	for _, consumer := range []string{
-		"ossv-find-builder-x", "ossv-find-test2", "x-ossv-find-builder", "ossv-find", "delivery-events",
+		"ossv-find-test", "ossv-find-builder-x", "x-ossv-find-builder", "ossv-find", "delivery-events",
 		"x;ossv-find-builder", "ossv-find-builder;x", "",
 	} {
 		for _, metric := range pending {
@@ -69,7 +68,7 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
 	kept := applyRelabeling(rules, served)
 	require.Equal(t, servedTexts, texts(served), "the relabeling changes copies of the served series, never the series themselves")
 	if leaked := seriesWhere(kept, func(s promSeries) bool {
-		return strings.HasPrefix(s.name, "nats_consumer_") && !slices.Contains(findIndex, s.labels["consumer_name"])
+		return strings.HasPrefix(s.name, "nats_consumer_") && s.labels["consumer_name"] != findIndex
 	}); len(leaked) > 0 {
 		t.Fatalf("the PodMonitoring %s keeps %d series of other consumers at the hub's scrape, %s among them", podMonitoring, len(leaked), seriesText(leaked[0]))
 	}
@@ -78,11 +77,11 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
 		require.NotContains(t, s.labels, "consumer_desc", "the PodMonitoring %s keeps a consumer's description on %s", podMonitoring, seriesText(s))
 	}
 	require.Equal(t, slices.Concat(keptConsumers, stream), kept,
-		"the PodMonitoring %s keeps the two consumers' series with every label but consumer_desc, the stream's series as served, and nothing else", podMonitoring)
+		"the PodMonitoring %s keeps the consumer's series with every label but consumer_desc, the stream's series as served, and nothing else", podMonitoring)
 
 	// The control goes through the same parse and the same model as the hub's rules.
 	before := relabelRules(t, []any{map[string]any{"action": "drop", "sourceLabels": []any{"__name__"}, "regex": "nats_consumer_.+"}})
-	require.Equal(t, stream, applyRelabeling(before, served), "the single drop keeps the stream's series alone, none of the two consumers'")
+	require.Equal(t, stream, applyRelabeling(before, served), "the single drop keeps the stream's series alone, none of the consumer's")
 }
 
 // notificationStreamLabels is the labels the exporter gives each series of ENVOY_NOTIFICATIONS
@@ -117,7 +116,7 @@ type promSeries struct {
 }
 
 // withoutDescription is a copy of s whose labels lack consumer_desc, as the hub's scrape keeps a
-// series of the OSS Verify find-index runner's consumers; s is left as it was.
+// series of the OSS Verify find-index runner's consumer; s is left as it was.
 func withoutDescription(s promSeries) promSeries {
 	labels := maps.Clone(s.labels)
 	delete(labels, "consumer_desc")
@@ -200,9 +199,7 @@ func exporterSourceLabels(sourceLabels, set []string) bool {
 func hubMetricRelabeling(t *testing.T, m *pulumitest.Mocks) (string, []relabelRule) {
 	t.Helper()
 	podMonitoring := m.One(t, podMonitoringType).Inputs.Mappable()
-	metadata, ok := podMonitoring["metadata"].(map[string]any)
-	require.True(t, ok, "the PodMonitoring's metadata is an object: %v", podMonitoring)
-	name := fmt.Sprintf("%v/%v", metadata["namespace"], metadata["name"])
+	name := fmt.Sprintf("%v/%v", dig(t, podMonitoring, "metadata", "namespace"), dig(t, podMonitoring, "metadata", "name"))
 	endpoints, ok := dig(t, podMonitoring, "spec", "endpoints").([]any)
 	require.True(t, ok, "the PodMonitoring's endpoints are a list")
 	require.Len(t, endpoints, 1, "the PodMonitoring scrapes one endpoint")

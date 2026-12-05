@@ -398,45 +398,34 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 }
 
 // The OSS Verify find-index runner's grant is exactly the list its kind's specification writes,
-// entry for entry and in order: for each of its two durables, ossv-find-builder then
-// ossv-find-test, the durable's info, its pull and its acknowledgements, and a subscribe of its
-// own inbox prefix alone, with no deny list. So an entry added to either list or dropped from it,
-// _INBOX.> in its subscribe, or a consumer create in its publish fails here.
-// OSSVFindDurables is the two durables in that order, and a caller's change to the slice one call
-// returns changes no later call's.
+// entry for entry and in order: for its one durable, ossv-find-builder, the durable's info, its
+// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with no deny list.
+// So an entry added to either list or dropped from it, another durable's entry, _INBOX.> in its
+// subscribe, or a consumer create in its publish fails here. OSSVFindDurable is ossv-find-builder.
 func TestOSSVFindIsExactly(t *testing.T) {
+	require.Equal(t, "ossv-find-builder", natsgrant.OSSVFindDurable)
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-test",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-test",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-test.>",
 		},
 		Subscribe: []string{"_INBOX_ossv_find.>"},
 	}, natsgrant.OSSVFind(), "OSSVFind()")
-	durables := natsgrant.OSSVFindDurables()
-	require.Equal(t, []string{"ossv-find-builder", "ossv-find-test"}, durables)
-	durables[0] = "changed-by-a-caller"
-	require.Equal(t, []string{"ossv-find-builder", "ossv-find-test"}, natsgrant.OSSVFindDurables(),
-		"a caller's change to the slice one OSSVFindDurables call returned reached a later call")
 }
 
-// The grant of the Job that makes the OSS Verify find-index runner's durables is exactly the list
-// its kind's specification writes, entry for entry and in order: for each of the two durables,
-// ossv-find-builder then ossv-find-test, the durable's create, the subject with no filter token
-// that a create of more than one filter subject takes and that also updates the durable, and its
-// info, and a subscribe of its own inbox prefix alone, with no deny list. So an entry added to
-// either list or dropped from it, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
+// The grant of the Job that makes the OSS Verify find-index runner's durable is exactly the list
+// its kind's specification writes, entry for entry and in order: for the one durable,
+// ossv-find-builder, the durable's create, the subject with no filter token that a create of more
+// than one filter subject takes and that also updates the durable, and its info, and a subscribe
+// of its own inbox prefix alone, with no deny list. So an entry added to either list or dropped
+// from it, another durable's entry, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
 // consumer delete in its publish fails here.
 func TestOSSVFindConsumersIsExactly(t *testing.T) {
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-test",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-test",
 		},
 		Subscribe: []string{"_INBOX_ossv_find_consumers.>"},
 	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
@@ -446,7 +435,7 @@ func TestOSSVFindConsumersIsExactly(t *testing.T) {
 // and its grant admits replies under that prefix alone. Each row is a subscription a client makes:
 // the runner's request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), and a
 // pull's inbox, the prefix and a nuid (nats.go's NewInbox, which jetstream's Fetch subscribes), are
-// admitted; the inbox of the Job that makes its durables, whose prefix begins with the runner's
+// admitted; the inbox of the Job that makes its durable, whose prefix begins with the runner's
 // characters and is another token, nats.go's default inbox, where other clients' replies arrive,
 // the JetStream reader's inbox, a token under the reply root and a session's delivery channel are
 // refused. The control is Daemon(), which subscribes nats.go's default inbox, so the helper admits
@@ -459,7 +448,7 @@ func TestOSSVFindSubscribesOnlyItsOwnInbox(t *testing.T) {
 	}{
 		{"the runner's own inbox", "_INBOX_ossv_find.Fq3kZ.*", true},
 		{"the runner's pull inbox", "_INBOX_ossv_find.Fq3kZ", true},
-		{"the inbox of the Job that makes its durables", "_INBOX_ossv_find_consumers.Fq3kZ.*", false},
+		{"the inbox of the Job that makes its durable", "_INBOX_ossv_find_consumers.Fq3kZ.*", false},
 		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
 		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
 		{"a token under the reply root", "_INBOX_envoy.x.*", false},
@@ -476,7 +465,7 @@ func TestOSSVFindSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-// The Job that makes the OSS Verify find-index runner's durables sets its inbox prefix to
+// The Job that makes the OSS Verify find-index runner's durable sets its inbox prefix to
 // OSSVFindConsumersInbox (nats.CustomInboxPrefix), and its grant admits replies under that prefix
 // alone. Each row is a subscription a client makes: the Job's request mux, the prefix, a nuid and
 // * (nats.go's createNewRequestAndSend), is admitted; the runner's inbox, nats.go's default inbox,
@@ -518,7 +507,7 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 // the edge listener's own machine's prefix, the measurement job's prefix before its move,
 // the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
 // (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
-// Job that makes its durables (OSSVFindConsumersInbox). For each row, every reply inbox of the
+// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
 // grant is under the root or one the row names; each one the row names is one the grant subscribes
 // and one the root's export does not reach; and a prefix under the root is reached by the root's
 // export and admitted by the grant. So a kind that subscribes any other inbox outside the root

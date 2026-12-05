@@ -4,29 +4,26 @@ package natscallout
 
 import (
 	"context"
-	"fmt"
 	"testing"
-	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The OSS Verify find-index runner's two durables, as its grant names them
-// (natsgrant.OSSVFindDurables), written out here so a change to that list fails these tests.
+// The OSS Verify find-index runner's one durable, as its grant names it
+// (natsgrant.OSSVFindDurable), written out here so a change to it fails these tests, and
+// ossv-find-test, a durable an earlier contract named beside it, which neither grant names, so a
+// row that reaches it shows the grants hold no second durable.
 const (
 	ossvFindBuilder = "ossv-find-builder"
 	ossvFindTest    = "ossv-find-test"
 )
 
-// The filter subjects the Job gives the runner's durables on the hub of these tests: the pushes of
+// The filter subjects the Job gives the runner's durable on the hub of these tests: the pushes of
 // every branch of one repository, and of the main branch of two others, each a GitHub notification
 // subject.
 const (
@@ -35,7 +32,7 @@ const (
 	ossvFindSemanticsMain  = "notifications.github.example-org.linux-process-semantics.push.branch.main"
 )
 
-// ossvFindFilters are the three filter subjects the Job creates each durable with, in a slice of
+// ossvFindFilters are the three filter subjects the Job creates the durable with, in a slice of
 // their own at each call.
 func ossvFindFilters() []string {
 	return []string{ossvFindProofsBranches, ossvFindVerifyMain, ossvFindSemanticsMain}
@@ -50,74 +47,30 @@ func ossvFindServices(t *testing.T) []config.NATSService {
 	return services
 }
 
-// connectsAs connects a service presenting the platform token of account, with its inbox prefix
-// set to inbox, and requires the hub to have admitted it as name (/connz).
-func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
-	t.Helper()
-	conn := connectService(t, h.url, hourLong(account), inbox)
-	cid, err := conn.GetClientID()
-	require.NoError(t, err)
-	require.Equal(t, name, authorizedUser(t, h.server, cid))
-	return conn
-}
-
-// refusesUnlisted requires the hub to refuse a connection presenting the platform token of
-// account, with its inbox prefix set to inbox, and its auth service to count that refusal
-// service_not_listed.
-func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
-	t.Helper()
-	option, _ := natscred.Service(hourLong(account))
-	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
-	if err == nil {
-		nc.Close()
-	}
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted %s with no entry of its kind listed", account)
-	testwait.Eventually(t, account+"'s refusal counted "+labelServiceNotListed, func() bool {
-		return refusedFor(t, h.registry, labelServiceNotListed) == 1
-	})
-}
-
 // noWaitPull is the body of a pull of one message that the server answers at once, with a message
 // or with its no-messages status, rather than holding the pull open until a message comes: so a
 // pull a grant admits draws an answer, and its row fails by name (outcome) rather than at the
 // binary's deadline.
 const noWaitPull = `{"batch":1,"no_wait":true}`
 
-// answers runs call, a JetStream call whose request conn publishes on subject, with a context of
-// its own, and fails the test, naming subject, when call returns an error or the server refuses
-// that publish first. The server drops a publish it refuses and answers nothing (nats-server's
-// processInboundClientMsg), so a refused call would wait for its context alone and fail only at
-// the binary's deadline; on the refusal the context is cancelled and the test fails at once,
-// naming the server's errors.
-func answers(t *testing.T, conn *operatorConn, subject string, call func(context.Context) error) {
-	t.Helper()
-	refusal := `Permissions Violation for Publish to "` + subject + `"`
-	before := conn.errs.count(refusal)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- call(ctx) }()
-	err := testwait.Until(t, subject+" answered or refused", func() (error, bool) {
-		select {
-		case err := <-done:
-			return err, true
-		default:
-		}
-		if conn.errs.count(refusal) > before {
-			return fmt.Errorf("the server refused the publish: %s", conn.errs), true
-		}
-		return nil, false
-	})
-	require.NoError(t, err, "%s", subject)
+// ossvFindCreate is the body of a create of durable on the notification stream, as a pull consumer
+// with explicit acknowledgement and filters, which a row whose create the server must refuse sends.
+func ossvFindCreate(durable string, filters []string) map[string]any {
+	return map[string]any{
+		"stream_name": bus.Stream,
+		"config":      map[string]any{"durable_name": durable, "filter_subjects": filters, "ack_policy": "explicit"},
+	}
 }
 
-// makesDurable creates or updates durable on the notification stream through js, conn's
+// makesDurable creates or updates durable on the notification stream through conn's own
 // JetStream, as a pull consumer with explicit acknowledgement and filters, and returns its info as
 // the create answered it.
-func makesDurable(t *testing.T, conn *operatorConn, js jetstream.JetStream, durable string, filters []string) *jetstream.ConsumerInfo {
+func makesDurable(t *testing.T, conn *operatorConn, durable string, filters []string) *jetstream.ConsumerInfo {
 	t.Helper()
+	js, err := jetstream.New(conn.Conn)
+	require.NoError(t, err)
 	var consumer jetstream.Consumer
-	answers(t, conn, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable, func(ctx context.Context) (err error) {
+	conn.answers(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable, func(ctx context.Context) (err error) {
 		consumer, err = js.CreateOrUpdateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
 			Durable:        durable,
 			FilterSubjects: filters,
@@ -130,67 +83,63 @@ func makesDurable(t *testing.T, conn *operatorConn, js jetstream.JetStream, dura
 	return info
 }
 
-// readsDurable binds durable through js, conn's JetStream, with Consumer, which reads the
+// readsDurable binds durable through conn's own JetStream with Consumer, which reads the
 // consumer's info and not the stream's, and returns the consumer and its info as that read
 // answered it.
-func readsDurable(t *testing.T, conn *operatorConn, js jetstream.JetStream, durable string) (jetstream.Consumer, *jetstream.ConsumerInfo) {
+func readsDurable(t *testing.T, conn *operatorConn, durable string) (jetstream.Consumer, *jetstream.ConsumerInfo) {
 	t.Helper()
+	js, err := jetstream.New(conn.Conn)
+	require.NoError(t, err)
 	var consumer jetstream.Consumer
-	answers(t, conn, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+durable, func(ctx context.Context) (err error) {
+	conn.answers(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+durable, func(ctx context.Context) (err error) {
 		consumer, err = js.Consumer(ctx, bus.Stream, durable)
 		return err
 	})
 	return consumer, consumer.CachedInfo()
 }
 
-// TestAnOSSVFindConsumersServiceMakesItsDurablesThroughTheHub: on a hub behind the auth service
+// TestAnOSSVFindConsumersServiceMakesItsDurableThroughTheHub: on a hub behind the auth service
 // whose BROKER_NATS_SERVICES lists an ossv-find and an ossv-find-consumers entry, the connection
-// of the Job that makes the OSS Verify find-index runner's durables, presenting the platform token
+// of the Job that makes the OSS Verify find-index runner's durable, presenting the platform token
 // of the account its ossv-find-consumers entry lists, with its inbox prefix set to
 // natsgrant.OSSVFindConsumersInbox, is admitted as ossv-find-consumers/<account> (/connz). Through
-// nats.go's jetstream it creates each durable, ossv-find-builder and ossv-find-test, with
-// CreateOrUpdateConsumer, three filter subjects and explicit acknowledgement, which nats.go sends
-// on CONSUMER.CREATE.<stream>.<durable> with the filters in its body; it updates ossv-find-test
-// again with a changed filter list, which keeps the consumer the create made; and it reads each
-// durable's info with the filters it set. A pull of ossv-find-builder and its delete are each
-// refused by the server, by name. The control is the same hub with both entries left out of
-// BROKER_NATS_SERVICES, which refuses the Job's connection service_not_listed.
+// nats.go's jetstream it creates ossv-find-builder with CreateOrUpdateConsumer, three filter
+// subjects and explicit acknowledgement, which nats.go sends on CONSUMER.CREATE.<stream>.<durable>
+// with the filters in its body; it updates the durable again with a changed filter list, which
+// keeps the consumer the create made; and it reads the durable's info with the filters it set. A
+// create of ossv-find-test, which the grant does not name, a pull of ossv-find-builder and its
+// delete are each refused by the server, by name. The control is the same hub with both entries
+// left out of BROKER_NATS_SERVICES, which refuses the Job's connection service_not_listed.
 //
-// Run by hand, each of these fails a row: OSSVFindConsumers() without ossv-find-test's info (the
-// info row, which names the refused publish), and OSSVFindConsumers() with ossv-find-builder's
-// pull (the pull row, which names the answer the pull drew).
-func TestAnOSSVFindConsumersServiceMakesItsDurablesThroughTheHub(t *testing.T) {
+// Run by hand, each of these fails a row: OSSVFindConsumers() without ossv-find-builder's info (the
+// info row, which names the refused publish), OSSVFindConsumers() with ossv-find-test's create (the
+// row of that create, which names the answer the create drew), and OSSVFindConsumers() with
+// ossv-find-builder's pull (the pull row, which names the answer the pull drew).
+func TestAnOSSVFindConsumersServiceMakesItsDurableThroughTheHub(t *testing.T) {
 	t.Parallel()
 	listed := ossvFindServices(t)
 
 	t.Run("listed", func(t *testing.T) {
 		hub := startJSReadHub(t, listed)
 		job := hub.connectsAs(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox, "ossv-find-consumers/"+ossvFindConsumersAccount)
-		js, err := jetstream.New(job.Conn)
-		require.NoError(t, err)
 
-		created := map[string]time.Time{}
-		for _, durable := range []string{ossvFindBuilder, ossvFindTest} {
-			t.Run("the create of "+durable, func(t *testing.T) {
-				info := makesDurable(t, job, js, durable, ossvFindFilters())
-				require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy)
-				created[durable] = info.Created
-			})
-		}
+		created := makesDurable(t, job, ossvFindBuilder, ossvFindFilters())
+		require.Equal(t, jetstream.AckExplicitPolicy, created.Config.AckPolicy)
 		updated := []string{ossvFindVerifyMain, ossvFindSemanticsMain}
-		t.Run("the update of "+ossvFindTest+" with a changed filter list", func(t *testing.T) {
-			info := makesDurable(t, job, js, ossvFindTest, updated)
-			require.Equal(t, created[ossvFindTest], info.Created, "the update made another consumer than the one the create made")
+		t.Run("the update of "+ossvFindBuilder+" with a changed filter list", func(t *testing.T) {
+			info := makesDurable(t, job, ossvFindBuilder, updated)
+			require.Equal(t, created.Created, info.Created, "the update made another consumer than the one the create made")
 		})
-		t.Run("each durable's info", func(t *testing.T) {
-			for durable, filters := range map[string][]string{ossvFindBuilder: ossvFindFilters(), ossvFindTest: updated} {
-				_, info := readsDurable(t, job, js, durable)
-				require.Equal(t, durable, info.Name)
-				require.Equal(t, filters, info.Config.FilterSubjects, "%s's filters", durable)
-				require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy, "%s's acknowledgement policy", durable)
-			}
+		t.Run("the durable's info", func(t *testing.T) {
+			_, info := readsDurable(t, job, ossvFindBuilder)
+			require.Equal(t, ossvFindBuilder, info.Name)
+			require.Equal(t, updated, info.Config.FilterSubjects, "%s's filters", ossvFindBuilder)
+			require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy, "%s's acknowledgement policy", ossvFindBuilder)
 		})
 
+		t.Run("refused: the create of "+ossvFindTest, func(t *testing.T) {
+			job.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+ossvFindTest, ossvFindCreate(ossvFindTest, ossvFindFilters()))
+		})
 		t.Run("refused: a pull of "+ossvFindBuilder, func(t *testing.T) {
 			job.refused(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ossvFindBuilder, []byte(noWaitPull))
 		})
@@ -217,9 +166,9 @@ func TestAnOSSVFindConsumersServiceMakesItsDurablesThroughTheHub(t *testing.T) {
 // answers once it has recorded it; and the durable's info then shows no pending and no
 // acknowledgement-pending message. A create of ossv-find-builder that would widen its filters to
 // notifications.> is refused by the server, by name, and the durable keeps the Job's filters; a
-// pull of the durable the hub's admin made (jsreadDurable), which the grant does not name, is
-// refused by name too. The control is the same hub with both entries left out of
-// BROKER_NATS_SERVICES, which refuses the runner's connection service_not_listed.
+// pull of the durable the hub's admin made (jsreadDurable), and a pull of ossv-find-test, neither
+// of which the grant names, are refused by name too. The control is the same hub with both entries
+// left out of BROKER_NATS_SERVICES, which refuses the runner's connection service_not_listed.
 //
 // Run by hand, each of these fails a row: OSSVFind() without ossv-find-builder's acknowledgements
 // (the acknowledgement, which names the refused publish of the message's reply subject), and
@@ -232,19 +181,15 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 	t.Run("listed", func(t *testing.T) {
 		hub := startJSReadHub(t, listed)
 		job := hub.connectsAs(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox, "ossv-find-consumers/"+ossvFindConsumersAccount)
-		jobJS, err := jetstream.New(job.Conn)
-		require.NoError(t, err)
-		makesDurable(t, job, jobJS, ossvFindBuilder, ossvFindFilters())
-		_, err = hub.js.Publish(ossvFindVerifyMain, []byte("a push of oss-verify's main"))
+		makesDurable(t, job, ossvFindBuilder, ossvFindFilters())
+		_, err := hub.js.Publish(ossvFindVerifyMain, []byte("a push of oss-verify's main"))
 		require.NoError(t, err)
 
 		runner := hub.connectsAs(t, ossvFindAccount, natsgrant.OSSVFindInbox, "ossv-find/"+ossvFindAccount)
-		js, err := jetstream.New(runner.Conn)
-		require.NoError(t, err)
-		consumer, _ := readsDurable(t, runner, js, ossvFindBuilder)
+		consumer, _ := readsDurable(t, runner, ossvFindBuilder)
 
 		var fetched []jetstream.Msg
-		answers(t, runner, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ossvFindBuilder, func(ctx context.Context) error {
+		runner.answers(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ossvFindBuilder, func(ctx context.Context) error {
 			batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
 			if err != nil {
 				return err
@@ -261,21 +206,21 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 
 		// A synchronous acknowledgement is a request the server answers once it has recorded the
 		// acknowledgement, so the info read after it shows it.
-		answers(t, runner, msg.Reply(), msg.DoubleAck)
-		_, info := readsDurable(t, runner, js, ossvFindBuilder)
+		runner.answers(t, msg.Reply(), msg.DoubleAck)
+		_, info := readsDurable(t, runner, ossvFindBuilder)
 		require.Zero(t, info.NumPending, "%s's pending messages after the acknowledgement", ossvFindBuilder)
 		require.Zero(t, info.NumAckPending, "%s's messages pending an acknowledgement after it", ossvFindBuilder)
 
 		t.Run("refused: a create of "+ossvFindBuilder+" that widens its filters", func(t *testing.T) {
-			runner.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+ossvFindBuilder, map[string]any{
-				"stream_name": bus.Stream,
-				"config":      map[string]any{"durable_name": ossvFindBuilder, "filter_subjects": []string{"notifications.>"}, "ack_policy": "explicit"},
-			})
-			_, info := readsDurable(t, runner, js, ossvFindBuilder)
+			runner.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+ossvFindBuilder, ossvFindCreate(ossvFindBuilder, []string{"notifications.>"}))
+			_, info := readsDurable(t, runner, ossvFindBuilder)
 			require.Equal(t, ossvFindFilters(), info.Config.FilterSubjects, "%s's filters after the refused create", ossvFindBuilder)
 		})
 		t.Run("refused: a pull of a durable the admin made", func(t *testing.T) {
 			runner.refused(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+jsreadDurable, []byte(noWaitPull))
+		})
+		t.Run("refused: a pull of "+ossvFindTest, func(t *testing.T) {
+			runner.refused(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ossvFindTest, []byte(noWaitPull))
 		})
 	})
 

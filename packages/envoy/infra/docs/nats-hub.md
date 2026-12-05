@@ -1864,15 +1864,14 @@ every 30 seconds. The PodMonitoring's metric relabeling drops each series whose 
 `nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
 `consumer_name` and `consumer_desc`, which every holder of `monitoring.timeSeries.list` in the
 project could read, with one exception: it keeps each series whose `consumer_name` is
-`ossv-find-builder` or `ossv-find-test` (`natsgrant.OSSVFindDurables()`), the two durable
-consumers of `ENVOY_NOTIFICATIONS` that the OSS Verify find-index runner reads, whose names carry
-no project's text, so that an alert can read their `nats_consumer_num_pending` and
-`nats_consumer_num_ack_pending`.
+`ossv-find-builder` (`natsgrant.OSSVFindDurable`), the durable consumer of `ENVOY_NOTIFICATIONS`
+that the OSS Verify find-index runner reads, whose name carries no project's text, so that an
+alert can read its `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`.
 Relabeling's regular expressions have no negative lookahead, so it is three rules. A `replace`
 writes the label `__tmp_kept_consumer` on each series whose name and `consumer_name`, joined by
-`;`, match `nats_consumer_[^;]+;(?:ossv-find-builder|ossv-find-test)`: a metric name holds no
-`;`, and a consumer name may, so the match is of the whole `consumer_name`, and a consumer whose
-name only starts or ends with one of the two is not marked; a `drop` removes each series
+`;`, match `nats_consumer_[^;]+;ossv-find-builder`: a metric name holds no `;`, and a consumer
+name may, so the match is of the whole `consumer_name`, and a consumer whose name only starts or
+ends with `ossv-find-builder`, or holds it beside a `;`, is not marked; a `drop` removes each series
 whose name and `__tmp_kept_consumer` match `nats_consumer_.+;`, every unmarked consumer series;
 and a `labeldrop` removes `__tmp_kept_consumer` and `consumer_desc`, the description a consumer's
 creator chooses, so no kept series carries text its name does not. `-jsz=streams` would have the

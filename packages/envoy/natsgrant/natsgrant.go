@@ -966,78 +966,84 @@ func StepDown() Permissions {
 const OSSVFindInbox = "_INBOX_ossv_find"
 
 // OSSVFindConsumersInbox is the inbox prefix (nats.CustomInboxPrefix) of the Job that creates or
-// updates the OSS Verify find-index runner's durables, the one subscribe of its grant
+// updates the OSS Verify find-index runner's durable, the one subscribe of its grant
 // (OSSVFindConsumers), as the deployment's Job names it. It is outside ReplyRoot: the Job only
 // sends requests, and a request's reply needs no export. It is one subject token of its own, so
 // OSSVFindInbox's subscribe does not reach it, and its own subscribe does not reach OSSVFindInbox.
 const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
 
-// OSSVFindDurables are the durable consumers of the notification stream (bus.Stream) that the OSS
-// Verify find-index runner reads, the builder's and the test's, in that order: OSSVFindConsumers
-// creates and updates them, and OSSVFind reads, pulls and acknowledges them. Both grants name these
-// two alone, so a holder of either reaches no other consumer of the stream. Each call returns a
-// slice of its own, so a caller may change it without changing another's.
-func OSSVFindDurables() []string {
-	return []string{"ossv-find-builder", "ossv-find-test"}
-}
+// OSSVFindDurable is the one durable consumer of the notification stream (bus.Stream) that the
+// OSS Verify find-index runner reads: OSSVFindConsumers creates and updates it, and OSSVFind
+// reads, pulls and acknowledges it. Both grants name it alone, so a holder of either reaches no
+// other consumer of the stream. The deployment's test Jobs hold no NATS credential, so the runner
+// has no second durable.
+const OSSVFindDurable = "ossv-find-builder"
 
 // OSSVFind is the grant of the OSS Verify find-index runner, a BROKER_NATS_SERVICES entry of kind
-// ossv-find, which reads the notifications its two durables of the notification stream
-// (OSSVFindDurables) admit and acknowledges each. Publish, for each durable in order: its info
+// ossv-find, which reads the notifications its one durable of the notification stream
+// (OSSVFindDurable) admits and acknowledges each. Publish, in order: the durable's info
 // (CONSUMER.INFO), its pull (CONSUMER.MSG.NEXT) and its acknowledgements
 // ($JS.ACK.<stream>.<durable>.>). Every other grant that reads consumers of the notification
 // stream reaches every consumer of it (Daemon, sessionConsumerCalls), and that stream carries
-// Slack, Dispatch and agent traffic; this one names its two durables whole, so the runner pulls
-// from no other consumer. It holds no consumer create: a create carries any filter subject in its
-// body, and a push consumer's deliver subject, so a holder could read every message of the
-// stream; the runner cannot change what its durables read, and OSSVFindConsumers, which the
-// deployment runs in a Job of its own, makes them. It holds no stream info either, so a client
-// binds a durable by its name alone (nats.go's jetstream Consumer, which reads the consumer's info
-// and not the stream's). It holds no stored-message get (STREAM.MSG.GET), no direct get
-// (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API. As every
-// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
-// reply subject of its choosing, a pull's messages among them; operatorReleased's comment says
-// what that reaches. Subscribe: its own inbox prefix alone (OSSVFindInbox), never _INBOX.>, where
-// other clients' replies arrive. It has no deny list.
+// Slack, Dispatch and agent traffic; this one names its durable whole, so the runner pulls from
+// no other consumer. It holds no consumer create: a create carries any filter subject in its body,
+// and a push consumer's deliver subject, so a holder could read every message of the stream; the
+// runner cannot change what its durable reads, and OSSVFindConsumers, which the deployment runs
+// in a Job of its own, makes it. It holds no stream info either, so a client binds the durable by
+// its name alone (nats.go's jetstream Consumer, which reads the consumer's info and not the
+// stream's). It holds no stored-message get (STREAM.MSG.GET), no direct get (DIRECT.GET), no
+// consumer delete, and publishes nothing outside the JetStream API. As every grant that holds a
+// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
+// its choosing, a pull's messages among them; operatorReleased's comment says what that reaches.
+// A pull's notifications sent to a reply subject that a stream captures are stored in that
+// stream, under their own subjects, as Daemon's are. Subscribe: its own inbox prefix alone
+// (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func OSSVFind() Permissions {
-	var publish []string
-	for _, durable := range OSSVFindDurables() {
-		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
-			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
-			jsAck+bus.Stream+"."+durable+".>",
-		)
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
+			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
+		},
+		Subscribe: []string{OSSVFindInbox + ".>"},
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OSSVFindInbox + ".>"}}
 }
 
 // OSSVFindConsumers is the grant of the Job that creates or updates the OSS Verify find-index
-// runner's two durables of the notification stream (OSSVFindDurables), a BROKER_NATS_SERVICES
-// entry of kind ossv-find-consumers. Publish, for each durable in order: its create
+// runner's one durable of the notification stream (OSSVFindDurable), a BROKER_NATS_SERVICES entry
+// of kind ossv-find-consumers. Publish, in order: the durable's create
 // ($JS.API.CONSUMER.CREATE.<stream>.<durable>) and its info (CONSUMER.INFO). The create subject
 // carries no filter token: it is the one the JetStream API uses for a durable of more than one
 // filter subject, whose filters are in the request's body, and it also updates a durable that
 // exists. A create carries any filter subject in its body, and a push consumer's deliver subject
-// under the creator's own inbox prefix, and NATS authorizes subjects alone, so a holder can read
-// every message of the stream that a filter it names admits, as the comments on Operator and JSRead
-// say of a create: the deployment runs this kind only in the Job of its apply, and the runner
-// holds OSSVFind, which creates nothing. It names its two durables whole, so it creates, updates
-// and reads no other consumer of the stream. It holds no pull (CONSUMER.MSG.NEXT), no
-// acknowledgement, no consumer delete, no stored-message get (STREAM.MSG.GET), no direct get
-// (DIRECT.GET), no stream info, and publishes nothing outside the JetStream API. As every grant
-// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
-// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
-// inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where other clients' replies
-// arrive. It has no deny list.
+// of the creator's choosing, which nats-server v2.15.1 checks against no permission
+// (server/consumer.go:815-825), and NATS authorizes subjects alone, so a holder can read every
+// message of the stream that a filter it names admits, as the comments on Operator and JSRead say
+// of a create. While the durable is absent, a holder can also create it as a push consumer that
+// hands each notification its filters admit to any subscriber of any subject the stream does not
+// carry, and, while a client subscribes that subject, have any other stream that captures it
+// store the notification: Edge's comment, "What the lists do not hold back", says what such a
+// delivery reaches, and operatorReleased's what a holder can store. An existing pull durable
+// cannot become a push one (server/consumer.go:2584), but an update can set its inactive
+// threshold (server/consumer.go:2669-2676), after which the server deletes it once no client has
+// pulled from it for that long (deleteNotActive), so a holder can bring about the absence it
+// needs. The deployment runs this kind only in the Job of its apply, and the runner holds
+// OSSVFind, which creates nothing. It names its durable whole, so it creates, updates and reads
+// no other consumer of the stream. It holds no pull
+// (CONSUMER.MSG.NEXT), no acknowledgement, no consumer delete, no stored-message get
+// (STREAM.MSG.GET), no direct get (DIRECT.GET), no stream info, and publishes nothing outside the
+// JetStream API. As every grant that holds a JetStream API request, it can have the server publish
+// a JetStream answer on a reply subject of its choosing; operatorReleased's comment says what that
+// reaches. Subscribe: its own inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where
+// other clients' replies arrive. It has no deny list.
 func OSSVFindConsumers() Permissions {
-	var publish []string
-	for _, durable := range OSSVFindDurables() {
-		publish = append(publish,
-			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
-			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
-		)
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
+		},
+		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OSSVFindConsumersInbox + ".>"}}
 }
 
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
@@ -1143,11 +1149,30 @@ func otherDeclaredStreams() []string {
 // ListenerHost, Dispatch, and Host, which retires), through a key of a bucket they write. Measure
 // can copy a listener lease message, with its headers, onto any captured subject, and Daemon can
 // have a notification it may pull stored, under the notification's own subject, in any stream that
-// captures the pull's reply subject. Every other principal can store only a server JSON document,
-// this list's among them; Operator(held) writes keys by design. Session grants hold no $JS.API.
-// publish. So no record the hold trusts for completion is in NATS (the broker's cutover record in
-// Postgres decides), and every reader of a bucket value decodes strictly and fails closed on a
-// value that is not an exact record of its key's kind.
+// captures the pull's reply subject. OSSVFind can likewise have a notification its durable admits
+// stored, under the notification's own subject, in any stream that captures the pull's reply
+// subject: nats-server v2.15.1 queues a pull's reply subject with no check
+// (server/consumer.go:4604-4622, processNextMsgReq), and a stream stores what reaches its subjects
+// whatever client sent it. OSSVFindConsumers, while its durable is absent (the first apply, after
+// the hub loses it, or after an update of its inactive threshold let the server delete it once no
+// client pulled from it for that long, server/consumer.go:2669-2676 and deleteNotActive), can
+// create it as a push consumer whose deliver subject it chooses:
+// nats-server checks a deliver subject only for being literal, valid and not a cycle with its own
+// stream (server/consumer.go:815-825), against no permission, so each notification the durable's
+// filters admit reaches any subscriber of that subject, and any other stream that captures it
+// stores it (Edge's comment, "What the lists do not hold back", says what such a delivery
+// reaches). An existing pull durable cannot become a push one (server/consumer.go:2584,
+// "can not update pull consumer to push based"). Edge's KV calls write every record of the seven
+// buckets of bus.ListenerBuckets, though it holds no DIRECT.GET of them: it can publish a
+// notification and then have it stored elsewhere as Daemon can, through its pull of any consumer
+// of the notification stream, and a push consumer it creates on a bucket's stream or on the
+// notification stream hands a record or a notification on as OSSVFindConsumers' can. A push
+// consumer delivers only while some client subscribes its deliver subject (Operator's comment).
+// Every other principal can store only a server JSON document, this list's among them;
+// Operator(held) writes keys by design. Session grants hold no $JS.API. publish. So no record the
+// hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
+// every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
+// record of its key's kind.
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",

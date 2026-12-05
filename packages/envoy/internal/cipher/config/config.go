@@ -906,13 +906,14 @@ type Config struct {
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
 	// so its account may also hold one entry of another kind; ossv-find is the OSS Verify
-	// find-index runner, whose grant reads the infos of its two durables of ENVOY_NOTIFICATIONS,
-	// ossv-find-builder and ossv-find-test, pulls their messages and acknowledges them, creates no
-	// consumer and subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job
-	// that makes those two durables, whose grant creates or updates them and reads their infos,
-	// and no other consumer, and subscribes its own inbox (natsgrant.OSSVFindConsumers): a create
-	// can read every message a filter subject it names admits, so the deployment runs that
-	// account only in the Job of its apply; each of the two takes no machine id and refuses -;
+	// find-index runner, whose grant reads the info of its one durable of ENVOY_NOTIFICATIONS,
+	// ossv-find-builder, pulls its messages and acknowledges them, creates no consumer and
+	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
+	// that durable, whose grant creates or updates it and reads its info, and no other consumer,
+	// and subscribes its own inbox (natsgrant.OSSVFindConsumers): a create can read every message
+	// a filter subject it names admits, and deliver each to any subject the stream does not carry,
+	// so the deployment runs that account only in the Job of its apply; each of the two takes no
+	// machine id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

@@ -7207,7 +7207,7 @@
                     "metricRelabeling": [
                       {
                         "action": "replace",
-                        "regex": "nats_consumer_[^;]+;(?:ossv-find-builder|ossv-find-test)",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
                         "replacement": "kept",
                         "sourceLabels": [
                           "__name__",
@@ -8662,7 +8662,7 @@
                     "metricRelabeling": [
                       {
                         "action": "replace",
-                        "regex": "nats_consumer_[^;]+;(?:ossv-find-builder|ossv-find-test)",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
                         "replacement": "kept",
                         "sourceLabels": [
                           "__name__",
@@ -10987,7 +10987,7 @@
                     "metricRelabeling": [
                       {
                         "action": "replace",
-                        "regex": "nats_consumer_[^;]+;(?:ossv-find-builder|ossv-find-test)",
+                        "regex": "nats_consumer_[^;]+;ossv-find-builder",
                         "replacement": "kept",
                         "sourceLabels": [
                           "__name__",

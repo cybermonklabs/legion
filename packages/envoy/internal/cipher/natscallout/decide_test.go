@@ -332,7 +332,7 @@ func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
 
 // The OSS Verify find-index runner's platform token, from the account its ossv-find entry lists,
 // is answered with natsgrant.OSSVFind, named ossv-find/<account>, and the token of the Job that
-// makes the runner's durables, from the account its ossv-find-consumers entry lists, with
+// makes the runner's durable, from the account its ossv-find-consumers entry lists, with
 // natsgrant.OSSVFindConsumers, named ossv-find-consumers/<account>, each sent with the CONNECT
 // user service (natscred.ServiceUser) and each expiring with its token.
 func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {

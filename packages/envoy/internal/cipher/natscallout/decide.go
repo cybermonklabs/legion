@@ -180,10 +180,10 @@ func credentialKind(req Request) string {
 // the leader of the notification stream or of one of its consumers to step down and reads
 // nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
 // *, so scopeGrant passes it whole. The OSS Verify find-index runner's is natsgrant.OSSVFind,
-// which reads the infos of its two durables of the notification stream, pulls their messages and
-// acknowledges them, and creates no consumer; the Job that makes those durables is answered with
-// natsgrant.OSSVFindConsumers, which creates or updates the two and reads their infos. Each names
-// consumers of the notification stream, which serves every project, and is held to no project:
+// which reads the info of its one durable of the notification stream, pulls its messages and
+// acknowledges them, and creates no consumer; the Job that makes that durable is answered with
+// natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
+// consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
 // scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
 // reads, and is none of this function's.

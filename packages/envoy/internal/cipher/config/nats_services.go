@@ -24,7 +24,7 @@ type NATSServiceKind string
 // The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
 // job, the JetStream reader (natsgrant.JSRead), the leader step-down service (natsgrant.StepDown),
 // the OSS Verify find-index runner (natsgrant.OSSVFind), the Job that makes that runner's
-// durables (natsgrant.OSSVFindConsumers), an edge listener, the deployment's one operator identity
+// durable (natsgrant.OSSVFindConsumers), an edge listener, the deployment's one operator identity
 // (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
 // answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
@@ -37,14 +37,15 @@ type NATSServiceKind string
 // names and infos and no message; a deployment lists one jsread entry for each account its Legion
 // pods run under. The leader step-down service asks the leader of the notification stream, or of
 // one of its consumers, to step down, and reads nothing; a deployment lists one stepdown entry for
-// each account its step-down command runs under. The OSS Verify find-index runner reads the infos
-// of its two durables of the notification stream (natsgrant.OSSVFindDurables), pulls their
-// messages and acknowledges them, and creates no consumer; the Job that makes those two durables
-// creates or updates them and reads their infos, and a create can read every message a filter
-// subject it names admits, so the deployment runs an ossv-find-consumers entry's account only in
-// the Job of its apply. A client asks for a stepdown entry with the CONNECT user
-// natscred.StepDownUser, and for an entry of every other kind with natscred.ServiceUser (User),
-// so an account may hold one stepdown entry beside one entry of another kind.
+// each account its step-down command runs under. The OSS Verify find-index runner reads the info
+// of its one durable of the notification stream (natsgrant.OSSVFindDurable), pulls its messages
+// and acknowledges them, and creates no consumer; the Job that makes that durable creates or
+// updates it and reads its info, and a create can read every message a filter subject it names
+// admits, and deliver each to any subject the stream does not carry, so the deployment runs an
+// ossv-find-consumers entry's account only in the Job of its apply. A client asks for a stepdown
+// entry with the CONNECT user natscred.StepDownUser, and for an entry of every other kind with
+// natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry of
+// another kind.
 const (
 	NATSDispatch          NATSServiceKind = "dispatch"
 	NATSListener          NATSServiceKind = "listener"
@@ -131,7 +132,7 @@ const (
 // stream reads list every project's subjects and cannot be held to projects; a stepdown entry with
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
-// its grant names consumers of the notification stream, which serves every project, and cannot be
+// its grant names a consumer of the notification stream, which serves every project, and cannot be
 // held to projects; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a second
 // operator or probe entry, since a deployment has one operator identity and one probe; an edge
@@ -217,9 +218,9 @@ func parseNATSService(text string) (NATSService, error) {
 		case NATSStepDown:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the leader step-down service to its exchange projects, which its grant cannot be held to: it holds the leader step-down of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFind:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names consumers of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durables to its exchange projects, which its grant cannot be held to: it names consumers of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
