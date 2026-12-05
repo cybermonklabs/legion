@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -2663,6 +2664,16 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 // nothing dirty or computing and no wake pending, so only the timer can wake the worker after it.
 // The worker stopped its last timer before this arm, so the move fires nothing; and a move returns
 // once each timer it fired has, so no wake of a timer an earlier move fired is still on its way.
+//
+// The listener's connection is waited for too before the hook is installed. On it the intake
+// catches the change log up and reads the freshness row (readFreshness), and the row that read
+// applies wakes the worker (hearFreshnessLocked) as a mark does: a first LISTEN that landed after
+// the hook had answered true would send that wake after the clock moved, in the timer's place, and
+// the row would pass however the arm placed its timer. The intake makes its "connected" note only
+// once that read has applied its row, so once the note is made the read's wake is either pending,
+// where the hook finds it and answers false, or spent. Nothing else the intake can still owe here
+// wakes the worker: a catch-up of the change log after a notification, or a freshness
+// notification, follows only a write, and the row writes nothing after the generation starts.
 func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -2674,6 +2685,9 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	// settle waits for the feed, which stands behind the server's event horizon; past the quiet,
 	// the recompute it asked for has run.
 	rig.settlePastQuiet(t)
+	// The read of the freshness row on the connection wakes the worker, so it is waited for before
+	// the hook is installed (the doc above says why).
+	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	var expiry time.Time
 	rig.hub.mu.Lock()
 	for _, view := range rig.hub.generation.views {
@@ -3013,6 +3027,273 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	}
 	rig.waitFreshnessHeard(t, "the hub to hear the reconcile pass", reconciledAt(passed))
 	rig.requireNothingSentPastQuiet(t, conn, "a reconcile pass that found nothing new")
+}
+
+// freshnessRange is a custom measures range, which has no expiry, so nothing but its answers and
+// the verdict reaches a conn that follows it.
+func freshnessRange() DeliveryLiveView {
+	return measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
+}
+
+// A freshness-only write (a reconcile pass, its error, a GitHub event) logs no delivery change and
+// reaches the hub only as a delivery_freshness notification, which Postgres sends only to a
+// connection that listens as the write commits. A generation's first recompute does not wait for
+// its listener's first LISTEN, so a pass recorded between the two is notified to no connection of
+// the hub's, and the hub hears it by reading the freshness row after that LISTEN (readFreshness).
+// The listener's dials are held here until the pass has committed. The pass before it is past the
+// stale threshold, so the page's first answer names the reconciled sources stale, and only a hub
+// that heard the new pass sends the page the verdict that clears them.
+func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) {
+	t.Parallel()
+	recorded := make(chan struct{})
+	rig := newHubRig(t, func(hub *deliveryHub) {
+		dial := hub.dial
+		hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
+			select {
+			case <-recorded:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return dial(ctx)
+		}
+	})
+	seedHubSettings(t, rig.database)
+	pool := rig.database.Pool
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, rig.clock.Now().Add(-deliveryStaleAfter-time.Minute)); err != nil {
+		t.Fatalf("record a pass past the stale threshold: %v", err)
+	}
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+	conn.snapshot(t, "m")
+
+	passed := rig.clock.Now()
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
+		t.Fatalf("record the pass: %v", err)
+	}
+	close(recorded)
+	fresh := conn.freshness(t, "the freshness frame of the pass recorded before the listener's first LISTEN")
+	if at := fresh.Freshness.LastReconcileAt; at == nil || at.Before(passed.Truncate(time.Microsecond)) || len(fresh.Stale) != 0 || fresh.Freshness.LastError != nil {
+		t.Fatalf("the pass's freshness frame = %+v, want last_reconcile_at at %v, nothing stale and no last_error", fresh, passed)
+	}
+	rig.requireNothingSent(t, conn, "the pass's freshness frame")
+}
+
+// A freshness-only write committed while the listener has no connection is notified to no
+// connection of the hub's either, and the catch-up of the change log after the reconnection finds
+// no change it logged: the hub hears it by reading the freshness row after the new LISTEN
+// (readFreshness). The listener's connection is ended here, and its next dial held, until a
+// reconcile error has committed; only a hub that heard it sends the page the verdict naming it.
+func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing.T) {
+	t.Parallel()
+	var blind atomic.Bool
+	recorded := make(chan struct{})
+	// The listener's own connections, so the test ends the one it listens on by its backend's pid
+	// (terminateListener). A dial is recorded only once the hold lets it through, so a dial the
+	// hold keeps is none that terminateListener waits for.
+	var dials listenerDials
+	rig := newHubRig(t, func(hub *deliveryHub) {
+		dial := dials.wrap(hub.dial)
+		hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
+			if blind.Load() {
+				select {
+				case <-recorded:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return dial(ctx)
+		}
+	})
+	seedHubSettings(t, rig.database)
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+	conn.snapshot(t, "m")
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	start := rig.mark()
+
+	blind.Store(true)
+	terminateListener(t, rig.database, &dials)
+	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
+		t.Fatalf("record a reconcile error: %v", err)
+	}
+	close(recorded)
+	rig.waitFor(t, start, "the listener's reconnection", listenerConnected)
+	fresh := conn.freshness(t, "the freshness frame naming the error recorded while the listener was down")
+	if fresh.Freshness.LastError == nil || *fresh.Freshness.LastError != "GitHub answered 502" || len(fresh.Stale) != 0 {
+		t.Fatalf("the error's freshness frame = %+v, want last_error \"GitHub answered 502\" and nothing stale", fresh)
+	}
+	rig.requireNothingSent(t, conn, "the error's freshness frame")
+}
+
+// The first recompute sets the hub's first verdict from its own read of the settings, while the
+// listener may already apply a freshness notification: one applied after that read and before
+// the recompute installs its answer is of a newer row, and an install that put the read's row in
+// its place would keep the older verdict on every page until the next freshness write. The first
+// recompute is held here once its read has returned (the "recompute read" note, made before the
+// install takes the hub's lock) until the hub has heard a reconcile error recorded then; the page,
+// answered with the read's verdict, is then sent the error's.
+func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testing.T) {
+	t.Parallel()
+	read, release := make(chan struct{}), make(chan struct{})
+	var hold sync.Once
+	rig := newHubRig(t, func(hub *deliveryHub) {
+		observe := hub.observe
+		hub.observe = func(note deliveryHubNote) {
+			observe(note)
+			if note.what == "recompute read" {
+				hold.Do(func() {
+					close(read)
+					select {
+					case <-release:
+					case <-hub.lifetime.Done():
+					}
+				})
+			}
+		}
+	})
+	seedHubSettings(t, rig.database)
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+	testwait.Receive(t, "the first recompute's read", read)
+	// The listener listens before the error is written, so the hub hears it as a notification.
+	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
+	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
+		t.Fatalf("record a reconcile error: %v", err)
+	}
+	rig.waitFreshnessHeard(t, "the hub to hear the error recorded while the first recompute held its read", func(heard deliveryFreshnessHeard) bool {
+		return heard.lastError != nil && *heard.lastError == "GitHub answered 502"
+	})
+	close(release)
+	conn.snapshot(t, "m")
+	fresh := conn.freshness(t, "the freshness frame naming the error heard while the first recompute read")
+	if fresh.Freshness.LastError == nil || *fresh.Freshness.LastError != "GitHub answered 502" || len(fresh.Stale) != 0 {
+		t.Fatalf("the error's freshness frame = %+v, want last_error \"GitHub answered 502\" and nothing stale", fresh)
+	}
+	rig.requireNothingSent(t, conn, "the error's freshness frame")
+}
+
+// A delivery_freshness notification carries the first 1,000 characters of last_error (migration
+// 0156's left(new.last_error, 1000)), while a stored error runs to delivery's maxLastErrorLength
+// bytes and the note on its cut. The hub judges whether the verdict changed by the error's text,
+// so it takes the same cut from its own reads of the row: a read that gave it the whole of a
+// longer error would send every open page the whole text, and the next notification the cut text
+// back, while the error stood. Each row records an error of 1,200 two-byte runes, which a cut by
+// bytes would leave 500 of, and has the hub take it in through one read: the read after a LISTEN,
+// of an error recorded while the listener was down, whose frame must name the first 1,000 runes;
+// and the first recompute's read, of an error recorded before the first subscribe, whose verdict,
+// set silently, must name them. In that row the listener's dials are held until the verdict has
+// been read, so no read after a LISTEN sets it first. Each row then records a GitHub event
+// (delivery.RecordEventAt), which writes last_event_at alone, so its notification carries the
+// standing error cut and changes nothing of the verdict: the page must be sent nothing.
+func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.T) {
+	t.Parallel()
+	long, cut := strings.Repeat("é", 1200), strings.Repeat("é", 1000)
+	requireCut := func(t *testing.T, got *string, what string) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("%s is none, want the first 1000 runes of the error's 1200", what)
+		}
+		if *got != cut {
+			t.Fatalf("%s holds %d runes in %d bytes, want the first 1000 runes of the error's 1200 (2000 bytes)",
+				what, utf8.RuneCountInString(*got), len(*got))
+		}
+	}
+	// requireNothingOnANotification records a GitHub event, waits for the hub to hear its
+	// notification, which carries the error as the trigger cuts it, and requires that conn was
+	// sent nothing.
+	requireNothingOnANotification := func(t *testing.T, rig *hubRig, conn *fakeLiveConn) {
+		t.Helper()
+		pool := rig.database.Pool
+		if err := delivery.RecordEventAt(t.Context(), pool); err != nil {
+			t.Fatalf("record a GitHub event: %v", err)
+		}
+		settings, err := delivery.GetSettings(t.Context(), pool)
+		if err != nil {
+			t.Fatalf("read the delivery settings: %v", err)
+		}
+		if settings.LastEventAt == nil {
+			t.Fatal("the delivery settings name no last_event_at after a GitHub event was recorded")
+		}
+		rig.waitFreshnessHeard(t, "the hub to hear the GitHub event's notification", func(heard deliveryFreshnessHeard) bool {
+			return heard.lastEventAt != nil && !heard.lastEventAt.Before(*settings.LastEventAt)
+		})
+		rig.requireNothingSent(t, conn, "the notification of a GitHub event, which carries the standing error cut")
+	}
+
+	t.Run("the read after a LISTEN", func(t *testing.T) {
+		var blind atomic.Bool
+		recorded := make(chan struct{})
+		// The listener's own connections, so the row ends the one it listens on by its backend's
+		// pid (terminateListener).
+		var dials listenerDials
+		rig := newHubRig(t, func(hub *deliveryHub) {
+			dial := dials.wrap(hub.dial)
+			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
+				if blind.Load() {
+					select {
+					case <-recorded:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return dial(ctx)
+			}
+		})
+		seedHubSettings(t, rig.database)
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+		conn.snapshot(t, "m")
+		rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+		start := rig.mark()
+
+		blind.Store(true)
+		terminateListener(t, rig.database, &dials)
+		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
+			t.Fatalf("record a reconcile error: %v", err)
+		}
+		close(recorded)
+		rig.waitFor(t, start, "the listener's reconnection", listenerConnected)
+		fresh := conn.freshness(t, "the freshness frame naming the error recorded while the listener was down")
+		requireCut(t, fresh.Freshness.LastError, "the freshness frame's last_error")
+		requireNothingOnANotification(t, rig, conn)
+	})
+
+	t.Run("the first recompute's read", func(t *testing.T) {
+		listen := make(chan struct{})
+		rig := newHubRig(t, func(hub *deliveryHub) {
+			dial := hub.dial
+			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
+				select {
+				case <-listen:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return dial(ctx)
+			}
+		})
+		seedHubSettings(t, rig.database)
+		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
+			t.Fatalf("record a reconcile error: %v", err)
+		}
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
+		conn.snapshot(t, "m")
+		first := testwait.Until(t, "the hub's first verdict", func() (deliveryFreshnessVerdict, bool) {
+			rig.hub.mu.Lock()
+			defer rig.hub.mu.Unlock()
+			g := rig.hub.generation
+			if g == nil || !g.known {
+				return deliveryFreshnessVerdict{}, false
+			}
+			return g.sent, true
+		})
+		requireCut(t, first.lastError, "the first verdict's last_error")
+		close(listen)
+		// The read after the LISTEN finds the error the first recompute read, and the
+		// notification below is heard only once the listener listens.
+		rig.waitFor(t, 0, "the listener's connection", listenerConnected)
+		requireNothingOnANotification(t, rig, conn)
+	})
 }
 
 // TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing: a reconcile pass writes a failed run's
