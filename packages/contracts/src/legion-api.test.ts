@@ -27,6 +27,10 @@ import {
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   LegionControllerSecretResponse,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
+  LegionDefectWithdrawRequest,
+  LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionEscalateRequest,
@@ -295,6 +299,10 @@ const schemas: Record<string, z.ZodType> = {
   // a replay with one record of each outcome and one left, and the ids a discard closed.
   "intake-replay.json": LegionIntakeReplayResponse,
   "intake-discard.json": LegionIntakeDiscardResponse,
+  // The defect routes (the defect-calls entry), each written by internal/api's golden of what the
+  // route answers: a report the daemon recorded, and the withdrawal of one.
+  "defect-report.json": LegionDefectReportResponse,
+  "defect-withdraw.json": LegionDefectWithdrawResponse,
   // Nor this one: the numbers of the numbered entries of `internal/api/version.go`, from the
   // serving floor to L, its greatest, ascending. No later change adds to it: a contract change is
   // an entry with one fixture under `contracts/`, so the number a build speaks is L plus its count
@@ -672,6 +680,8 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
+  "defect-report": [LegionDefectReportResponse],
+  "defect-withdraw": [LegionDefectWithdrawResponse],
   owed: [LegionOwedResponse],
 };
 
@@ -1376,8 +1386,9 @@ test("the state golden carries an issue at step and the role of the deployment t
 
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, and contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`.
+// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
+// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
+// waits in verifying, after `task_stopped`.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
@@ -1392,6 +1403,7 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
+    "close_waits",
     "at_work",
     "unclassified",
   ]);
@@ -2021,9 +2033,9 @@ test("a state with a stopped task and a parent held for its children parses", ()
 
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
-// it still in the workflow, and `task_stopped`, a stopped task that keeps no slot, with no
-// `heldBy`. A state whose held rows carry them parses, each row kept as served; a word outside
-// `LEGION_HELD_REASONS` is refused.
+// it still in the workflow and not in `verifying`, and `task_stopped`, a stopped task that keeps no
+// slot, with no `heldBy`. A state whose held rows carry them parses, each row kept as served; a
+// word outside `LEGION_HELD_REASONS` is refused.
 test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
@@ -2578,6 +2590,23 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     ["stop task", LegionTaskStopRequest, { grantId: "grant-208", issue: "LEGION-209", task: "a" }],
+    // The defect routes (the defect-calls entry): a report of a defect of the change, at
+    // the head it was seen at, and the owning architect's withdrawal of one by its id.
+    [
+      "defect report",
+      LegionDefectReportRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        defect: "The merged widget drops its last row.",
+        head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+      },
+    ],
+    [
+      "defect withdrawal",
+      LegionDefectWithdrawRequest,
+      { grantId: "grant-208", issue: "LEGION-208", defect: "41", reason: "the fixture's own row" },
+    ],
     // The claim wire's own bodies (contracts 21 and 46), read from the goldens the Go side
     // writes rather than invented here.
     ["ready", LegionReadyRequest, ready],
@@ -2623,6 +2652,80 @@ test("an escalation rejects empty required fields", () => {
   for (const field of ["grantId", "issue", "reason"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
+});
+
+// The defect routes (the defect-calls entry): a report names the issue, the defect's text and
+// the head it was seen at, and may name the check it is about; a withdrawal names the issue, the
+// defect's id and why. Each refuses a body that leaves out a field it requires, or sends it
+// empty, and a report that leaves out its check is the report it was.
+test("a defect report and a withdrawal refuse each field they require, and a report may leave out its check", () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "The merged widget drops its last row.",
+    head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+  };
+  const withdrawal = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "41",
+    reason: "the fixture's own row",
+  };
+  expect(LegionDefectReportRequest.parse(report)).toEqual(report);
+  expect(LegionDefectReportRequest.parse({ ...report, check: "c-after" })).toEqual({
+    ...report,
+    check: "c-after",
+  });
+  expect(LegionDefectReportRequest.safeParse({ ...report, check: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawRequest.parse(withdrawal)).toEqual(withdrawal);
+  expect(
+    LegionDefectWithdrawRequest.safeParse({ ...withdrawal, check: "c-after" }).success
+  ).toBeFalse();
+  const cases: ReadonlyArray<readonly [z.ZodType, Record<string, string>, readonly string[]]> = [
+    [LegionDefectReportRequest, report, ["grantId", "issue", "defect", "head"]],
+    [LegionDefectWithdrawRequest, withdrawal, ["grantId", "issue", "defect", "reason"]],
+  ];
+  for (const [schema, request, required] of cases) {
+    for (const field of required) {
+      const missing = Object.fromEntries(Object.entries(request).filter(([key]) => key !== field));
+      expect(schema.safeParse(missing).success, `${field} left out`).toBeFalse();
+      expect(schema.safeParse({ ...request, [field]: "" }).success, `${field} empty`).toBeFalse();
+    }
+  }
+});
+
+// No plugin code reads a defect answer: the `legion` tool hands it to its agent whole, so every
+// field is optional (`LEGION_ANSWER_READS`) and `state` is a word, not an enumeration, which the
+// daemon's table therefore declares none of: a word a later daemon adds is read rather than
+// refused. A field that is present is still held to its type.
+test("a defect answer is read with every field optional and its state as a word", () => {
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  for (const state of ["recorded", "same", "joined", "a_later_word"]) {
+    expect(LegionDefectReportResponse.parse({ ...recorded, state })).toEqual({
+      ...recorded,
+      state,
+    });
+  }
+  expect(LegionDefectReportResponse.parse({})).toEqual({});
+  for (const wrong of [
+    { defect: 41 },
+    { defect: "" },
+    { state: "" },
+    { state: 7 },
+    { nextChange: 0 },
+    { nextChange: 1.5 },
+    { nextChange: "4" },
+  ]) {
+    expect(
+      LegionDefectReportResponse.safeParse({ ...recorded, ...wrong }).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
+  const withdrawn = { defect: "41", state: "withdrawn" };
+  expect(LegionDefectWithdrawResponse.parse(withdrawn)).toEqual(withdrawn);
+  expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
+  expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
 });
 
 /** An issue's `closeWait` with every member the daemon serves (the verifying entry). */

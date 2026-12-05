@@ -1,7 +1,6 @@
-/** a deferred attempt is what Dispatch stores from the fake Envoy's answer to its publish on the
- *  topic of a role no live session holds, read back on a message and a mention; the registry
- *  read that decides it is the server's */
-
+/** @stack real a deferred attempt is what Dispatch stores from the fake Envoy's answer to its
+ *  publish on the topic of a role no live session holds, read back on a message and a mention;
+ *  the registry read that decides it is the server's */
 import { roleToken } from "@legion/contracts";
 
 import {
