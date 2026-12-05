@@ -2,24 +2,30 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestExcerptStatementPlans prints the plans of the excerpt statements dispatch://INFRA-7790
-// changes, on the seeded measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each
-// under EXPLAIN (ANALYZE, BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound.
-// CI never sets the variable, so CI never runs it. The change's statements read
-// reference_excerpt_freshness, a table its migration adds, so no one schema holds both sides, and
-// each row is one side alone (benchtime.Before, After): the side the database's schema holds, read
-// from to_regclass('reference_excerpt_freshness') on the runner's connection.
+// TestExcerptStatementPlans prints the plans of the excerpt statements listed below, on the seeded
+// measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each under EXPLAIN (ANALYZE,
+// BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound, except the after side's
+// last row, which runs once. CI never sets the variable, so CI never runs it. This build's marking
+// reads reference_excerpt_freshness, a table its migration adds, so no one schema holds both
+// sides, and each row is one side alone (benchtime.Before, After): the side the database's schema
+// holds, read from to_regclass('reference_excerpt_freshness') on the runner's connection.
 // scripts/excerpt-writes.sh runs it twice on one database: at the base commit's schema, and again
-// once the head's server has migrated it.
+// once the head's server has migrated it and written a day of versions.
 //
 //   - Without the table, the database is at the base schema, and the rows are the before side:
 //     main's MarkStaleExcerpts, its one update over every mention holding an excerpt, as
@@ -28,8 +34,16 @@ import (
 //   - With it, the rows are the after side: MarkStaleExcerpts' list of the documents its walk
 //     owes, from the walk's start (staleExcerptsWalkStart) and staleExcerptsBatch documents at most
 //     (staleExcerptDocumentsQuery); its mark of the document citing the most cited issue that
-//     holds the most mention rows (markStaleDocumentStatement); and this build's StoredExcerpts of
-//     the most cited issue.
+//     holds the most mention rows (markStaleDocumentStatement); this build's StoredExcerpts of the
+//     most cited issue; and main's MarkStaleExcerpts as the previous build runs it on this schema,
+//     at a rollback or at a restart of a pod of that build, over the mentions this build left
+//     stamped below their document's latest version, after a line logging how many it sets owed.
+//     That last row runs once, in a transaction it rolls back (afterOnce), and after every other
+//     row: each rolled-back run of an update leaves a dead row version of every row it set, and
+//     with autovacuum off, as the script runs the database, each later run would read a table grown
+//     by that many row versions.
+//
+// It plans no statement that records an excerpt, nor ClearExcerpts, nor the read of ExcerptsMoved.
 //
 // The most cited issue is the issue target with the most artifact mention rows of refs, read from
 // the database and logged with that count. Each StoredExcerpts statement is the one the function
@@ -54,15 +68,9 @@ func TestExcerptStatementPlans(t *testing.T) {
 
 	if !freshness {
 		t.Log("reference excerpts: the database holds no reference_excerpt_freshness, so it is at the base schema and the rows are the before side")
-		marked := &execRecorder{}
-		if _, err := mainMarkStaleExcerpts(ctx, marked); err != nil {
-			t.Fatalf("record main's MarkStaleExcerpts: %v", err)
-		}
-		if len(marked.statements) != 1 {
-			t.Fatalf("main's MarkStaleExcerpts sent %d statements; the row measures its one", len(marked.statements))
-		}
+		marked := mainMarkingStatement(t)
 		runner.Before(t, "reference excerpts: main's MarkStaleExcerpts, its one update over every mention",
-			benchtime.Statement{SQL: marked.statements[0].sql, Args: marked.statements[0].args})
+			benchtime.Statement{SQL: marked.sql, Args: marked.args})
 		runner.Before(t, "reference excerpts: main's StoredExcerpts of the most cited issue",
 			storedExcerptsRead(t, runner, "main's StoredExcerpts", mainStoredExcerpts, issue))
 		return
@@ -81,6 +89,98 @@ func TestExcerptStatementPlans(t *testing.T) {
 		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
 	runner.After(t, "reference excerpts: StoredExcerpts of the most cited issue",
 		storedExcerptsRead(t, runner, "StoredExcerpts", StoredExcerpts, issue))
+	// The predicate of main's MarkStaleExcerpts (mainMarkStaleExcerpts): the mentions its update
+	// sets owed.
+	var stamped int64
+	if err := runner.Conn().QueryRow(ctx, `
+		select count(*) from refs r
+		where r.from_kind = 'artifact' and r.excerpt_version is not null
+		  and r.excerpt_version < (
+		    select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = r.from_id::uuid
+		  )`).Scan(&stamped); err != nil {
+		t.Fatalf("count the mentions main's MarkStaleExcerpts sets owed: %v", err)
+	}
+	t.Logf("reference excerpts: main's MarkStaleExcerpts at a rollback sets %d artifact mention rows owed, each stamped below its document's latest version", stamped)
+	afterOnce(t, runner, "reference excerpts: main's MarkStaleExcerpts at a rollback, over the rows this build left stamped below their document's latest version",
+		mainMarkingStatement(t))
+}
+
+// mainMarkingStatement is the one statement main's MarkStaleExcerpts sends, text and arguments,
+// recorded by an execRecorder, so nothing runs it here.
+func mainMarkingStatement(t *testing.T) recordedStatement {
+	t.Helper()
+	marked := &execRecorder{}
+	if _, err := mainMarkStaleExcerpts(context.Background(), marked); err != nil {
+		t.Fatalf("record main's MarkStaleExcerpts: %v", err)
+	}
+	if len(marked.statements) != 1 {
+		t.Fatalf("main's MarkStaleExcerpts sent %d statements; the row measures its one", len(marked.statements))
+	}
+	return marked.statements[0]
+}
+
+// afterOnce measures statement as the after side's row in one run, where benchtime's After takes
+// the median of runs 2 to 12: it runs it once under EXPLAIN (ANALYZE, BUFFERS) on the runner's
+// connection, in a transaction it rolls back, and logs the plan whole with its planning plus
+// execution time read from the plan, in After's line with "one run" where After names its median.
+// It is for an update over so many rows that twelve runs would not measure one statement: each
+// rolled-back run leaves a dead row version of every row it set, and with autovacuum off, as
+// scripts/excerpt-writes.sh runs the database, each later run would read a table that much larger.
+func afterOnce(t *testing.T, runner *benchtime.Runner, name string, statement recordedStatement) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		ctx := context.Background()
+		tx, err := runner.Conn().Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the measurement of %s: %v", name, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement.sql, statement.args...)
+		if err != nil {
+			t.Fatalf("explain %s: %v", name, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the plan of %s: %v", name, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back the measurement of %s: %v", name, err)
+		}
+		plan := strings.Join(lines, "\n")
+		took, err := explainedTime(plan)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, plan)
+		}
+		t.Logf("%s: the after text, one run, planning plus execution %v, its plan:\n%s", name, took, plan)
+	})
+}
+
+// explainedPlanning and explainedExecution read the two times EXPLAIN (ANALYZE) reports in its own
+// output, as benchtime reads them for each run it times.
+var (
+	explainedPlanning  = regexp.MustCompile(`(?m)^\s*Planning Time: ([0-9.]+) ms\s*$`)
+	explainedExecution = regexp.MustCompile(`(?m)^\s*Execution Time: ([0-9.]+) ms\s*$`)
+)
+
+// explainedTime is a plan's planning plus execution time. A plan missing either line is an error
+// rather than a zero, which would read as a run that cost nothing.
+func explainedTime(plan string) (time.Duration, error) {
+	var total time.Duration
+	for _, line := range []struct {
+		what    string
+		pattern *regexp.Regexp
+	}{{"Planning Time", explainedPlanning}, {"Execution Time", explainedExecution}} {
+		match := line.pattern.FindStringSubmatch(plan)
+		if match == nil {
+			return 0, fmt.Errorf("the plan carries no %s line", line.what)
+		}
+		milliseconds, err := strconv.ParseFloat(match[1], 64)
+		if err != nil {
+			return 0, fmt.Errorf("read the %s line %q: %w", line.what, match[0], err)
+		}
+		total += time.Duration(milliseconds * float64(time.Millisecond))
+	}
+	return total, nil
 }
 
 // storedExcerptsRead is the statement read, StoredExcerpts or main's, sends for the mentions of the
