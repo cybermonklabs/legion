@@ -11,6 +11,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { textBoxes } from "../../__tests__/list-picks";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -1211,6 +1212,101 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     getAsk.mockRestore();
     handAskTo.mockRestore();
     listMyReplies.mockRestore();
+    listUsers.mockRestore();
+  }
+});
+
+// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
+// options." The card's "Hand this question to…" opens such a list (`PeoplePicker`, from the card's
+// menu): its options are the people who have signed in, which grow with the team. Opened, it
+// holds a text box of its own, a word typed into it leaves only the people who match, and a pick
+// hands the question on and puts the focus back on the control that opened it, the card's More
+// actions.
+test("the hand-on list holds a text box that narrows its people, and a pick hands the question on", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    asked_of: "alice",
+    state: "open",
+    waiting_on_person: "alice",
+  });
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "bob" },
+    { login: "carol" },
+  ]);
+  const handAskTo = spyOn(api, "handAskTo").mockResolvedValue({
+    ...open,
+    asked_of: "carol",
+    waiting_on_person: "carol",
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  // The picker is portalled to the body, outside the card's own container.
+  const page = within(document.body);
+  try {
+    const more = await within(view.container).findByRole("button", { name: "More actions" });
+    const before = new Set(textBoxes());
+    await user.click(more);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    // The people are read once the reader reaches for the control.
+    await within(picker).findByRole("button", { name: /^bob/ });
+    const own = textBoxes().filter((box) => !before.has(box));
+    expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
+    expect(
+      within(within(picker).getByRole("button", { name: /^alice/ })).getByRole("img", {
+        name: "Asked of now",
+      })
+    ).toBeTruthy();
+    await user.type(own[0] as HTMLElement, "car");
+    await waitFor(() =>
+      expect(
+        within(picker).queryAllByRole("button", { name: /^bob/ }),
+        `"car" leaves bob in the hand-on list`
+      ).toHaveLength(0)
+    );
+    expect(
+      within(picker).queryAllByRole("button", { name: /^alice/ }),
+      `"car" leaves alice in the hand-on list`
+    ).toHaveLength(0);
+    await user.click(within(picker).getByRole("button", { name: /^carol/ }));
+    await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-1", "carol", keyedAttempt));
+    expect(page.queryByRole("dialog", { name: "Hand this question to" })).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    handAskTo.mockRestore();
+    listUsers.mockRestore();
+  }
+});
+
+// INFRA-3135, round 12: the hand-on list passed no failure, so after a failed read of the people
+// it offered what it held as if that were everyone, with nothing to say the people never came. It
+// says so, as the Inbox's own people list does.
+test("the hand-on list says the people could not be loaded when their read fails", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    asked_of: "alice",
+    state: "open",
+    waiting_on_person: "alice",
+  });
+  const listUsers = spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  // The picker is portalled to the body, outside the card's own container.
+  const page = within(document.body);
+  try {
+    await user.click(await within(view.container).findByRole("button", { name: "More actions" }));
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
+    expect(within(picker).queryAllByRole("button")).toHaveLength(0);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
     listUsers.mockRestore();
   }
 });

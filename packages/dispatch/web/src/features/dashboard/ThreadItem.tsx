@@ -34,7 +34,7 @@ import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-targe
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
-import { QuotableText } from "../threads/SelectionBar";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
 import { DashboardAskBody } from "./DashboardAskBody";
 

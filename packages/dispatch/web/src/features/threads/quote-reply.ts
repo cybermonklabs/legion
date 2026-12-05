@@ -16,7 +16,7 @@ import {
 } from "react";
 
 import { placeInView } from "../doc/readers-place";
-import { type KeyBinding, type KeymapScope, takesTypedText, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
 /**
@@ -206,10 +206,8 @@ export interface QuotableSelection {
  *  (its editor's root, `.ProseMirror`): the document draws its own bar, and a decision block's
  *  words are the document's. */
 export function quotableSelection(): QuotableSelection | null {
-  if (
-    takesTypedText(document.activeElement) ||
-    document.activeElement instanceof HTMLSelectElement
-  ) {
+  const active = document.activeElement;
+  if ((active !== null && takesText(active)) || active instanceof HTMLSelectElement) {
     return null;
   }
   const selection = window.getSelection();

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { pickNamed } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
@@ -16,6 +17,7 @@ import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
+import { AskHandOn } from "./AskHandOn";
 import { type AskTextRenderer, markdownText } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
@@ -395,6 +397,43 @@ test("an open question names whose turn it is only where it is not the reader's,
     expect(body.querySelector("[data-ask-handed-on]")?.textContent).toMatch(/^handed on by dana /);
   } finally {
     handedOn.unmount();
+  }
+});
+
+// R6 of INFRA-3135, a reader keeps what they can do on main (the red team's check (a) of
+// 2026-11-27 19:0xZ): main's hand-on was a native select, whose open list headed the people with
+// `<option disabled value="">Nobody</option>`, the option it held where the server names nobody.
+// The shared list keeps that row: first, held, marked picked where the ask names nobody, and taken
+// by no press. The card's own hand-on is its menu's Hand this question to… (`useAskCardMenu`);
+// this list is `AskHandOn`'s, which a host draws beside the card: an issue's focused node, and an
+// Inbox row whose hand-on is out or refused.
+test("the hand-on list heads its people with Nobody, picked where the ask names nobody and taken by no press", async () => {
+  const user = userEvent.setup();
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "bob" },
+  ]);
+  const handAskTo = spyOn(api, "handAskTo").mockImplementation(refuse);
+  const view = draw(<AskHandOn ask={openAsk()} assignee={null} />);
+  // The list is portalled to the body, outside the card's own container.
+  const page = within(document.body);
+  try {
+    await user.click(
+      within(view.container).getByRole("button", { name: pickNamed("Hand this question to") })
+    );
+    const list = await page.findByRole("listbox", { name: "Hand this question to options" });
+    await within(list).findByRole("option", { name: "bob" });
+    const nobody = within(list).getByRole("option", { name: "Nobody" });
+    expect(within(list).getAllByRole("option")[0]).toBe(nobody);
+    expect(nobody).toHaveAttribute("aria-disabled", "true");
+    expect(nobody).toHaveAttribute("aria-selected", "true");
+    await user.click(nobody);
+    expect(page.getByRole("listbox", { name: "Hand this question to options" })).toBe(list);
+    expect(handAskTo).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    handAskTo.mockRestore();
+    listUsers.mockRestore();
   }
 });
 

@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { usersQuery } from "../api/queries";
 import {
   focusBorder,
   menuItemActiveBg,
+  pageFailedText,
   pageHairBorder,
   pagePaperBg,
   pageRowHoverBg,
@@ -12,6 +13,7 @@ import {
 import {
   borderDefault,
   card,
+  dangerText,
   inputClasses,
   linkText,
   pageInkText,
@@ -29,9 +31,10 @@ import { useTooltips } from "./tooltips";
  * has on today's pages: the panel is the page's paper inside its hairline rule, the box the
  * page's field, which keeps the application's focus rule, a person the ink, the mark grey under
  * the pointer, what qualifies a person the muted grey, the wait for the people the quiet grey,
- * and the tick of the person asked now the ink.
+ * a read of them that failed the failed red, and the tick of the person asked now the ink.
  */
 const ON_PAGE = {
+  failure: pageFailedText,
   field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   frame: `${pageHairBorder} ${pagePaperBg}`,
   loading: pageQuietText,
@@ -48,7 +51,12 @@ const ON_PAGE = {
  * split button (`ask-body/useAskCardMenu.tsx`), with the assignee of the ask's own
  * issue first, since handing it back to them is what lets the ask follow its issue again. Inside
  * `NoTooltips` it draws in the page's colours (`ON_PAGE`), and a login, a value, breaks anywhere
- * rather than be cut short, since no tooltip there gives back what an ellipsis cut.
+ * rather than be cut short, since no tooltip there gives back what an ellipsis cut. A read of the
+ * people that failed says so in place of the list, as every list of people does, rather than
+ * offer the people it holds as if they were everyone. Escape, Tab out of it and a pick each give
+ * the focus back to the control that held it as the picker opened (the card's More actions, or
+ * the card whose `a` opened it), as a dialog's close does (`useDialog`), so it never drops to the
+ * page: the anchor is the frame around the split button, which takes no focus.
  */
 export function PeoplePicker({
   anchorRef,
@@ -78,7 +86,13 @@ export function PeoplePicker({
   ];
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? ordered : ordered.filter((login) => login.includes(needle));
+  // The control that held the focus as the picker opened, read in its first render, before the
+  // panel moves the focus into its box.
+  const opener = useRef(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  );
   const pick = (login: string) => {
+    opener.current?.focus();
     onClose();
     if (login !== waitingOn) onPick(login);
   };
@@ -88,6 +102,7 @@ export function PeoplePicker({
       className={`z-50 w-64 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       label={label}
       onDismiss={onClose}
+      returnFocusRef={opener}
       role="dialog"
     >
       <input
@@ -107,6 +122,13 @@ export function PeoplePicker({
       {people.isPending ? (
         <p className={`px-2.5 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.loading}`}>
           Loading…
+        </p>
+      ) : people.isError ? (
+        <p
+          className={`px-2.5 py-2 text-sm ${tooltips ? dangerText : ON_PAGE.failure}`}
+          role="alert"
+        >
+          Could not load the people list.
         </p>
       ) : (
         <ul className="max-h-64 overflow-auto">

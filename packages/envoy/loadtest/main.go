@@ -58,6 +58,18 @@ commands:
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
   series-sessions  print the session count of the series step at a load factor
+  open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
+                   Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
+  open-docs        hold a whole-number multiple of the reading file's documents open on a Dispatch,
+                   each of its row's size with its row's sockets, typing, for a warm-up and a
+                   measured time; writes open-docs.json
+  open-docs-series one run of open-docs as series.json: each 15 s, each Dispatch process's working set
+                   and memory.max (cgroup.jsonl), and the documents open by the run's access lines,
+                   every one and the drive's own; checks each socket of open-docs.json has its line
+  open-docs-judge  judge one series.json, a run's or a day's, and exit 1 naming each miss: a Dispatch
+                   process that ended, a limit or a reading missing, a working set at 80% of its
+                   limit, a drive socket with no line, documents below 95% of the target; with -out
+                   writes judge.txt and open-docs-judge.json
   trigger-sql      print the commit-time trigger SQL (commit-trigger.sql)
   box-busy         print the box's busy fraction over the next 5 s, from /proc/stat
   replay-fetch     read a project's state at -at and its writes to -until from a Dispatch, read-only;
@@ -138,6 +150,14 @@ func main() {
 		err = runRestartReport(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
+	case "open-docs-day":
+		err = openDocsDayRun(os.Args[2:])
+	case "open-docs":
+		err = openDocsDriveRun(os.Args[2:])
+	case "open-docs-series":
+		err = openDocsSeriesRun(os.Args[2:])
+	case "open-docs-judge":
+		err = openDocsJudgeRun(os.Args[2:])
 	case "replay-fetch":
 		err = runReplayFetch(os.Args[2:])
 	case "replay-pack":

@@ -168,8 +168,8 @@ export function useAskCardKeys(
       run: () => actions()?.define(),
       when: () => actions()?.canDefine() === true,
     },
-    // The selection bar's other action (`threads/SelectionBar.tsx`): the selected words, quoted
-    // in the answer box.
+    // The selected words' bar's other action (`threads/SelectedWordsBar.tsx`): the selected
+    // words, quoted in the answer box.
     quoteReplyKey(
       "Quote selected words in your answer",
       quoteSelection,

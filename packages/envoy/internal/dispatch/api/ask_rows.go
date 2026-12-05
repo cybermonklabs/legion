@@ -384,8 +384,7 @@ func readAskNodeAnswer(encoded []byte) (asks.NodeAnswer, error) {
 // askAnswerRead is the answer state and answer of the ask askID as every ask read shows them
 // (asks.NodeAnswer.ApplyTo), for a read that selects the ask's row's state and answer (asks.state,
 // and asks.answer, nil for none) and its node's answer (askNodeAnswerColumn) rather than a whole
-// ask: a person's answers (listMyAnswers), the Inbox's reply rows (answerReplyRows) and the
-// answered questions of other projects (relatedOtherProjects).
+// ask: a person's answers (listMyAnswers) and the Inbox's reply rows (answerReplyRows).
 func askAnswerRead(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
 	ask := model.Ask{ID: askID, State: state}
 	if len(answer) > 0 {
@@ -504,7 +503,7 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
-	events.QueueOpenedEventIDs(b, askIDs, openedEventIDs)
+	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}

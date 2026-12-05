@@ -23,7 +23,7 @@ import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
-import { SelectionBar } from "../threads/SelectionBar";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { ThreadBody } from "./ThreadBody";
@@ -850,7 +850,7 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
     return (
       <>
         <ThreadRowCard thread={plannerAgentRow()} />
-        <SelectionBar />
+        <SelectedWordsBar />
       </>
     );
   }

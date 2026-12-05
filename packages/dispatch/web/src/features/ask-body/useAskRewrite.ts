@@ -4,7 +4,7 @@ import { type ComponentProps, useLayoutEffect, useState } from "react";
 import type { WriteBounds } from "../../api/client";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
-import type { AskPress } from "../inbox/outstanding-answers";
+import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

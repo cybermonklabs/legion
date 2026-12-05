@@ -354,9 +354,9 @@ func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
 	rig.refuseREST.Store(true)
 	rig.start(t)
-	testwait.Eventually(t, "the base's read to end the round", func() bool {
+	testwait.Eventually(t, "the base's read to end the round and log its follow line", func() bool {
 		got, _ := capturePhase(t, rig.pool)
-		return got == phase.Accepting
+		return got == phase.Accepting && len(rig.follows(t)) > 0
 	})
 	const climbRead = "read GitHub's merge state for an issue whose read was asked for"
 	refused := loggedLines(t, rig.logs.String(), climbRead)
@@ -521,8 +521,8 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	w.readIssuesAtStart(ctx)
 	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
 		testwait.Eventually(t, key+"'s round to end on its base's read after the start read was rate-limited", func() bool {
-			issue, _, err := issueRecord(context.Background(), pool, record.NewStore(), key)
-			return err == nil && issue != nil && issue.Phase == phase.Accepting
+			recorded, err := issueRecord(context.Background(), pool, record.NewStore(), key, "")
+			return err == nil && recorded.issue != nil && recorded.issue.Phase == phase.Accepting
 		})
 	}
 	if got := restReads.Load(); got != 1 {

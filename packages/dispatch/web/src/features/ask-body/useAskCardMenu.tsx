@@ -7,12 +7,10 @@ import { SplitButton, type SplitButtonItem } from "../../components/SplitButton"
 import type { MentionFieldHandle } from "../conversation/MentionField";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
-import { AskHandOnLiveContext } from "../inbox/hand-on-live";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
-import { type AskHandOnWrite, useAskHandOn } from "../inbox/useAskHandOn";
-import { stepAsideFromSelection } from "../threads/SelectionBar";
-import { useLiveRegistration } from "../writes/useKeyedWrite";
+import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
+import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
@@ -103,14 +101,15 @@ export function useAskCardMenu({
   const [declineOpen, setDeclineOpen] = useState(false);
   const [askingBack, setAskingBack] = useState(false);
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
-  // The hand-on write of an open ask, which the menu's Hand this question to… makes: the list
-  // drawing the body holds the ask while that write is live (pending or failed), through the
-  // context it provides (`hand-on-live.ts`), since the optimistic `waiting_on_person` takes the
-  // row out of the Inbox's own list as the write starts. A body drawn where no list can drop it
-  // registers with nobody.
-  const handOn = useAskHandOn(displayedAsk);
-  const onHandOnLive = useContext(AskHandOnLiveContext);
-  useLiveRegistration(handOn.liveAskId, onHandOnLive);
+  // The hand-on write of an open ask, which the menu's Hand this question to… makes. Inside an
+  // Inbox it is the Inbox's write of the ask (`AskHandOnWritesContext`), as `AskHandOn`'s is: the
+  // optimistic `waiting_on_person` takes the row out of the Inbox's own list as the write starts,
+  // so the Inbox keeps the row where the reader saw it while the write is out, and the write and
+  // its refusal outlive this card. Outside an Inbox it is the card's own (`useAskHandOn`), which
+  // holds nothing, since no list there can drop the card.
+  const ownHandOn = useAskHandOn(displayedAsk);
+  const inboxHandOns = useContext(AskHandOnWritesContext);
+  const handOn = inboxHandOns === undefined ? ownHandOn : inboxHandOns.of(displayedAsk);
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const startAskBack = () => {

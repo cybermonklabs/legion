@@ -23,6 +23,7 @@ import {
   groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
+  pageField,
 } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { focusVisibleRing } from "../../theme/shell-classes";
@@ -108,18 +109,61 @@ export const FOCUS_VARIANTS: readonly string[] = [
   "has-focus-visible",
 ];
 
-/** `main`'s focus indicator, token by token: the only colour of a focus rule, a ring or an outline
- *  drawn under a focus variant that `NoTooltips` keeps. */
-const MAIN_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [focusBorder, focusRing, focusVisibleRing, groupFocusVisibleRing, hasFocusVisibleRing].flatMap(
-    tokens
-  )
+/** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - the
+ *  only colour of a focus rule, a ring or an outline drawn under a focus variant - and the page's
+ *  own field's rule (`pageField`, the ink while it holds the caret), which the new issue page drew
+ *  before either the shared controls or the ask card's split button came, and which the shared
+ *  `SearchBox` draws there. */
+const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
+  [
+    focusBorder,
+    focusRing,
+    focusVisibleRing,
+    groupFocusVisibleRing,
+    hasFocusVisibleRing,
+    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
+  ].flatMap(tokens)
 );
 
 /** The utilities that draw a focus indicator under a focus variant: a border, a ring or an
  *  outline. What else a focus variant draws - the page's mark behind a menu row the keyboard is on
  *  - is a colour of the page like any other. */
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;
+
+/** The CSS system colours (CSS Color 4). Under forced colours the system draws every colour, so
+ *  a `forced-colors:` utility whose value is one of these is no colour off the page's palette;
+ *  a `forced-colors:` utility with any other value is judged as any other utility is. */
+const SYSTEM_COLOURS: ReadonlySet<string> = new Set(
+  [
+    "AccentColor",
+    "AccentColorText",
+    "ActiveText",
+    "ButtonBorder",
+    "ButtonFace",
+    "ButtonText",
+    "Canvas",
+    "CanvasText",
+    "Field",
+    "FieldText",
+    "GrayText",
+    "Highlight",
+    "HighlightText",
+    "LinkText",
+    "Mark",
+    "MarkText",
+    "SelectedItem",
+    "SelectedItemText",
+    "VisitedText",
+  ].map((name) => name.toLowerCase())
+);
+
+/** Whether a token's `variants` and `utility` make a `forced-colors:` utility whose bracketed
+ *  value is a CSS system colour, as the pressed chip's outline is (`forcedColorsPressedOutline`). */
+function forcedSystemColour(variants: readonly string[], utility: string): boolean {
+  if (!variants.includes("forced-colors")) return false;
+  const value = /-\[([A-Za-z]+)\]$/.exec(utility)?.[1];
+  return value !== undefined && SYSTEM_COLOURS.has(value.toLowerCase());
+}
 
 /** A token as its variants and the utility after them. A colon inside brackets or parentheses
  *  is an arbitrary value's (`[overflow-wrap:anywhere]`, `content-[attr(data-initial)]`), not a
@@ -175,9 +219,10 @@ export function colourOf(utility: string): string | undefined {
 }
 
 /** What `elements` draw that is no colour of the page: each token the palette guard reads as
- *  raw, each colour `PAGE_COLORS` does not name, and each colour of a focus indicator that is not
- *  `main`'s (`MAIN_FOCUS_TOKENS`), which is kept whole. Each offender names the element it is on
- *  after `name`, what the elements are of. */
+ *  raw, each colour `PAGE_COLORS` does not name, and each colour of a focus indicator that is
+ *  neither `main`'s nor the page's field's (`KEPT_FOCUS_TOKENS`), which is kept whole; a system
+ *  colour under forced colours (`forcedSystemColour`) is skipped. Each offender names the element
+ *  it is on after `name`, what the elements are of. */
 export function offPageColours(
   name: string,
   elements: readonly Element[]
@@ -190,11 +235,14 @@ export function offPageColours(
     for (const token of classOf(element)) {
       const { utility, variants } = splitToken(token);
       const focused = variants.some((variant) => FOCUS_VARIANTS.includes(variant));
-      if (focused && MAIN_FOCUS_TOKENS.has(token)) continue;
+      if (focused && KEPT_FOCUS_TOKENS.has(token)) continue;
       if (focused && FOCUS_INDICATOR.test(utility) && colourOf(utility) !== undefined) {
-        offenders.push(`${where} ${token}: a focus indicator that is not main's`);
+        offenders.push(
+          `${where} ${token}: a focus indicator that is neither main's nor the page's`
+        );
         continue;
       }
+      if (forcedSystemColour(variants, utility)) continue;
       if (isRawColorUtility(utility)) {
         offenders.push(`${where} ${token}: a raw colour`);
         continue;

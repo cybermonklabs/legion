@@ -11,7 +11,7 @@ import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
-import { QuotableText } from "../../threads/SelectionBar";
+import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";

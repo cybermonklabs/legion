@@ -102,7 +102,6 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  disabled = false,
   hotkey = false,
   multiple,
   name,
@@ -114,7 +113,6 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
-  disabled?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -138,7 +136,6 @@ export function AskChoiceRow({
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
         name={name}
         onChange={onChange}
         type={multiple ? "checkbox" : "radio"}
