@@ -107,13 +107,10 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ("packages/pi-envoy/package.json", "`scripts/e2e/stage1-skeleton.sh#jq '{name, version}'` copies its name and version "
                                        "into the pi-envoy plugin the proof's home holds"),
     (".github/actions/install-uv/**", at(DAEMON_PLAIN_LEGS_JOB, "./.github/actions/install-uv", DAEMON_FILE)),
-    (".github/actions/install-tmux/**",
-     f"{at(DAEMON_PLAIN_LEGS_JOB, 'Install tmux', DAEMON_FILE)} and "
-     f"{at(DAEMON_RACE_LEGS_JOB, 'Install tmux', DAEMON_FILE)}"),
     (".github/ci-tools.yaml", "`.github/actions/install-uv/action.yml#ci_tools_fetch uv` installs the uv row's binary"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-uv/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads the uv row's two sources"),
-    (".github/actions/pull-test-images/**", at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)),
+    (".github/scripts/install-pgdg-key.sh", f"{at(DAEMON_RACE_LEGS_JOB, 'Install PostgreSQL 18 and pgvector (the launcher\'s TestPGDisk tests)', DAEMON_FILE)} runs it"),
     (f"{DAEMON}/internal/testnats/nats.go", f"{at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)} "
                                             f"const Image, "
                                             f"{at(DAEMON_RACE_LEGS_JOB, 'Pull the NATS test container images', DAEMON_FILE)} "
@@ -130,7 +127,10 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE)
   + install_gotestsum(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
-  + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE))
+  + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
+  + pull_test_images(at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE))
+  + install_noble_packages("tmux", f"{at(DAEMON_PLAIN_LEGS_JOB, 'Install tmux', DAEMON_FILE)} and "
+                                   f"{at(DAEMON_RACE_LEGS_JOB, 'Install tmux', DAEMON_FILE)}"))
 GATE = with_reads(GATE, [
     Read('packages/daemon/**', "filter daemon_go_tests held packages/daemon/** by hand before the filters were computed: it selected 171 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/cipher/policy/**', "filter daemon_go_tests held packages/envoy/internal/cipher/policy/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),

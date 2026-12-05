@@ -100,12 +100,49 @@ retransmitted() {
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
 # the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
-# digest all come from that one selection. One read of the run's artifact list, with curl's own
-# retries for a refused connection or a 5xx.
-curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
-  -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-  -o "$work/artifacts.json" \
-  "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
+# digest all come from that one selection. One read of the run's artifact list, under R1's curl
+# rule: no --fail, --retry 7 --retry-all-errors --retry-max-time 120, permanent 4xx stops after
+# one request, non-curl-retried 5xx (501, 505, ...) is tried again within the 120-s window.
+fetch_list() {
+  local url=$1 dest=$2
+  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 left=120 wait before status code
+  while :; do
+    before=$SECONDS
+    status=0
+    code=$(curl -sS --connect-timeout 10 --max-time 30 --retry 7 --retry-all-errors \
+      --retry-max-time "$left" -w '%{http_code}' \
+      -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+      -o "$dest" "$url") || status=$?
+    elapsed=$((elapsed + SECONDS - before))
+    if [ "$status" -ne 0 ]; then
+      rm -f -- "$dest"
+      return "$status"
+    fi
+    case $code in
+      2??) return 0 ;;
+      408 | 429 | 500 | 502 | 503 | 504)
+        rm -f -- "$dest"
+        return 22
+        ;;
+      5??)
+        rm -f -- "$dest"
+        wait=${waits[retry]:-${waits[-1]}}
+        retry=$((retry + 1))
+        if [ $((elapsed + wait)) -ge "$window" ]; then
+          return 22
+        fi
+        sleep "$wait"
+        elapsed=$((elapsed + wait))
+        left=$((window - elapsed))
+        ;;
+      *)
+        rm -f -- "$dest"
+        return 22
+        ;;
+    esac
+  done
+}
+fetch_list "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100" "$work/artifacts.json"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
   "$work/artifacts.json" > "$work/artifact.json"
 if [ ! -s "$work/artifact.json" ]; then
@@ -132,19 +169,38 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 
 zip="$work/$name.zip"
 done=false
+http_waits=(5 10 20 40)
+http_retries=0
+http_started=$SECONDS
 for attempt in $(seq 1 "$attempts"); do
   before=$(retransmitted)
+  before_size=$(stat -c %s "$zip" 2>/dev/null || echo 0)
   # --location follows the API's redirect to the blob's signed address; curl sends a header
   # given with -H to the host it was given for and to no other, so the token stays with the
   # API. --continue-at - starts where the file on disk ends, which is 0 on the first attempt.
+  # No --fail: permanent 4xx stops after one attempt below, while 416 on an already-whole file
+  # falls through to the size and digest checks, and any non-2xx bytes written are truncated back
+  # to before_size so a resumable zip is never corrupted by an error body.
   status=0
-  curl -sS --fail --location --connect-timeout 10 \
+  curl -sS --location --connect-timeout 10 \
     --speed-limit "$speed_limit" --speed-time "$speed_time" \
     --continue-at - -H @"$work/auth" \
     -w '%{http_code} %{size_download} %{speed_download} %{time_total}\n' \
     -o "$zip" "$url" > "$work/written" 2> "$work/error" || status=$?
   after=$(retransmitted)
   read -r code got speed took < "$work/written" || true
+  case ${code:-} in
+    200 | 206 | '') ;;
+    *)
+      if [ -f "$zip" ]; then
+        if [ "$before_size" -eq 0 ]; then
+          rm -f "$zip"
+        else
+          truncate -s "$before_size" "$zip"
+        fi
+      fi
+      ;;
+  esac
   have=$(stat -c %s "$zip" 2>/dev/null || echo 0)
   if [ "$before" = unknown ] || [ "$after" = unknown ]; then
     lost=unknown
@@ -154,6 +210,38 @@ for attempt in $(seq 1 "$attempts"); do
   echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
     "(${speed:-0} bytes/s), $have of $size bytes on disk, $lost TCP segments retransmitted" \
     "$(head -c 300 "$work/error" | tr '\n' ' ')"
+  # A 4xx other than 408 and 429 ends the attempts at once, except a 416 to a resume of a file
+  # already whole, which the size and digest checks below judge.
+  case ${code:-} in
+    408 | 429)
+      if [ "$attempt" -lt "$attempts" ]; then
+        wait=${http_waits[http_retries]:-${http_waits[-1]}}
+        http_retries=$((http_retries + 1))
+        if [ $((SECONDS - http_started + wait)) -lt 120 ]; then sleep "$wait"; fi
+      fi
+      continue
+      ;;
+    416)
+      if [ "$have" -lt "$size" ]; then
+        echo "::error::attempt $attempt answered HTTP 416 with $have of $size bytes on disk; refusing"
+        rm -f "$zip"
+        exit 1
+      fi
+      ;;
+    4??)
+      echo "::error::attempt $attempt answered HTTP $code, which a retry cannot change; refusing"
+      rm -f "$zip"
+      exit 1
+      ;;
+    5??)
+      if [ "$attempt" -lt "$attempts" ]; then
+        wait=${http_waits[http_retries]:-${http_waits[-1]}}
+        http_retries=$((http_retries + 1))
+        if [ $((SECONDS - http_started + wait)) -lt 120 ]; then sleep "$wait"; fi
+      fi
+      continue
+      ;;
+  esac
   # curl's 33 is a server that answered a resumed read with the whole object rather than the
   # range asked for: what is on disk cannot be continued, so the next attempt starts from 0.
   if [ "$have" -gt "$size" ] || [ "$status" -eq 33 ]; then
@@ -163,10 +251,10 @@ for attempt in $(seq 1 "$attempts"); do
   fi
   [ "$have" -eq "$size" ] || continue
   if [ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" != "$digest" ]; then
-    echo "attempt $attempt read all $size bytes, and their sha256 is not the artifact's $digest;" \
-      "the next attempt starts again from byte 0"
+    echo "::error::attempt $attempt read all $size bytes, and their sha256 is not the artifact's $digest;" \
+      "refusing without downloading again"
     rm -f "$zip"
-    continue
+    exit 1
   fi
   done=true
   break

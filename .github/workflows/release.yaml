@@ -1293,7 +1293,7 @@ jobs:
           test -n "$DIGEST"
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+          tagged=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
             echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
             exit 1

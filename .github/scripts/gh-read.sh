@@ -152,7 +152,7 @@
 #     of dispatch-browser-run-reads.sh, which bounds each attempt with `timeout 30`; the run lists,
 #     the `git ls-remote` ref reads and the compare reads of cancel-started-act.sh; the pull
 #     request and run reads of large-pr-lanes.sh; the label query (`gh api graphql --input`), the
-#     `git fetch` and the `git ls-remote` of priority-conflicts.sh; the base branch's clone and
+#     `git fetch` and the `git ls-remote` that priority-conflicts.sh makes; the base branch's clone and
 #     its tag and pull request reads of check-pr-text.sh; the tag and branch fetches of
 #     release-push.sh and its `git-fetch` command, which release-envoy-listener.yaml's "Determine
 #     latest" runs; fetch-depth-if-shallow.sh's fetch; and the history fetches of the workflow

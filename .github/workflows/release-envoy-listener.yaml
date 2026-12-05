@@ -368,14 +368,20 @@ jobs:
             fi
             sleep "$attempt"
           done
-          for attempt in 1 2 3; do
-            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
+          started=$(date +%s); wait=5
+          while :; do
+            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
               break
             fi
-            if [ "$attempt" -eq 3 ]; then
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            if grep -q -i -E 'manifest unknown|name unknown|blob unknown|: not found("|$)|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' "$RUNNER_TEMP/inspect.err"; then
               exit 1
             fi
-            sleep "$attempt"
+            if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
+              exit 1
+            fi
+            sleep "$wait"
+            wait=$((wait < 40 ? wait * 2 : 40))
           done
           pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
           if [ "${pushed%% *}" != "$hex" ]; then
@@ -486,7 +492,21 @@ jobs:
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+          started=$(date +%s); wait=5
+          while :; do
+            if docker buildx imagetools inspect "$IMAGE@$digest" 2> "$RUNNER_TEMP/inspect.err"; then
+              break
+            fi
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            if grep -q -i -E 'manifest unknown|name unknown|blob unknown|: not found("|$)|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' "$RUNNER_TEMP/inspect.err"; then
+              exit 1
+            fi
+            if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
+              exit 1
+            fi
+            sleep "$wait"
+            wait=$((wait < 40 ? wait * 2 : 40))
+          done
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -734,7 +754,7 @@ jobs:
             local sha=$1
             local error_file
             error_file=$(mktemp)
-            if IMAGE_DIGEST=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$sha" 2>"$error_file"); then
+            if IMAGE_DIGEST=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$sha" 2>"$error_file"); then
               rm -f "$error_file"
               return 0
             fi
@@ -758,7 +778,7 @@ jobs:
             if image_digest latest; then
               latest_exists=true
               latest_digest="$IMAGE_DIGEST"
-              if ! latest_manifest=$(docker buildx imagetools inspect --raw "$IMAGE:latest"); then
+              if ! latest_manifest=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --raw "$IMAGE:latest"); then
                 echo "::error title=Cannot establish latest provenance::Unable to read latest's manifest."
                 exit 1
               fi

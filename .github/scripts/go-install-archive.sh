@@ -23,11 +23,13 @@
 # The archive is downloaded to a file and checked against the sha256 go.dev lists for that file
 # (https://go.dev/dl/?mode=json&include=all, the listing setup-go reads its versions from) before
 # it is unpacked. That catches a cut or corrupted download, which tar would otherwise unpack in part.
-# Each fetch is bounded: curl starts the file again on a retry, gives a try at most --max-time, and
-# starts no retry once --retry-max-time has passed, so the listing takes at most about 45 s and the
-# archive 105 s, which together fit the 3-minute limit of each step that runs this.
+# Each fetch goes through ci-tools.sh's ci_tools_curl (120 s of new attempts plus one last attempt
+# of --max-time: 15 s for the listing, 45 s for the archive; permanent 4xx stops after one request).
 set -euo pipefail
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-tools.sh
+source "$script_dir/ci-tools.sh"
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"
 gomod=${1:?usage: go-install-archive.sh <go.mod>}
 version=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$gomod")
@@ -44,16 +46,16 @@ esac
 file=go$version.linux-$arch.tar.gz
 temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 dest=$temp/go$version
-# fetch <url> <file> <seconds a try may take> <seconds after which no retry starts>
-fetch() { curl -fsSL --retry 3 --connect-timeout 10 --max-time "$3" --retry-max-time "$4" -o "$2" "$1"; }
+# fetch <url> <file> <seconds a try may take>
+fetch() { ci_tools_curl "$2" "$3" "$(ci_tools__seamed_url "$1")"; }
 
-fetch "https://go.dev/dl/?mode=json&include=all" "$temp/go-releases.json" 15 30
+fetch "https://go.dev/dl/?mode=json&include=all" "$temp/go-releases.json" 15
 want=$(jq -r --arg f "$file" 'first(.[].files[] | select(.filename == $f) | .sha256) // ""' "$temp/go-releases.json")
 if ! [[ $want =~ ^[0-9a-f]{64}$ ]]; then
   echo "::error::go.dev lists no sha256 for $file" >&2
   exit 1
 fi
-fetch "https://go.dev/dl/$file" "$temp/$file" 45 60
+fetch "https://go.dev/dl/$file" "$temp/$file" 45
 got=$(sha256sum "$temp/$file" | cut -d' ' -f1)
 if [ "$got" != "$want" ]; then
   echo "::error::$file downloaded with sha256 $got, and go.dev lists $want" >&2

@@ -17,7 +17,6 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
         (INFRA, ["./cmd/pulumi-resource-envoy-infra"], "go build ./cmd/pulumi-resource-envoy-infra", {"mode": "build"}),
     ]),
 ], reads=reads(
-    (".github/actions/pull-test-images/**", at("envoy-smoke", "Pull test container images")),
     (f"{ENVOY}/internal/testnats/nats.go", f"{at('envoy-smoke', 'Pull test container images')}: const HubImage"),
     (".github/actions/install-pulumi/**", at("envoy-smoke", "./.github/actions/install-pulumi")),
     (".github/actions/install-docker-plugin/**",
@@ -72,4 +71,5 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
              "`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`")
       for path in files_but_tests(ENVOY, suffix="", tree=True, skip=(".changes",))
       if not path.startswith(tuple(f"{ENVOY}/{d}/" for d in ("internal/integration", "internal/smoke", "deploy")))],
-) + setup_go("envoy-smoke", f"{ENVOY}/go.mod") + install_gotestsum("envoy-smoke") + go_test_events("envoy-smoke"))
+) + setup_go("envoy-smoke", f"{ENVOY}/go.mod") + install_gotestsum("envoy-smoke") + go_test_events("envoy-smoke")
+  + pull_test_images(at("envoy-smoke", "Pull test container images")))

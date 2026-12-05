@@ -675,10 +675,21 @@ ci_tools_curl() {
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request that
 # carries a credential: the same ladder less `-L`, so curl follows no redirect and the credential
-# reaches the origin <url> names and no origin a `Location` names.
+# reaches the origin <url> names and no origin a `Location` names. curl's own rule drops an
+# `Authorization` header and a `-u` password on a redirect to another host, port or scheme, but a
+# fetch that leans on it still hands the other origin a request, takes that origin's answer as
+# the package's, and is only as safe as the curl a runner has.
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
 # is no redirect. A 4xx or 5xx deletes <file> and returns 22, so exit 0 is a 2xx or a 3xx, and a
-# 3xx is one answer, which no `--retry` repeats.
+# 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token request
+# refuses a redirect, and the blob request follows it in a request handed no credential.
+# For a `Location` that is a path, curl writes the address against the request's own, and with a
+# `-u` credential it writes that user and password into it (curl 8.5.0, measured 2026-11-17), so
+# the token request's line can hold the push credential. That is no leak: the token request
+# refuses every 3xx and prints the address through ci_tools__redirect_target, which keeps its
+# scheme, host and port and drops the user part, and the line goes nowhere else. The blob request
+# carries its bearer as a header, which no address holds.
+# Its standard input (a curl config or a header) is read once and handed to each attempt.
 # `-q` comes first because curl reads ~/.curlrc before its command line and `-q` there is the one
 # way to read none: a .curlrc that names `location` or `location-trusted` would make this call
 # follow the redirect, and location-trusted would send it the credential.

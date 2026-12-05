@@ -663,20 +663,19 @@ check "stage step of ci-job-tool-fallback.yaml is in" \
 
 echo "case: a publish step's skopeo inspect read is in"
 check "image-candidate push step is in" \
-  "$(contains "$real_list" '^in:fetch:unmapped	\.github/workflows/image-candidate\.yaml::listener::.*	Push the candidate	')"
+  "$(contains "$real_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/image-candidate\.yaml::listener::.*	Push the candidate	')"
 check "release-envoy-listener push step is in" \
-  "$(contains "$real_list" '^in:fetch:unmapped	\.github/workflows/release-envoy-listener\.yaml::docker_push::.*	Push the archive by its digest	')"
+  "$(contains "$real_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/release-envoy-listener\.yaml::docker_push::.*	Push the archive by its digest	')"
 
 echo "case: browser-image's crane manifest step is in"
 check "browser-image Tag and record step is in" \
-  "$(contains "$real_list" '^in:fetch:unmapped	\.github/workflows/browser-image\.yaml::build::.*	Tag and record the image this run leaves	')"
+  "$(contains "$real_list" '^in:fetch:read:call:registry_read	\.github/workflows/browser-image\.yaml::build::.*	Tag and record the image this run leaves	')"
 
 echo "case: release-envoy-listener's buildx imagetools inspect steps are in"
 check "image_index Create the image index step is in" \
-  "$(contains "$real_list" '^in:fetch:unmapped	\.github/workflows/release-envoy-listener\.yaml::image_index::.*	Create the image index	')"
+  "$(contains "$real_list" '^in:fetch:read:impl:buildx-inspect	\.github/workflows/release-envoy-listener\.yaml::image_index::.*	Create the image index	')"
 check "release_publish Determine latest step is in" \
-  "$(contains "$real_list" '^in:fetch:unmapped	\.github/workflows/release-envoy-listener\.yaml::release_publish::.*	Determine latest	')"
-
+  "$(contains "$real_list" '^in:fetch:read:call:registry_read	\.github/workflows/release-envoy-listener\.yaml::release_publish::.*	Determine latest	')"
 echo "case: a step that runs release-push.sh is in"
 check "release.yaml step running release-push.sh is in" \
   "$(contains "$real_list" '^in:script:\.github/scripts/release-push\.sh:.*	\.github/workflows/release\.yaml::')"

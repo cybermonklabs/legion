@@ -84,6 +84,7 @@ jobs:
       group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
+      JOB_TIMEOUT_MINUTES: 3 # this job's timeout-minutes, for gh-read.sh's deadline
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
       # be the ephemeral merge commit there), the triggering commit on every other event.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -206,6 +207,7 @@ jobs:
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
           SOURCE: ${{ steps.row.outputs.source }}
         run: |
+          source .github/scripts/gh-read.sh
           publish=true
           why="no row of .github/ci-images.yaml is built from this Dockerfile yet, so the package holds no image this build can leave alone"
           if [ -n "$ROW_DIGEST" ]; then
@@ -214,7 +216,7 @@ jobs:
             # --platform is named for the reason rule 10 of .github/scripts/check-ci-images.sh
             # names it on this same read: a config belongs to one platform, this build pushes
             # linux/amd64 alone, and the three readers of this label must read the same image.
-            carried=$(crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
+            carried=$(registry_read crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
             if [ "$carried" = "$SOURCE" ]; then
               publish=false
               why="$REGISTRY@$ROW_DIGEST, the digest this row names, was built from this recipe ($SOURCE), so there is nothing to push"
@@ -356,6 +358,7 @@ jobs:
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
           PUBLISH: ${{ steps.decide.outputs.publish }}
         run: |
+          source .github/scripts/gh-read.sh
           digest=$BUILT_DIGEST
           if [ "$PUBLISH" != "true" ]; then
             digest=$ROW_DIGEST
@@ -377,12 +380,12 @@ jobs:
             crane tag "$ref" "$tag"
             echo "tagged $ref as $REGISTRY:$tag"
           fi
-          manifest=$(crane manifest "$ref")
+          manifest=$(registry_read crane manifest "$ref")
           # An index names one manifest per platform and holds no layers of its own, so where the
           # push left one, the amd64 child is the manifest whose layers this image is.
           child=$(jq -r 'first(.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest) // ""' <<<"$manifest")
           if [ -n "$child" ]; then
-            manifest=$(crane manifest "$REGISTRY@$child")
+            manifest=$(registry_read crane manifest "$REGISTRY@$child")
           fi
           layers=$(jq '.layers | length' <<<"$manifest")
           size=$(jq '[.layers[].size] | add' <<<"$manifest")
