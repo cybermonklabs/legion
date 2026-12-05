@@ -404,9 +404,10 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
-	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host the proxy may put the App's JSON Web Token
-	// into calls to, in place of api.github.com. It is a lower-case host name with no wildcard
-	// or port. For the broker's local stack alone: a production start refuses this setting.
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host for conditional GET caching and calls
+	// that carry the App's JSON Web Token, in place of api.github.com. It is a lower-case
+	// host name with no wildcard or port. For the broker's local stack alone: a production
+	// start refuses this setting.
 	AirlockTestGitHubAPIHost string
 	// BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL: the token endpoint a google-login secret is
 	// refreshed at, in place of https://oauth2.googleapis.com/token, so a release of one mints
@@ -922,10 +923,13 @@ type Config struct {
 	// start, naming the entry. The auth service answers an edge listener's connection with
 	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
-	// which it needs; BROKER_NATS_GOOGLE_AUDIENCE the audience a service's Google identity token
-	// must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth service runs, a
-	// service entry, an edge listener's included, whose kind of token has no audience is refused at
-	// start naming it. A session presents its broker access token and needs neither.
+	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
+	// that issuer, a trailing / on either aside, since the Kubernetes API server takes a token
+	// whose audience is its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// service runs, a service entry, an edge listener's included, whose kind of token has no
+	// audience is refused at start naming it. A session presents its broker access token and
+	// needs neither.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
