@@ -83,7 +83,8 @@ type Rebuild struct {
 // and refs_decisions_forms_seed_owed) hold for every source that is gone: the sweep's delete owes
 // the first queue each source whose edges it deletes (migration 20261117025906's trigger), a delete
 // from it relays what it removes to the second (migration 20261126040100), and a gone source owes
-// no text.
+// no text. It deletes the excerpt freshness (reference_excerpt_freshness) of every document that
+// is gone there too.
 func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, error) {
 	var report Rebuild
 	var started time.Time
@@ -193,7 +194,11 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 // leaves no such row behind for a drain to list between the two. The delete from refs_forms_owed
 // relays only the rows of a source that still exists (migration 20261126040100), so the second
 // delete is for the rows an older build relayed before its source went, and the third for the
-// sources removed since the seed read them. It reports how many edges it deleted.
+// sources removed since the seed read them. In the same transaction it deletes the excerpt
+// freshness (reference_excerpt_freshness) of every document that is gone, which the previous
+// build's removal, whose ForgetDocument knows no such table, leaves behind with its edges; the
+// table holds one row per document a recorder of this build checked, so the delete reads it whole
+// and each document through artifacts' primary key. It reports how many edges it deleted.
 func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -261,6 +266,12 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 		)
 	`); err != nil {
 		return 0, fmt.Errorf("settle the bootstrap decisions index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		delete from reference_excerpt_freshness f
+		where not exists (select 1 from artifacts a where a.id = f.artifact_id)
+	`); err != nil {
+		return 0, fmt.Errorf("delete the excerpt freshness of the documents the orphan sweep found gone: %w", err)
 	}
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
 }

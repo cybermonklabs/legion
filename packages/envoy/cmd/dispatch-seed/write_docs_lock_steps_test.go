@@ -164,7 +164,7 @@ func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int)
 	if node.Project != "" || len(node.Parties) > 0 {
 		before++
 	}
-	marked, err := f.run.carriesNodeMarker(ctx, "artifact_nodes")
+	marked, err := schemaCarriesTable(ctx, f.run.database, "artifact_nodes")
 	if err != nil {
 		t.Fatalf("read whether the database holds artifact_nodes: %v", err)
 	}
@@ -207,12 +207,12 @@ func (f *seedLockFixture) nextDocument() int {
 
 // startDocument runs writeDocument over the planned document in a transaction of its own on the
 // run's one connection, as writeDocuments runs a batch of them, with whether the database holds
-// artifact_nodes read first as writeDocuments reads it (carriesNodeMarker), and answers that
+// artifact_nodes read first as writeDocuments reads it (schemaCarriesTable), and answers that
 // connection's backend and the channel the write's result arrives on.
 func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()
-	marked, err := f.run.carriesNodeMarker(ctx, "artifact_nodes")
+	marked, err := schemaCarriesTable(ctx, f.run.database, "artifact_nodes")
 	if err != nil {
 		t.Fatalf("read whether the database holds artifact_nodes: %v", err)
 	}

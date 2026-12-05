@@ -123,11 +123,12 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 // issue that has a parent, and each issue names its node in its issue_nodes row, copied after the
 // rows, as the server's issue create does (api's createIssue); the seed records no event of an
 // issue, so what the node write states carries the sentinel. A database migrated from a release
-// before the marker migration (20261116092211) holds no issue_nodes, and its issues are written
-// without one (carriesNodeMarker), and without a child_of, which the backfill states with the
-// issue's node.
+// before the marker migration (20261116092211), which the measurement protocol seeds with
+// --no-migrate, holds no issue_nodes (schemaCarriesTable); its issues are written as that
+// release's server writes them, naming no node and with no child_of, and the backfill states both
+// with the issue's node.
 func (r *seedRun) writeIssues(ctx context.Context) error {
-	marked, err := r.carriesNodeMarker(ctx, "issue_nodes")
+	marked, err := schemaCarriesTable(ctx, r.database, "issue_nodes")
 	if err != nil {
 		return err
 	}
@@ -192,22 +193,6 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 		}
 		return graphstore.WriteHeads(ctx, tx, graphstore.HeadsOf(nodes, tuples))
 	})
-}
-
-// carriesNodeMarker reads whether the database holds table, the table migration 20261116092211
-// (issue_nodes) or 20261116092212 (artifact_nodes) creates for the node an issue or a document
-// names. The measurement protocol seeds a database migrated from the release before this one with
-// --no-migrate, which holds neither table; on such a database a row is written as that release's
-// server writes it, naming no node, and its marker is the backfill's to write.
-func (r *seedRun) carriesNodeMarker(ctx context.Context, table string) (bool, error) {
-	var carries bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.tables
-		where table_schema = current_schema() and table_name = $1
-	)`, table).Scan(&carries); err != nil {
-		return false, fmt.Errorf("read whether the database holds %s: %w", table, err)
-	}
-	return carries, nil
 }
 
 // readNoHeadRows reads whether the database holds none of the head projection this build writes

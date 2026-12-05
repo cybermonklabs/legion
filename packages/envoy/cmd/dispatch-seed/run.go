@@ -40,6 +40,17 @@ type seedRun struct {
 	// first step; its zero value is this release's schema, whose head rows every writer writes.
 	noHeadRows bool
 
+	// searchItems and excerptFreshness are whether the schema carries search_items_queue
+	// (20261201082432) and reference_excerpt_freshness (20261204150510), read once from the
+	// catalogue before the run writes anything (schemaCarriesTable): the measurement protocol
+	// seeds with --no-migrate a database another commit migrated, which can predate either. A
+	// schema with no search_items_queue has neither the queue nor the search table it feeds, so
+	// nothing is owed there (settleOwedWork, checkNoOwedWork). One with no
+	// reference_excerpt_freshness records each document's excerpts with that release's statement
+	// (writeDocument, recordExcerptsBeforeFreshness) and counts its stale mentions by that
+	// release's rule (checkNoOwedWork, staleExcerptCountsBeforeFreshness).
+	searchItems, excerptFreshness bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -76,16 +87,22 @@ func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.noHeadRows, err = r.readNoHeadRows(ctx); err != nil {
+		return err
+	}
+
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
-	noHeadRows, err := r.readNoHeadRows(ctx)
-	if err != nil {
-		return err
-	}
-	r.noHeadRows = noHeadRows
 
 	steps := []struct {
 		name string

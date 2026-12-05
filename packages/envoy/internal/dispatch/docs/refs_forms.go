@@ -377,7 +377,8 @@ func (counted roomCounter) counts(document owedDocument) bool {
 
 // drainFormsDocument drains one `artifact` row of a forms queue, source, by indexing the
 // document at its latest version (latestDocumentVersion) through the block index's own writer
-// (indexOwedDocument, indexRenderedVersion).
+// (indexOwedDocument, indexRenderedVersion), which records the excerpts its mentions show by the
+// record rule (refs.RecordExcerpts).
 //
 // The index runs only while the row holds the enqueued_at it was listed with. A complete
 // index settles the rows of every forms queue for the text it indexed. A row is not settled

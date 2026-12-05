@@ -785,10 +785,11 @@ async function hasVerificationDocument(
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
  *  against it, and for an issue with no Verification query or role document, that it has none
  *  rather than an empty list; at a cut, the checks and results recorded by then; or, with
- *  `project`, the results CI jobs stored for checks of the spec files, of which Dispatch keeps no
- *  history, so `--as-of` with `project` is refused before any request (`resultsProblem`). `--at`
- *  is refused with a cut before this runs: beside `--as-of` before any request (`check.ts`), and
- *  under a token's cut right after whoami (`readAtCut`). */
+ *  `project`, the results CI jobs and Dispatch's own reads of CI-results runs stored for checks of
+ *  the spec files, of which Dispatch keeps no history, so `--as-of` with `project` is refused
+ *  before any request (`resultsProblem`). `--at` is refused with a cut before this runs: beside
+ *  `--as-of` before any request (`check.ts`), and under a token's cut right after whoami
+ *  (`readAtCut`). */
 export async function resultsCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
