@@ -325,19 +325,23 @@ export function AgentRuntimeThread({
     },
   });
 
-  // The box holds this session's kept draft, and every change of it goes back to the store as it
-  // is made. Before paint, so the box never shows one session's draft under another. React runs
-  // this effect's own cleanup before it runs again and at unmount, so the last text is written
-  // back under the session it was written to, whatever took the view away - a move to another
-  // session, or the view sleeping, which unmounts it.
+  // Mount with the current draft before paint. Edits go to the store as they happen, and a file
+  // that lands while this composer is mounted updates the box from the store. Cleanup only
+  // detaches the two subscriptions. An old composer must never write during a login change.
   useLayoutEffect(() => {
     const composer = runtime.thread.composer;
-    composer.setText(views.draft(sessionId));
-    const keep = () => views.setDraft(sessionId, composer.getState().text);
-    const unsubscribe = composer.subscribe(keep);
+    const take = () => {
+      const text = views.draft(sessionId);
+      if (text !== composer.getState().text) composer.setText(text);
+    };
+    take();
+    const stopTaking = views.subscribe(take);
+    const stopKeeping = composer.subscribe(() =>
+      views.setDraft(sessionId, composer.getState().text)
+    );
     return () => {
-      unsubscribe();
-      keep();
+      stopKeeping();
+      stopTaking();
     };
   }, [runtime, sessionId, views]);
 
