@@ -208,8 +208,8 @@ repository its own installation holds, which the account chose when it installed
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
-(`ghconfig.PairsFile`). `legion gh` runs the real gh with
-`GH_CONFIG_DIR` at the one directory every repository the command targets is routed to: its
+(`ghconfig.PairsFile`). `legion gh` runs the real gh with the token from
+the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
 each repository routed on its own and an owner the command names alone routed to its own
 directory, the targets read as gh reads them, with pflag's rules, from the real gh's own help of
@@ -306,22 +306,109 @@ Where the links end at a file not named `gh`, such as the `mise` binary a mise s
 The leak guard's own visibility reads and `gh api rate_limit` read no help at all.
 In `legion gh` and `legion leak-check`, the leak guard runs those two reads with the real gh itself, with the gh directory `legion gh` routes the read's repository to and the environment `legion gh` would hand gh for it, so a guarded call starts one `legion gh`, not two, and so does the shared check's own visibility read, which `legion gh` answers with the guard's read; where the first `gh` on `PATH` is not the Legion wrapper, and outside these two commands, the guard runs `gh` from `PATH`, and `legion gh` still answers those two reads when such a guard sends them to it.
 `legion gh` adds `--interval 60` to a `gh run watch` that gives no interval or a last one under 60 seconds, so a watch polls GitHub at most once a minute; it passes every other argument as given, and prints one line on standard error saying so.
-In a pod, `legion gh` writes JSON lines for each call on the `roles` container's log, behind the role's prefix, and none of them to the caller: `"msg":"legion_gh_calls"`, with `time`, `started`, `pid`, `role`, `issue`, `app_slug` (the role's App, from its commit identity `<slug>[bot]`), `owner` (whose installation's token ran it; under a caller's `GH_TOKEN`, the owner the call names), `repository`, `command` (gh's command path), `rest` (with `rest_paths`, each request's path after the repository, ids as `*`), `graphql`, `other_hosts`, `cached`, `guard`, `guard_source`, `guard_rest`, `guard_graphql`, `seconds`, `unwritten` (earlier lines of the call the log did not take within 2 seconds) and, on the last line, `final: true` and `status`.
-It writes them on the standard error of the role's `legion worker-shim`, the nearest process above a role's process (one whose environment names `LEGION_ROLE`) whose second argument is `worker-shim`, where that is a pipe; a tmux pane's shim writes to the pane's terminal, so a pane writes no line.
-It counts from gh's own request lines: each request's `* Request at <time>`, `* Request to <URL>` and `* Request took <duration>`.
-gh runs with `GH_DEBUG=1`, which writes them on its standard error, and `legion gh` reads that stream through a filter that takes out the lines `GH_DEBUG` adds (those three, the error line of a failed round trip, `[git …]` for each git gh runs, and the `lookup` line of a DNS error) and passes every other byte on to the caller in order.
-The filter takes a `to` line only at a line's start after an `at` line, with a URL of no control character (gh writes a query as it was given, a space, a quote and non-ASCII text among it), a `took` line only at a line's start while a request is open, and an `at` line only with its time's monotonic reading (` m=+…`), so a line of gh's own standard error that merely holds such text is passed on; one that has their exact shape where they could come, such as a quoted `GH_DEBUG` capture, is taken out with them.
-gh's standard output passes through no filter: it reaches the caller whole.
-Where the caller's standard output and standard error are one file, as an agent's shell gives a command, a line of gh's standard error can reach that file at another place among gh's standard output than a direct run puts it, since one of the two reaches the file through `legion gh`; that is this path's one limit, and no byte of gh's output is changed or dropped but the lines the filter takes out.
-`gh api --verbose` prints its request lines on standard output as the call's own output: gh then runs with no `GH_DEBUG`, and `legion gh` copies that output to the caller unchanged and counts the requests whose `at` and `to` lines start lines of it.
-A caller's own `GH_DEBUG` never reaches gh, so no caller reads gh's debug output.
-gh logs a request its on-disk cache answers as a request, so `cached` counts those that took under a millisecond and did not fail, which no round trip to GitHub does; `rest`, `graphql` and `other_hosts` include them.
-gh's request lines show no status, so a 304 is not counted apart.
-A call is not counted, and its line says `counted: false` and why, where the caller's standard error is a terminal, which gh reads its spinner and colour from, except `gh api --verbose`, which is counted from its standard output; where it is `gh attestation` with a terminal standard output; where it is `gh api --verbose` with a terminal standard output; and where no pipe could be made to read gh's output through.
-`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under `$XDG_STATE_HOME/legion-gh`; a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
-A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; each line counts what the call made since its previous line, so a sum over any span counts each request once.
-Once gh has exited, `legion gh` passes on all it wrote, and stops reading after 2 seconds with nothing more from a process gh left holding its output, whose later writes then reach no one.
-`legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a fork whose owner the bundle holds no directory for: that one REST read, with `GH_CONFIG_DIR`'s token; its line of the call log then names that fork as its repository.
+
+For each routed child environment, `legion gh` starts an HTTP relay on a Unix socket under literal `/tmp`, never `$TMPDIR`.
+Role-init mounts a private `/tmp` for each pod role, so other roles cannot replace its socket, configuration or credential link.
+Mode 0700 alone would not isolate these files because every pod role runs as the same user.
+In a shared-box tmux deployment, `/tmp` has no per-role mount boundary.
+The child's `GH_CONFIG_DIR` names a temporary configuration with `http_unix_socket`; its `hosts.yml` links to the routed credential file, so no second file holds the token.
+`LEGION_GH_ROUTED_DIR` tells Legion's own child commands which bundle directory to read.
+The relay uses the proxy and trust store allowed in that child's environment and sends requests upstream over TLS.
+The guard's gh reads use the same path; requests to other hosts pass through without REST caching or a session charge.
+Wrapper-context cancellation does not cancel outstanding requests or their TLS-record probes, so gh cannot receive EOF from that cancellation before a forwarded signal arrives.
+Closing gh's connection or explicitly closing the relay still cancels both; gh's own exit status remains authoritative, including a signal trap's custom status.
+The temporary directory is removed when the call ends, including after a handled signal.
+
+Eligible REST GET answers from `api.github.com` are kept under `os.UserCacheDir()/legion-gh`, with mode 0700.
+In a pod this is `/legion/scratch/cache/legion-gh`, on the issue volume and shared by its sessions.
+In tmux it is under the runtime's XDG cache directory, even where there is no issue volume.
+Each key separates the exact Authorization value's SHA-256, HTTP method, authority, request path and query, Accept, Accept-Encoding and X-GitHub-Api-Version.
+Each entry is sealed with AES-256-GCM under a token-derived key and holds no token or unsealed answer.
+Authenticated data includes the clear version, storage time and nonce, followed by the complete 64-character entry key.
+A changed entry, including one renamed to another URL or content-encoding key, is removed and treated as a miss.
+The version-2 envelope keeps the same 37-byte overhead and rejects older entries as nonfatal misses.
+Mixed versions can discard each other's cache entries.
+The new reader never falls back to the older, unbound format.
+
+The cache stores only 200 answers with an ETag or Last-Modified validator.
+It does not store GraphQL, GET /rate_limit, writes, responses with Set-Cookie, requests with Cookie or X-GitHub-OTP, ambiguous Authorization headers, or requests or responses with Cache-Control: no-store.
+A caller's own If-None-Match or If-Modified-Since passes through unchanged and does not change the cache.
+Otherwise a repeated read sends the stored ETag, or Last-Modified when no ETag exists.
+On a 304, gh receives the stored 200, headers and body rather than the 304.
+An answered non-304 replaces the entry when eligible, or removes it; an unanswered request leaves it unchanged.
+Entries expire 60 minutes after storage, regardless of later use.
+A complete cached answer is at most 8 MiB, including its body, serialized headers and trailers, and metadata framing; only its fixed 37-byte authenticated envelope is outside that bound.
+The body stays compressed where GitHub sends compressed bytes, and metadata has a separate 1 MiB limit within the answer bound.
+Stored entries together are limited to 256 MiB, with least-recently-used entries removed first when a store exceeds that limit.
+Trimming skips foreign, non-private and non-regular entries without removing them.
+Those files do not count toward the owned cache entries' byte limit or prevent unrelated stores.
+A larger answer still streams to gh in full and is not stored.
+A marker records that a cache write is in progress.
+After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
+Before waiting for storage, the relay flushes every completed eligible response so gh receives its final buffered bytes.
+Within one call, an eligible response registers pending publication for its exact cache key before gh receives any response bytes.
+A later eligible lookup waits for every pending publisher of that key, then reads the stored entry.
+Already-running cold reads still send separate upstream requests.
+Other keys, identities, caller validators and exempt paths do not wait for that publication.
+Each wait ends with its request's context, without canceling the original store or counting a budget refusal.
+Publishers release their registrations on completion, failure or abort, including answers that exceed the capture bound.
+Once an eligible body has fully streamed, its cache store uses a separate five-second deadline, independent of gh's hangup or relay shutdown.
+This lets concurrent pod cache writers finish without waiting forever on a stuck lock.
+The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
+Upstream work, cache invalidation and last-use updates still end with the request's context.
+Cache read or write errors do not fail the GitHub call.
+
+`github_session_rest_budget` sets each session's positive hourly REST allowance, default 1,500 (see the setting below).
+Before a counted REST request, the process reserves one call under a directory-wide file lock.
+It keeps each session's hour and count in `$XDG_STATE_HOME/legion-gh/budget/<session>.json`, or under `$HOME/.local/state` when XDG_STATE_HOME is unset.
+Unreadable or unwritable budget state refuses the request rather than assuming free allowance.
+Malformed JSON returns HTTP 503 and names the configured state file with recovery instructions.
+Stop all requests for that session before recovery.
+After the next UTC hour begins, remove only that owned private regular file, then retry.
+Waiting prevents recovery from restoring allowance already spent in the old hour.
+Do not remove or replace an unsafe or foreign file as budget recovery.
+On a known 304 or no answer, the process refunds the reservation, even after cancellation if the lock is free.
+Budget lock waits end with the request's context.
+Cancellation before reservation or during that wait is not a budget refusal and sends no synthetic budget response.
+It adds no `refused` count and does not consume the once-only refusal diagnostic.
+If a refund cannot take a contended lock before cancellation or the request's deadline, the process conservatively keeps the reservation.
+A separate refund-failure diagnostic does not count a refusal or suppress a later real refusal.
+GET /rate_limit, GraphQL and other hosts do not reserve one.
+Reservations and refunds use the UTC clock hour, and a late refund does not change the new hour's count.
+At the budget, no further REST request is sent, including a conditional read or a write.
+The refusal names the budget, count and renewal time on standard error and returns HTTP 429 with resource `legion-session` and no Retry-After.
+The guard can still read visibility over GraphQL, and bundle-authenticated curl reads use the same reservation and refund rules.
+A call with no agent session is not budgeted.
+
+In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
+Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
+`session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
+`guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, for a guard visibility-read call.
+`rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
+`counted` is always `true`: the process accounts for requests directly, even when the call sends none.
+It does not indicate whether GitHub charged quota.
+`charged` records those REST outcomes.
+`rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the guard's own visibility attempts.
+`charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` counts local budget refusals; `cache_errors` counts cache failures.
+These outcome totals and the routes include both caller and guard requests.
+Each `rest_paths` value is an object of nonzero `charged`, `revalidated` and `refused` counts.
+Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
+Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.
+Digit-bearing segments become `*`, and each route key is cut at 64 bytes.
+After at most 16 named routes, additional routes join `(other)`.
+Queries are not route names.
+Counts are kept when a line must combine more routes to fit one atomic 4,096-byte write.
+
+The relay observes requests and statuses directly; gh receives no GH_DEBUG, and both output descriptors remain the caller's own, including terminals and verbose calls.
+An answer from gh's own `--cache` sends no request and counts nothing.
+The container log is the standard error of the nearest role `legion worker-shim` whose second argument is `worker-shim`, where that descriptor is a pipe; tmux writes to its terminal and emits no JSON line there.
+`guard` is `none`, `whole`, `checked-only`, `no-rules` or `refused`; `guard_source` names the visibility source.
+In-process reads join the enclosing call's counts; a separate guard process hands its unreported counts through `$XDG_STATE_HOME/legion-gh`, or writes its own line.
+`legion gh auth git-credential` and the direct `legion git-credential` helper write a container line only when they make or are refused a fork read.
+A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; the last line has `final: true` and its exit `status`.
+Each line counts only what no earlier successful line carried, so their sum counts each request once.
+`unwritten` counts earlier lines the log did not take within two seconds.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -1002,6 +1089,16 @@ pane is its recorded process only while its root process's command line, `sh -c`
 command, holds a configured harness's marker: `omp` for Oh My Pi, ` claude-bridge -- ` for Claude
 Code. A daemon with no `worker_backends` has Oh My Pi's launcher alone and checks for `omp` alone.
 
+## Each session's GitHub REST budget
+
+`github_session_rest_budget` in `legion.yaml` sets the hourly REST allowance for each agent session.
+It must be a positive integer and defaults to 1,500.
+That default leaves about a third above the busiest measured session-hour: 455 `gh` commands at about 2.5 REST requests per command, or about 1,140 requests.
+The daemon tells every role it launches, including its controller, `LEGION_GH_SESSION_REST_BUDGET` with that value, in both tmux panes and Kubernetes pods.
+An operator-run `legion controller` removes an inherited value and uses the built-in default.
+`runtime.tmux.pane_env`, `runtime.kubernetes.pod.env`, a launch spec's `Env` and `provider_keys` cannot set this runtime-owned variable.
+Change `github_session_rest_budget` instead.
+
 ## The `runtime.tmux` block
 
 `runtime: tmux` (or no `runtime` key) runs every pane with what the runtime tells it and the
@@ -1024,7 +1121,7 @@ provider_keys:
 ```
 
 - **`pane_env`** refuses `PATH` (the runtime composes it), every name the runtime sets on a pane
-  (its own `LEGION_*` names, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
+  (its own `LEGION_*` names, including `LEGION_GH_SESSION_REST_BUDGET`, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
   `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
