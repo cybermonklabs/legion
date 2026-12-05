@@ -106,15 +106,11 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 
 // POST /api/v1/agents/{session_id}/artifacts
 //
-// A caller whose credential proved a session reaches this only for its own conversation:
-// withinSessionScope refuses another session's path before the handler runs, so what is left
-// here is the authentication every route makes and the session id's own shape. A person's
-// cookie proves no session and uploads into the conversation it names, which is how a person
-// puts a file in front of an agent.
+// A caller whose credential proved a session reaches this only for its own conversation: the
+// route's caller rule (callerOwnSession) refuses another session's path before the handler runs,
+// so what is left here is the session id's own shape. A person's cookie proves no session and
+// uploads into the conversation it names, which is how a person puts a file in front of an agent.
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -132,7 +128,7 @@ func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 //
 // A conversation's files are part of the conversation, so the list admits exactly the callers the
 // conversation read GET /api/v1/agents/{session_id}/messages admits: the `person` scope its
-// declaration names (OAuthScopes) and actingPerson, which that read opens with too, before the
+// caller rule implies (callerPerson) and actingPerson, which that read opens with too, before the
 // path is read.
 // `session` therefore means what it means on that read, the session the request acts for, and a
 // credential that proved a session is refused one naming another (403 ACTOR_SESSION_MISMATCH).

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: callerRule{Kind: callerSignedIn},
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +
 			"answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row " +

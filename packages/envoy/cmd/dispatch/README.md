@@ -382,7 +382,7 @@ The exception: on a broker that serves the approve capability, `grantApprove`'s 
 There, such a process can approve a machine login or a `dispatch login` sign-in.
 The broker spends the approve-only token through its proxy and never releases it to the box.
 
-The scope gate (`gateRouteScopes`) runs before the handler and before Dispatch relays anything to the broker.
+The route's caller rule (`gateCallerRule`, the scopes of `callerPerson` and `callerPersonApprove`) is held before the handler and before Dispatch relays anything to the broker.
 For a route that needs both `person` and `approve`, it refuses a token holding only `person` with `403 OAUTH_SCOPE_REQUIRED` naming `approve`.
 It names `person` instead when the token lacks that scope, for example a Dispatch sign-in's token holding `p0` alone.
 A read-only token is refused first with `403 READ_ONLY_TOKEN` (below).
@@ -2848,6 +2848,7 @@ The migrating login needs `CREATEROLE`, which production's `dispatch` login hold
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
 So no migration that a deploy applies after this one may lock a table above the limit, and a later migration that touches only smaller tables, such as one that adds a column to `projects` with no backfill, is admitted.
+The migrations `20261203064547_person_node_full_member` and `20261203144126_search_record_of_no_project`, which each replace a function, `20261203094756_going_request_asked_project`, which adds a nullable column to `going_requests`, `20261203162743_coverage_counts_of_no_project`, which adds a function and alters the policies of the two search coverage count tables, of one row per class and project, and `20261203201347_member_kind_announced`, which adds a function and three row triggers on `people`, come after it, and none of them locks a table above the limit.
 
 **Each table is in one class.**
 `store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
@@ -2881,7 +2882,7 @@ So a policy's condition, outside a `security definer` function, names no withhel
 `TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds both rules: a role with the read login's grants and no viewer reads a row of every table with a policy that the release does not make, and is refused on none.
 
 **A rule that must see what the caller cannot reads as the owner.**
-`store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
+`store.AsOwner(ctx, tx, rule, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
 It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
 It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
 Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, the delete of a removed document's references, and the existence read of bare issue keys (`refs.Reader.Issues`).
@@ -2889,7 +2890,7 @@ Each answers from such a read only what the viewer sees: a hidden target answers
 
 **A write's citations are written as the owner, inside its own write phase.**
 `refs`' policy passes a reference only where the viewer sees both ends, and `graph_tuples`' a tuple only where it sees both nodes, so under the request role a write whose text cites a key nobody holds or an object its writer does not see would be refused, and an edit that drops such a citation would leave its row behind for that object's viewers.
-`store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
+`store.QueueAsOwner(b, rule, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
 `Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
 A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
 Its callers write only the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
@@ -2911,7 +2912,12 @@ A stale document's links that its version no longer holds are retracted by one s
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
 The merge window's reads that a request owes, rows of `pull_request_link_reads` that hold only a pull request's repository and number, are written as the owner too: an issue write's read of each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read, its read owed for an overtaken attribution and its read owed for a refused read of GitHub (`delivery`'s `writeHeadAttributionAndLinkRead`, `oweWindowReads` and `stampRefusedWindowHead`), so the table's policy, which passes a row by its repository or by its pull request, refuses and hides none of them; none returns a row the request reads.
-`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
+
+**Each route names the owner operations its handler may make.**
+Each call of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` names its rule, a `store.OwnerRule` of `internal/dispatch/store/owner_rules.go` whose comment gives its reason, and a statement names a lookup of `store.OwnerLookups` by calling it, `dispatch_<name>(`.
+Each row of the route table and the live socket declare the rules their handler may run (`OwnerRules`), and the router puts them on the handler's context alone; the project check's resolvers and a broker token's session tie run under their layer's own (`layerOwnerRules`).
+An operation whose rule the context's rules do not name fails with `store.ErrOwnerRuleNotNamed` before any statement of it is sent, a statement of the request pool included, as written or as bound at a cut; a context with no rules is the server's own work and checks nothing.
+`TestEveryRouteDeclaresWhoMayCallIt` walks each handler to the operations it reaches and fails for one its declaration does not name and for a rule it names that nothing reaches; `TestOwnerReadsAreTheListedRules` fails on a call that names no rule and on a declaration that names a rule no constant holds; `TestAnOwnerOperationTheRouteDoesNotNameFails` holds the refusal.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
 Under row security Postgres uses no index for a condition that calls a function that is not leakproof on a table with a policy, and only a superuser may mark a function leakproof.
@@ -3001,7 +3007,11 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
 
+- `20261203064547_person_node_full_member` replaces `dispatch_node_visible`, whose person arm now reads a person no `people` row holds as a full member, as `access.VisibleProjectsSQL` reads such a person for every credential: a limited member who sees a public project reads that person's node, as she reads the node of a full member on no access list; `create or replace function` writes the catalog alone.
+
 - `20261203094538_events_session_title_claimed` replaces `events_session_title` so that it writes no title for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer, a session that a shared-token or personal-token request names in its body and that is tied to a project the viewer does not see; `create or replace function` writes the catalog alone.
+
+- `20261203094756_going_request_asked_project` adds the nullable `going_requests.asked_project`: a question of the going route whose asker sees no project of the key it names is recorded of no project, which the policy gives its asker alone, with that key in `asked_project`, which every read answers as its project, so a question of a project the asker may not see is answered as one of a key no project holds and writes no row of that project.
 
 - `20261203101735_row_security_priority_members` gives `priority_members` (class FP) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
   So while a project is private no request reads a row of it: the table is computed as the owner over every issue, and it holds a pair that the walk under a viewer leaves out, a visible issue that takes a priority only through an issue above it the viewer does not see, which a policy on the member's own issue would show.
@@ -3009,9 +3019,15 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
   `priority_members_fill` holds no content of a project and stays class N; the fill and the priorities read's check of its record run as the server's own work, on the system pool.
 
+- `20261203144126_search_record_of_no_project` replaces `dispatch_search_record_visible`, so a search record that names no project, a search over every project its maker saw, passes, while a project is private, only its maker and a viewer who sees every project of the deployment, as the read route's `searchRecordSeenSQL` now reads it too; with no project private nothing changes; `create or replace function` writes the catalog alone.
+
+- `20261203162743_coverage_counts_of_no_project` adds `dispatch_viewer_sees_every_project` and alters the `USING` of the policies of `search_coverage_project_counts` and `search_coverage_project_deltas`, so their row of no project (`project_key` `''`, the counts of a conversation's files and of messages on no issue) passes, while a project is private, only a viewer who sees every project; `WITH CHECK` keeps the open viewer's arm, so a request that writes an item of no project still appends its delta row; the function writes the catalog alone, and each `alter policy` takes its small table's lock for a moment and reads no row.
+
 - `20261203163628_row_security_keyed_lookups` replaces twelve id-keyed rule functions so each evaluates its visibility rule only on the row its key matches, using a scalar subquery wrapped in `coalesce(..., false)` where the key is a primary key or unique constraint and an `offset 0` barrier for `document_blocks.node_id` in `dispatch_ref_visible`, keeping every signature and cost unchanged; `create or replace function` writes the catalog alone.
 
 - `20261203200909_events_session_title_tied` replaces `events_session_title` so that it asks the three-arm `store.ClaimedSessionHiddenSQL`: it leaves the title of a claimed session as it is while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project; `create or replace function` writes the catalog alone.
+
+- `20261203201347_member_kind_announced` adds `announce_member_kind_changed`, which notifies `dispatch_access_changed` (`store.AccessChangedChannel`), and three row triggers on `people` that run it for an inserted row that is not `full`, a deleted row that was not `full`, a changed `member_kind` and a limited member's row moved to another email, so every process resolves each open socket's viewer again and ends the subscriptions of a full member made limited, and a sign-in's record of a person a row holds (an insert that does nothing) notifies nothing; each statement writes the catalog alone.
 
 - `20261203222711_row_security_pull_request_link_reads` gives `pull_request_link_reads` (class R-repo) a policy, with catalog-only statements as above.
   It holds no issue, and it passes by the repository rule or by its pull request's rule (`dispatch_pull_request_visible`).

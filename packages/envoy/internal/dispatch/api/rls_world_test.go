@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -145,6 +146,26 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// admins is Deps.Admins, the people who manage members (DISPATCH_ADMINS); nil is none.
+	admins []string
+	// accessAccounts is Deps.AccessAccounts, the verified service accounts that read the access
+	// answers (DISPATCH_ACCESS_ACCOUNTS); nil is none.
+	accessAccounts []string
+	// clock is Deps.Clock, the clock the server's timers and nows run on; nil is clock.Real().
+	clock clock.Clock
+	// agentSecretsURL points Deps' broker relay at a fake secrets broker (newTourSecretsBroker),
+	// presenting credentialTestAccountToken from a file newRLSServer writes; empty leaves the
+	// broker unconfigured.
+	agentSecretsURL string
+	// testHooks mounts the test-only hooks (Deps.TestHooksEnabled); false is a deployment's own
+	// route table.
+	testHooks bool
+	// identity replaces the test header identity as the sign-in of the server and of its document
+	// service (Deps.Identity, docs.Deps.Identity); nil keeps the header identity.
+	identity identity.Identity
+	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE); false is the
+	// deployment that has not turned it on.
+	legionStatusScope bool
 	// searchHedgeAfter is Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how long a search of
 	// the present lets its meaning statement run alone before its keyword read starts beside it
 	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
@@ -198,8 +219,8 @@ func (m *recordingMux) mounted() []string {
 
 // newRLSServer builds a server on database as production builds one: Store the request store and
 // System database (testDeps), a document service on the system store whose socket admission reads
-// on the request store (docs.Deps.Request), the header identity, the deployment's shared token,
-// and what config adds.
+// on the request store (docs.Deps.Request), the header identity or the sign-in config names, the
+// deployment's shared token, and what config adds.
 func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *rlsServer {
 	t.Helper()
 	requestBase := database
@@ -217,13 +238,17 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	var person identity.Identity = headerIdentity(database)
+	if config.identity != nil {
+		person = config.identity
+	}
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: person})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	input.Identity = headerIdentity(database)
+	input.Identity = person
 	input.AgentTokens = sharedAgentTokens(t, "agent-token")
 	input.ServerURL = testServerURL
 	input.Docs = documents
@@ -236,12 +261,20 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.Embedder = config.embedder
 	input.StreamHeartbeat = config.streamHeartbeat
 	input.AgentStream = config.agentStream
+	input.Clock = config.clock
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.Admins, input.AccessAccounts = config.admins, config.accessAccounts
 	input.SearchHedgeAfter = config.searchHedgeAfter
 	input.MergeWindowRepos = config.mergeWindowRepos
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
+	input.TestHooksEnabled = config.testHooks
+	input.LegionStatusScope = config.legionStatusScope
+	if config.agentSecretsURL != "" {
+		input.AgentSecretsURL = config.agentSecretsURL
+		input.AgentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+	}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)
 	}
@@ -283,13 +316,7 @@ func rlsBrokerVerifier(t *testing.T, database *store.Store, broker *ciphertokent
 // the shared wait, whose one bound is the test binary's deadline.
 func (s *rlsServer) serve(t *testing.T, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		s.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return testwait.Receive(t, request.Method+" "+request.URL.String()+" to answer", answered)
+	return serveOn(t, s.handler, request)
 }
 
 // as is one request of login's browser: the test header identity's sign-in.

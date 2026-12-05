@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1",
-	Auth:        authPublic,
+	Caller:      callerRule{Kind: callerNone},
 	Description: "This index: every route with its method, auth, and purpose.",
 	Handler:     (*server).getRouteIndex,
 	Successor:   successorIs(http.MethodGet, ""),

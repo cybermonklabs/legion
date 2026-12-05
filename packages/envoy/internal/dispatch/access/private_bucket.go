@@ -474,7 +474,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 	if err := lockBucket(ctx, tx); err != nil {
 		return err
 	}
-	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	return store.AsOwner(ctx, tx, store.OwnerPrivateBucket, func(tx pgx.Tx) error {
 		var keys []string
 		var limited bool
 		if err := tx.QueryRow(ctx, `
@@ -633,7 +633,7 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 		if err := lockBucket(ctx, tx); err != nil {
 			return err
 		}
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerPrivateBucket, func(tx pgx.Tx) error {
 			projects := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == privatebucket.LimitedMembersKey })
 			closed, err := closedProjectKeys(ctx, tx, projects)
 			if err != nil {
@@ -744,7 +744,7 @@ func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 		if err := lockBucket(ctx, tx); err != nil {
 			return err
 		}
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error { return bucket.reconcile(ctx, tx) })
+		return store.AsOwner(ctx, tx, store.OwnerPrivateBucket, func(tx pgx.Tx) error { return bucket.reconcile(ctx, tx) })
 	})
 }
 

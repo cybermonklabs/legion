@@ -12,10 +12,10 @@ package api
 //
 // register reads a request in places of a route's chain (routeHandler):
 //
-//   - the query just inside the route's scope gate (gateRouteScopes), so an undeclared key is
-//     refused before any lookup or write; the handlers authenticate themselves, so an anonymous
-//     caller that sends one on a route with no scopes is answered 400 too, which tells it nothing
-//     the public route index does not;
+//   - the query just inside the as_of gate, inside the route's caller gate (gateCallerRule), so an
+//     undeclared key is refused before any lookup or write, and a caller the route's rule does not
+//     admit is refused before its query is read: an anonymous caller is answered 401 whatever its
+//     query holds;
 //   - a JSON body - one object, or a union keyed by `state` or by a mark's `kind` - after the
 //     project, session and login checks and before the authority gate and the keyed layer: it is
 //     read once into a buffer bounded by the row's BodyLimit, decoded, and put back as r.Body, so
@@ -390,6 +390,7 @@ func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 // gate.
 func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		s.passed(r, chainQuery)
 		decoded, err := decoder.readQuery(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -409,6 +410,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		s.passed(r, chainBody)
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)

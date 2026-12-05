@@ -1814,7 +1814,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}

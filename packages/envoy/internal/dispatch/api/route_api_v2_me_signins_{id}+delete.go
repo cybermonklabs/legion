@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/me/signins/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/me/signins/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Description: "End one of the caller's own sign-ins: that machine trades no token for them again and the " +
 			"access tokens already minted under it end, while their sign-ins on other machines keep working. " +
 			"Answers 200 tokens_ended, how many of the caller's live access tokens ended with it, 0 for a sign-in " +
@@ -18,10 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.revokeSignInV2,
 		Resource: "signins", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: brokerRefusalAnswers(brokerRevokeSignInCall)},
-		OAuthScopes: v2SettlesScope,
-		Scope:       scopeDeployment,
-		IDs:         &idRoute{Reason: "a sign-in id at the secrets broker"},
-		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeSignInCall),
+		Shape:    routeShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: brokerRefusalAnswers(brokerRevokeSignInCall)},
+		Scope:    scopeDeployment,
+		IDs:      &idRoute{Reason: "a sign-in id at the secrets broker"},
+		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeSignInCall),
 	}
 })

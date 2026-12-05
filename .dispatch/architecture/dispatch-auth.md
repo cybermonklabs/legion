@@ -1,7 +1,7 @@
 ---
 title: Dispatch identity and GitHub App client
 parent: dispatch-server
-depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
+depends_on: [dispatch-api, dispatch-architecture, dispatch-text, dispatch-events, dispatch-model, dispatch-store, envoy-listener]
 paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi, packages/envoy/internal/dispatch/access]
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
@@ -85,3 +85,5 @@ Before the edit, `updateAgentTokenScopesFrom` locks the row and refuses `400 TOK
 That refusal names no project from the current list.
 The request check gives an unseen supplied key the same refusal as a nonexistent key and can name only a key from the request.
 A browser skips the current-list check but can supply only keys its person sees.
+
+Which of these credentials may call a route is the route's own declaration, which the API's router enforces before the route's handler runs (`callerRule`, `gateCallerRule`, `dispatch-api`): a browser sign-in or an Identity-Aware Proxy assertion is a person at a browser, and a personal token, a broker-issued token and the shared token are bearer tokens, each holding the OAuth scopes its row or its issuer gives it.

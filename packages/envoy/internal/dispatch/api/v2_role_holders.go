@@ -27,7 +27,7 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // the write would write (putIssueRoleHoldersFrom). The body and the stored set are each put in one
 // order, by role, before they are compared, since the body names a set and its order says nothing.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)

@@ -75,7 +75,7 @@ type Followed struct {
 // caller checks ask visibility before calling Follow.
 func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time, event int64) (Followed, error) {
 	var followed Followed
-	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	err := store.AsOwner(ctx, tx, store.OwnerNamedSessionNode, func(tx pgx.Tx) error {
 		var result followResult
 		err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			var err error
@@ -245,7 +245,7 @@ func queueActorFollowerNode(b *store.WriteBatch, nodes []graphstore.Node, event 
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerActorFacts, func(b *store.WriteBatch) {
 		b.Queue(fmt.Sprintf("record the session %s that follows", nodes[0].ID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
 	})
 	return graphstore.InNameOfActor(held), nil
@@ -397,7 +397,7 @@ func queueFollowedBy(b *store.WriteBatch, relation graphstore.UncausedTuple) {
 		graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation.Tuple})
 		return
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerActorFacts, func(b *store.WriteBatch) {
 		graphstore.QueueWrite(b, nil, []graphstore.Tuple{relation.Tuple})
 	})
 }

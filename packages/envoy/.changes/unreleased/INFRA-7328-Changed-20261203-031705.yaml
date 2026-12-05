@@ -1,0 +1,51 @@
+kind: Changed
+body: |-
+  Dispatch holds every request to its route's caller rule in the router, before the route's
+  handler runs. Each route of `/api/v1` and `/api/v2`, each test hook and both sockets declare who
+  may call them (no credential, any signed-in caller, a bearer token, a person at a browser, a
+  credential that holds `person`, or `person` and `approve`, the caller's own session, the Legion
+  daemon, a CI job's results token, a credential that names an author, or, on the follow and
+  unfollow routes of an ask and a comment thread, a person or the session the path names), and the
+  server refuses to start with a route that declares none. A caller the rule does not admit is
+  refused before its request's query, body or path ids are read, except the checks that judge a
+  session or an actor the body names, and the results and follower rules, which run after the
+  project check. Every answer to a valid request stays the one it was, but the answers below,
+  which showed a reader something of a project it may not read. Each route also names the owner
+  operations its handler may make, and an owner read or lookup its route does not name fails the
+  request. The kept answers of the issue event feeds and the comment lists, and their ETags, carry
+  the reader's sight, so no reader is served the bytes or a `304` of a list read under another
+  reader's sight, and a live frame of an ask event on `/ws/live` carries the `referenced_by_count`
+  its subscriber counts, as that subscriber's own read of the event log does.
+
+  A reader is answered as if an issue, a session or a repository it may not read did not exist:
+  an event that names such an issue reads as it would where that issue did not exist, in the event
+  logs, the issue feeds and the live socket (a `child.*` or `result.*` event about it is not
+  served; a `parent` reads `null`, and its key leaves `ancestors`, `blocked_by` and `forced.past`);
+  an issue whose parent is such an issue reads `parent: null` in the issue reads, the listings, the
+  architecture tree and the answers of the writes of both versions, and a listing filtered by
+  `?parent=` of such an issue lists none and counts 0, while a write keeps a hidden parent it does
+  not name and each hidden blocker, a `blocked_by` it names included;
+  the App's installation on a repository the caller may not see reads `installed: false`;
+  `GET /api/v1/issues/{key}/subscribers` answers `[]` and `DELETE
+  /api/v1/issues/{key}/subscribers/{session_id}` `404 SUBSCRIBER_NOT_FOUND` for an issue the caller
+  may not read, as for a key no issue holds, without asking the listener; and a
+  person no `people` row holds reads as a full member in every arm of the access rule. A write of
+  a session group that holds a session its writer may not see, its delete included, answers `409
+  SESSION_GROUP_HOLDS_UNSEEN` and writes nothing. `POST /api/v1/deploys` and `POST
+  /api/v2/deploys` answer `404 NOT_FOUND` for a repository no project the caller sees holds, which
+  includes a repository no project holds at all, where they recorded the deploy before. A going
+  question of a project its asker may not see is recorded as one of a key no project holds: of no
+  project, with the key in the new nullable column `going_requests.asked_project`.
+  While a project is private, `GET /api/v1/search-records` and `GET /api/v2/search-records` list
+  a search that named no project only to its maker and to a reader who sees every project, as
+  they list a search that named more projects than its record keeps, since such a search ran over
+  every project its maker saw; with no project private they list it as before.
+  `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` count the items of no project (a
+  conversation's files, a message on no issue) only for a reader who sees every project while a
+  project is private.
+  A change of a person's member kind is announced as every other change of what someone sees is, so
+  a full member made limited stops receiving, at once, the events a public project sends on an open
+  `/ws/live` subscription.
+time: 2026-12-03T03:17:05Z
+custom:
+    Issue: INFRA-7328

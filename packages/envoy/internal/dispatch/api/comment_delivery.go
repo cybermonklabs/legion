@@ -1323,9 +1323,8 @@ type createCommentDeliveryInput struct {
 }
 
 func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createCommentDeliveryInput
@@ -1334,6 +1333,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1520,10 +1520,6 @@ func (s *server) planCommentReply(
 }
 
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1958,7 +1954,7 @@ func queueAnsweredDelivery(
 		return nil
 	}
 	var err error
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerDeliverySession, func(b *store.WriteBatch) {
 		if err = graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
 			return
 		}

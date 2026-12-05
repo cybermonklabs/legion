@@ -148,6 +148,7 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, map[string]bool{afterMergeC1: true}, "main",
 		func(string, string) (int, string) { return http.StatusOK, "ahead" }, nil)
 	handler, database, _ := newTestServer(t, options)
+	holdDeployRepository(t, database, "acme/widgets")
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", deployBody("worker", afterMergeC2), "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "DEPLOY_COMMIT_UNKNOWN") {
 		t.Fatalf("an absent commit: %d %s", refused.Code, refused.Body)

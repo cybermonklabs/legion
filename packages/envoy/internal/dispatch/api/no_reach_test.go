@@ -111,12 +111,12 @@ func onePersonRead(t *testing.T) {
 			t.Fatalf("%s %s shares its description with the person read", other.Method, other.Pattern)
 		}
 	}
-	if read.Auth != authAny {
-		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
+	if read.Caller.Kind != callerPerson {
+		t.Fatalf("the person read's caller rule is %s, want %s: a person reaches it and nobody else", read.Caller.Kind, callerPerson)
 	}
-	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
-		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
-			read.OAuthScopes, want)
+	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.Caller.scopes()), want) {
+		t.Fatalf("the person read needs %v, want %v, which is how the caller gate refuses the shared token (gateCallerRule)",
+			read.Caller.scopes(), want)
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
 	// or an edge to walk is what this route exists not to take.
@@ -477,7 +477,7 @@ func threeBadRequests(t *testing.T) {
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
-		if route.Auth == authPublic {
+		if route.Caller.Kind == callerNone {
 			continue
 		}
 		response := personPageRequest(t, handler, routeProbePath(route.Pattern), "")
@@ -927,7 +927,7 @@ type crossProject struct {
 // document and a block of each document, an architecture source, a spec source, and the Legion
 // daemon it names with a read of it; a second project with an issue, which the cross-project probe
 // addresses them under; one priority, which belongs to neither project and is read at its own id;
-// and one deploy of a repository, which belongs to no project and is read by its repository. Under
+// and one deploy of a repository, which a third project holds and which is read by its repository. Under
 // the second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write,
@@ -1020,8 +1020,10 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	owned.priority = createTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	// A deploy is written through its route, as a person writes one, because the read of a
 	// repository's deploys answers an empty list for a repository Dispatch holds none of, and its
-	// traversal probe would read nothing.
+	// traversal probe would read nothing. Its repository is one a project holds, since a deploy of
+	// a repository no project the caller sees holds answers 404 (deployRepositoryKnown).
 	owned.deployRepo = "acme/widgets"
+	holdDeployRepository(t, database, owned.deployRepo)
 	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record
@@ -1155,8 +1157,8 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 //
 //   - the step write, its commits write, its rating, its experiment and the plan write each record
 //     only for the session of the Legion daemon of the key's project and refuse any other writer
-//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
-//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
+//     403 STEP_WRITER before the handler reads the id (their caller rule, callerLegionDaemon,
+//     gateCallerRule and gateCallerRuleLate),
 //     so each is sent over the deployment's shared agent credential, which proves no session,
 //     naming the session of the other project's daemon, with a body each accepts: the rating
 //     carries one, the experiment write an experiment and its variant, and the plan write the

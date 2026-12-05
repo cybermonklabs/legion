@@ -441,9 +441,6 @@ type legionBoardWaiting struct {
 // in its header; a project that does not exist is 404 PROJECT_NOT_FOUND, and a malformed key 400
 // INVALID_PROJECT (legionProject).
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return

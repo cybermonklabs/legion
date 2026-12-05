@@ -6,34 +6,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// actingReader is the credential a read of the graph answers for: the person at the browser,
+// requestReader is the credential a read of the graph answers for: the person at the browser,
 // the session a broker-issued token proved, or the person a personal token belongs to, as the
 // record stores an actor (model.Actor.Recorded). Every read that reaches the node and tuple
 // store takes one, and a node reserved for its author answers to that author alone - to a
 // reader who is anybody else, such a node is one the graph does not hold (refs' visibility
 // registry).
 //
-// A request whose credential does not resolve is the caller's error, answered as every gate on
-// this server answers one; a route that admits an unauthenticated caller gets the zero actor,
-// which proves no author (graphstore.ProvesAuthor) and so reads no author-private node.
-func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+// It is the caller the route's caller gate admitted (admittedCaller): every route that reads the
+// graph states a rule that mounts the gate, and the four that state callerNone (the two route
+// indexes and the two block schemas) read no graph. ok is false once admittedCaller has written
+// its 500 for a request that carries no admitted caller.
+func (s *server) requestReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	return actor.Recorded(), true
-}
-
-// requestReader is the credential actingReader resolves, for a helper that holds the request
-// behind a gate that already admitted it and writes no refusal of its own: a credential that does
-// not resolve reads as the zero actor, which proves no author and so reads no author-private node.
-func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}
-	}
-	return actor.Recorded()
 }
 
 // everyReader is who a read of the graph answers for when what it reads is kept or sent where
@@ -52,9 +41,10 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 //     commentActionAs and writeComment, which both versions' comment writes run) is written
 //     into the document every reader of that document reads;
 //   - a comment list (answerCommentList, and the pages of it /api/v2 answers,
-//     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers under its owner and
-//     its ETag and handed to the next reader whose request names the same pair, so an answer read
-//     for one person would be served to another;
+//     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers, and validated, under
+//     its owner's content validator (commentListValidator), made of no reader, beside the
+//     reader's sight (listAnswerKey): its rows are read alike for every reader, so its bytes are
+//     a function of what those two name;
 //   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.

@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
-		Read: artifactIncludeRead,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerLookupDocumentBlockAnchors, store.OwnerLookupOpenApprovalAsks, store.OwnerLookupOwnerWindows},
+		Read:       artifactIncludeRead,
 		Description: "Read one artifact, of any owner and any kind. " +
 			artifactRowText + " " + artifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactV2,

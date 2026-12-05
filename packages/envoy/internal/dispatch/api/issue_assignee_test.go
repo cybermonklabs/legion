@@ -478,7 +478,7 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 }
 
 // GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
+// decides the routes it may call (gateCallerRule): every scope of a person's own credential for a
 // person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
 // maker gave it, none at all for the two credentials a deployment configures rather than a person,
 // and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the

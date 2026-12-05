@@ -49,7 +49,7 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerIssueAncestors, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			with recursive ancestors as (
 				select p.key, p.parent_key, 1 as depth
@@ -137,7 +137,7 @@ type IssueDescendant struct {
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
 func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
+	return readIssueDescendantRows(ctx, q, store.OwnerIssueDescendants, key, issueDescendantRowsStatement, "")
 }
 
 // IssueInheritingDescendantRows is every issue below the issue key on `child_of` that takes its
@@ -166,7 +166,7 @@ func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDes
 // the write appends the event of an issue its writer does not see as the owner and neither answers
 // nor publishes it (api's queueInheritedPriorityEvents).
 func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
+	return readIssueDescendantRows(ctx, q, store.OwnerPriorityDescent, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
 // IssueInheritingDescent is the recursive term, named term, of the descent from seeds to every
@@ -243,15 +243,16 @@ var (
 )
 
 // readIssueDescendantRows reads statement, the statement of IssueDescendantRows or of
-// IssueInheritingDescendantRows, from the issue key through q as the owner (store.AsOwnerIn), and
+// IssueInheritingDescendantRows, from the issue key through q as the owner (store.AsOwnerIn) under
+// rule, the caller's owner rule (store.OwnerIssueDescendants or store.OwnerPriorityDescent), and
 // answers its rows; the empty key answers [] and reads nothing. A failure names the descendants of
 // key, followed by what, which says which of them the walk keeps ("" for every one).
-func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, what string) ([]IssueDescendant, error) {
+func readIssueDescendantRows(ctx context.Context, q Queryer, rule store.OwnerRule, key, statement, what string) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
 	var descendants []IssueDescendant
-	if err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, statement, key)
 		if err != nil {
 			return fmt.Errorf("read the descendants of %s%s: %w", key, what, err)

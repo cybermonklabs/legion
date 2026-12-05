@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,6 +243,36 @@ func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 	return values, nil
 }
 
+// ViewerDigest is a digest of the viewer settings a request pool sends for a request
+// (ViewerSettingsDigest): a fixed 32 bytes, so a comparable key can hold it whole.
+type ViewerDigest [sha256.Size]byte
+
+// ViewerSettingsDigest is the digest of the settings a request pool sends for viewer
+// (settingValues): the projects it sees, its person, whether it is open, its session, whether the
+// deployment holds a private project, and its credential, each value hashed after its length, so
+// no two lists of values hash one input. Those six values are everything a row-security policy
+// reads of a request: the viewer reader functions are the only readers of the settings
+// (viewerSettingsSelect), and the fast path every policy opens with (readsEveryRow) is two of
+// them. So two requests of one digest are passed the same rows by every policy, and a change of
+// any setting a policy reads changes the digest. A viewer whose settings cannot be sent reads no
+// row at all, since the pool refuses its first statement before any SQL (settingValues), and its
+// digest is the zero digest, which no sendable viewer's is.
+func ViewerSettingsDigest(viewer model.Viewer) ViewerDigest {
+	values, err := settingValues(viewer)
+	if err != nil {
+		return ViewerDigest{}
+	}
+	// A viewer's values fit this buffer unless it sees hundreds of projects, so the input is
+	// usually written where it allocates nothing.
+	var buffer [512]byte
+	input := buffer[:0]
+	for _, value := range values {
+		input = binary.AppendUvarint(input, uint64(len(value)))
+		input = append(input, value...)
+	}
+	return ViewerDigest(sha256.Sum256(input))
+}
+
 // queue queues the settings statement into batch, its values as its arguments: the form a
 // pipeline carries it in (sendPipeline).
 func (s *viewerSettings) queue(batch *pgx.Batch) {
@@ -323,11 +355,21 @@ func quoteLiteral(query *strings.Builder, value string) {
 // at a cut, and of a transaction for one statement under a viewer that no pipeline carries
 // (pipelines). A settings statement that fails fails the begin, and pgxpool closes the connection
 // it leaves inside the failed transaction rather than give it back.
+//
+// A transaction begun with settings, a request pool's under a viewer, is handed on as a checkedTx,
+// which checks each statement sent in it, and in each savepoint it opens, for the owner lookups it
+// calls (checkOwnerLookups) before it is sent, whichever of those transactions it is; around it is
+// a trackedTx that holds the settings, to which Pool.begin adds its hold mark and BeforeCommit step.
 func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
-	if settings != nil {
-		options.BeginQuery = settings.beginWith(options)
+	if settings == nil {
+		return p.pool.BeginTx(ctx, options)
 	}
-	return p.pool.BeginTx(ctx, options)
+	options.BeginQuery = settings.beginWith(options)
+	tx, err := p.pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedTx{Tx: checkedTx{tx}, settings: settings}, nil
 }
 
 // A request pool runs each statement of Query, QueryRow and Exec, and each batch of SendBatch,
@@ -389,8 +431,13 @@ const (
 // sendPipeline takes a connection of p and sends on it, as one batch, the begin, settings, the
 // caller's statements queued and the commit, and reads the begin's and the settings' results, so
 // what is left to read is the caller's results and then the commit's. A begin or settings that fail
-// end the pipeline (end), and their error is answered.
+// end the pipeline (end), and their error is answered. Each statement queued is checked for the
+// owner lookups it calls (checkOwnerLookups) first: one that calls a lookup the request's owner
+// rules do not name answers ErrOwnerRuleNotNamed, and nothing is sent, no connection taken.
 func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queued ...*pgx.QueuedQuery) (*statementPipeline, error) {
+	if err := checkQueuedOwnerLookups(ctx, queued); err != nil {
+		return nil, err
+	}
 	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -780,6 +827,12 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // back before it returns, also when fn fails; on a transaction of any other role it runs fn and
 // changes no role (plan D5).
 //
+// rule is the owner operation fn makes (OwnerRule). Where ctx carries owner rules (WithOwnerRules)
+// that do not name it, AsOwner runs nothing and answers ErrOwnerRuleNotNamed, before it decides
+// whether tx needs the switch, so a deployment whose every project is public, where nothing
+// switches, refuses it too. A context that carries no rules, the server's own work, checks
+// nothing.
+//
 // A transaction the request pool began says what it runs as and what its policies pass in the
 // settings it began with (viewerSettings). One not run as RequestRole runs fn as it is, and so does
 // one the system pool began, which carries no settings and runs as the owner already. So does one
@@ -800,7 +853,15 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 //
 // Whether it switches is switchesToOwner's answer, which a write phase's owner section
 // (QueueAsOwner) reads too.
-func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
+func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) error) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
+	return asOwner(ctx, tx, fn)
+}
+
+// asOwner is AsOwner once its rule is checked: the switch to the owner, fn, and the switch back.
+func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	switches, err := switchesToOwner(ctx, tx)
 	if err != nil {
 		return err
@@ -858,6 +919,11 @@ type Queryer interface {
 // AsOwnerIn runs fn as the table owner on q, for a rule that reads through AsOwner and may be
 // handed a pool or a transaction (plan D5).
 //
+// rule is the owner operation fn makes, which AsOwnerIn checks before any of its three arms runs,
+// as AsOwner checks it: where ctx carries owner rules (WithOwnerRules) that do not name it, it runs
+// nothing, opens no transaction and answers ErrOwnerRuleNotNamed, whether or not the arm would
+// switch the role.
+//
 // On a transaction it is AsOwner: fn runs on q itself, so it sees that transaction's own
 // uncommitted writes and takes no second connection.
 //
@@ -874,12 +940,15 @@ type Queryer interface {
 // system pool runs it as the owner it runs as, adding no statement. A statement sent through what
 // fn was handed after AsOwnerIn returns is refused (errOwnerReadEnded).
 //
-// Any other q gets a transaction of its own, opened on q (pgx.BeginFunc), in which fn runs through
-// AsOwner.
-func AsOwnerIn(ctx context.Context, q Queryer, fn func(q Queryer) error) error {
+// Any other q gets a transaction of its own, opened on q (pgx.BeginFunc), in which fn runs as
+// AsOwner runs it.
+func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer) error) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
 	switch q := q.(type) {
 	case pgx.Tx:
-		return AsOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
+		return asOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
 	case *Pool:
 		owner := &ownerStatements{pool: q}
 		defer owner.ended.Store(true)
@@ -888,7 +957,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, fn func(q Queryer) error) error {
 		Begin(context.Context) (pgx.Tx, error)
 	}:
 		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
-			return AsOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
+			return asOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
 		})
 	}
 	return fmt.Errorf("store: a rule read as the owner runs on a pool or in a transaction, and %T is neither and opens none", q)

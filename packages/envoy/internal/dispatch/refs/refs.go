@@ -194,7 +194,7 @@ func (r Replacement) SettlingForms() Replacement {
 // viewers of that object. Neither statement returns a row: the writer reads its references through
 // that policy, which names nothing it does not see.
 func (r Replacement) Queue(b *store.WriteBatch) {
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerReferenceRows, func(b *store.WriteBatch) {
 		b.Queue("clear references", `
 			delete from refs
 			where from_kind = $1 and from_id = $2 and to_kind = any($5)
@@ -330,7 +330,7 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		refsID, refsArgs = "$3", append(refsArgs, *eventID)
 		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerReferenceRows, func(b *store.WriteBatch) {
 		b.Queue("stamp references", `
 			update refs set source_seq = `+refsID+`
 			where from_kind = $1 and from_id = $2 and source_seq is null
@@ -614,7 +614,7 @@ func resolveIssueExistenceAsOwner(ctx context.Context, q Queryer, keys []string)
 		return map[string]struct{}{}, nil
 	}
 	var found map[string]struct{}
-	if err := store.AsOwnerIn(ctx, q, func(ownerQ store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerBareKeyExistence, func(ownerQ store.Queryer) error {
 		var err error
 		found, err = resolveIssueTargets(ctx, ownerQ, keys)
 		return err

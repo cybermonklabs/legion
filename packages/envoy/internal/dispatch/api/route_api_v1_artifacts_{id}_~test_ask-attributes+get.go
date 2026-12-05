@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/_test/ask-attributes",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Test hook: read the attributes each ask block of a document holds in this process's live tree.",
 	Handler:     (*server).getLiveAskAttributes,
 	TestHook:    true,

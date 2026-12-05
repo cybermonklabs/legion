@@ -465,18 +465,33 @@ func Empty(t testing.TB) string {
 }
 
 // templates are the templates this test binary made, by key, each once: Open's (openKey), each
-// OpenFrom caller's and each Filled's. Run drops every one of them.
+// OpenFrom and OpenFromTemplate caller's, and each Filled's. Run drops every one of them.
 var templates = struct {
 	sync.Mutex
 	byKey map[string]*templateDatabase
 }{byKey: map[string]*templateDatabase{}}
 
-// templateDatabase is one template: once makes it, name is its database, and err is why it could
-// not be made.
+// templateDatabase is one template: once makes it, made is closed once that making has returned
+// whatever it answered (what a template made from this one waits for, OpenFromTemplate), name is
+// its database, and err is why it could not be made.
 type templateDatabase struct {
 	once sync.Once
+	made chan struct{}
 	name string
 	err  error
+}
+
+// templateEntry is key's template, a new one no test has made yet where no test has asked for
+// key before.
+func templateEntry(key string) *templateDatabase {
+	templates.Lock()
+	defer templates.Unlock()
+	entry := templates.byKey[key]
+	if entry == nil {
+		entry = &templateDatabase{made: make(chan struct{})}
+		templates.byKey[key] = entry
+	}
+	return entry
 }
 
 // emptyTemplate is the database Open's template, each OpenFrom caller's and Empty's database copy:
@@ -568,6 +583,40 @@ func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bo
 		t.Fatalf("prepare template database %q: %v", key, err)
 	}
 	return clone(t, name)
+}
+
+// OpenFromTemplate is OpenFrom for a template made from another template of this binary's, the
+// one of the key from, rather than from template1: it returns a store on a new database cloned
+// from the template of key, dropped after t ends. The template of key is made once per key, by the
+// first test that asks: a file copy of from's template (cloneStatement) with JIT off, whose
+// connection string seed is given, which seed writes its rows into and leaves with no connection
+// open, then closed to connections, as OpenFrom makes one. So it holds every row from's template
+// holds, with the same ids, and the rows seed adds. A test must have asked for from already, with
+// Open, OpenFrom, OpenFilled or OpenFromTemplate: OpenFromTemplate waits until from's template is
+// made, and fails t naming both keys where no test has asked for from or from's template could not
+// be made. A template whose seed failed, or ended its test, fails every test that asks for it
+// again.
+func OpenFromTemplate(t testing.TB, key, from string, seed func(databaseURL string) error) *store.Store {
+	t.Helper()
+	ready(t)
+	if key == from {
+		t.Fatalf("storetest.OpenFromTemplate: the template %q cannot be made from itself", key)
+	}
+	templates.Lock()
+	source := templates.byKey[from]
+	templates.Unlock()
+	if source == nil {
+		t.Fatalf("storetest.OpenFromTemplate: the template %q is made from the template %q, which no test of this binary has asked for: make %q first, with Open, OpenFrom, OpenFilled or OpenFromTemplate", key, from, from)
+	}
+	<-source.made
+	if source.err != nil {
+		t.Fatalf("storetest.OpenFromTemplate: the template %q is made from the template %q, which could not be made: %v", key, from, source.err)
+	}
+	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
+		return makeTemplate(key, end, bounded, source.name, "seed", func(_, databaseURL string) error {
+			return seed(databaseURL)
+		})
+	})
 }
 
 // makeOpen answers Open's template, made where no caller has made it yet (makeTemplate). It is
@@ -696,14 +745,9 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 // its test leaves. A caller after the maker gets what the maker got: the template's database, or
 // why it could not be made.
 func makeTemplate(key string, end time.Time, bounded bool, from, step string, fill func(name, databaseURL string) error) (string, error) {
-	templates.Lock()
-	entry := templates.byKey[key]
-	if entry == nil {
-		entry = &templateDatabase{}
-		templates.byKey[key] = entry
-	}
-	templates.Unlock()
+	entry := templateEntry(key)
 	entry.once.Do(func() {
+		defer close(entry.made)
 		// Set first, and cleared only once fill returns, so a fill that ends its test
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
@@ -720,6 +764,8 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
+		// A setting of a database's own is no file of it, so a copy of from's template is given
+		// its own.
 		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name)); err != nil {
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
 			return

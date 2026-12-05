@@ -159,8 +159,12 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
-				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				body := map[string]any{"words": "Which way does the tour go?"}
+				if tour.fixedProject != "" {
+					body["project"] = tour.fixedProject
+				}
+				return tourRequest{Body: body, As: alice}
 			},
 		},
 		{
@@ -177,11 +181,21 @@ func miscTourSteps() []tourStep {
 		{
 			// A program of its own for each send, so each send records a deploy rather than naming
 			// another send's build again. GitHub answers no installation of the repository, so the
-			// commit is not proven absent and the deploy is recorded.
+			// commit is not proven absent and the deploy is recorded. A deploy of a repository no
+			// project the caller sees holds answers 404 (deployRepositoryKnown), so a project of its
+			// own holds the repository as its default, as alice's own project would.
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				repo := tour.fixedRepo
+				if repo == "" {
+					repo = "acme/widgets"
+					project := tour.project(t)
+					if _, err := tour.database.Pool.Exec(t.Context(), `update projects set default_repo = $2 where key = $1`, project, repo); err != nil {
+						t.Fatalf("make %s's default repository %s: %v", project, repo, err)
+					}
+				}
 				return tourRequest{Body: map[string]any{
-					"repo": "acme/widgets", "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
+					"repo": repo, "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
 				}, As: alice}
 			},
 		},
@@ -199,9 +213,13 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				member := "session-tour-" + uuid.NewString()
+				if tour.freshGroupSession != nil {
+					member = tour.freshGroupSession(t)
+				}
 				return tourRequest{Body: map[string]any{
-					"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
+					"name": "tour group " + uuid.NewString(), "sessions": []string{member},
 				}, As: alice}
 			},
 		},
@@ -262,8 +280,12 @@ func (tour *routeTour) goingRequest(t *testing.T) string {
 // sessionGroup makes a Delivery session group of one session of its own, answering its id.
 func (tour *routeTour) sessionGroup(t *testing.T) string {
 	t.Helper()
+	member := "session-tour-" + uuid.NewString()
+	if tour.freshGroupSession != nil {
+		member = tour.freshGroupSession(t)
+	}
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
+		"name": "tour group " + uuid.NewString(), "sessions": []string{member},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())

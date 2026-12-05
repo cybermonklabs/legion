@@ -42,9 +42,6 @@ type slowWriteRecord struct {
 // that method and path; delay_ms 0 disarms it. Test-only: mounted only under
 // Deps.TestHooksEnabled.
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input slowWriteInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

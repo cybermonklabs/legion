@@ -147,9 +147,6 @@ type createAskInput struct {
 }
 
 func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owner) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -474,9 +471,6 @@ type editAskInput struct {
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -540,13 +534,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			return model.Ask{}, false
 		}
 	}
-	// The person this credential acts for, where it holds the `person` scope, resolved here and
-	// not at the author check below: resolving a credential reads the store, and the pool
-	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person. The same
-	// read is the writer the check of who writes an issue's spec or Verification document judges.
+	// The person this credential acts for, where it holds the `person` scope, read from the caller
+	// the route's caller gate admitted (actingPerson) before the transaction the next lines open.
+	// It is nil for every credential that is nobody's person. The same read is the writer the check
+	// of who writes an issue's spec or Verification document judges.
 	var asThePerson *model.Actor
-	writer := s.specWriterOf(r, actor)
+	writer, ok := s.specWriterOf(w, r, actor)
+	if !ok {
+		return model.Ask{}, false
+	}
 	if writer.person {
 		person, held := s.actingPerson(w, r)
 		if !held {
@@ -799,9 +795,6 @@ type openAsksResponse struct {
 // author responsible for the next reply. An ask is open as the Inbox picks it: its row's state and
 // its node's (askOpenOf).
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	if sessionID == "" && project == "" {
@@ -961,7 +954,7 @@ type issueAskRow struct {
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
@@ -979,7 +972,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -1070,10 +1063,10 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}

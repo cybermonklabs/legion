@@ -9,6 +9,7 @@ import (
 func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
+	holdDeployRepository(t, rig.database, "acme/widgets")
 	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
 		"name": "unbound-deployer", "scopes": []string{},
 	})
@@ -47,6 +48,7 @@ func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 func TestADeployKeepsTheCredentialProvedSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
+	holdDeployRepository(t, rig.database, "acme/widgets")
 	caller := newBrokerCaller(t)
 	const token = "the-deployers-session-bound-token"
 	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))

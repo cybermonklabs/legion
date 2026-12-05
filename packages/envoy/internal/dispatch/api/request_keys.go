@@ -202,6 +202,35 @@ type keyedRoute struct {
 	reread keyedReread
 }
 
+// underOwnerRules is route with each function of its route that the keyed layer runs outside the
+// handler - its replay, its reread and its refuse - run on a context that carries rules, the owner
+// operations the declaration of the mount named name says its route may make, as
+// withRouteOwnerRules runs the handler: a repeat answered from what the key holds, and a refusal
+// the layer answers in the route's shape, make their owner operations under the route's
+// declaration, and each one it does not name fails (store.ErrOwnerRuleNotNamed). A function route
+// lacks stays nil, which the layer reads as the route having none.
+func (route keyedRoute) underOwnerRules(name string, rules []store.OwnerRule) keyedRoute {
+	ruled := func(r *http.Request) *http.Request {
+		return r.WithContext(store.WithOwnerRules(r.Context(), name, rules))
+	}
+	if replay := route.replay; replay != nil {
+		route.replay = func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte) {
+			replay(w, ruled(r), recovery, stored)
+		}
+	}
+	if reread := route.reread; reread != nil {
+		route.reread = func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+			reread(s, w, ruled(r), id, status, stored)
+		}
+	}
+	if refuse := route.refuse; refuse != nil {
+		route.refuse = func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+			refuse(w, ruled(r), err, recovery)
+		}
+	}
+	return route
+}
+
 // keyedReplays is every route whose write commits a recovery point, by method and pattern: the
 // writes that also deliver to sessions, whose deliveries a repeat finishes, and the status change,
 // whose steps a repeat finishes. Each key names a registered route
@@ -358,9 +387,10 @@ type requestKeyClaim struct {
 type requestKeyClaimKey struct{}
 
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
-// neither verifies one bearer twice in a request nor presents one DPoP proof twice: keyedWrites
-// resolves before its handler, and decideBrokerToken decides a DPoP presentation before any of
-// them (broker_token.go).
+// neither verifies one bearer twice in a request nor presents one DPoP proof twice:
+// decideBrokerToken decides a DPoP presentation before any layer runs (broker_token.go),
+// withViewer resolves and carries the request's caller once, and gateCallerRule carries the
+// caller it admitted to every layer and handler behind it (admittedCaller).
 type resolvedCallerKey struct{}
 
 // resolvedCaller is that decision. err is the refusal where the credential did not resolve,
@@ -398,7 +428,8 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 
 // keyedWrites wraps the write using the mounted route's fingerprint, body limit, replay and
 // reread rules. The issue PATCH chooses status-change recovery only for the decoded status-change
-// form, so the ordinary PATCH still replays its saved answer.
+// form, so the ordinary PATCH still replays its saved answer. The route's replay, reread and
+// refuse run under its owner rules, as its handler does (keyedRoute.underOwnerRules).
 //
 // A keyed request's handler finishes on the server whatever its client does: it runs on its
 // request's context with the client's cancellation taken off (context.WithoutCancel), bounded by
@@ -419,12 +450,14 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	name := method + " " + pattern
+	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}.
+		underOwnerRules(name, mounted.OwnerRules)
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
-				route = selected
+				route = selected.underOwnerRules(name, mounted.OwnerRules)
 			}
 		}
 		key, present, err := requestKeyHeader(r)
@@ -437,12 +470,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.refuseKeyed(w, r, route, err, nil)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		if r.ContentLength > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return

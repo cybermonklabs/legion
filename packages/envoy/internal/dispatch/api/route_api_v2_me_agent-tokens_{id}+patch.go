@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		CreatesCredential: true,
 		Description: "Replace the scopes, project list, or both of one of the caller's personal agent tokens " +
 			"({scopes?, projects?}). Omit a field to keep its value. With neither field the response is 400 " +
@@ -23,11 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND if the caller does not hold the token.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		OAuthScopes: v2SettlesScope,
-		Scope:       scopeSession,
-		IDs:         v2TokenIDs(),
+		Body:  requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
+		Shape: routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope: scopeSession,
+		IDs:   v2TokenIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal, tokenProjectsInvalidRefusal,
 			{Condition: apicode.TokenPatchEmpty, Code: apicode.TokenScopesInput},

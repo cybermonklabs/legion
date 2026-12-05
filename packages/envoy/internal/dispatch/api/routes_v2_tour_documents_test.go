@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -71,10 +72,16 @@ func documentsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				session := "session-tour-files-" + uuid.NewString()[:8]
+				name := "tour-report.txt"
+				if tour.fixedRecipient != "" {
+					session = tour.recipientID()
+					name = fmt.Sprintf("tour-report-%d.txt", tour.keys.Add(1))
+				}
 				return tourRequest{
-					Path: map[string]string{"session_id": "session-tour-files-" + uuid.NewString()[:8]},
-					Body: upload("tour-report.txt"), As: alice,
+					Path: map[string]string{"session_id": session},
+					Body: upload(name), As: alice,
 				}
 			},
 		},
@@ -338,9 +345,13 @@ func documentsTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				name := "tour-design.md"
+				if tour.fixedProject != "" {
+					name = fmt.Sprintf("tour-design-%d.md", tour.keys.Add(1))
+				}
 				return tourRequest{
 					Path: map[string]string{"key": tour.project(t)},
-					Body: map[string]any{"name": "tour-design.md", "content": "# Design\n\nThe tour's design.\n"}, As: alice,
+					Body: map[string]any{"name": name, "content": "# Design\n\nThe tour's design.\n"}, As: alice,
 				}
 			},
 			Missing: projectMissing,

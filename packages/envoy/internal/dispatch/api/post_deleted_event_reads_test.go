@@ -316,7 +316,7 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 			return socketReplay(t, "before", "comment.created", "message.created")
 		}},
 		// attachPostMarks, through readEvents of the issue; the delete appends message.deleted,
-		// which moves the validator (eventFeedETag).
+		// which moves the validator (eventFeedValidator).
 		{"2.3 GET /api/v1/issues/{key}/events under the ETag given before a message's delete", []logged{message}, feedRead},
 	}
 	for _, row := range rows {

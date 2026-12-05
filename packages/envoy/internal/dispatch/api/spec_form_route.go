@@ -28,9 +28,6 @@ type specFormQuery struct {
 // request or an approval of that version. The judgment runs on the request's context, so a caller
 // that hangs up stops it.
 func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool := s.deps.Store.Pool
 	artifact, err := s.loadArtifact(r.Context(), pool, r.PathValue("id"))
 	if err != nil {

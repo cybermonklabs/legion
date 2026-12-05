@@ -81,7 +81,7 @@ type decisionSection struct {
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}

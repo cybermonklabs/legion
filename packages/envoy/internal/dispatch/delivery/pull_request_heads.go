@@ -460,7 +460,7 @@ func writeHeadAttributionAndLinkRead(
 				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 			}
 		}
-		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, store.OwnerUnparkLinkedRead, func(b *store.WriteBatch) {
 			b.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
 		})
 		return nil
@@ -1713,7 +1713,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 // request the refresh was asked for, as with every project public, and the statement returns no
 // row the caller reads.
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull, canonical string, number int, now time.Time) error {
-	err := store.AsOwnerIn(ctx, pool, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, pool, store.OwnerStampRefusedWindowHead, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `
 			with stamped as (`+stampPullRequestHeadChecked+`
 				returning number, state, issue_key
@@ -1773,7 +1773,7 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := store.AsOwnerIn(ctx, pool, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, pool, store.OwnerLinkedHeadsUnread, func(q store.Queryer) error {
 		return leaveHeadsUnread(ctx, q, repos, numbers)
 	}); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
@@ -1838,7 +1838,7 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(repos) == 0 {
 		return
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerLinkedReadsOwed, func(b *store.WriteBatch) {
 		b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
 			repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	})
@@ -1898,7 +1898,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db store.Queryer, repo 
 	if (stopOnError && unread != nil) || len(a.mergeWindow) == 0 {
 		return unread, nil
 	}
-	owed = store.AsOwnerIn(ctx, db, func(q store.Queryer) error {
+	owed = store.AsOwnerIn(ctx, db, store.OwnerOweWindowReads, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 		if err != nil {
 			return err

@@ -80,8 +80,13 @@ func realCallerSQL(alias string) string {
 // project holds. A record whose search named more projects than it kept (project_count above the
 // keys it holds) cannot name the rest, so only a reader who sees every project of the deployment
 // sees it, judged now: a flag set when it was stored would go stale once a project turned private.
-// A record that names none belongs to no project, so only an open reader sees it
-// (access.OpenClause), never a restricted member.
+// A record that names none is a search over every project its maker saw, private ones included, so
+// only its maker and a reader who sees every project of the deployment see it, as the record that
+// cannot name the rest. With no project private every open reader sees every project, so it passes
+// every open reader; never a restricted member's other than her own.
+// search_records' policy holds the same rule (dispatch_search_record_visible, migration
+// 20261203144126_search_record_of_no_project), and the maker is matched as its strict match does
+// (searchRecordMakerSQL).
 //
 // A record whose caller names a person is seen only by a reader the person rule lets see that
 // person (access.PersonClause): a person's browser (caller kind user), a personal agent token
@@ -102,7 +107,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
 		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
-		else ` + open + ` end)
+		else ` + searchRecordMakerSQL(alias, viewerParam) + ` or ` + everyProject + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
 	and (case
 		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
@@ -111,6 +116,26 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) or ` + person + `
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
 		else true end))`
+}
+
+// searchRecordMakerSQL is true where the viewer viewerParam binds made the search_records row
+// alias names, as search_records' policy matches its maker for a record of no project
+// (dispatch_search_record_visible, 20261203144126): a session's search by the viewer's session, and
+// a person's browser's, a personal token's and a broker token's that acts for a person by the
+// viewer's person, each login in its canonical form; and the search of a caller that names neither
+// (the shared token, a service, a results run, an anonymous request) by a viewer that names
+// neither, as every request of such a credential is.
+func searchRecordMakerSQL(alias, viewerParam string) string {
+	caller, kind := alias+".caller_id", alias+".caller_kind"
+	person := `public.dispatch_canonical_login(` + caller + `) = ` + access.ViewerPerson(viewerParam)
+	namesNoViewer := `(` + access.ViewerPerson(viewerParam) + ` is null and ` + viewerParam + `::jsonb->>'session' is null)`
+	return `coalesce(case
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + caller + ` = ` + viewerParam + `::jsonb->>'session'
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `
+			then case when starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
+				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) then ` + namesNoViewer + ` else ` + person + ` end
+		else ` + namesNoViewer + ` end, false)`
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at
@@ -303,9 +328,8 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // list the record; and the policy of search_records, which passes a record to the request role
 // only for the viewer who made it, would hide every other caller's record and its opened hits.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)
@@ -350,7 +374,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 // dismissals alone (dismissedAfterWritten).
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		return q.QueryRow(r.Context(),
 			`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
 			after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached)
@@ -430,7 +454,7 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	}
 	records := []searchRecordRead{}
 	var total int
-	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, statement,
 			query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
 			query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
@@ -536,7 +560,7 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	for index, record := range records {
 		ids[index], at[record.ID] = record.ID, index
 	}
-	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, searchRecordOpenedHits, ids)
 		if err != nil {
 			return fmt.Errorf("read the opened hits of the search records: %w", err)

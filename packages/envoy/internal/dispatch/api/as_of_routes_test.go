@@ -115,16 +115,20 @@ func asOfNotServedMessage(name string) string {
 }
 
 // asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
-func asOfProbe(route apiRoute, query string) *http.Request {
+// query, the probe body (routeProbeBody), a valid Idempotency-Key and a caller the route's rule
+// admits (admittedCallers): the person alice by the test identity's header, whose credential holds
+// every scope a row asks for, the shared token on a route whose rule refuses a person at a
+// browser, or a CI job's results token on the route whose rule admits that token alone. A caller
+// the rule refuses is refused before its as_of is read (gateCallerRule).
+func asOfProbe(t *testing.T, admitted admittedCallers, route apiRoute, query string) *http.Request {
+	t.Helper()
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
 		target += "?" + query
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	admitted.admit(t, route, request)
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
@@ -282,8 +286,11 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
+// request with as_of, its probe body and a valid Idempotency-Key from a caller its rule admits
+// (asOfProbe): a person whose credential holds every scope, the shared token on a row that
+// refuses a person at a browser, a CI job's results token on the row whose rule admits that
+// token alone, or a workload's service-account token the server lists on a row whose rule admits
+// such an account alone. Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -293,13 +300,16 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
 // records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
+// whose own scopes resolve the caller (GET /api/v1/inbox) runs its handler only when the caller
+// gate resolved the caller before the as_of gate put the cut on the context. Each row is counted
 // once its assertions have run, and the count is held to the rows the registered server mounts at
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject}})
+	served, admitted := rig.served, newAdmittedCallers(t, rig)
+	admitted.service = issuer.mint(t, serviceTokenAudience)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
@@ -317,7 +327,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, asOfProbe(route, query))
+		chain.ServeHTTP(response, asOfProbe(t, admitted, route, query))
 		if route.decoded() {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
@@ -327,7 +337,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(t, admitted, route, raw))
 				if refusal := gateRefusalOf(refusedRaw); len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), invalidQuery)
@@ -348,7 +358,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(t, admitted, route, raw))
 				refusal := gateRefusalOf(refusedRaw)
 				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
@@ -365,7 +375,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		}
 		recorder.runs = nil
 		present := httptest.NewRecorder()
-		chain.ServeHTTP(present, asOfProbe(route, ""))
+		chain.ServeHTTP(present, asOfProbe(t, admitted, route, ""))
 		if present.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) {
 			t.Errorf("%s answers as_of, and a request with none answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.runs)
@@ -390,7 +400,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	database, served, admitted := rig.database, rig.served, newAdmittedCallers(t, rig)
 	const name = "GET /api/v1/issues/{key}"
 	var route apiRoute
 	for _, row := range readOnlyTable() {
@@ -404,11 +415,12 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
 	// send sends query through the row's chain, a fresh recorder its handler.
-	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
+	send := func(t *testing.T, query string) (*httptest.ResponseRecorder, *cutRecorder) {
+		t.Helper()
 		recorder := &cutRecorder{}
 		route.Handler = recorder.handler
 		response := httptest.NewRecorder()
-		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
+		served.routeHandler(route).ServeHTTP(response, asOfProbe(t, admitted, route, query))
 		return response, recorder
 	}
 	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of
@@ -452,7 +464,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			if query == "" {
 				query = url.Values{asOfParameter: row.values}.Encode()
 			}
-			response, recorder := send(query)
+			response, recorder := send(t, query)
 			if row.wantCut != "" {
 				if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{row.wantCut}) {
 					t.Fatalf("the query %q answered %d %s with its handler's runs seeing the cuts %q, want one run under the cut %s",
@@ -472,7 +484,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			"than its own now() (the last attempt)", func() (string, bool) {
 			sent := databaseNow(t, database.Pool).Add(time.Second)
 			query := url.Values{asOfParameter: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
-			response, recorder := send(query)
+			response, recorder := send(t, query)
 			if len(recorder.runs) != 0 {
 				if now := databaseNow(t, database.Pool); !now.Before(sent) {
 					late := fmt.Sprintf("the query %q ran the handler, and the database's now() read after it, %s, is at or past the as_of sent",

@@ -24,7 +24,7 @@ import (
 // (project_proven_sessions.go). Naming a new source puts the issues of one more repository under
 // the person gate, so any credential that may write the project may add one. A removal, and a PUT
 // that moves a source to another branch, can take a repository's issues out of that gate, so each
-// needs the person scope: the DELETE's declaration states it (its OAuthScopes), and the PUT asks it
+// needs the person scope: the DELETE's declaration states it (its caller rule, callerPerson), and the PUT asks it
 // of its caller only when the row it would update names another branch (putSpecSource).
 
 // putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.
@@ -94,9 +94,12 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := owner + "/" + name
-	// Read off the credential before the transaction opens, as every read of the caller is: a
-	// sign-in's read takes a connection of the pool, which a held transaction's would deadlock.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	// Read from the caller the route's caller gate admitted (callerHoldsScope), before the
+	// transaction opens.
+	person, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -140,9 +143,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 // answers [], and one that does not exist is still a 404, as listProjectArchitectureSources
 // answers it.
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {

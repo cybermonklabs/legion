@@ -556,7 +556,18 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	refused := send(http.HandlerFunc(expired.createBroadcast))
+	// The handler reads the caller its route's caller gate admitted (admittedCaller), so the send
+	// goes through that gate, as the router mounts it in front of the handler.
+	var broadcast apiRoute
+	for _, route := range expired.routes() {
+		if route.Method == http.MethodPost && route.Pattern == "/api/v1/broadcasts" {
+			broadcast = route
+		}
+	}
+	if broadcast.Handler == nil {
+		t.Fatal("the route table holds no POST /api/v1/broadcasts")
+	}
+	refused := send(expired.gateCallerRule(broadcast, expired.createBroadcast))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a send whose budget ended before every session was read: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",

@@ -63,9 +63,6 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
 // record gives (sessionAnswersAtTheCut), after max_chars has cut the list.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

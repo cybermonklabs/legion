@@ -364,9 +364,6 @@ func reviewFromAnswer(selected []string, text *string) (string, *string, error) 
 
 // GET /api/v1/artifacts/{id}/reviews
 func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

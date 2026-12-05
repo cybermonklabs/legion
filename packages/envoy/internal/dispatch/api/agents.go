@@ -155,7 +155,7 @@ func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (m
 
 // listAgents is readable by any authenticated caller: a session picks a target by the
 // capabilities it advertises. Sending to a session without an issue needs the person scope
-// (its route's OAuthScopes), since it writes to someone else's conversation. The list is
+// (its route's caller rule, callerPerson), since it writes to someone else's conversation. The list is
 // the stored copy of the listener's sessions every process shares (readRouteRoster, the
 // route_roster row), at most routeRosterTTL (5 s) old, so one listener call serves agents lists
 // and issue reads alike; a listener that did not answer answers 503 for as long as that copy is a
@@ -182,9 +182,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // agentRows is the list both versions of the agents route answer (listAgents says how it is
 // read), newest heartbeat first, then by session id, or the refusal it writes and false.
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false

@@ -275,7 +275,7 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	nodes, actors := actorNodes(write)
 	queueNodes(b, nodes, write.mark, len(write.Tuples), tuple)
 	if len(actors) > 0 {
-		store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		store.QueueAsOwner(b, store.OwnerActorFacts, func(b *store.WriteBatch) {
 			queueNodes(b, actors, write.mark, len(write.Tuples), tuple)
 		})
 	}
@@ -342,6 +342,8 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		nodes: nodes, actors: actors, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		owned: owned, unheld: write.Unheld,
+		cited:   slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.Cited }),
+		toActor: slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToActor }),
 	})
 }
 
@@ -692,6 +694,10 @@ type appending struct {
 	// of their own after the others: the cited ones (UncausedTuple.Cited) and those to the party
 	// the write is made in the name of (UncausedTuple.ToActor); nil for a write that holds none.
 	owned func(index int) bool
+	// cited and toActor say which of those the write holds: a cited tuple (UncausedTuple.Cited),
+	// and a tuple to the party the write is made in the name of (UncausedTuple.ToActor). They name
+	// the rules of the owner section the append queues (queueAppend).
+	cited, toActor bool
 	// unheld is the links the write retracts without reading them (UnheldLinks), nil for none.
 	unheld *UnheldLinks
 }
@@ -773,7 +779,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 	if len(ownedOrder) == 0 && len(actors) == 0 && write.unheld == nil {
 		return
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	appendOwned := func(b *store.WriteBatch) {
 		for _, segment := range appendSegments(len(ownedOrder), ownedBefore, len(actors), appendCut) {
 			queueAppendStatement(b, ownedOrder[segment.tuplesFrom:segment.tuplesTo], ownedMajors[segment.tuplesFrom:segment.tuplesTo],
 				actors[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
@@ -781,7 +787,23 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		if write.unheld != nil {
 			queueUnheld(b, *write.unheld, write.cause, write.appended)
 		}
-	})
+	}
+	// The owner section's rule is what it appends as the owner: the cited tuples and the
+	// retraction of the unheld links (store.OwnerCitedTuples), and the facts to the party the write
+	// is made in the name of, with that party's nodes (store.OwnerActorFacts). A section that
+	// appends both names both, the second in a section nested in the first, which queues no
+	// statement of its own (store.QueueAsOwner).
+	cited, acting := write.cited || write.unheld != nil, write.toActor || len(actors) > 0
+	switch {
+	case cited && acting:
+		store.QueueAsOwner(b, store.OwnerCitedTuples, func(b *store.WriteBatch) {
+			store.QueueAsOwner(b, store.OwnerActorFacts, appendOwned)
+		})
+	case cited:
+		store.QueueAsOwner(b, store.OwnerCitedTuples, appendOwned)
+	default:
+		store.QueueAsOwner(b, store.OwnerActorFacts, appendOwned)
+	}
 }
 
 // queueUnheld queues the retraction of unheld's links (UnheldLinks) under cause, the event of the

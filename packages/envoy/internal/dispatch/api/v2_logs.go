@@ -235,9 +235,6 @@ func sqlDirection(sort querySort) string {
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
 // safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[eventLogV2Query](r)
 	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
 	if err != nil {
@@ -255,14 +252,18 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2` + servedEventsCondition(r.Context())
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -307,7 +308,9 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 }
 
 // readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total.
+// it and who may see it, and the count of every event its filters keep that the request's viewer
+// is served, the page's total: the count and the page leave out the same events
+// (servedEventsCondition), so a page holds limit events wherever more of the total follow.
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {
@@ -332,7 +335,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
-	where := strings.Join(conditions, " and ")
+	where := strings.Join(conditions, " and ") + servedEventsCondition(ctx)
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -350,10 +353,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 // /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
-// the query that pages it, read as read names it, under a line naming the version, so no
-// validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// eventFeedV2Validator is eventFeedValidator for the /api/v2 feed: the issue, its newest event
+// sequence and the query that pages it, read as read names it, under a line naming the version,
+// so no validator one version gave matches the other's answer.
+func (s *server) eventFeedV2Validator(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -373,9 +376,6 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
 // (listIssueEvents), keyed apart from that feed's.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
 	if err != nil {
@@ -392,15 +392,16 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	content := s.eventFeedV2Validator(lastSeq, createdAt, read, trees)
+	kept, answered := s.keptListAnswer(w, r, eventFeedV2Route, key, content)
+	if answered {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
+	who, ok := s.requestReader(w, r)
+	if !ok {
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -420,9 +421,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 // event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
 // (documentOwnerFromRequest).
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -443,7 +441,11 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), owner, read)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	events, err := s.readOwnerEventsV2(r.Context(), who, owner, read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -457,9 +459,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 // listReferencesV2 answers GET /api/v2/references: the read GET /api/v1/references makes
 // (readReferences), its since read as after, its edges kept below a before, ordered and paged.
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referencesV2Query](r)

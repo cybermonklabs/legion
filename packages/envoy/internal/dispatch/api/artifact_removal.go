@@ -20,7 +20,7 @@ import (
 // removeArtifact removes a document of an issue that is still untouched: one made by typing a
 // title and never written in. It answers 204 and no body.
 //
-// It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
+// It needs the person scope (its route's caller rule, callerPerson) and takes two locks: the owner's lock (store.LockOwner,
 // which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
 // and a removal of one owner cannot each miss the other, and then the document's room
 // (docs.LockDocumentRoom), which is the lock a durable write of the document takes. In that
@@ -318,7 +318,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// What points at the document, and what cites it, read as the owner (store.AsOwner, in tx): a
 	// comment, an ask or a citation in a project the caller does not see still refuses the removal,
 	// as it would refuse anybody's, and the refusal names only the test the document failed.
-	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	return store.AsOwner(ctx, tx, store.OwnerDocumentRemoval, func(tx pgx.Tx) error {
 		// An ask or a comment of an issue names one of its documents through its anchor or, for an
 		// ask written back as a question block, through block_artifact_id: asks_one_owner and
 		// comments_one_owner keep artifact_id for a project's documents, which this route does not

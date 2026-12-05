@@ -25,11 +25,10 @@ func (s *server) isAdmin(actor model.Actor) bool {
 	return acts && slices.Contains(s.deps.Admins, login)
 }
 
-// requireAdmin checks the admin list after the route has checked the credential's scopes.
+// requireAdmin checks the admin list after the route's caller gate has checked the credential's scopes.
 func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
 	if !s.isAdmin(actor) {
@@ -72,7 +71,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var member model.Member
 	err = access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerMemberKindChange, func(tx pgx.Tx) error {
 			var err error
 			member, _, err = access.SetMemberKind(ctx, tx, bucket, r.PathValue("email"), kind)
 			return err

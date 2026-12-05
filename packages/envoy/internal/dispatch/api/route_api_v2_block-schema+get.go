@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/block-schema", Auth: authPublic, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/block-schema", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
 		Read:        declaredRead("GET /api/v1/schema/blocks"),
 		Description: "The typed document block schema as JSON, the bytes pre-rendered.",
 		Handler:     s.getBlockSchema,

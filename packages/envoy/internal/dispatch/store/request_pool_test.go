@@ -1379,7 +1379,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		var user string
 		var seen int
-		if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 			user, seen = ownerRead(tx)
 			return nil
 		}); err != nil {
@@ -1390,7 +1390,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		asTheViewer("after AsOwner")
 		refused := errors.New("the rule refuses the write")
-		if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 			user, seen = ownerRead(tx)
 			return refused
 		}); !errors.Is(err, refused) {
@@ -1414,7 +1414,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		defer tx.Rollback(live)
 		var inside string
-		err = AsOwner(ending, tx, func(tx pgx.Tx) error {
+		err = AsOwner(ending, tx, testOwnerRule, func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ending, `select current_user::text`).Scan(&inside); err != nil {
 				return err
 			}
@@ -1490,7 +1490,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				trips.take()
 				var inside string
 				var written int64
-				if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+				if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 					if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&inside); err != nil {
 						return err
 					}
@@ -1523,7 +1523,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		var inside, after string
-		if err := AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(ctx, tx, testOwnerRule, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `select current_user::text`).Scan(&inside)
 		}); err != nil {
 			t.Fatalf("AsOwner on a system-pool transaction: %v", err)
@@ -1534,6 +1534,76 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if inside != f.login || after != f.login {
 			t.Errorf("AsOwner on a system-pool transaction ran as %s and left %s, want the owner %s both times", inside, after, f.login)
 		}
+	})
+
+	// A request pool's transaction under a viewer, each savepoint it opens and a savepoint of that
+	// savepoint check each statement for the owner lookups it calls before it is sent (checkedTx):
+	// one that calls a lookup the context's owner rules do not name is refused with
+	// ErrOwnerRuleNotNamed through Exec, QueryRow, Query and SendBatch alike, and leaves the
+	// transaction usable, since none of it was sent; one whose lookup the rules name runs. The
+	// system pool's transaction and its savepoint send the same statement under the same rules,
+	// checking nothing.
+	t.Run("a_request_transaction_and_its_savepoints_check_each_statement_for_owner_lookups", func(t *testing.T) {
+		request := f.requestPool(t)
+		const lookup = `select count(*) from dispatch_issue_backlog_move('PUB-1')`
+		const route = "POST /api/v2/_test/savepoints"
+		viewed := WithViewer(ctx, seesPublic)
+		none := WithOwnerRules(viewed, route, nil)
+		named := WithOwnerRules(viewed, route, []OwnerRule{OwnerLookupIssueBacklogMove})
+		runs := func(t *testing.T, where string, tx pgx.Tx, rules context.Context) {
+			t.Helper()
+			var count int
+			if err := tx.QueryRow(rules, lookup).Scan(&count); err != nil {
+				t.Errorf("%s: a statement calling a lookup the rules name, or under rules that check nothing, answered %v, want it run", where, err)
+			}
+		}
+		refuses := func(t *testing.T, where string, tx pgx.Tx) {
+			t.Helper()
+			var count int
+			_, execErr := tx.Exec(none, lookup)
+			rowErr := tx.QueryRow(none, lookup).Scan(&count)
+			rows, queryErr := tx.Query(none, lookup)
+			if queryErr == nil {
+				rows.Close()
+			}
+			batch := &pgx.Batch{}
+			batch.Queue(lookup)
+			batchErr := tx.SendBatch(none, batch).Close()
+			for method, err := range map[string]error{"Exec": execErr, "QueryRow": rowErr, "Query": queryErr, "SendBatch": batchErr} {
+				if !errors.Is(err, ErrOwnerRuleNotNamed) {
+					t.Errorf("%s: %s of a statement calling a lookup the rules do not name answered %v, want ErrOwnerRuleNotNamed", where, method, err)
+				}
+			}
+			runs(t, where+", after the refusals", tx, named)
+		}
+		tx, err := request.Begin(viewed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(viewed)
+		refuses(t, "the request pool's transaction", tx)
+		savepoint, err := tx.Begin(viewed)
+		if err != nil {
+			t.Fatalf("open a savepoint of the request pool's transaction: %v", err)
+		}
+		refuses(t, "its savepoint", savepoint)
+		inner, err := savepoint.Begin(viewed)
+		if err != nil {
+			t.Fatalf("open a savepoint of the savepoint: %v", err)
+		}
+		refuses(t, "a savepoint of its savepoint", inner)
+
+		system, err := f.system.Pool.Begin(none)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer system.Rollback(ctx)
+		runs(t, "the system pool's transaction", system, none)
+		systemSavepoint, err := system.Begin(none)
+		if err != nil {
+			t.Fatalf("open a savepoint of the system pool's transaction: %v", err)
+		}
+		runs(t, "its savepoint", systemSavepoint, none)
 	})
 
 	t.Run("require_viewer_refuses_a_marked_context_with_no_viewer", func(t *testing.T) {

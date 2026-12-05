@@ -66,7 +66,7 @@ type approveRoute struct {
 // Successor and no other, whole or for the state its entry names, so
 // the two versions cannot drift.
 //
-// The list is the routes whose OAuthScopes name approve, the routes that settle what a person
+// The list is the routes whose caller rule is callerPersonApprove, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
 // widened would be an approve credential written to the box the session runs on, which is what
 // the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer

@@ -78,8 +78,13 @@ func roleHoldersPublication(issue tourIssue, holders []issueRoleHolder) tourRequ
 // stored.
 func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
-	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
-		roleHoldersPublication(issue, holders), "")
+	var published *httptest.ResponseRecorder
+	if tour.daemonSend != nil {
+		published = tour.daemonSend(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-set", map[string]any{"holders": holders})
+	} else {
+		published = tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
+			roleHoldersPublication(issue, holders), "")
+	}
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the role holders of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}

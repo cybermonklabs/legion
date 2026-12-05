@@ -41,13 +41,16 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-// listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
-// to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
-// the issue row this is the feed of, that column, the paging query that chooses the page and the
-// variant lines both lists' ETags carry are the whole of what decides the page. The feed's
-// validator is therefore read before the page is: a reader holding the ETag is answered 304 for
-// one short statement, and one that is not is answered from the kept bytes when the cache holds
-// them, having built, encoded and compressed nothing (list_answers.go).
+// listIssueEvents answers an issue's activity feed under a validator of metadata alone and the
+// reader's sight: every append to this feed advances the issue's last_seq in the append's own
+// transaction (events.Broker), so the issue row this is the feed of, that column, the paging query
+// that chooses the page and the variant lines both lists' validators carry are the whole of what
+// decides the page's content (eventFeedValidator), and the reader's sight (listAnswerSight)
+// decides which of its rows and counts that reader is given. The feed's validator is therefore
+// read before the page is: a reader holding the ETag, which adds the sight to the content validator
+// (listAnswerETag), is answered 304 for one short statement, and one that is not is answered from
+// the bytes kept under that content validator and that sight when the cache holds them, having
+// built, encoded and compressed nothing (list_answers.go).
 //
 // What the validator does not cover is the handful of fields an ask event's payload is given at
 // read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
@@ -61,11 +64,12 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is also read as the acting person (refs.QueueBacklinkCounts, which drops an edge whose
-//     source that person may not see), while this key names no person, so the kept bytes carry
-//     the count the reader that filled them was given. Every node Dispatch writes today is
-//     visible to everyone who may read its project (refs/visibility.go), so the two readings
-//     are one; a node kind reserved for its author would have to be named in this key.
+//     is also read as the acting person under the reader's row security (refs.QueueBacklinkCounts,
+//     which drops an edge whose source that reader may not see), so a citation from a private
+//     project that one reader sees and another does not counts for the one alone. The kept
+//     bytes and the ETag both carry the reader's sight, so neither hands a reader the count
+//     another sight was given. Every node Dispatch writes today is visible to everyone who may
+//     read its project (refs/visibility.go), so the sight decides the count.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -93,11 +97,11 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // A page at a cut is read whole every time. It reads no validator of metadata, since the issue's
 // sequence at the cut does not move for a post deleted after the cut, which the page then reads
 // as deleted, and it reads nothing kept, which holds present answers under keys that name no cut.
-// It goes out under an ETag over the cut and its own bytes, and is kept under no key
-// (writePastListAnswer). It leaves out what the records at the cut do not give
+// It goes out under an ETag over the cut, its own bytes and the reader's sight, and is kept under
+// no key (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -116,14 +120,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		if answerNotModified(w, r, etag) {
+		content := s.eventFeedValidator(lastSeq, createdAt, options, trees)
+		kept, answered := s.keptListAnswer(w, r, eventFeedRoute, r.PathValue("key"), content)
+		if answered {
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
-		if s.listAnswers.answer(w, key) {
-			return
-		}
+		key = kept
 		issueHeld = held
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
@@ -152,10 +154,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
-// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence and the query that pages it, closed with the lines
-// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
-// key: a validator is compared against the one URL that gave it.
+// eventFeedValidator is the content validator of one page of an issue's activity feed: a hash of
+// what the page is made of - the issue whose feed it is, that issue's newest event sequence and the
+// query that pages it - closed with the lines both lists' validators carry (listETag): one line
+// per part, then the hash of them. The page goes out under an ETag that adds the reader's sight to
+// it (listAnswerETag) and is kept under both (listAnswerKey). It names no issue key: a validator
+// is compared against the one URL that gave it.
 //
 // The issue is named by its created_at rather than its key, because the key is the one part of it
 // that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at
@@ -166,10 +170,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
-// reaches again too (commentListETag). It is the same fact, read the same way, that tells the
+// reaches again too (commentListValidator). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+func (s *server) eventFeedValidator(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
@@ -218,7 +222,7 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
 // its observation would be refused.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -327,6 +331,10 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
+// readEvents reads one page of owner's event log, an issue's or a document's, as options names it
+// and who may see it. Each statement leaves out the events its reader is not served
+// (servedEventsCondition) before it orders and limits, so a page holds limit events wherever more
+// that reader is served follow.
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
 	var predicate, ownerValue string
 	switch {
@@ -337,10 +345,11 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	default:
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	served := servedEventsCondition(ctx)
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
 		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-			where `+predicate+` and e.id = any($2)`+exclude+`
+			where `+predicate+` and e.id = any($2)`+exclude+served+`
 			order by e.seq asc
 		`, arguments...)
 	}
@@ -348,30 +357,31 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
 			return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-				where `+predicate+` and e.seq < $2`+exclude+`
+				where `+predicate+` and e.seq < $2`+exclude+served+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
 		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-			where `+predicate+exclude+`
+			where `+predicate+exclude+served+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
 	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-		where `+predicate+` and e.seq > $2`+exclude+`
+		where `+predicate+` and e.seq > $2`+exclude+served+`
 		order by e.seq asc limit $3
 	`, arguments...)
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
-// events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
-// cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
-// where every event is final: no lower id the page skipped can commit later.
+// events whose ids are in (after, through] that its reader is served (servedEventsCondition). Ids
+// are not commit order, so a reader that moves its cursor to a page's last row passes a through at
+// or below the safe horizon (events.Horizon), where every event is final: no lower id the page
+// skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+servedEventsCondition(ctx)+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
@@ -385,11 +395,12 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
 // which the reader would take for the events after the ones it read (events.EventLogWasReset
 // tells the two cases apart). It reads on pool, which is the system pool for its one reader, the
-// event stream relay's page of the whole log (eventStreamRelay.page).
+// event stream relay's page of the whole log (eventStreamRelay.page), whose context carries no
+// viewer, so its page leaves out no event (servedEventsCondition).
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool *store.Pool, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`+servedEventsCondition(ctx)+`
 		order by e.id asc limit $3
 	`, after, through, limit, afterAt)
 }
@@ -497,9 +508,11 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 	if err := s.attachPostMarks(ctx, pool, events); err != nil {
 		return nil, err
 	}
-	// A reader reads a receipt of a session it does not see as one of a session id that does not
-	// exist (maskDeliveryEvents); a read with no viewer, the relay's page, reads them as stored.
-	masked, _, err := s.maskDeliveryEvents(ctx, pool, events)
+	// A reader reads an event that names an issue it may not read as one where that issue does not
+	// exist (maskHiddenIssueEvents), and a receipt of a session it does not see as one of a session
+	// id that does not exist (maskDeliveryEvents); a read with no viewer, the relay's page, reads
+	// them as stored.
+	masked, _, err := s.maskEventsForReader(ctx, pool, events)
 	return masked, err
 }
 

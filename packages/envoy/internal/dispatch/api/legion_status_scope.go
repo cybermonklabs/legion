@@ -40,8 +40,8 @@ package api
 // take the label off or move the issue out from under every labelled issue, with a status write or
 // without one.
 //
-// The refusal reads the request's credential, as optionalActor resolved it
-// (requestWriter), and never the actor that a body names. A bearer that proves no
+// The refusal reads the request's credential, from the caller the route's caller gate admitted
+// (admittedCaller, requestWriter), and never the actor that a body names. A bearer that proves no
 // session names its session in the body, and that body can name any session
 // (bearerSessionActor). The shared token whose body names the daemon's session is still the
 // shared token, so R26 refuses it.
@@ -144,8 +144,9 @@ import (
 // It lets two writers through. One is Dispatch's system writer (writer.system): only
 // parentStatusFixWriter sets it, for R25's boot fix, and no request can produce it. The other is
 // a writer whose credential holds the person scope or the legion-status scope. That credential is
-// the one that optionalActor resolved for the request (requestWriter), and a nil credential holds
-// no scope. Of every other writer it lets one write through: the owning architect's status write
+// the one of the caller the route's caller gate admitted (admittedCaller, requestWriter), and a
+// nil credential holds no scope. Of every other writer it lets one write through: the owning
+// architect's status write
 // (this file's comment), which reads the session that the credential proved
 // (model.Credential.Session, empty for a nil credential and for every credential but a
 // broker-issued token's) and the plan's options.

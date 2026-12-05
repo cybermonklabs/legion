@@ -215,7 +215,7 @@ type askV2Include struct {
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return askV2Include{}, false
 		}
@@ -312,12 +312,11 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 }
 
 // completeAsksV2 fills in what every row of rows a read of asks lists carries beyond its read
-// (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
-// and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
-// and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
-	who := s.requestReader(r)
+// (askV2Rows), as who reads them (requestReader): its identity event, its backlink count and its
+// part ids (prepareAsksV2), its address and its trees (finishAsksV2), its anchor's block position
+// on the read of one ask (single) alone, and the thread where include asks for it, read with the
+// rows' texts through one reader, so the texts are one query and one store.
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
 		return err
 	}
@@ -457,13 +456,14 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it to who, with include's
+// members.
+func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -498,9 +498,13 @@ type writtenAskV2 struct {
 }
 
 // newWrittenAskV2 is the writtenAskV2 of a /api/v2 request that answers an ask, read as the
-// request's caller.
-func (s *server) newWrittenAskV2(r *http.Request) *writtenAskV2 {
-	return &writtenAskV2{server: s, reader: s.requestReader(r)}
+// request's caller, and false once requestReader has written its 500.
+func (s *server) newWrittenAskV2(w http.ResponseWriter, r *http.Request) (*writtenAskV2, bool) {
+	reader, ok := s.requestReader(w, r)
+	if !ok {
+		return nil, false
+	}
+	return &writtenAskV2{server: s, reader: reader}, true
 }
 
 // readBack reads the rows of the ask id names on q: the write's transaction, or the pool for
@@ -620,9 +624,8 @@ func askSource(source string) (kind, id string, err error) {
 // source's document, one row per question block, paged in memory, since one document's questions
 // are few.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[askListV2Query](r)
@@ -667,7 +670,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(askedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -693,7 +696,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -713,7 +716,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, actor.Recorded(), rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -773,9 +776,6 @@ func askListCountStatement(read askV2Read) string {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -784,7 +784,11 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, id, include)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	row, err := s.readAskV2(r.Context(), r, who, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -797,15 +801,15 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 // holds to the person scope, answered with the ask read on the write's transaction
 // (writtenAskV2).
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
 	switch {
 	case input.AskedOf != nil && reword:
@@ -814,7 +818,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
 		return
 	case input.AskedOf != nil:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -837,9 +841,6 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 // the decline by the actor who wrote it. An approval request's answer from a credential that does
 // not hold approve is refused before that compare (approvalAnswerRefusal).
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -849,10 +850,13 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -901,7 +905,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -944,9 +948,8 @@ func actorIdentity(actor model.Actor) string {
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
 	askID := r.PathValue("id")
@@ -960,10 +963,9 @@ func (s *server) changeAskFollowerV2(
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
-	actor = actor.Recorded()
+	actor := caller.Recorded()
 	if !human {
-		var ok bool
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
+		if actor, ok = s.askFollowerActor(w, r, actor, caller.Credential.Holds(model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}
 	}
@@ -1009,9 +1011,6 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -1037,7 +1036,11 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1048,14 +1051,14 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 // opens (openAsk), answered as the ask row, read on the write's transaction (writtenAskV2), with
 // the write's advice beside it.
 func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack)
 	if !ok {
 		return

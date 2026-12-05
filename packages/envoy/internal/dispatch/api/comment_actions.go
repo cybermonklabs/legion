@@ -74,9 +74,8 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 //
 // ok is false once it has written the refusal.
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	// The session the credential proves, and a body that names a writer at all: the two
@@ -448,7 +447,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// reject below; the resolve writes no document text and reads nothing for it.
 	var writer specWriter
 	if action != "resolve" {
-		writer = s.specWriterOf(r, actor)
+		var ok bool
+		if writer, ok = s.specWriterOf(w, r, actor); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

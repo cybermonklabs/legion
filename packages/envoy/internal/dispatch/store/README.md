@@ -71,10 +71,17 @@ A table of a class with a policy has row security enabled, not forced, and one p
 The role migration's default privileges let `dispatch_app` read and write each table a later migration makes as soon as it exists, so a change that makes a table adds its class to `RowSecurityClasses`, and gives a table of a class with a policy its row security and its policy in the migration that makes it.
 Each rule past the fast path is a `security definer` function, and so is each lookup that reads, for a request, an index the request role cannot use; a trigger function that writes rows of another scope runs as its owner too.
 Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds every function to how it runs.
-`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
-`AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
+`AsOwner(ctx, tx, rule, fn)` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
+`AsOwnerIn(ctx, q, rule, fn)` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
 There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
-`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
+`QueueAsOwner(b, rule, queue)` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
+
+**Each owner operation is one its route names.**
+`rule` is an `OwnerRule` of `owner_rules.go`, whose comment gives its reason, and a lookup of `OwnerLookups` is one too, named by its function.
+A request's context carries the rules its route declares (`WithOwnerRules`): `AsOwner` and each arm of `AsOwnerIn` check theirs before anything else, `Send` checks each owner section's, a nested one's included, before it decides on the switch, and the request pool checks each statement it sends under a viewer, as written or as `asof.Bind` bound it, for a call `dispatch_<name>(` of a lookup (`checkOwnerLookups`, in `sendPipeline` and in each transaction and savepoint of its own).
+A rule the context's rules do not name fails with `ErrOwnerRuleNotNamed`, naming the rule and the route, before any statement of it is sent; a context that carries no rules is the server's own work and checks nothing.
+`OwnerAsOfShadows` names each lookup the as-of shadows call.
+`RowSecurityRules`, `OwnerLookups` and `OwnerMachinery` class every `security definer` function of schema `public`, each with its reason, and `TestEverySecurityDefinerFunctionIsClassed` holds them to the catalog.
 `../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
 
 **A read at a past time binds each statement to the cut.**

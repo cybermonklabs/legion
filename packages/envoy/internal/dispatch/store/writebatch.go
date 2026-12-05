@@ -31,6 +31,10 @@ type WriteBatch struct {
 	// sections is where each owner section (QueueAsOwner) starts and ends: the index of its switch
 	// to the owner and of its switch back, in the order queued.
 	sections []ownerSection
+	// rules is the rule of each owner section queued since the last Send, in the order queued: a
+	// section queued inside another, and one that queued no statement, each among them. Send checks
+	// every one against the request's owner rules before it sends anything.
+	rules []OwnerRule
 	// owning is true while QueueAsOwner queues a section, so a section queued inside it is part of
 	// it.
 	owning bool
@@ -48,6 +52,11 @@ type ownerSection struct{ to, back int }
 // policies do not pass every row does, and on any other - the system pool's, one whose viewer
 // reads every row, one inside AsOwner's rule - Send sends neither switch, and the statements run as
 // the transaction runs. A section queued inside another is part of it.
+//
+// rule is the owner operation the section makes (OwnerRule). b keeps it, a nested section's
+// included, and Send checks each against the owner rules of the context it is given, as AsOwner
+// checks its own: where they do not name one, Send sends nothing and answers ErrOwnerRuleNotNamed,
+// before it decides on the switch.
 //
 // It is for the rows a request's own write derives from what the caller wrote, whose far end the
 // request role may not see or no row holds: the reference rows of a source the caller writes, the
@@ -68,7 +77,8 @@ type ownerSection struct{ to, back int }
 // does any failure Send meets between a switch to the owner it sent and the switch back it has
 // read: Send then rolls the transaction back (rollbackBounded), as AsOwner does, so no later
 // statement of the caller's runs as the owner.
-func QueueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
+func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+	b.rules = append(b.rules, rule)
 	if b.owning {
 		queue(b)
 		return
@@ -235,16 +245,23 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 //
-// A batch that holds an owner section (QueueAsOwner) asks first whether tx needs the switch
-// (switchesToOwner): where it does not, the switches are dropped and nothing extra is sent; where
-// it does, a failure between a switch to the owner it sent and the switch back it read rolls tx
-// back before Send returns it.
+// A batch that holds an owner section (QueueAsOwner) checks the rule of each section first, nested
+// sections and sections that queued no statement among them, against the owner rules ctx carries
+// (WithOwnerRules): a rule they do not name fails Send with ErrOwnerRuleNotNamed, the batch sent
+// nothing and empty again. Then it asks whether tx needs the switch (switchesToOwner): where it
+// does not, the switches are dropped and nothing extra is sent; where it does, a failure between a
+// switch to the owner it sent and the switch back it read rolls tx back before Send returns it.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	if b.batch.Len() == 0 {
+	queued, builds, sections, rules := b.batch.QueuedQueries, b.builds, b.sections, b.rules
+	b.batch, b.builds, b.sections, b.rules = pgx.Batch{}, nil, nil, nil
+	for _, rule := range rules {
+		if err := checkOwnerRule(ctx, rule); err != nil {
+			return err
+		}
+	}
+	if len(queued) == 0 {
 		return nil
 	}
-	queued, builds, sections := b.batch.QueuedQueries, b.builds, b.sections
-	b.batch, b.builds, b.sections = pgx.Batch{}, nil, nil
 	var owned *ownedSections
 	if len(sections) > 0 {
 		switches, err := switchesToOwner(ctx, tx)

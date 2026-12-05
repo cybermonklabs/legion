@@ -14,27 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
-
-// routeAuth names who may call a route. It describes the check the handler performs; the
-// handler stays the enforcement point.
-type routeAuth string
-
-const (
-	// authPublic needs no credential.
-	authPublic routeAuth = "public"
-	// authAny accepts any authenticated caller: a browser cookie or a bearer token. What such a
-	// caller may do there is the route's own scopes' to decide (routeDecl.OAuthScopes), which a
-	// person's credential holds and a credential the deployment configured holds none of.
-	authAny routeAuth = "any"
-	// authBearer accepts a bearer token only.
-	authBearer routeAuth = "bearer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // writeScope is what a mutating route's write belongs to, which is what lets one check decide a
-// caller whose credential names one project (project_scope.go). Unlike routeAuth, which
-// describes a check its handler makes, this is the enforcement point itself: register wraps
-// every mutating route in it.
+// caller whose credential names one project (project_scope.go). Like a route's caller rule
+// (callerRule), which the router enforces (gateCallerRule), it is an enforcement point: register
+// wraps every mutating route in it.
 type writeScope string
 
 const (
@@ -51,13 +37,14 @@ const (
 	// caller another way, each one read:
 	//
 	//   - The rows whose path names a session — the `agents/{session_id}` writes and
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     which refuses a credential that proved another session (project_scope.go). Only a
-	//     broker-issued token proves one; `POST /api/v1/agents/{session_id}/messages` and
+	//     `PUT /api/v1/me/agents/{session_id}/state` — whose caller rule is callerOwnSession are
+	//     held to it by the caller gate, which refuses a credential that proved another session
+	//     (gateCallerRule, refusesSessionOtherThanProved). Only a broker-issued token proves one;
+	//     `POST /api/v1/agents/{session_id}/messages` and
 	//     `POST /api/v2/agents/{session_id}/messages`, the stream publish and the `me` state row
-	//     need the `person` scope besides, since a person writing to a session is writing to
-	//     someone else's conversation by design, and that scope is what lets their own
-	//     credential past the session check (withinSessionScope).
+	//     state callerPerson instead, since a person writing to a session is writing to someone
+	//     else's conversation by design, and the person scope that rule implies is what lets their
+	//     own credential write into another session.
 	//   - `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
 	//     `POST /api/v1/messages/{id}/reply`, and their /api/v2 routes
 	//     `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` and
@@ -188,13 +175,15 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 }
 
 // routeScopeSet is the OAuth scopes one route needs of the credential that calls it, every one
-// of which that credential must hold (gateRouteScopes). An empty set is a route any authenticated
-// caller may reach.
+// of which that credential must hold (gateCallerRule): the set its caller rule implies
+// (callerRule.scopes), or the set an authority rule needs (authorityRule.Scopes). An empty set is
+// a route any authenticated caller may reach.
 type routeScopeSet []string
 
-// v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
-// routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// v2PersonScope and v2SettlesScope are the OAuth scope sets the caller rules callerPerson and
+// callerPersonApprove imply (callerRule.scopes), which /api/v2 row files' authority rules name
+// too: person for a request acting as the caller's person, and person plus approve for one that
+// settles what a person settles.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
@@ -218,11 +207,24 @@ var (
 type routeDecl struct {
 	Method      string
 	Pattern     string
-	Auth        routeAuth
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+
+	// Caller is who may call the route: the kind of caller it admits, and the code a refused
+	// caller gets where that code is the route's own (callerRule, route_callers.go). v1Route copies
+	// it onto the mounted route, a test hook's two routes included (testHookRoutes), and register
+	// refuses a route that states none (callerRuleRefusals). The router enforces the rule before
+	// the handler runs (gateCallerRule, gateCallerRuleLate). GET /api/v1 and `envoy-dispatch
+	// routes` list it as the route's auth and scopes.
+	Caller callerRule
+	// OwnerRules are the owner operations the route's handler, and the replay, reread and refuse
+	// the keyed layer runs of it (keyedRoute.underOwnerRules), may make (store.OwnerRule): the
+	// rule of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner they reach, and each
+	// lookup of store.OwnerLookups a statement of them calls. v1Route copies them onto the mounted
+	// route as it copies Caller.
+	OwnerRules []store.OwnerRule
 
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
@@ -263,47 +265,6 @@ type routeDecl struct {
 	// (refs.Reader).
 	ID *idRoute
 
-	// OAuthScopes is the set the route needs of the credential that calls it, which
-	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
-	//
-	// The routes that name any are the routes Dispatch refused every bearer token on until
-	// INFRA-1017, and two scopes decide them now: `person`, "this credential acts as its
-	// person", which every one of them needs, and `approve`, the right to settle what a person
-	// settles, which the routes that decide a credential, a sign-in, a review, a decision's
-	// Keep or a token need as well. A person's browser holds both and `p0` besides, which no
-	// route needs: a write that makes work P0 needs it, and the write itself checks it, since a
-	// route's declaration names a route and not what a request writes. Such a write names a
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// moves an issue under another parent or clears its own priority so that it, or an issue under
-	// it that takes its priority from it, goes to P0 (decidePatchP0), or files a new issue with
-	// no priority under a parent that reads P0 from a session that is not that parent's architect
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
-	// names. A broker-issued token that acts for its person holds `person` alone
-	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
-	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
-	// holds `person` and `approve` (brokerSignInApproveScopes) and is refused 403
-	// BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
-	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
-	// shared token, a pod's service-account token, a project-scoped session's token and a
-	// broker-issued token that names a service and no person hold none of them.
-	//
-	// The scope `read` a read-only token holds is never one of these: a scope here is one the
-	// caller must hold, and no person holds that one. The routes such a credential may call are
-	// the GET routes whose declarations class them as reads (Read), which its own gate reads
-	// (refuseLimitedToken). The scope `results` a results token holds is never one of these
-	// either: the routes that token may call are the routes that state ResultsScope, which the
-	// same gate reads.
-	//
-	// A route that takes an id written short needs no scope of its own for it: the prefix layer
-	// (resolveIDPrefixes, ID) runs inside this gate - register wraps the gate around it, so a
-	// credential that holds none of the route's scopes is refused before any id is read, and
-	// the one check a request meets ahead of the route's scopes is whether a read-only token may
-	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
-	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
-	// a route that needs none with a whole id needs none with a prefix.
-	OAuthScopes routeScopeSet
-
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
 	// answers at a cut (AtACut) (readEntry, read_classes.go). A route a read-only credential may
@@ -326,11 +287,11 @@ type routeDecl struct {
 	// project and the run (model.Credential.ResultsOnly). Every route that does not state
 	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
 	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
-	// the caller must hold, and no person holds results, so ResultsScope says what a credential
-	// that holds results alone may still call rather than what a route requires; for the same
-	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
-	// it do not carry it.
+	// closed to it until its file states it. It is no scope a caller rule implies
+	// (callerRule.scopes): a scope there is one the caller must hold, and no person holds results,
+	// so ResultsScope says what a credential that holds results alone may still call rather than
+	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
+	// document and the reference generated from it do not carry it.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -345,12 +306,12 @@ type routeDecl struct {
 	// (refuseLimitedToken), so a route added later stays closed to it until its file states
 	// it.
 	//
-	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
-	// settle what a person settles, less two: the mint and the change of a personal token, since a
-	// token they made or widened would be an approve credential written to the box the session
-	// runs on, which is what the proxy exists to keep off it. The revoke of a personal token
-	// states it. Beside them is the answer of an ask, which checks approve in its handler for an
-	// approval request and refuses an approve-only token the answer of every other ask, 403
+	// The routes that state it are the routes whose caller rule is callerPersonApprove, the
+	// routes that settle what a person settles, less two: the mint and the change of a personal
+	// token, since a token they made or widened would be an approve credential written to the box
+	// the session runs on, which is what the proxy exists to keep off it. The revoke of a personal
+	// token states it. Beside them is the answer of an ask, which checks approve in its handler
+	// for an approval request and refuses an approve-only token the answer of every other ask, 403
 	// APPROVE_ONLY_TOKEN, once the ask's kind is read (ask_transitions.go). Like Read, it is no
 	// scope: the route index and the OpenAPI document do not carry it, and only the
 	// limited-token gate reads it.
@@ -462,14 +423,14 @@ func readClassRefusals(routes []apiRoute) []string {
 	return refused
 }
 
-// routeIndexEntry is the public shape of a route in GET /api/v1. Scopes is left out of a route
-// that needs none, so the index describes each route exactly as the table declares it.
+// routeIndexEntry is the public shape of a route in GET /api/v1: Auth and Scopes are its caller
+// rule's (callerRule.auth, callerRule.scopes), and Scopes is left out of a route that needs none.
 type routeIndexEntry struct {
-	Method      string    `json:"method"`
-	Path        string    `json:"path"`
-	Auth        routeAuth `json:"auth"`
-	Scopes      []string  `json:"scopes,omitempty"`
-	Description string    `json:"description"`
+	Method      string   `json:"method"`
+	Path        string   `json:"path"`
+	Auth        string   `json:"auth"`
+	Scopes      []string `json:"scopes,omitempty"`
+	Description string   `json:"description"`
 }
 
 // routeIndexDocs names the agent-facing guide for the routes below.
@@ -638,8 +599,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Auth,
-			Scopes:      route.OAuthScopes,
+			Auth:        route.Caller.auth(),
+			Scopes:      route.Caller.scopes(),
 			Description: route.Description,
 		}
 	}

@@ -127,7 +127,7 @@ var (
 )
 
 // stepWriteRefusals are the refusals of the step write routes
-// (requireIssueDaemon, writeIssueStep).
+// (callerLegionDaemon, gateCallerRuleLate, writeIssueStep).
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
@@ -582,9 +582,6 @@ type retractResultStateInput struct {
 // across the projects named, or every project, and the issues an issue reference names where ref=
 // gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[issueListV2Query](r)
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
@@ -605,9 +602,6 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, the project held to exist first.
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -623,7 +617,7 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
@@ -662,7 +656,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
 	open := filters.Open || routeStatus != ""
-	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
+	parent := strings.TrimSpace(filters.Parent)
+	arguments := []any{projects, parseStatusFilter(filters.Status), parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys}
@@ -676,7 +671,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, parent)
 	if !ok {
 		return
 	}
@@ -690,9 +685,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
 // (createIssueFrom).
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
 }
 
@@ -705,14 +697,15 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // (Components.Mode == "none"), also reads that reason's stored display tree
 // (components_reason_tree, readDisplayTrees).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
-	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	parts, err := s.readIssueParts(r.Context(), who, key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
@@ -751,7 +744,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.ReferencedByCount = &parts.referencedByCount
 	}
 	if wants("open_asks") {
-		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
+		asks, err := s.openIssueAsksV2(r.Context(), r, who, key, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -786,9 +779,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
-// asks answers it (askV2), those whose block is in the document inDocument alone where it is not
-// "".
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
+// asks answers it to who (askV2), those whose block is in the document inDocument alone where it
+// is not "".
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, who model.Actor, key, inDocument string) ([]askV2, error) {
 	read := askV2Read{order: "a.created_at, a.id"}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
@@ -799,7 +792,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -811,7 +804,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 // makes the status change POST /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom)
 // instead.
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[patchIssueV2Input](r)
@@ -839,15 +832,15 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
 // /api/v1/issues/{key}/claim makes (releaseIssueClaimAs), a bearer naming its session in actor.
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -859,7 +852,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 // claimIssueV2 answers PUT /api/v2/issues/{key}/claim: the claim POST /api/v1/issues/{key}/claim
 // makes (claimIssueAs), which keeps the holder's own claim as it stands.
 func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.claimIssueAs(w, r, v2Body[claimIssueInput](r))
@@ -869,9 +862,6 @@ func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 // and the sessions GET /api/v1/issues/{key}/collaborators reads (issueCollaboratorsOf), the people
 // first.
 func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -902,15 +892,16 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 // /api/v1/issues/{key}/coverage answers (issueCoverage), each requirement's text_tree with
 // Dispatch-Trees: 1 as there.
 func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, key, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -923,9 +914,6 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/decisions reads (issueDecisionsOf), and with include=open_questions the
 // spec's open asks as ask rows.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -936,8 +924,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	document, decisions, err := s.issueDecisionsOf(r.Context(), s.requestReader(r), key, spec, specFound, reader)
+	document, decisions, err := s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -947,7 +939,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			if questions, err = s.openIssueAsksV2(r.Context(), r, who, key, spec.ID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1032,15 +1024,16 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 // relation names of the read GET /api/v1/issues/{key}/references makes (issueReferenceRowsV2),
 // each document of links carrying its row (referenceRowsV2), under a validator of its own.
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	query := v2Query[issueReferencesV2Query](r)
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	links, err := s.issueReferenceRowsV2(r.Context(), who, key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1068,9 +1061,6 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -1117,7 +1107,7 @@ func comparedNothingV2(ctx context.Context, reader *comparisonReader, check mode
 // recordIssueResultV2 answers POST /api/v2/issues/{key}/results: the record POST
 // /api/v1/issues/{key}/results makes (recordCheckResultFrom).
 func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
@@ -1126,7 +1116,7 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 // dryRunIssueResultV2 answers POST /api/v2/issues/{key}/results/dry-run: the dry run POST
 // /api/v1/issues/{key}/results/dry-run makes (dryRunCheckResultFrom).
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
@@ -1179,9 +1169,6 @@ func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id stri
 // (dispatch://INFRA-4071/spec R8, putChangesNothing); every other retraction of a retracted result
 // stays 409 RESULT_RETRACTED.
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireResultV2(w, r, id) {
 		return
@@ -1225,9 +1212,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 // (issueStepTasks), the caller authenticated and the issue held to exist first. ok is false once
 // it has answered the request with a refusal or an error.
 func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
@@ -1281,7 +1265,7 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 // A body every member of which
 // the record holds as sent answers the record and writes nothing (noSetterRecorded).
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepRecordInput](r)
@@ -1360,7 +1344,7 @@ func heldText(member *string, value string) *string {
 // write that names no identity to an id no record has is 404 STEP_NOT_FOUND (R7), as the step
 // write's is (putIssueStepV2).
 func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
@@ -1388,7 +1372,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 // change; a write that names no identity to an id no record has is 404 STEP_NOT_FOUND (R7), as the
 // step write's is (putIssueStepV2).
 func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepExperimentInput](r)
@@ -1429,7 +1413,7 @@ func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommi
 // A body every
 // member of which the plan holds as sent answers the plan and writes nothing (noSetterRecorded).
 func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[planRecordInput](r)

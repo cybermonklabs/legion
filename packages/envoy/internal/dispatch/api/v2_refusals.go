@@ -22,7 +22,7 @@ var (
 	// actingSessionMismatchRefusal is actingPerson's refusal of a `session` parameter naming
 	// another session than the credential proved, which a row declares where a value of its
 	// request, not every request, acts as the person (openAPIOperationCodes declares it for a row
-	// whose OAuthScopes hold person, and for a body that names its writer).
+	// whose caller rule implies person, and for a body that names its writer).
 	actingSessionMismatchRefusal = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	assigneeNotSignedInRefusal   = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
 	gitHubReadFailedRefusal      = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}

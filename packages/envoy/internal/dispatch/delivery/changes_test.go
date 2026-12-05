@@ -561,7 +561,7 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	if err := DeleteSessionGroup(ctx, tx, group.ID); err != nil {
+	if err := DeleteSessionGroup(ctx, tx, group.ID, actor); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("DeleteSessionGroup: %v", err)
 	}

@@ -53,6 +53,13 @@ var ErrSessionGroupNotFound = errors.New("no such session group")
 // changes nothing, so it is deleted rather than kept.
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
+// ErrSessionGroupHoldsUnseen is a write of a group that holds a session the writer may not see. A
+// group belongs to no project, but its memberships are rows of its sessions: deleting the group, or
+// changing it, would delete or change the membership of a session the writer may not see, which no
+// write of a reader may do. So the write is refused, and only a writer who sees every member writes
+// the group (refuseUnseenMembers).
+var ErrSessionGroupHoldsUnseen = errors.New("the session group holds a session you may not see, so only someone who sees every session it holds may change or delete it")
+
 // ErrSessionHidden is a group write whose answer depends on the rows of its own actor's session
 // where that session is a session the claimed-session gate hides (store.ClaimedSessionHidden): a
 // write that adds, removes or tests that session as a member, or whose title rule reads its title.
@@ -63,7 +70,8 @@ var ErrSessionHidden = errors.New("not found")
 // writeActor is the actor a group write's route accepted, with store.ClaimedSessionHidden asked
 // of it at most once in the write's transaction, before the first owner section keyed on its
 // session: the reads of its membership and its title (refuseHeldSessions, holdsActor,
-// sessionsTitled), which every write of that membership (insertMembers, deleteMembers) follows.
+// refuseUnseenMembers, sessionsTitled), which every write of that membership (insertMembers,
+// deleteMembers) follows.
 type writeActor struct {
 	model.Actor
 	tested, hidden bool
@@ -258,7 +266,7 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 			return err
 		}
 		var found *SessionInGroupError
-		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) (err error) {
+		if err := store.AsOwner(ctx, tx, store.OwnerGroupMembershipRead, func(tx pgx.Tx) (err error) {
 			found, err = held(tx, []string{own})
 			return err
 		}); err != nil {
@@ -333,7 +341,7 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 // one, read as the owner (store.AsOwner) by that session's id alone, for the reason
 // sessionsTitled gives: it reads that one row of session_titles and no other session's.
 func actorTitle(ctx context.Context, tx pgx.Tx, actor model.Actor) (title string, found bool, err error) {
-	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	err = store.AsOwner(ctx, tx, store.OwnerActorSessionTitle, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `select title from session_titles where session_id = $1`, actor.ID).Scan(&title)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -423,7 +431,7 @@ func insertMembers(batch *store.WriteBatch, id string, sessions []string, actor 
 		batch.Queue("", insert, others, id)
 	}
 	if own != "" {
-		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, store.OwnerGroupMembership, func(b *store.WriteBatch) {
 			b.Queue("", insert, []string{own}, id)
 		})
 	}
@@ -439,7 +447,7 @@ func deleteMembers(batch *store.WriteBatch, id string, sessions []string, actor 
 		batch.Queue("", remove, id, others)
 	}
 	if own != "" {
-		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, store.OwnerGroupMembership, func(b *store.WriteBatch) {
 			b.Queue("", remove, id, []string{own})
 		})
 	}
@@ -460,6 +468,39 @@ func actorMembership(sessions []string, actor model.Actor) (own string, others [
 	return actor.ID, others
 }
 
+// refuseUnseenMembers answers ErrSessionGroupHoldsUnseen where the group id holds a session that
+// seen, the group's members as the request role reads them, does not name, the session of the
+// write's own actor aside: that one membership its own request reads as the owner alone
+// (holdsActor), so it is no unseen member, and an edit decides on it there. The members are read
+// as the owner (store.AsOwner), since the request role reads only those its viewer sees. Where
+// the actor's session is one the request only claims, tied to a project the viewer does not see,
+// it answers ErrSessionHidden (writeActor.refuseHidden) and reads nothing: leaving that session
+// aside would tell the caller whether the group holds it.
+func refuseUnseenMembers(ctx context.Context, tx pgx.Tx, id string, seen []string, actor *writeActor) error {
+	actorID := ""
+	if actor.Kind == "session" {
+		if err := actor.refuseHidden(ctx, tx); err != nil {
+			return err
+		}
+		actorID = actor.ID
+	}
+	var unseen bool
+	if err := store.AsOwner(ctx, tx, store.OwnerGroupMembershipRead, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			select exists (
+				select from delivery_session_group_members
+				where group_id = $1::uuid and not (session_id = any($2)) and ($3 = '' or session_id <> $3)
+			)
+		`, id, seen, actorID).Scan(&unseen)
+	}); err != nil {
+		return err
+	}
+	if unseen {
+		return ErrSessionGroupHoldsUnseen
+	}
+	return nil
+}
+
 // holdsActor reports whether the group id holds the session of the write's own actor, read as the
 // owner (store.AsOwner) for the reason insertMembers writes that membership as the owner: while a
 // project is private its own request reads no membership of a session no viewer but its own sees.
@@ -474,7 +515,7 @@ func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor *writeActor) (b
 		return false, err
 	}
 	var held bool
-	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	err := store.AsOwner(ctx, tx, store.OwnerGroupMembershipRead, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			select exists (select from delivery_session_group_members where group_id = $1::uuid and session_id = $2)
 		`, id, actor.ID).Scan(&held)
@@ -492,12 +533,14 @@ type SessionGroupUpdate struct {
 }
 
 // UpdateSessionGroup applies update to the group id in tx, after the same refusals as
-// CreateSessionGroup for what it adds and names, and ErrSessionGroupEmpty for an edit that
-// removes every session. An edit that changes neither the name nor the members writes nothing and
-// answers the group as it stands, whoever sends it: the change trigger of delivery_session_groups
-// (migration 0100) logs no update that moves updated_at alone, so writing one would leave a live
-// view answering the old updated_at while the read answers the new. That decision is a read under
-// the session groups' lock, so such an edit never takes the change log's lock.
+// CreateSessionGroup for what it adds and names, ErrSessionGroupHoldsUnseen for a group that holds
+// a session the writer may not see (refuseUnseenMembers), whatever the edit, and
+// ErrSessionGroupEmpty for an edit that removes every session. An edit that changes neither the
+// name nor the members writes nothing and answers the group as it stands: the change trigger of
+// delivery_session_groups (migration 0100) logs no update that moves updated_at alone, so writing
+// one would leave a live view answering the old updated_at while the read answers the new. That
+// decision is a read under the session groups' lock, so such an edit never takes the change log's
+// lock.
 //
 // The sessions it decides on are the group's members as the request role reads them and, where
 // the group holds it, the session of the write's own actor (holdsActor), which that read leaves
@@ -517,6 +560,9 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	}
 	own, err := holdsActor(ctx, tx, id, writer)
 	if err != nil {
+		return SessionGroup{}, err
+	}
+	if err := refuseUnseenMembers(ctx, tx, id, current.Sessions, writer); err != nil {
 		return SessionGroup{}, err
 	}
 	held := current.Sessions
@@ -591,10 +637,22 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 }
 
 // DeleteSessionGroup deletes the group id and its memberships in tx, so its sessions show as
-// themselves again; ErrSessionGroupNotFound when no group has that id. Its delete is sent with the
-// change log's lock before it in one round trip, as writeSessionGroup sends a write's statements.
-func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
+// themselves again; ErrSessionGroupNotFound when no group the request role reads has that id, and
+// ErrSessionGroupHoldsUnseen when the group holds a session the writer may not see
+// (refuseUnseenMembers), whose membership the delete would take with it. A delete by a session
+// the request only claims that is tied to a project the viewer does not see answers
+// ErrSessionHidden and deletes nothing, as an edit by it does. Its delete is sent with the change
+// log's lock before it in one round trip, as writeSessionGroup sends a write's statements.
+func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) error {
+	writer := &writeActor{Actor: actor}
 	if err := lockSessionGroups(ctx, tx); err != nil {
+		return err
+	}
+	current, err := getSessionGroup(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := refuseUnseenMembers(ctx, tx, id, current.Sessions, writer); err != nil {
 		return err
 	}
 	var batch store.WriteBatch

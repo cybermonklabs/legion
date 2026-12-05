@@ -55,9 +55,6 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 }
 
 func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), projectListQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -216,7 +213,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// project. It is appended as the owner (store.AsOwner); the project's row passed its policy's
 	// arm of a project its writer owns (20261202234015_limited_member_own_writes).
 	var event model.Event
-	if err := store.AsOwner(r.Context(), tx, func(tx pgx.Tx) (err error) {
+	if err := store.AsOwner(r.Context(), tx, store.OwnerProjectCreatedEvent, func(tx pgx.Tx) (err error) {
 		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
 		return err
 	}); err != nil {

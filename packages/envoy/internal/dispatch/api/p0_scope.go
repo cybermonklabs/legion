@@ -290,7 +290,7 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, store.OwnerPriorityStanding, func(q store.Queryer) error {
 		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
 			&standing.own, &standing.parent, &standing.resolved, &standing.from,
 			&standing.project, &standing.private, &standing.provenSessions,

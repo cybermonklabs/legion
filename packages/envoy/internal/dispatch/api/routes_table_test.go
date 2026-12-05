@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -85,10 +86,10 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
+				Method      string `json:"method"`
+				Path        string `json:"path"`
+				Auth        string `json:"auth"`
+				Description string `json:"description"`
 			}
 			var printed struct {
 				Routes []printedEntry `json:"routes"`
@@ -122,8 +123,8 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("%s %s missing from the printed index", route.Method, route.Pattern)
 					continue
 				}
-				if entry.Auth != route.Auth || entry.Description != route.Description {
-					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Auth, route.Description)
+				if auth := route.Caller.auth(); entry.Auth != auth || entry.Description != route.Description {
+					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, auth, route.Description)
 				}
 			}
 			for _, entry := range entries {
@@ -173,10 +174,11 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		if route.Handler == nil {
 			t.Fatalf("route %q has no handler", key)
 		}
-		switch route.Auth {
-		case authPublic, authAny, authBearer:
+		switch route.Caller.Kind {
+		case callerNone, callerSignedIn, callerBearer, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
+			callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower, callerAccessAccount:
 		default:
-			t.Fatalf("route %q has auth %q", key, route.Auth)
+			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}
 	}
 	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
@@ -560,7 +562,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 		t.Fatalf("%d route(s) whose id the prefix layer cannot decide:\n%s", len(undecided), strings.Join(undecided, "\n"))
 	}
 	withID := func(pattern string, entry *idRoute) apiRoute {
-		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, IDs: entry}}
+		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, IDs: entry}}
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
@@ -691,6 +693,90 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
+// admittedCallers is who a walk of the table sends each route as where it holds what a layer
+// inside the caller gate does to a caller the route's rule admits (admit). It holds a CI job's
+// results token of project resultsTokenProject (resultsOnlyToken), which the stub broker of the
+// server it was made for answers for its holder's key (newAdmittedCallers). The project check
+// admits that token on a path that names that project, on a server that holds it
+// (withinProjectScope). service is a workload's service-account token that the server verifies
+// and lists in Deps.AccessAccounts, which a walk whose server does sets, and empty for every other.
+type admittedCallers struct {
+	holder  *brokerCaller
+	results string
+	service string
+}
+
+// newAdmittedCallers has rig's broker answer a results token of project resultsTokenProject,
+// bound to a key of its own, and answers the callers a walk of rig's table sends.
+func newAdmittedCallers(t *testing.T, rig *brokerTokenRig) admittedCallers {
+	t.Helper()
+	holder := newBrokerCaller(t)
+	const results = "a-results-token-a-walk-of-the-table-presents"
+	rig.broker.Says(results, resultsOnlyToken(holder.jkt, resultsTokenProject))
+	return admittedCallers{holder: holder, results: results}
+}
+
+// admit sets on request the credential of a caller route's rule admits: on a route whose rule
+// admits a CI job's results token alone (callerResultsToken, gateCallerRuleLate), the results
+// token under the DPoP scheme with a fresh proof of its holder's key for the request's method and
+// path; on a route whose rule admits a listed service account alone (callerAccessAccount), the
+// walk's service-account token; on a route whose rule refuses a person at a browser
+// (refusesAPersonAtABrowser), the deployment's shared token, which acts for no person; and on
+// every other route the person alice by the test identity's header, whose credential holds every
+// scope a row asks for. A Legion daemon's route admits the shared token for a body that names the
+// daemon of the issue its path names alone (admittedBody).
+func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Request) {
+	t.Helper()
+	switch {
+	case route.Caller.Kind == callerResultsToken:
+		// A proof names the method and the target without its query (RFC 9449 section 4.2).
+		signed := c.holder.caller.Signed(t, request.Method, testServerURL+request.URL.Path, c.results)
+		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	case route.Caller.Kind == callerAccessAccount:
+		if c.service == "" {
+			t.Fatalf("%s %s admits a service account Deps.AccessAccounts lists alone, and this walk holds no such token: "+
+				"build its server with oidc and accessAccounts and set admittedCallers.service", route.Method, route.Pattern)
+		}
+		request.Header.Set("Authorization", "Bearer "+c.service)
+	case refusesAPersonAtABrowser(route):
+		request.Header.Set("Authorization", "Bearer agent-token")
+	default:
+		request.Header.Set("X-Dispatch-User", "alice")
+	}
+}
+
+// refusesAPersonAtABrowser reports whether route's rule refuses a person at a browser in the early
+// part of the caller gate, before any layer that reads the request's query, body or path runs
+// (callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerAccessAccount, gateCallerRule).
+func refusesAPersonAtABrowser(route apiRoute) bool {
+	switch route.Caller.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerAccessAccount:
+		return true
+	}
+	return false
+}
+
+// admittedBody is body with its actor the session of the Legion daemon of the issue key on a route
+// whose rule is a Legion daemon's, callerLegionDaemon or callerRoleHolderDaemon, the one writer the
+// shared token writes an issue's records as (isIssueDaemon, gateCallerRuleLate), and body as it is
+// on every other route.
+func admittedBody(route apiRoute, key, body string) string {
+	if route.Caller.Kind != callerLegionDaemon && route.Caller.Kind != callerRoleHolderDaemon {
+		return body
+	}
+	members := map[string]any{}
+	if err := json.Unmarshal([]byte(body), &members); err != nil {
+		panic(fmt.Sprintf("%s %s: the probe body %s is no JSON object: %v", route.Method, route.Pattern, body, err))
+	}
+	members["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(key)}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		panic(fmt.Sprintf("%s %s: encode the probe body: %v", route.Method, route.Pattern, err))
+	}
+	return string(encoded)
+}
+
 // routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
 // (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
 // arms. The decision-block guard reads a route's body off it (mountedRequests), and so does
@@ -780,6 +866,14 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // admits the token holding `person` and `approve`, and on every `any` row that names no scope,
 // where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
 // probe meets the check a priority of 0 makes.
+//
+// A row whose rule admits a CI job's results token alone (callerResultsToken) refuses the
+// cookie, the shared token and the person's token with its rule's code, and a row whose rule
+// admits a credential that names an author (callerAuthor) admits the cookie and the person's
+// token and refuses the shared token, which names nobody, with its rule's code. A row whose rule
+// admits a service account Deps.AccessAccounts lists alone (callerAccessAccount), whose cell is
+// bearer, refuses the cookie, the shared token and the person's token with its rule's code, and
+// admits the listed service account's token.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -796,7 +890,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		if accessAnswerPattern(route.Pattern) {
+		if route.Caller.Kind == callerAccessAccount {
 			query := request.URL.Query()
 			query.Set("person", "alice")
 			request.URL.RawQuery = query.Encode()
@@ -824,7 +918,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
-			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+			t.Fatalf("%s %s is %s but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Caller.Kind, credential, why, response.Body.String())
 		}
 		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
 			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
@@ -835,7 +929,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, credential)
 		if refused, _ := authRefusal(response); !refused {
-			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
+			t.Fatalf("%s %s is %s but admits a %s caller: %d %s", route.Method, route.Pattern, route.Caller.Kind, credential, response.Code, response.Body.String())
 		}
 	}
 	expectScopeRefusal := func(t *testing.T, route apiRoute, credential string) {
@@ -843,20 +937,44 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		refused, why := authRefusal(response)
 		if !refused || why != "403 "+apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.OAuthScopes, credential, response.Code, response.Body.String())
+			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.Caller.scopes(), credential, response.Code, response.Body.String())
+		}
+	}
+	// A results token's rule, an author's rule and an access account's rule answer the callers
+	// they refuse with the route's own code (callerRule.Refusal), which no auth cell names.
+	expectRuleRefusal := func(t *testing.T, route apiRoute, credential string) {
+		t.Helper()
+		response := probe(t, route, credential)
+		name, _, _ := codePair(cmp.Or(route.Version, apiV1), route.Caller.Refusal)
+		if response.Code != http.StatusForbidden || responseCode(t, response) != name {
+			t.Fatalf("%s %s is %s but answers a %s caller %d %s, want 403 %s", route.Method, route.Pattern, route.Caller.Kind, credential, response.Code, response.Body.String(), name)
 		}
 	}
 	for _, route := range (&server{}).routes() {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			switch route.Auth {
-			case authPublic:
+			switch route.Caller.auth() {
+			case "public":
 				expectAdmitted(t, route, "anonymous")
-			case authAny:
+			case "any":
 				expectRefused(t, route, "anonymous")
+				switch route.Caller.Kind {
+				case callerResultsToken:
+					// No probe holds a CI job's results token, the one credential the rule admits.
+					expectRuleRefusal(t, route, "cookie")
+					expectRuleRefusal(t, route, "bearer")
+					expectRuleRefusal(t, route, personal)
+					return
+				case callerAuthor:
+					// The shared token names no author; a person does.
+					expectAdmitted(t, route, "cookie")
+					expectRuleRefusal(t, route, "bearer")
+					expectAdmitted(t, route, personal)
+					return
+				}
 				expectAdmitted(t, route, "cookie")
-				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
+				if scopes := route.Caller.scopes(); len(scopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
 					expectScopeRefusal(t, route, "bearer")
-					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
+					if slices.Contains(scopes, model.ScopeApprove) {
 						expectScopeRefusal(t, route, personOnly)
 					}
 					expectAdmitted(t, route, personal)
@@ -865,28 +983,19 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectAdmitted(t, route, "bearer")
 				expectAdmitted(t, route, withP0)
-			case authBearer:
+			case "bearer":
 				expectRefused(t, route, "anonymous")
-				expectRefused(t, route, "cookie")
-				if accessAnswerPattern(route.Pattern) {
-					expectRefused(t, route, "bearer")
-					expectRefused(t, route, personal)
+				if route.Caller.Kind == callerAccessAccount {
+					expectRuleRefusal(t, route, "cookie")
+					expectRuleRefusal(t, route, "bearer")
+					expectRuleRefusal(t, route, personal)
 					expectAdmitted(t, route, service)
 				} else {
+					expectRefused(t, route, "cookie")
 					expectAdmitted(t, route, "bearer")
 				}
 			}
 		})
-	}
-}
-
-// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
-func accessAnswerPattern(pattern string) bool {
-	switch pattern {
-	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -1002,13 +1111,13 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)
-		if !declared || !slices.Contains(route.OAuthScopes, model.ScopePerson) {
-			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.OAuthScopes, declared, model.ScopePerson)
+		if !declared || !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
+			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.Caller.scopes(), declared, model.ScopePerson)
 		}
 	}
 	scoped := 0
 	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
+		if len(route.Caller.scopes()) > 0 {
 			scoped++
 		}
 	}

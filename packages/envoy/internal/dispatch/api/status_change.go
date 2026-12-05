@@ -117,6 +117,25 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
+// leaveOutHiddenParents answers each parent the answer names that the request's viewer may not
+// read as null, asking which in one statement through q (the package's leaveOutHiddenParents):
+// the issue's, and each entry's and its issue's.
+func (answer *statusChangeAnswer) leaveOutHiddenParents(ctx context.Context, q queryer) error {
+	if readerReadsEveryIssue(ctx) {
+		return nil
+	}
+	parents := make([]**string, 0, 1+2*len(answer.Changed))
+	parents = append(parents, &answer.Issue.Parent)
+	for index := range answer.Changed {
+		entry := &answer.Changed[index]
+		parents = append(parents, &entry.Parent)
+		if entry.Issue != nil {
+			parents = append(parents, &entry.Issue.Parent)
+		}
+	}
+	return leaveOutHiddenParents(ctx, q, parents...)
+}
+
 // statusChangeRefusal is every refusal of the route but 409 PARENT_STATUS_CONFLICT, the handler's
 // and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 // writes that committed before it, [] when none did. Every other layer's refusal on the route reads
@@ -192,7 +211,11 @@ func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 // recovery point (resumedStatusChange).
 func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
 	none := []statusChangeEntry{}
-	writer, err := s.requestWriter(r, input.Actor)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	writer, err := s.requestWriter(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
@@ -219,7 +242,12 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		answer := plan.dryRunAnswer()
+		if err := answer.leaveOutHiddenParents(ctx, s.deps.Store.Pool); err != nil {
+			s.writeStatusChangeRefusal(w, r, err, none)
+			return
+		}
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	var ran []statusChangeEntry
@@ -543,7 +571,7 @@ func (s *server) planStatusChangeUnderLocks(
 	// left-out issue's included (parentStatusConflictOf reads it as it stands).
 	keys := again.walked()
 	var rows map[string]issueWriteRow
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerStatusCascade, func(tx pgx.Tx) error {
 		var err error
 		rows, err = readIssueWriteRows(ctx, tx, keys)
 		return err
@@ -680,11 +708,17 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		changed = append(changed, run.resumed.Changed...)
 	}
 	changed = append(changed, ran...)
-	if err != nil {
-		s.writeStatusChangeRefusal(w, r, err, changed)
+	answer := statusChangeAnswer{Issue: issue, Changed: changed}
+	// A refusal lists what the call changed too, so both answers read as the caller may see them.
+	if maskErr := answer.leaveOutHiddenParents(r.Context(), s.deps.Store.Pool); maskErr != nil {
+		s.writeHandlerError(w, r, maskErr)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	if err != nil {
+		s.writeStatusChangeRefusal(w, r, err, answer.Changed)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the
@@ -997,14 +1031,28 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 // (answerDrainedRepeat's Expect: 100-continue and drain-error answers) names the running request's
 // point whatever the repeat's body; elsewhere a point is passed only once the digest matched.
 // recovery is nil where the layer read none, where the row is another request's (KEY_REUSED), and
-// where it is past its window.
+// where it is past its window. The entries answer each parent the request's viewer may not read as
+// null, as the call's own answer does (statusChangeAnswer.leaveOutHiddenParents), since the point
+// holds each as its step's write read it. The read of which of them it may read runs on a copy of
+// the request's context that its cancel does not end, bounded by keyedBookkeeping as the layer's
+// reads of the key are, since the drain-error answer follows a failed read of the connection,
+// which ends the request's own context.
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
+	var changed []statusChangeEntry
 	if recovery != nil {
+		var point statusChangeRecovery
 		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
 			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
 			return
 		}
+		answer := statusChangeAnswer{Changed: point.Changed}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+		defer cancel()
+		if maskErr := answer.leaveOutHiddenParents(ctx, s.deps.Store.Pool); maskErr != nil {
+			s.writeStatusChangeRefusal(w, r, maskErr, nil)
+			return
+		}
+		changed = answer.Changed
 	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
+	s.writeStatusChangeRefusal(w, r, err, changed)
 }

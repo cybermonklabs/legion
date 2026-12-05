@@ -75,9 +75,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -91,9 +88,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
-	caller, err := s.requestWriter(r, input.Actor)
+	admitted, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	caller, err := s.requestWriter(r, admitted, human, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor
@@ -337,7 +338,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// parent is not checked and reads nothing for it.
 	var writer specWriter
 	if parentKey != "" {
-		writer = s.specWriterOf(r, actor)
+		if writer, ok = s.specWriterOf(w, r, actor); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -873,6 +876,10 @@ func (s *server) respondWithExistingExternalIssue(
 	}
 	existing, err := s.loadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutHiddenParents(r.Context(), adviceReadTx, &existing.Parent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

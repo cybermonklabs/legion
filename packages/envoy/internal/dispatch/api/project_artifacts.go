@@ -7,9 +7,6 @@ import (
 )
 
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
 		s.writeHandlerError(w, r, err)

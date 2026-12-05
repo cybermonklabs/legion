@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const afterMergeC2 = newHeadCommit
@@ -40,6 +41,18 @@ func postDeploy(t *testing.T, handler http.Handler, body map[string]any, status 
 	}](t, response).Deploy
 }
 
+// holdDeployRepository makes a public project whose default repository is repo, so a deploy of
+// repo is recorded: a deploy of a repository no project the caller sees holds answers 404
+// (deployRepositoryKnown).
+func holdDeployRepository(t *testing.T, database *store.Store, repo string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee, default_repo) values ('WIDGETS', 'Widgets', 'alice', $1)
+	`, repo); err != nil {
+		t.Fatalf("make a project that holds %s: %v", repo, err)
+	}
+}
+
 func deployBody(program, commit string) map[string]any {
 	return map[string]any{"repo": "acme/widgets", "program": program, "commit": commit}
 }
@@ -47,6 +60,7 @@ func deployBody(program, commit string) map[string]any {
 func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
+	holdDeployRepository(t, rig.database, "acme/widgets")
 	first := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
 	if first.ID == 0 || first.Repo != "acme/widgets" || first.Program != "renderer" || first.Commit != afterMergeC1 ||
 		first.DeployedAt.IsZero() || first.Source != "route" || first.RecordedBy.Kind != "user" || first.RecordedBy.ID != "alice" {

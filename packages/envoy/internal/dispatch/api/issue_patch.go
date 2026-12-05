@@ -79,11 +79,17 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 
 // patchIssueAs serves the plain issue PATCH of both versions through writeIssue; the status-change
 // form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
-// design_gates alongside the other issue fields.
+// design_gates alongside the other issue fields. It answers the issue as the caller may read it: a
+// parent the caller may not read answers null, though the write keeps it stored where the body
+// does not name parent (issue_parent_sight.go).
 func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
-	writer, err := s.requestWriter(r, input.Actor)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	writer, err := s.requestWriter(r, caller, human, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	written, err := s.writeIssue(r.Context(), issueWriteCall{
@@ -95,6 +101,10 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 		adviceRoute: routeName(r.Context()),
 	})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutHiddenParents(r.Context(), s.deps.Store.Pool, &written.issue.Parent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1363,7 +1373,7 @@ func (s *server) queueInheritedPriorityEvents(
 		return queued, nil
 	}
 	var owned map[string]model.Issue
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerInheritedPriorityEvent, func(tx pgx.Tx) error {
 		var err error
 		owned, err = s.loadIssues(ctx, tx, hidden)
 		return err
@@ -1379,17 +1389,18 @@ func (s *server) queueInheritedPriorityEvents(
 	if len(unseen) == 0 {
 		return queued, nil
 	}
-	return queued, s.appendAsOwnerAfterWrites(ctx, tx, ledger, unseen...)
+	return queued, s.appendAsOwnerAfterWrites(ctx, tx, ledger, store.OwnerInheritedPriorityEvent, unseen...)
 }
 
 // appendAsOwnerAfterWrites appends events, each the event of an issue the request's viewer does not
 // see, as the owner (store.AsOwner) in the request's own transaction tx, right after the write
 // phase's batch (docs.Ledger.AfterWrites), since the request role may not append an event of an
 // issue it does not see: the hidden issue's bookkeeping of the caller's own write, which neither
-// the write's answer nor its publish names (queueParentEvent, queueInheritedPriorityEvents).
-func (s *server) appendAsOwnerAfterWrites(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, events ...model.Event) error {
+// the write's answer nor its publish names. rule is the caller's owner rule: queueParentEvent's
+// store.OwnerParentEvent, or queueInheritedPriorityEvents' store.OwnerInheritedPriorityEvent.
+func (s *server) appendAsOwnerAfterWrites(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule store.OwnerRule, events ...model.Event) error {
 	return ledger.AfterWrites(func(*store.WriteBatch) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
 			for _, event := range events {
 				if _, err := s.appendEvent(ctx, tx, event); err != nil {
 					return err
@@ -1445,7 +1456,7 @@ func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.L
 	if seen {
 		return s.queueEvent(ledger, event)
 	}
-	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
+	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, store.OwnerParentEvent, event)
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the

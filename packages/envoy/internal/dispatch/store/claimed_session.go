@@ -94,7 +94,7 @@ func ClaimedSessionHidden(ctx context.Context, tx pgx.Tx, actor model.Actor) (bo
 		return false, err
 	}
 	var hidden bool
-	if err := AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := AsOwner(ctx, tx, OwnerClaimedSessionHidden, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select `+ClaimedSessionHiddenSQL("$1::text"), actor.ID).Scan(&hidden)
 	}); err != nil {
 		return false, fmt.Errorf("store: test whether the session rule hides the write's session from its viewer by a tie: %w", err)

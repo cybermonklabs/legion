@@ -721,7 +721,7 @@ func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
 // project's name here, whoever its person is. A nil viewer names nothing.
 func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channels []string, viewer *model.Viewer) error {
 	var channel, other string
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerSharedSlackChannel, func(tx pgx.Tx) error {
 		var err error
 		channel, other, err = SharedSlackChannel(ctx, tx, key, channels)
 		return err
@@ -1056,7 +1056,7 @@ end
 // takes login's store.SessionOwnerLock shared for the transaction, so it is ordered with a change
 // that takes a project from that person (store.RecordReachedProjects).
 func TieSession(ctx context.Context, q Querier, session, login string) error {
-	return store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+	return store.AsOwnerIn(ctx, q, store.OwnerSessionTie, func(q store.Queryer) error {
 		var written int
 		if err := q.QueryRow(ctx, `
 			with locked as (

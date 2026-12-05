@@ -480,7 +480,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 // Both walks stop one link past the cap, so a chain that loops or is already too deep ends them.
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerParentDepth, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			with recursive up as (
 				select parent_key, 1 as depth from issues where key = $1
@@ -578,7 +578,7 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 // between this read and the status the write sets.
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project string) error {
 	var children []foreignChildOpen
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerOpenForeignChildren, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select i.key, i.project_key, i.status, p.visibility = 'private'
 			from issues i
@@ -636,7 +636,11 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // wait, and the walk below (assertNoWaitPath, which reads as the owner) is what refuses a ring,
 // between projects as inside one, through an issue the request's viewer does not see as through
 // any other. A target the viewer does not see answers as a target that does not exist
-// (blockedByNotFound, issueProject).
+// (blockedByNotFound, issueProject). The list replaces the stored blockers the viewer sees, and
+// keeps each one it does not see: the delete runs under the request's viewer, whose row security
+// leaves a link to a hidden blocker standing, since a client writes back the list it read and
+// must not cut a link its writer cannot see.
+// A person who sees both issues removes such a blocker (issue_parent_sight.go).
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
@@ -692,7 +696,7 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 	if len(from) == 0 {
 		return nil
 	}
-	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	return store.AsOwner(ctx, tx, store.OwnerWaitPath, func(tx pgx.Tx) error {
 		seen := map[waitNode]bool{}
 		frontier := from
 		for depth := 0; len(frontier) > 0; depth++ {

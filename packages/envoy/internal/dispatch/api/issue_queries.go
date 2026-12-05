@@ -1133,13 +1133,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.requireActingPerson(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
-	} else if !s.requireAuthenticated(w, r) {
-		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
@@ -1243,7 +1241,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, parent)
 	if !ok {
 		return
 	}
@@ -1263,12 +1261,16 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // readIssueListing is the listing both versions of GET issues read once each has parsed its
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
-// row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
-// does not stand in routeStatus left out where the request names one. A route_status read cuts
-// its page itself from what is left, since that filter runs here, after the read. It writes a
-// refusal itself and answers false.
+// row otherwise - each with a parent the request's viewer may not read answered as null, each
+// routed row's reach read from the Envoy roster, and the rows whose route does not stand in
+// routeStatus left out where the request names one. parent is the request's ?parent= filter, ""
+// for none: one that names an issue the viewer may not read matches no issue, as one that names
+// a key no issue holds does, so the listing answers none and counts none. The one statement that
+// asks which parents the viewer may not read asks of it too (leaveOutHiddenListingParents). A
+// route_status read cuts its page itself from what is left, since that filter runs here, after the
+// read. It writes a refusal itself and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, parent string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1279,6 +1281,10 @@ func (s *server) readIssueListing(
 		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
 	}
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, 0, false
+	}
+	if issues, total, err = s.leaveOutHiddenListingParents(r.Context(), issues, total, parent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
@@ -1328,6 +1334,34 @@ func (s *server) readIssueListing(
 		})
 	}
 	return issues, total, true
+}
+
+// leaveOutHiddenListingParents is issues, a listing's rows, and total, its count, as the request's
+// viewer reads them (readIssueListing): each parent the viewer may not read null, and no row and a
+// count of 0 where parent, the listing's ?parent= filter, names an issue the viewer may not read,
+// since every row such a filter matched stands under that issue. One statement asks of every row's
+// parent and of the filter's (leaveOutHiddenParents), and a viewer that reads every issue is asked
+// nothing.
+func (s *server) leaveOutHiddenListingParents(ctx context.Context, issues []model.IssueSummary, total int, parent string) ([]model.IssueSummary, int, error) {
+	if readerReadsEveryIssue(ctx) {
+		return issues, total, nil
+	}
+	var filter *string
+	if parent != "" {
+		filter = &parent
+	}
+	parents := make([]**string, 0, len(issues)+1)
+	parents = append(parents, &filter)
+	for index := range issues {
+		parents = append(parents, &issues[index].Parent)
+	}
+	if err := leaveOutHiddenParents(ctx, s.deps.Store.Pool, parents...); err != nil {
+		return nil, 0, err
+	}
+	if parent != "" && filter == nil {
+		return []model.IssueSummary{}, 0, nil
+	}
+	return issues, total, nil
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
@@ -1465,7 +1499,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -1717,11 +1751,28 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return issueRead{}, err
 		}
 	}
+	// A parent the reader may not read is left out, as leaveOutHiddenParents leaves it out of every
+	// other read, by a statement of this batch, so a reader who does not see every project waits
+	// for no round trip more than one who does.
+	parentHidden := false
+	if !readerReadsEveryIssue(ctx) {
+		first.Queue(issueParentHiddenStatement, key).QueryRow(func(row pgx.Row) error {
+			// An issue with no parent, or one this read finds missing, answers no row.
+			err := row.Scan(&parentHidden)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
 		return issueRead{}, err
 	}
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
+	}
+	if parentHidden {
+		read.issue.Parent = nil
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
@@ -1884,6 +1935,15 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 // issueExternalLinksStatement reads an issue's external links, $1 its key, in the order the
 // response lists them; scanExternalLinks decodes them.
 const issueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
+
+// issueParentHiddenStatement answers whether the parent of an issue, $1 its key, is an issue the
+// reader may not read: true where its parent_key names an issue the request role reads no row of,
+// and no row for an issue with no parent or one the reader reads none of. It reads under the
+// request's viewer and cut, as readableRowsOf does for every other read's parents.
+const issueParentHiddenStatement = `
+		select not exists (select 1 from issues parent where parent.key = i.parent_key)
+		from issues i where i.key = $1 and i.parent_key is not null
+	`
 
 // issueBlocksStatement reads the keys of the issues an issue blocks, $1 its key: those whose
 // blocked_by names it, sorted as blocked_by is. It answers one row for any key, '{}' for none. Its

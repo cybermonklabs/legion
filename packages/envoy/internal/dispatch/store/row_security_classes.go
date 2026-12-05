@@ -118,8 +118,8 @@ const (
 		"the issue that row names, else its repository; with no head row stored, the repository rule (dispatch_repo_visible)"
 	reasonMachinery       = "machinery or identity, no content of a project"
 	reasonCoverageProject = "its own project_key, through dispatch_sees_project; a row of project_key '' counts items of no project " +
-		"(a conversation's file, a message on no issue) and passes an open viewer alone, never a limited member's credential " +
-		"(plan departure 16, dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284)"
+		"(a conversation's file, a message on no issue) and passes, while a project is private, only an open viewer who sees every " +
+		"project (dispatch_viewer_sees_every_project, 20261203162743), never a limited member's credential"
 	reasonMainCoverage = "main's deployment-wide search coverage counts, which only the release before this one reads and writes, " +
 		"as the owner, while both builds run: dispatch_app holds no privilege on it (the role migration revokes it), so no request " +
 		"reads a total of every project (plan departure 16)"

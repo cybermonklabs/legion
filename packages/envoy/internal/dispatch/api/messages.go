@@ -54,9 +54,8 @@ type messageRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createMessageInput
@@ -68,9 +67,9 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 // postIssueMessage writes the message input asks on the issue the path's {key} names, as the
-// caller optionalActor resolved (actor, and whether it is a person at a browser), once the route
-// has read its body: the work of POST /api/v1/issues/{key}/messages and POST
-// /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
+// caller the route's caller gate admitted (admittedCaller: actor, and whether it is a person at a
+// browser), once the route has read its body: the work of POST /api/v1/issues/{key}/messages and
+// POST /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
 // refusal.
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
@@ -195,7 +194,7 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 // message as GET /api/v1/agents/{session_id}/messages reads it (recoveredMessage), under the send's
 // own 201.
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, _ []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -211,7 +210,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 // message as it stands (recoveredMessage), a targeted one's owed delivery made first, in the first
 // answer's shape - its advice kept - under the post's own 201.
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -245,7 +244,7 @@ func (s *server) freshMessage(ctx context.Context, who model.Actor, id string) (
 // /api/v2/messages/{id}: the message as it stands now, read for the caller the repeat answers
 // (freshMessage), unshaped, as editMessageAs and deleteMessageAs answer it.
 func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -262,7 +261,7 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 // reply as it stands now, read for the caller the repeat answers (freshMessage), shaped as
 // answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer.
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -914,10 +913,10 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -957,11 +956,6 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 // message by its id alone (the conversation, the message's blocks) asks it. ok is false once it
 // has written the refusal.
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return messageRead{}, false
-	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
@@ -981,7 +975,11 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	read, err := s.readMessage(r.Context(), caller.Recorded(), "", rootID, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
@@ -989,7 +987,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	// A direct conversation is the person's own, so a credential of theirs reads it whole and
 	// names no session in it, as their browser does. The scope is the request's credential's;
 	// this rule records no actor, so there is nothing else to resolve.
-	if !s.callerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	if !caller.Credential.Holds(model.ScopePerson) && read.Message.IssueKey == nil {
 		if session == "" {
 			writeError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
@@ -1087,8 +1085,11 @@ var listIssueRootMessagesQuery = `
 // any other. An activity page limits the roots before building their threads. At a cut the list
 // answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok || refuseThreadPageAtCut(w, r) {
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	page, err := parseThreadPage(r.URL.Query(), "in", "none")

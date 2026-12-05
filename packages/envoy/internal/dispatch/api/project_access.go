@@ -297,7 +297,7 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 	var appended []model.Event
 	if err := access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		// A group's owner can change the group even when another owner's private project lists it.
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerAccessGroupWrite, func(tx pgx.Tx) error {
 			if err := access.LockGroupRemovalApprovals(ctx, tx, name, "", input.Members); err != nil {
 				return err
 			}

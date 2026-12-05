@@ -83,12 +83,14 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	// Behind the viewer layer, as routeHandler mounts the keyed layer: its bookkeeping and the run
-	// read the request store under the caller's viewer.
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(viewed(served, served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	// Behind the viewer layer and the caller gate, as routeHandler mounts the keyed layer: its
+	// bookkeeping and the run read the request store under the caller's viewer, and the gate
+	// admits and carries the caller that keyedWrites reads through admittedCaller.
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(viewed(served, served.gateCallerRule(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	))))
+	)))))
 	rig.handler = mux
 	return rig
 }
@@ -1017,10 +1019,19 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // tree, which no rule of /api/v2 binds. A GET writes nothing and is never wrapped. The table is
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
-// order in which a refused body claims no key, so `{}` would never reach the layer this holds.
+// order in which a refused body claims no key, so `{}` would never reach the layer this holds. Each
+// is sent by a caller its rule admits (admittedCallers, admittedBody), since a caller the rule
+// refuses is refused before any key is read (gateCallerRule, gateCallerRuleLate). The results
+// route is sent a CI job's results token of project TEST, which the server holds, and the project
+// check admits that token only on a path naming its project (withinProjectScope), so a project's
+// {key} names TEST.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": resultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
+	}
+	admitted := newAdmittedCallers(t, rig)
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
@@ -1030,7 +1041,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		if union {
 			body = probe
 		}
-		target := route.Pattern
+		target := strings.ReplaceAll(route.Pattern, "/projects/{key}", "/projects/"+resultsTokenProject)
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
 			if union && name == member {
@@ -1040,12 +1051,12 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
 		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
+		request := httptest.NewRequest(route.Method, target, strings.NewReader(admittedBody(route, "x", body)))
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
+		admitted.admit(t, route, request)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		rig.handler.ServeHTTP(response, request)
 		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
@@ -1192,4 +1203,19 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 		request.SetPathValue(name, value)
 	}
 	return request
+}
+
+// keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
+// hooks in: what a guard over keyed writes reads, and the sweep's /api/v2 write family
+// (sweepKeyedMounts), which runs under -race, so it lives outside the guards' !race files. A row's
+// mounts are judged one by one, since /api/v2 keys the PUT and the DELETE of a row that /api/v1
+// serves unkeyed.
+func keyedRouteNames() map[string]bool {
+	keyed := map[string]bool{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		if keyedMethod(route) {
+			keyed[route.Method+" "+route.Pattern] = true
+		}
+	}
+	return keyed
 }

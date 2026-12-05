@@ -22,9 +22,6 @@ import (
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
 // applies to the root so the page keeps its replies.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerCommentList(
 		w, r,
 		issueOwner(r.PathValue("key")),
@@ -35,12 +32,12 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 
 // answerCommentList answers one comment list - an issue's (listComments) or an unlinked
 // document's (listArtifactComments) - in the order the activity feed answers a page of events
-// (listIssueEvents): the validator is read first, in one statement over metadata, and the
-// comments are loaded only for a reader that neither holds that validator nor can be written the
-// bytes this server kept under it (list_answers.go). A warm read therefore builds nothing - no
-// comment row, no mention, no delivery attempt, no display tree, no encode, no compression -
-// which is what a validator over the answer's own bytes could never do, since the answer had to
-// exist before its key was known.
+// (listIssueEvents): the content validator is read first, in one statement over metadata, and the
+// comments are loaded only for a reader that neither holds the ETag that validator and the
+// reader's sight make (listAnswerETag) nor can be written the bytes this server kept under both
+// (list_answers.go). A warm read therefore builds nothing - no comment row, no mention, no
+// delivery attempt, no display tree, no encode, no compression - which is what a validator over
+// the answer's own bytes could never do, since the answer had to exist before its key was known.
 //
 // The validator stands on the list's watermark: a counter per comment-list owner that three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
@@ -65,15 +62,16 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // meet once its last_seq reaches the one the old list was read at. A database restored under a
 // running process starts both counters again, and gives it the same reading. Either way its
 // reader would be answered 304, or written the old issue's comments this server kept. The feed
-// hashes the same stamp for the same reason (eventFeedETag). A document's list needs none, since
-// its owner is a uuid that never comes back.
+// hashes the same stamp for the same reason (eventFeedValidator). A document's list needs none,
+// since its owner is a uuid that never comes back.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
-// ETag, and the subject the display tree read is logged against.
+// content validator and the reader's sight, and the subject the display tree read is logged
+// against.
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
-// it goes out under an ETag over the cut and its own bytes, kept under no key
+// it goes out under an ETag over the cut, its own bytes and the reader's sight, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
@@ -100,19 +98,17 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.commentListETag(owner, artifactFilter, basis, trees, page)
-		if answerNotModified(w, r, etag) {
+		content := s.commentListValidator(owner, artifactFilter, basis, trees, page)
+		kept, answered := s.keptListAnswer(w, r, commentListRoute, name, content)
+		if answered {
 			return
 		}
-		key = listAnswerKeyFor(r, commentListRoute, name, etag)
-		if s.listAnswers.answer(w, key) {
-			return
-		}
+		key = kept
 		ownerHeld = basis.ownerHeld
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// The answer is kept and handed to every request that names this owner and content validator
+	// under the same sight (listAnswerKey), so it is read as everyReader: one reader's view of a
+	// block reserved for its author must never be the answer kept for the next.
 	var reads any
 	var err error
 	if page == nil {
@@ -145,8 +141,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	s.writeListAnswer(w, key, encoded, ownerHeld)
 }
 
-// commentListBasis is what a comment list's validator is built on (commentListETag), with whether
-// a row holds the list's owner at all.
+// commentListBasis is what a comment list's validator is built on (commentListValidator), with
+// whether a row holds the list's owner at all.
 type commentListBasis struct {
 	watermark int64     // the list's own counter, which every write the list shows raises
 	lastSeq   int64     // the newest event sequence of the list's owner
@@ -190,13 +186,14 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return basis, nil
 }
 
-// commentListETag is a comment list answer's validator: the list it is of and its basis
-// (commentListBasis), closed with the lines both lists' ETags carry (listETag): one line per
-// part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
-// one count never share a validator. An issue's key alone does not name it, since a new issue
-// takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
-func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+// commentListValidator is a comment list answer's content validator: the list it is of and its basis
+// (commentListBasis), closed with the lines both lists' validators carry (listETag): one line per
+// part, then the hash of them. The list goes out under an ETag that adds the reader's sight to it
+// (listAnswerETag) and is kept under both (listAnswerKey). Unlike the feed's, it names its owner,
+// so two lists standing at one count never share a validator. An issue's key alone does not name
+// it, since a new issue takes the key of one gone (answerCommentList), so its created_at is
+// written beside the key as eventFeedValidator writes it.
+func (s *server) commentListValidator(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
@@ -274,10 +271,10 @@ type commentRead struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -598,7 +595,7 @@ func (s *server) freshComment(ctx context.Context, who model.Actor, id string) (
 // comment as it stands now, read for the caller the repeat answers (freshComment), shaped as those
 // routes shape it, an accept's lost kept from the first answer.
 func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}
@@ -628,7 +625,7 @@ func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id s
 // for the caller the repeat answers (freshComment). /api/v1 keys no DELETE (keyedMethod), so its
 // route rereads nothing. rereadCommentReply answers a stored reply by it too.
 func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.requestReader(w, r)
 	if !ok {
 		return
 	}

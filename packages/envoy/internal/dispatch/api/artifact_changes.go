@@ -128,9 +128,6 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 // names no artifact is that route's 404 ARTIFACT_NOT_FOUND, and a file or an image is 400
 // NOT_DOCUMENT. It writes the refusal and answers false.
 func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return model.Artifact{}, false
-	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

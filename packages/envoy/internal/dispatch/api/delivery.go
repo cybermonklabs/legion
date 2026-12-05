@@ -30,7 +30,7 @@ const defaultDeliveryWindow = 7 * 24 * time.Hour
 // population at roughly 3,500 pull requests, so three times that backfill window is generous
 // headroom for a real dashboard query while still refusing the unbounded "from the epoch" request
 // an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline and GET
-// /api/v2/delivery/timeline are authAny) could otherwise send against the shared pool.
+// /api/v2/delivery/timeline are callerSignedIn) could otherwise send against the shared pool.
 const maxDeliveryWindow = 3 * 28 * 24 * time.Hour
 
 // The timeline's facets, by the query parameter that selects each and the facet_counts key that
@@ -170,9 +170,6 @@ func deliveryNotConfigured(version apiVersion) string {
 // readDeliveryPopulation's read and deliveryTimelineCompute's compute, the two halves the live hub
 // calls too, so a live page's snapshot is this body.
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
@@ -723,9 +720,6 @@ func nextUTCMidnight(t time.Time) time.Time {
 // deploy repository Dispatch holds no record of is 404 NOT_FOUND on /api/v1 and
 // DEPLOY_RUN_NOT_FOUND on /api/v2 (apicode.DeployRunNotFound).
 func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || runID < 1 {
 		writeError(w, r, apicode.RunIDInput, "run id must be a positive integer")

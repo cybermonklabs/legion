@@ -219,7 +219,7 @@ func TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt(t *testing.T
 	phase := func(t *testing.T, tx pgx.Tx) (inside, after ran) {
 		t.Helper()
 		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
-			QueueAsOwner(b, func(b *WriteBatch) {
+			QueueAsOwner(b, testOwnerRule, func(b *WriteBatch) {
 				b.Queue("read the role inside the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&inside.user, &inside.seen) })
 			})
 			b.Queue("read the role after the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&after.user, &after.seen) })
@@ -274,7 +274,7 @@ func TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt(t *testing.T
 		refused := errors.New("the statement's arguments cannot be built")
 		var inside ran
 		err = RunWrite(ctx, tx, func(b *WriteBatch) error {
-			QueueAsOwner(b, func(b *WriteBatch) {
+			QueueAsOwner(b, testOwnerRule, func(b *WriteBatch) {
 				b.Queue("read the role inside the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&inside.user, &inside.seen) })
 				// Send ends the part before this statement, so the switch to the owner and the
 				// read above are sent and the switch back is not.

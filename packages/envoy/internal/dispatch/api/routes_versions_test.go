@@ -180,7 +180,7 @@ func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
 	t.Parallel()
 	awaiting := readAwaitingV2Routes(t)
 	rows := v1Declarations()
-	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves."}
+	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Description: "A made-up route /api/v1 alone serves."}
 	madeUpName := madeUp.Method + " " + madeUp.Pattern
 
 	t.Run("the-successor-less-rows-are-the-awaiting-list", func(t *testing.T) {
@@ -445,7 +445,7 @@ func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
 		deletedFor(http.MethodGet, "/issues?widget={widget}"),
 		successorIs(http.MethodGet, ""),
 	} {
-		scratch := append(slices.Clone(rows), routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves.", Successor: next})
+		scratch := append(slices.Clone(rows), routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Description: "A made-up route /api/v1 alone serves.", Successor: next})
 		outside := v1OnlyRowsOutside(scratch, frozen)
 		if len(outside) != 1 || !strings.HasPrefix(outside[0], "GET /api/v1/widgets:") {
 			t.Errorf("a made-up v1 row naming %+v was answered %q, want it refused alone", next, outside)
@@ -462,7 +462,7 @@ func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
 // madeUpRow is a routeRow no group declares, well formed: a read of widgets.
 func madeUpRow() routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/widgets", Auth: authAny, Description: "A made-up row.",
+		Method: http.MethodGet, Pattern: "/widgets", Caller: callerRule{Kind: callerSignedIn}, Description: "A made-up row.",
 		Handler:  func(http.ResponseWriter, *http.Request) {},
 		Resource: "widgets", Kind: kindCollection, List: listBounds{Default: 50, Max: 200},
 		Shape: routeShape{Status: http.StatusOK, Response: []string{}},
