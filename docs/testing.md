@@ -1608,7 +1608,6 @@ So the package's `TestMain` puts the default transport under `sharedTransport`, 
 A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
-`internal/api`'s tests reach their GitHub and Dispatch stand-ins over the default transport (githubrest's process-wide client, and `dispatch.New` given no transport), so that package's `TestMain` puts the default transport under a struct that embeds it, whose one method is `RoundTrip`, as `sharedTransport` is.
 
 ## A test that starts jj or git names a working directory
 
