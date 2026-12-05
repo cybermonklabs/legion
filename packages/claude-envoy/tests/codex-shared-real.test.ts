@@ -1380,7 +1380,7 @@ async function keys(home: Home, target: string, ...key: string[]) {
 }
 
 async function composer(home: Home, target: string) {
-  const [cursor, paste, row] = (
+  const [cursor, row] = (
     await checked(
       [
         "tmux",
@@ -1390,14 +1390,14 @@ async function composer(home: Home, target: string) {
         "-p",
         "-t",
         target,
-        "#{cursor_flag} #{bracket_paste_flag} #{cursor_y}",
+        "#{cursor_flag} #{cursor_y}",
       ],
       home,
     )
   )
     .trim()
     .split(" ")
-  if (cursor !== "1" || paste !== "1" || row === undefined) return undefined
+  if (cursor !== "1" || row === undefined) return undefined
   const line = await checked(
     ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
