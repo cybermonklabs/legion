@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `dispatch-seed` writes each ask's and each ask follower's graph node, and each asks and
+  ask_followers row names it, as the server's own writers do. A Dispatch server that boots on a
+  seeded database no longer runs the decisions step's asks backfill over every seeded ask, which at
+  `--scale 1` did not end in 90 minutes, so a seeded measurement needs no test hook
+  (`DISPATCH_TEST_HOLD_DECISIONS_STEP`). The seed's settle step now refuses a data set on which
+  `graphcensus.AsksOwed` answers true, and names that check. A resolved ask the seed writes holds
+  the resolution the resolve route records, and the seed's answers and declines are written
+  through `asks.Settle`, so each node states what its row holds.
+time: 2026-12-05T11:00:14Z
+custom:
+    Issue: dispatch-seed-ask-nodes

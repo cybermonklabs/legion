@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -531,7 +532,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // do (api's answerTransition and declineAsk, over closeAskTx), and answers the event's payload.
 // It runs under the ask's owner lock, which its batch takes before any other statement
 // (writeDeliveries), as those routes take it before they read the ask (api's transitionAskTx,
-// requireOpenOwner); the window write that ends an answer's index takes that lock again
+// requireOpenOwner); the window write that ends the transition's index takes that lock again
 // (refs.WriteItemWindows), which a transaction holding it passes at once. It reads the ask as
 // those routes read it (api's readAskForTransition): its row, the document its anchor is in and
 // its opening event. The seed's asks the deliveries take are open questions with no block
@@ -539,16 +540,20 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // document is read or written.
 //
 // An answer is the seed's person's, choosing the ask's first option where it offers any, with
-// the planned words as its text, at the planned time; the row takes it, and the ask's parts are
-// indexed again at the answer's time (refs.AskPartsAt), as the route indexes them, since the
-// answer is a part of the ask. A decline records model.AskResolutionDeclined with the planned
-// words as the person's note, the words Dispatch writes for the asking agent
-// (model.DeclineDispatchWords), the person and the planned time, as docs.WriteAskResolution
-// records one; the row takes it and the state a resolution leaves. A decline writes no part and
-// moves none of the columns an ask's index is owed on (asks_item_blocks_owed), so its parts stay
-// as they were indexed. The payload is the ask as the transition left it, with the logins with a
-// Replies row on its thread read after the write (events.ThreadLogins): model.AskAnsweredEventPayload
-// for an answer, with no answer replaced, and model.AskEventPayload for a decline.
+// the planned words as its text, at the planned time. A decline records
+// model.AskResolutionDeclined with the planned words as the person's note, the words Dispatch
+// writes for the asking agent (model.DeclineDispatchWords), the person and the planned time, as
+// docs.WriteAskResolution records one. Each is written by the one writer of an ask's answer state
+// (asks.Settle), as the routes write it: the ask's row names its node (writeAsks), so Settle
+// states the answer or the decline on the node, made by the seed's person at the planned time and
+// at the sentinel, as every write of the seed's is, and then writes the row from it. Its update
+// writes the answer column on both, which owes the ask its index (asks_item_blocks_owed), so both
+// index the ask's parts again, as the routes index them after either transition (api's
+// closeAskTx): an answer at its own time (refs.AskPartsAt), since it is a part of the ask, and a
+// decline, which adds no part, at the decline's time, where the route reads its clock. The payload
+// is the ask as the transition left it, with the logins with a Replies row on its thread read
+// after the write (events.ThreadLogins): model.AskAnsweredEventPayload for an answer, with no
+// answer replaced, and model.AskEventPayload for a decline.
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
 	var project, slug, name *string
 	var primary *bool
@@ -580,15 +585,13 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if len(ask.Options) > 0 {
 			selected = []string{ask.Options[0].Label}
 		}
-		answer := model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at}
-		encoded, err := json.Marshal(answer)
+		change := asks.Answered(model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at})
+		change.Who, change.At, change.Event = seedAuthor, planned.at, graphstore.NoEvent
+		settled, err := asks.Settle(ctx, tx, id, change)
 		if err != nil {
-			return nil, fmt.Errorf("encode the answer of ask %s: %w", id, err)
-		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, id, encoded); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
-		ask.State, ask.Answer = "answered", &answer
+		ask.State, ask.Answer = settled.State, settled.Answer
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {
 			return nil, err
 		}
@@ -598,18 +601,19 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		}
 		return payload, nil
 	case "ask.resolved":
-		resolution := model.AskResolution{
+		change := asks.Resolved(model.AskResolution{
 			Kind: model.AskResolutionDeclined, Reason: planned.words, DispatchWords: model.DeclineDispatchWords,
 			Actor: seedAuthor, At: planned.at,
-		}
-		encoded, err := json.Marshal(resolution)
+		})
+		change.Who, change.At, change.Event = seedAuthor, planned.at, graphstore.NoEvent
+		settled, err := asks.Settle(ctx, tx, id, change)
 		if err != nil {
-			return nil, fmt.Errorf("encode the decline of ask %s: %w", id, err)
-		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, id, encoded); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
-		ask.State, ask.Resolution = "resolved", &resolution
+		ask.State, ask.Resolution = settled.State, settled.Resolution
+		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {
+			return nil, err
+		}
 		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err

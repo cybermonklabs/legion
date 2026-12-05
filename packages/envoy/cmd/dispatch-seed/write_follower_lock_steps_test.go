@@ -44,7 +44,7 @@ func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pgx.BeginFunc(ctx, single.Pool, func(tx pgx.Tx) error {
-			return writeFollowerNodes(ctx, tx, []graphstore.Node{upper, lower})
+			return writeFollowerNodes(ctx, tx, []graphstore.Node{upper, lower}, nil)
 		})
 	}()
 	queued := lockstep.Follow(t, database, "writeFollowerNodes", uint32(pid), done, holds)
