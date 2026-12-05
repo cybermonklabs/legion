@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of docs/rollbacks and the checker it spawns.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of scripts/e2e/docs and docs/rollbacks, and the checker it spawns.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,19 +9,24 @@ import { gfm } from "micromark-extension-gfm";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The root guide, the contributing guide, the e2e README and the Kubernetes doc. */
+/** The root guide, the contributing guide, the e2e index and the Kubernetes doc. */
 const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/kubernetes.md"];
+/** The directory of the E2E documents, one per script, with the helper documents nested under lib/. */
+const E2E_DOCS = "scripts/e2e/docs";
 /**
  * The directory of the rollback files, which carry on the Kubernetes doc's list of migrations, each
  * with its release's rollback section, beside their README.
  */
 const ROLLBACKS = "docs/rollbacks";
 
-/** Every Markdown file of ROLLBACKS, the README among them, read from the directory as it stands. */
-function rollbackFiles() {
-  return readdirSync(resolve(REPO_ROOT, ROLLBACKS), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${ROLLBACKS}/${entry.name}`)
+/** Every Markdown file in a guide directory, read recursively from the directory as it stands. */
+function markdownFiles(directory: string) {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return markdownFiles(path);
+      return entry.isFile() && entry.name.endsWith(".md") ? [path] : [];
+    })
     .sort();
 }
 
@@ -45,8 +50,10 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout", () => {
-  const { exitCode, stdout, stderr } = run(GUIDES);
+test("the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc keep the layout", () => {
+  const e2eDocs = markdownFiles(E2E_DOCS);
+  expect(e2eDocs).not.toEqual([]);
+  const { exitCode, stdout, stderr } = run([...GUIDES, ...e2eDocs]);
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
@@ -55,7 +62,7 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
 test("the rollback files keep the layout", () => {
   // The files are read from the directory, so a new one is checked with no edit here; a directory
   // with no Markdown file, which would check nothing, fails rather than passing empty.
-  const files = rollbackFiles();
+  const files = markdownFiles(ROLLBACKS);
   expect(files).not.toEqual([]);
   const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
@@ -69,12 +76,15 @@ interface MarkdownNode {
   position?: { start: { line: number } };
 }
 
-test("the root guide, the contributing guide, the e2e README and the Kubernetes doc hold no raw HTML block, which the checker skips", () => {
+test("the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc hold no raw HTML block, which the checker skips", () => {
   // A line that starts with a block-level tag such as `<dir>` or `<p>` opens an HTML block even in
   // the middle of a paragraph, as GitHub reads it: every line up to the next blank line is then raw
   // HTML, which R1 never reads and GitHub does not render as the paragraph's text.
   const found: string[] = [];
-  for (const file of GUIDES) {
+  const e2eDocs = markdownFiles(E2E_DOCS);
+  expect(e2eDocs).not.toEqual([]);
+  const files = [...GUIDES, ...e2eDocs];
+  for (const file of files) {
     const tree = fromMarkdown(readFileSync(resolve(REPO_ROOT, file), "utf8"), {
       extensions: [gfm()],
       mdastExtensions: [gfmFromMarkdown()],
@@ -89,14 +99,18 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // Parsing the three guides took 5.6 s on an issue pod on 2026-11-16, past bun's default 5 s,
-  // and grows with them; the deadline is for a parse that hangs, not a measure of its speed.
+  // Parsing the guides can outlast Bun's default deadline, which is for a parse that hangs, not a measure of its speed.
 }, 60_000);
 
-test("--write changes none of the six guides, which the checker accepts", () => {
+test("--write changes none of the guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
   // leaves the repository as it was.
-  const files = ["packages/envoy/AGENTS.md", "packages/envoy/cmd/dispatch/README.md", ...GUIDES];
+  const files = [
+    "packages/envoy/AGENTS.md",
+    "packages/envoy/cmd/dispatch/README.md",
+    ...GUIDES,
+    ...markdownFiles(E2E_DOCS),
+  ];
   const directory = mkdtempSync(join(tmpdir(), "semantic-line-breaks-guides-"));
   try {
     const copies = files.map((file, n) => {
