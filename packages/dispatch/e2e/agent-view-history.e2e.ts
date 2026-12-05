@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * Dispatch's live relay must end and rebuild the authenticated agent subscription. Its
  * history route must forward the fake host's pages and report when a cursor has no answer.
  */
