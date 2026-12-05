@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
-import { armsStopListener } from "../../../e2e/signal-ignores";
+import { armsStopListener } from "../../../scripts/signal-ignores";
 import { type CensusGroup, type CensusResult, kindsForGroup, runCensus } from "./kinds";
 import { buildCensusTree, DEFAULT_PACKAGE_DIR, readTextFile } from "./program";
 
@@ -198,7 +198,7 @@ export async function runAgainstRef(
   // exists, SIGINT and SIGTERM only kill the running child's process group; the `finally` removes
   // the checkout and then sends the signal again, which then finds no listener and ends this
   // process. A signal this process was started with ignored gets no listener
-  // (`e2e/signal-ignores.ts`).
+  // (`scripts/signal-ignores.ts`).
   let childGroup: number | undefined;
   let stoppedBy: NodeJS.Signals | undefined;
   const onSignal = (signal: NodeJS.Signals): void => {

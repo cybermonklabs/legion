@@ -99,6 +99,12 @@ func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renam
 	return &CIResults{pool: pool, github: github, renames: renames}
 }
 
+// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
+// default repository under.
+func (c *CIResults) Renames() refs.Renames {
+	return c.renames
+}
+
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
 // what GitHub's record of the run showed.
 type ciRunRefusal struct {
@@ -131,8 +137,8 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
 //     refs/heads/main, at a commit, where the jobs are read; a scheduled run's jobs are read at its
 //     own commit (calledMains): CALL_NOT_MAINS;
-//  4. a push run's CIResultsPushPath at the run's commit has rule 27 (p)'s one shape
-//     (callerShape): CALLER_SHAPE_REFUSED;
+//  4. a push run's CIResultsPushPath at the run's commit has the shape callerShape documents:
+//     CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
 //  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
@@ -270,7 +276,8 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		}
 		if why != "" && !c.ignoreCallerShape {
 			return nil, refusedAs(apicode.CallerShapeRefused,
-				"%s of %s at %s, the caller push run %d ran, %s: rule 27 (p) of check-ci-filters.sh holds it to one job, whose keys are exactly permissions, {contents: read}, and uses, %s",
+				"%s of %s at %s, the caller push run %d ran, %s. Dispatch requires one job with "+
+					"permissions: {contents: read}, uses: %s and optionally with: {depth: ci | deep}, with no other keys.",
 				contracts.CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
 		}
 		callerJob = job
@@ -362,10 +369,9 @@ func isCommit(text string) bool {
 }
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow
-// file, and answers the id of its job that calls main's copy of CIResultsPath and why it does not
-// have rule 27 (p)'s shape, "" where it has (callerShape). A file over notes.MaxFileSize, or one
-// whose answer is over the response limit Dispatch reads a file within, is a fact of the file:
-// why says so. Any other failed read, the App's 403 or 404 among them, is an error.
+// file, and returns the job id and refusal reason that callerShape found. A file over
+// notes.MaxFileSize, or one whose answer exceeds the response limit, is a fact of the file:
+// why says so. Any other failed read, including the App's 403 or 404, is an error.
 func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
 	token, err := c.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
@@ -385,15 +391,12 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 	return job, why, nil
 }
 
-// callerShape reads content, CIResultsPushPath of repository, and answers the id of the first of
-// its jobs, in the file's order, whose uses: is main's copy of CIResultsPath (mainsCall), "" for
-// none, and why the file does not have the shape rule 27 (p) of check-ci-filters.sh holds it to,
-// "" where it has: its jobs are exactly one job, whose keys are exactly permissions and uses, its
-// permissions exactly the one key contents with the string read, and its uses the string
-// mainsCall(repository), its owner and name in any case, as GitHub reads them. Each value is
-// compared with its type: a key or a value that is no string, a second job, a second key or a key
-// named twice, a with:, a name: or a secrets: is no such shape. An alias is read as what it names,
-// and a merge key is a key of its own.
+// callerShape returns the id of the first job that calls main's CIResultsPath and the reason
+// Dispatch refuses the caller, if any. Dispatch requires exactly one job with permissions:
+// {contents: read}, uses: mainsCall(repository), and optionally with: {depth: ci | deep}.
+// It compares the repository's owner and name without regard to case. It resolves aliases
+// in values, not keys. Extra or repeated keys, including merge keys, are not allowed in the job,
+// permissions or with mappings.
 func callerShape(content []byte, repository string) (job, why string) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil {
@@ -425,25 +428,72 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
-	var keys []string
-	for i := 0; i+1 < len(called.Content); i += 2 {
-		keys = append(keys, fmt.Sprintf("%q", githubapp.ShownBody(called.Content[i].Value)))
+	permissions, whyPermissions := onlyValue(called, "permissions", "job")
+	uses, whyUses := onlyValue(called, "uses", "job")
+	with, _ := onlyValue(called, "with", "job") // nil where absent or named twice
+	wantPairs := 2
+	if with != nil {
+		wantPairs++
 	}
-	if len(keys) != 2 || !isString(called.Content[0]) || !isString(called.Content[2]) ||
-		!(called.Content[0].Value == "permissions" && called.Content[2].Value == "uses" ||
-			called.Content[0].Value == "uses" && called.Content[2].Value == "permissions") {
-		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], strings.Join(keys, ", "))
+	if whyPermissions != "" || whyUses != "" || len(called.Content) != 2*wantPairs {
+		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
-	permissions, _ := onlyValue(called, "permissions", "job")
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
 		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
-	uses, _ := onlyValue(called, "uses", "job")
 	if !isCallOf(uses, repository) {
 		return job, fmt.Sprintf("holds the job %s, whose uses is %q", ids[0], githubapp.ShownBody(uses.Value))
 	}
+	if with != nil {
+		switch {
+		case with.Kind != yaml.MappingNode:
+			return job, fmt.Sprintf("holds the job %s, whose with is %s", ids[0], callerValue(with))
+		case len(with.Content) == 0:
+			return job, fmt.Sprintf("holds the job %s, whose with is an empty mapping", ids[0])
+		case len(with.Content) != 2 || !isString(with.Content[0]) || with.Content[0].Value != "depth":
+			return job, fmt.Sprintf("holds the job %s, whose with has keys %s", ids[0], callerKeys(with))
+		}
+		depth := specresults.YAMLValue(with.Content[1])
+		if !isString(depth) || depth.Value != "ci" && depth.Value != "deep" {
+			return job, fmt.Sprintf("holds the job %s, whose with.depth is %s", ids[0], callerValue(depth))
+		}
+	}
 	return id, ""
+}
+
+// callerKeys lists the keys of a refused mapping in file order, without resolving key aliases.
+func callerKeys(mapping *yaml.Node) string {
+	keys := make([]string, 0, len(mapping.Content)/2)
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		keys = append(keys, callerValue(mapping.Content[i]))
+	}
+	if len(keys) == 0 {
+		return "absent"
+	}
+	return strings.Join(keys, ", ")
+}
+
+// callerValue describes a YAML node in a refusal without printing a list or mapping's contents.
+func callerValue(node *yaml.Node) string {
+	switch node.Kind {
+	case yaml.MappingNode:
+		return "a mapping"
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.AliasNode:
+		return fmt.Sprintf("the alias %q", githubapp.ShownBody(node.Value))
+	case yaml.ScalarNode:
+		if isString(node) {
+			return fmt.Sprintf("%q", githubapp.ShownBody(node.Value))
+		}
+		if node.Tag == "!!null" && node.Value == "" {
+			return "empty (YAML null)"
+		}
+		return fmt.Sprintf("%q (YAML type %q)", githubapp.ShownBody(node.Value), githubapp.ShownBody(node.Tag))
+	default:
+		return fmt.Sprintf("a YAML node of kind %d", node.Kind)
+	}
 }
 
 // onlyValue is the value of the one key named key of mapping, what names the mapping in why, or

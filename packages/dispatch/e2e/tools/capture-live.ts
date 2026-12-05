@@ -26,8 +26,8 @@
  * it ran at with whether its working copy held uncommitted changes, and each frame shape it captured
  * and did not). It stops the stack and its Postgres and removes every path it made, whatever the
  * run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
- * (`e2e/signal-ignores.ts`). A command line it cannot read prints the usage and exits 2; a run that
- * fails exits 1.
+ * (`scripts/signal-ignores.ts`). A command line it cannot read prints the usage and exits 2; a run
+ * that fails exits 1.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -38,10 +38,10 @@ import { parseArgs } from "node:util";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import type { Subprocess } from "bun";
+import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable, stackPostgres } from "../harness-postgres";
 import { shapeNamed } from "../shapes";
-import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
 
@@ -187,7 +187,7 @@ async function main(out: string): Promise<void> {
   // While the stack is up, the harness pool answers SIGTERM and SIGHUP itself
   // (`e2e/harness-pool.ts`): it stops the stack and sends the signal again, which then finds this
   // listener alone. A signal this process was started with ignored gets no listener
-  // (`e2e/signal-ignores.ts`), and a repeat while the stop runs changes nothing.
+  // (`scripts/signal-ignores.ts`), and a repeat while the stop runs changes nothing.
   const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   let ending = false;
   const onEndSignal = (signal: (typeof endSignals)[number]): void => {
