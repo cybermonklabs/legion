@@ -312,21 +312,26 @@ var (
 	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NotAnIssueMessage         = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
-	NotAnswerer               = both("NOT_ANSWERER", http.StatusForbidden)
-	NotAuthor                 = both("NOT_AUTHOR", http.StatusForbidden)
-	NotDocument               = both("NOT_DOCUMENT", http.StatusBadRequest)
-	NotFound                  = both("NOT_FOUND", http.StatusNotFound)
-	NotPlanDocument           = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
-	NotRemovable              = both("NOT_REMOVABLE", http.StatusConflict)
-	NotSpecDocument           = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
-	NoVerificationDocument    = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
-	NoVersion                 = both("NO_VERSION", http.StatusConflict)
-	NULCharacter              = both("NUL_CHARACTER", http.StatusBadRequest)
-	OAuthScopeRequired        = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	OIDCIssuerUnavailable     = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	OIDCTokenInvalid          = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
-	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
+	// before_merge check whose input carries an empty negative_control, or one of whitespace
+	// alone: a passing before_merge result states the negative control that would have caught its
+	// failure.
+	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
+	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
+	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
+	NotAuthor               = both("NOT_AUTHOR", http.StatusForbidden)
+	NotDocument             = both("NOT_DOCUMENT", http.StatusBadRequest)
+	NotFound                = both("NOT_FOUND", http.StatusNotFound)
+	NotPlanDocument         = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
+	NotRemovable            = both("NOT_REMOVABLE", http.StatusConflict)
+	NotSpecDocument         = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
+	NoVerificationDocument  = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
+	NoVersion               = both("NO_VERSION", http.StatusConflict)
+	NULCharacter            = both("NUL_CHARACTER", http.StatusBadRequest)
+	OAuthScopeRequired      = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
+	OIDCIssuerUnavailable   = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	OIDCTokenInvalid        = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
+	OwnerInvalid            = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
