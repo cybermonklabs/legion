@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,13 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A plan with a keyed step is taken through register_plan, and a later version that this release
-// cannot name an agent of is a plan the route answers as a refused plan, 409 PLAN_REFUSED with
-// its reason, through the engine itself: the workflow refuses it before it writes anything, so
-// the route never answers the write's error, 500 FACT_APPLY_FAILED. Version 1 names key a
-// implementer; version 2 gives the role implementer to a fresh step 1 beside key a, whose name
-// that would take, so the reason names key a and the name.
-func TestARegisteredVersionThatWouldRenameAKeyIsAnswered409(t *testing.T) {
+// A plan with a keyed step is taken through register_plan, and so is a later version whose fresh
+// step would take the name the key holds, through the engine itself: that step takes its role's
+// first free numbered name and the key keeps its own, so the route answers 200 and never the
+// write's error, 500 FACT_APPLY_FAILED. Version 1 names key a implementer; version 2 gives the role
+// implementer to a fresh step 1 beside key a, which is stored as implementer-2 while key a, now at
+// step 2, stays implementer.
+func TestARegisteredVersionThatWouldRenameAKeyNumbersTheFreshStep(t *testing.T) {
 	h := newHarness(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -44,6 +45,26 @@ func TestARegisteredVersionThatWouldRenameAKeyIsAnswered409(t *testing.T) {
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("register version 1 = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2), PlanReason{Task: "a",
-		Reason: intake.AgentUnnamed("a", 1, "implementer", "a").Reason})
+	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2); recorder.Code != http.StatusOK {
+		t.Fatalf("register version 2 = %d %s, want 200: its fresh implementer takes a numbered name", recorder.Code, recorder.Body)
+	}
+	rows, err := h.store.Pool().Query(t.Context(), `select agent from plan_steps where issue = 'LEGION-208' and task = 'a' order by position`)
+	if err != nil {
+		t.Fatalf("read the stored steps of task a: %v", err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"implementer-2", "implementer", "reviewer"}; !slices.Equal(names, want) {
+		t.Fatalf("the stored agents of version 2 = %q, want %q: the fresh implementer takes implementer-2 and key a keeps implementer", names, want)
+	}
 }

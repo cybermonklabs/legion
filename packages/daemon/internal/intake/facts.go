@@ -2520,13 +2520,13 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 // would take name — the name its key held in an earlier version, or its role's — which holder holds:
 // the key of another agent of the plan that holds the name, or the key whose rows held it in an
 // earlier version, "" for an agent with no key (record.NameAgents, record.UnnamedAgents). A name a
-// key held is that key's alone, and this release gives an agent with no key the role's name with a
-// number only where no key held that name in an earlier version, and an agent of a key the role's
-// next free numbered name (record.NameAgents' pass 4), so such a version is refused as a
-// plan before anything is written, never as an error of the write: the workflow refuses it where
-// the agent has a step in a task the version writes anew, and a task the version keeps keeps its
-// steps and their names. The key and
-// the name are quoted as every reason of a plan quotes its words (plan.Quoted), within
+// key held is that key's alone, and this release gives every other agent a name of its own, the
+// role's next free numbered name where another agent holds the role's (record.NameAgents' pass 4),
+// so the one agent left with none is a key whose earlier name another key holds now, as rows an
+// earlier build wrote can show (pass 2). Such a version is refused as a plan before anything is
+// written, never as an error of the write: the workflow refuses it where the agent has a step in a
+// task the version writes anew, and a task the version keeps keeps its steps and their names. The
+// key and the name are quoted as every reason of a plan quotes its words (plan.Quoted), within
 // plan.MostQuotedBytes and with a URL's credentials removed.
 func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 	held := "another agent of this plan, with no key,"
@@ -2534,8 +2534,8 @@ func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 		held = "key " + plan.Quoted(holder) + ", from this version or an earlier one,"
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("step %d of task %s needs an agent of its own, and %s holds the name %s, which this step's agent would take; "+
-		"a name a key held is that key's alone, and this release gives an agent with no key the role's name with a number, such as implementer-2, "+
-		"only where no key held that name in an earlier version. This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
+		"a name a key held is that key's alone, and this release gives a key whose name another key holds no other name. "+
+		"This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the

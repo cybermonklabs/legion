@@ -209,10 +209,11 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
 // held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
 // that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
-// plan the group passed over, at this first step, among them). The default steps cannot be refused
-// as an owner's version is, so an agent NameAgents left with no name, one whose name a key holds,
-// is stored with none (a start reads the name record.PlaceAgent gives, not the stored one). On an
-// issue whose plans name no key, each step is named for its role.
+// plan the group passed over, at this first step, among them): a step whose role's name a key holds
+// takes a numbered name of it. The default steps cannot be refused as an owner's version is, so an
+// agent NameAgents left with no name, a key whose earlier name another key holds now, is stored
+// with none (a start reads the name record.PlaceAgent gives, not the stored one). On an issue whose
+// plans name no key, each step is named for its role.
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
