@@ -1126,6 +1126,14 @@ check "fails after one request" "$(is "$status|$(calls /repos/o/r/pulls/1)" '1|1
 check "cut at the seconds left, not held to the stand-in's 300 ($took s)" \
   "$([ "$took" -ge 3 ] && [ "$took" -lt 20 ] && echo true || echo false)"
 
+echo "case: the first read does not start after the step deadline margin is spent"
+github never
+freeze_clock
+echo 35 > "$work/state/clock-offset"
+drive_on_clock STEP_TIMEOUT_MINUTES=1 JOB_TIMEOUT_MINUTES=360 -- 'gh_read gh api repos/o/r/pulls/1'
+check "fails before any request, rather than starting an unbounded attempt" \
+  "$(is "$status|$(calls /repos/o/r/pulls/1)|$out" '1|0|')"
+
 echo "case: a paginated read whose second page answers 404 makes no further request"
 github never
 echo "/repos/o/r/pulls 2" > "$work/state/pages"
