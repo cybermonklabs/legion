@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -99,7 +98,8 @@ const oldSchemaScale = 0.001
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
-	firstRun := seedAtOnce(t, pairScale, first, second)[0]
+	runs := seedAtOnce(t, pairScale, first, second)
+	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
@@ -117,6 +117,12 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
+	})
+	t.Run("every ask and every follower names its node, which states what its row holds", func(t *testing.T) {
+		assertAsksNameTheirNodes(t, first)
+	})
+	t.Run("no closed issue holds an open ask, and no open issue a withdrawn one", func(t *testing.T) {
+		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
 		assertEveryGraphArmHoldsRows(t, first)
@@ -160,9 +166,22 @@ func TestSeedAtASmallScale(t *testing.T) {
 			t.Fatalf("the refusal does not name what it found: %v", err)
 		}
 	})
-	// Last, since the fill writes the keyword table, which no check above reads as the seed left it.
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
+	})
+	// On the second database, which no check after the pair's comparison reads, since these
+	// change rows. The repair's check goes first: it puts back each row it changes. The keyword
+	// fill's goes next: it leaves the keyword table refilled and puts back the cursor it moves.
+	// The check after them leaves an ask naming no node, on which the step refuses by
+	// graphcensus.AsksOwed's name before it asks api.IssueAsksOwed or reads the fill's cursor.
+	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
+		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
+	})
+	t.Run("the keyword fill stands at the newest seeded event with the rows a fill writes, and the settle step refuses it behind", func(t *testing.T) {
+		assertKeywordFillCaughtUp(t, runs[1])
+	})
+	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
+		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
 }
 
@@ -867,22 +886,20 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertKeywordFillReadsTheLog runs the keyword fill (textversions) over the seeded log once, to
-// its horizon, as a server started on the seeded database runs it, and holds it to reading every
-// event: the fill returns no error, which it would at the first event whose payload its rules
-// cannot read, and its cursor stands at the newest event. Every version it wrote is of an item the
-// database holds, and no issue has two, since the seed writes each issue's title once: a version
-// of an item no row holds, or a second of an issue, would be one the filler events started of
-// nothing that happened to the item.
+// assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
+// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
+// newest event, which the fill reaches only past every event before it, since it stops at the
+// first event whose payload its rules cannot read and the seed fails with its error. Every version
+// it wrote is of an item the database holds, and no issue has two, since the seed writes each
+// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
+// filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
-// `{"seeded":true}`, the fill stops at event 1, whose payload has no title.
+// `{"seeded":true}`, the seed's keyword fill stops at event 1, whose payload has no title, and the
+// seed fails at that step.
 func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("the keyword fill refused the seeded log: %v", err)
-	}
 	var newest int64
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
@@ -1426,10 +1443,12 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261120122700_graph_edges_tuple_arm_filter, the last migration to restate graph_edges, keeps
-// that list and moves one filter of the tuple arm. Each of the four arms over a kind the store
-// now writes answers only the rows of its table that name no node, and the seed names the node of
-// every row it writes, so those four answer nothing here (armGatedPerRow).
+// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate
+// graph_edges, keeps that list. Each of the seven arms over a kind the store now writes - a
+// comment's and an ask's anchored_to and owned_by, an ask follower's followed_by, a block's
+// reference and a document block's part_of - answers only the rows of its table that name no
+// node, and the seed names the node of every row it writes, so those seven answer nothing here
+// (armGatedPerRow).
 const graphArmCount = 28
 
 var (
@@ -1437,7 +1456,7 @@ var (
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-// armGatedPerRow matches one of the four arms over a kind the node and tuple store writes: the
+// armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
 // test that keeps it to the rows of its own table that name no node.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
 
@@ -1445,7 +1464,7 @@ var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
 // list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. One of the four arms the store answers for may hold no row of its own, since
+// day it lands. An arm the store answers for may hold no row of its own, since
 // every row the seed writes names its node; its pair is still held to a count in the view,
 // which is where the store's arm answers those rows.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
