@@ -111,11 +111,18 @@ type lensKindSourceRead struct {
 // (schemanodes.StoreTypesIn). The catalogue is read through the predicate with no credential, as
 // the route takes none: a lens kind and its source are project-visible and in no project, so every
 // caller reads them. Nothing here is cached, so a type or a kind a migration or
-// `envoy-dispatch lens-kind-add` writes is answered by the next request of every process.
+// `envoy-dispatch lens-kind-add` writes is answered by the next request of every process. A server
+// that holds no store answers the installed block schema, a constant of the process, with both
+// lists empty: it holds no store type and no lens kind to read.
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &answer); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the installed block schema: %w", err))
+		return
+	}
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		answer.StoreTypes, answer.LensKinds = []storeTypeRead{}, []lensKindRead{}
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	ctx := r.Context()
