@@ -1,4 +1,5 @@
-/** Threads' rows read what the server stores and counts: 880 threads written through its routes,
+/** @stack real
+ *  Threads' rows read what the server stores and counts: 880 threads written through its routes,
  *  the pages, searches, filters and sorts its thread routes answer, the reads a cold load sends,
  *  each kind of thread's record and the agents' registry, which a recording would freeze. */
 

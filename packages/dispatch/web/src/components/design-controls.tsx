@@ -111,6 +111,16 @@ export function ReplyIcon({ className }: { className?: string }) {
   );
 }
 
+/** Edit's mark, a pencil: Edit on the reader's own entry in Threads' record, which stands for the
+ *  word on a phone, as Reply's mark does. */
+export function EditIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M10.5 3.5 12.5 5.5 6 12H4v-2z" />
+    </StrokeIcon>
+  );
+}
+
 /** The "⋯" of a menu of further acts. */
 export function MoreIcon({ className }: { className?: string }) {
   return (

@@ -33,7 +33,13 @@ import {
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DECLARED_WORDS,
+  THREADS_WORDS,
+  wordsIn,
+} from "../page-words";
 import { publishedNames } from "../projection-fixture";
 import approvalBody from "./fixtures/asks-approval.json";
 import decisionsBody from "./fixtures/asks-decision-block.json";
@@ -566,6 +572,39 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  test("an entry's Reply and Edit draw their marks beside their words, and on a phone the mark alone with the word still its name (content REC-9)", async () => {
+    const window = stubWindow(390);
+    answerThreads();
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      for (const name of [CONTROL_LABELS.reply, CONTROL_LABELS.edit]) {
+        const control = within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+          name,
+        });
+        const mark = control.querySelector("svg");
+        expect(mark, `${name} draws no mark`).not.toBeNull();
+        expect(mark, `${name}'s mark is read out beside its name`).toHaveAttribute(
+          "aria-hidden",
+          "true"
+        );
+        const word = within(control).getByText(name);
+        expect(mark?.compareDocumentPosition(word), `${name}'s mark does not lead its word`).toBe(
+          4
+        );
+        expect(word, `${name}'s word stays on screen on a phone`).toHaveClass("max-md:sr-only");
+        expect(control, `${name} on a phone is no 36 px square`).toHaveClass(
+          "max-md:w-9",
+          "max-md:justify-center",
+          "max-md:px-0"
+        );
+      }
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("a clarification sent in a question's card reads the issue's ask pages again", async () => {
     const window = stubWindow(1440);
     const sent = answerThreads();
@@ -922,6 +961,31 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
       view.unmount();
       view = drawOpenedRecord(record);
       expect(view.getByRole("button", { name: "Thread order: Newest first" })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("the fold's words, folded and unfolded, are declared words of the page (content U3, U7)", async () => {
+    const captured = noteBody as MessageRead;
+    const record = capturedRecord({
+      ...captured,
+      replies:
+        captured.replies?.map((post, index) => ({ ...post, body: `Reply ${index + 1}.` })) ?? null,
+    });
+    const user = userEvent.setup();
+    const view = drawOpenedRecord(record);
+    try {
+      const fold = view.getByRole("button", { name: /^Show \d+ earlier repl(y|ies)$/ });
+      // The count is a number, which the page's list declares no word for.
+      const undeclared = () =>
+        wordsIn(fold.textContent ?? "").filter(
+          (word) => !/^\d+$/.test(word) && !DECLARED_WORDS.includes(word)
+        );
+      expect(undeclared(), "the folded replies' control draws undeclared words").toEqual([]);
+      await user.click(fold);
+      expect(fold).toHaveAccessibleName("Show fewer replies");
+      expect(undeclared(), "the unfolded replies' control draws undeclared words").toEqual([]);
     } finally {
       view.unmount();
     }

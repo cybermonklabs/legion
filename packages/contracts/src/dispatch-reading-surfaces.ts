@@ -558,7 +558,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       },
       {
         file: "packages/dispatch/web/src/features/issue-page/threads/ThreadRow.test.tsx",
-        test: "a row's first line reads a reference in its root's words as its target's name",
+        test: "U9: issue keys and addresses keep the status and possessive, not the issue title; spec and ask keep their names",
       },
     ],
     reach: "/issues/<ISSUE> with the new issue page on, a folded branch's one line",

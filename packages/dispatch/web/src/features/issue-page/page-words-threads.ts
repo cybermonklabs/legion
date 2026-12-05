@@ -200,6 +200,18 @@ export const THREADS_WORDS = freeze({
   source_to: "to",
   whole_quote: "Show the whole quote",
   fewer_quote: "Show less",
+  /** The fold over a record's earlier replies (content U3, REC-8), as the shared
+   *  `EarlierReplies` draws it in Threads: "Show 3 earlier replies" ("Show 1 earlier reply"),
+   *  "(1 new)" after it where folded replies are unread, and "Show fewer replies" once they show.
+   *  The control draws these words itself, as the `Pager` does its own, so they are declared here
+   *  for every word the view draws to be a declared word of the page. */
+  fold: {
+    show: "Show",
+    earlier_one: "earlier reply",
+    earlier_many: "earlier replies",
+    unread: "new",
+    fewer: "Show fewer replies",
+  },
   original_text: "View original text",
   open_document: "Open in document",
   open_live: "Open live conversation",

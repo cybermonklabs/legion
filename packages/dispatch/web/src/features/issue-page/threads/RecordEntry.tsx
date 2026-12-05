@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, type Ref, useCallback } from "react";
 
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import { dsGhostControl, ReplyIcon } from "../../../components/design-controls";
+import { dsGhostControl, EditIcon, ReplyIcon } from "../../../components/design-controls";
 import { unreadDotBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { AskAvatar } from "../../ask-body/ask-agent";
@@ -18,6 +18,10 @@ import { RecordAuthor } from "./message-recipient";
 
 /** Each reply and its box stand one named indent, 28 px, inside the entry they answer. */
 export const ENTRY_INDENT = "ml-[calc(var(--row-depth)*28px)]";
+
+/** An entry's quiet control on its byline, Reply or Edit: its mark beside its word, and on a
+ *  phone its mark alone in a 36 px square (content REC-9). */
+const ENTRY_CONTROL = `${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2 max-md:w-9 max-md:justify-center max-md:px-0`;
 
 export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;
@@ -104,25 +108,17 @@ export function RecordEntry({
             <EditedMark at={post.edited_at} deleted={deleted} />
             {deleted !== null || edit !== undefined ? null : (
               <>
-                {/* Reply's mark beside its word, and on a phone the mark alone in a 36 px
-                    square, the word still its name (content REC-9, the layouts' fault 23). */}
-                <button
-                  className={`${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2 max-md:w-9 max-md:justify-center max-md:px-0`}
-                  onClick={onReply}
-                  type="button"
-                  {...pageChrome}
-                >
+                {/* Reply's and Edit's marks beside their words, and on a phone each mark alone
+                    in a 36 px square, the word still its name (content REC-9, the layouts'
+                    fault 23). */}
+                <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
                   <ReplyIcon />
                   <span className="max-md:sr-only">{CONTROL_LABELS.reply}</span>
                 </button>
                 {onEdit === undefined ? null : (
-                  <button
-                    className={`${dsGhostControl} -my-1 px-1 text-xs! max-md:-my-2`}
-                    onClick={onEdit}
-                    type="button"
-                    {...pageChrome}
-                  >
-                    {CONTROL_LABELS.edit}
+                  <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+                    <EditIcon />
+                    <span className="max-md:sr-only">{CONTROL_LABELS.edit}</span>
                   </button>
                 )}
               </>
