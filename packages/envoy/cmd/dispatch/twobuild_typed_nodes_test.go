@@ -148,22 +148,28 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 // queue of the Decisions page's reading, refs_decisions_forms_owed, and this build's drain of that
 // queue indexes the document with its own pass, which states them.
 //
-// Through this build, started alone, an agent writes a spec holding the decision d1 with the
-// reading g1 in it and the ask block a1 giving shaped. Once this build has settled that write, the
-// previous build starts and this build stops, as a rollback to the previous build does, and
-// through the previous build the agent adds the decision d2, the reading g2 inside d1 and shaped on
-// the ask block a2. Once the previous build has settled that write, the test reads the version the
-// spec stands at: d2's node is tagged block, with no value of its attributes and no decided_by or
-// from_ask; g2's node is tagged block, with no authored_by; a2's block node holds the shaped tuple
-// the previous build's pointer pass writes, and a2's ask node none; and the live queue owes the
-// spec. This build then starts again and the previous build stops, as the roll forward does; the
-// test waits for this build's drain of that queue to index the spec, and requires that this build
-// wrote no version of the spec since. d2's node is then tagged decision, with its decided_by, both
-// values, its from_ask and its shaped; g2's node is tagged reading, with its authored_by; one
-// shaped runs into r2 from a2's ask node and none from a2's block node, and the row of that shaped
-// names the ask's node. d1's decided_by and from_ask stand, which the previous build's index of the
-// version, whose pairs hold neither, retracts. The author of each is the agent's session, the one
-// writer of the version that first holds the block.
+// Through this build, started beside the previous build as a rolling update starts it, an agent
+// creates the issue and writes a spec holding the decision d1 with the reading g1 in it and the ask
+// block a1 giving shaped. An issue is born converted only while every live process announces the
+// issue room (R5 of this branch's spec), and a build before the issue room reads every edit of an
+// issue born converted as empty, so the spec such a build edits after a rollback is one created
+// while a process of it was live. Once this build has settled that write, this build stops, as a
+// rollback to the previous build does, and through the previous build the agent adds the decision
+// d2, the reading g2 inside d1 and shaped on the ask block a2. Once the previous build has settled
+// that write, the test reads the version the spec stands at: d2's node is tagged block, with no
+// value of its attributes and no decided_by or from_ask; g2's node is tagged block, with no
+// authored_by; a2's block node holds the shaped tuple the previous build's pointer pass writes,
+// and a2's ask node none; and the live queue owes the spec. This build then starts again, its issue
+// room step held, and the previous build stops, as the roll forward does: once the previous build
+// has left, the step would convert the issue into its room (R6), moving each block's node to the
+// room's address, so it is held and the test reads what the drain alone gives. The test waits for
+// this build's drain of that queue to index the spec, and requires that this build wrote no version
+// of the spec since. d2's node is then tagged decision, with its decided_by, both values, its
+// from_ask and its shaped; g2's node is tagged reading, with its authored_by; one shaped runs into
+// r2 from a2's ask node and none from a2's block node, and the row of that shaped names the ask's
+// node. d1's decided_by and from_ask stand, which the previous build's index of the version, whose
+// pairs hold neither, retracts. The author of each is the agent's session, the one writer of the
+// version that first holds the block.
 //
 // Each build settles its own writes before the other serves alone. A write queues a settlement of
 // the spec, which writes a version of its own where the document changed after the write, and the
@@ -172,9 +178,11 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 // prove nothing of the catch-up.
 //
 // Beside a previous build that creates the three elements, such as this tree built as the previous
-// build, its own write states every one of those facts, and the test reads them right after it. A
-// previous build that does not read them refuses every write of this test, and the test skips,
-// naming its block schema version.
+// build, its own write states every one of those facts, and the test reads them right after it.
+// Beside one that announces the issue room, such as this tree, the issue is born converted, and its
+// blocks' nodes, their block_refs rows and its settlement are keyed by its issue's room
+// (refs.DocumentRoomSQL), which the test reads them under. A previous build that does not read them
+// refuses every write of this test, and the test skips, naming its block schema version.
 func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick(t *testing.T) {
 	build := openPreviousBuild(t)
 	manifest := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
@@ -191,10 +199,11 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			shortCommit(build.commit), manifest.Version)
 	}
 	builds := newTwoBuildsOf(t, build)
-	// This build starts alone and writes first, as a roll that brings the previous build back
-	// starts from a fleet of this build.
-	builds.startCurrent(t, nil)
-	current := builds.current()
+	// The previous build starts first and this build beside it, as a rolling update starts this
+	// build, and this build writes first: an issue this build created alone would be born converted
+	// (R5 of this branch's spec), and a build before the issue room reads its every edit as empty.
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
 	ctx := context.Background()
 
 	project := uniqueProjectKey(t, "TYP")
@@ -209,9 +218,13 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if created.status != http.StatusCreated || json.Unmarshal(created.body, &issue) != nil || issue.Key == "" {
 		t.Fatalf("the agent's create of the issue: %s", created)
 	}
+	// The room the spec is edited in (documentRoom): the spec itself where the issue is not born
+	// converted, and its issue's room where it is, beside a previous build that announces the issue
+	// room. That room keys the blocks' nodes, their block_refs rows and the spec's settlement.
+	room := documentRoom(t, builds.database, issue.PrimaryArtifactID)
 	var refKey string
-	if err := builds.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, issue.PrimaryArtifactID).Scan(&refKey); err != nil {
-		t.Fatalf("read the spec's ref_key: %v", err)
+	if err := builds.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, room).Scan(&refKey); err != nil {
+		t.Fatalf("read the ref_key of the spec's room: %v", err)
 	}
 	address := func(block string) string { return refKey + "#" + block }
 	transportAsk, storeAsk := waitForBlockAsk(t, current, issue.Key, "a1"), waitForBlockAsk(t, current, issue.Key, "a2")
@@ -224,15 +237,13 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		testwait.Until(t, what, func() (string, bool) {
 			var owed bool
 			if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
-				issue.PrimaryArtifactID).Scan(&owed); err != nil {
+				room).Scan(&owed); err != nil {
 				t.Fatalf("read the spec's pending settlement: %v", err)
 			}
 			return fmt.Sprintf("the spec owes a settlement %t", owed), !owed
 		})
 	}
 	settled("this build's settlement of its write of the spec")
-	builds.startPrevious(t, nil)
-	previous := builds.previous()
 	stopProcess(t, current)
 	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
@@ -277,7 +288,8 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			t.FailNow()
 		}
 
-		builds.startCurrent(t, nil)
+		// The issue room step held: it would convert the issue once the previous build has left.
+		builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP": "1"})
 		stopProcess(t, previous)
 		testwait.Until(t, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
 			owed, marked := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID)
@@ -316,7 +328,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if err := builds.database.Pool.QueryRow(ctx, `
 		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
 		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, issue.PrimaryArtifactID, refs.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, room, refs.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
 	}
 	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
