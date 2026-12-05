@@ -87,9 +87,10 @@ const (
 	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
 	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
 	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
-	// for the Legion daemon of P (cmd/listener's daemonCaller): one spelling for every end of this
-	// module. The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), another Go
-	// module, writes the name and changes together with this one.
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
+	// for every end of this module. The daemon's DaemonSession
+	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
+	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.

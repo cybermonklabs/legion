@@ -688,12 +688,13 @@ func ResolveSession(fixed, named, identity string) (string, error) {
 const DaemonSessionRule = "that opens " + oauthwire.LegionDaemonSessionPrefix + ", which only a Legion daemon's own entry fixes, so no request names one for itself"
 
 // DaemonNamed reports whether name is a Legion daemon's session (oauthwire.LegionDaemonSessionPrefix).
-// A resource server takes a named-scope token of legion-daemon:<P> with the one project P for the
-// daemon of P, which may then stop other sessions' registrations at the listener and send uncounted
-// there, so the exchange gives such a name only as an entry's fixed session, which the
-// configuration reserves for that entry's principal from the broker's start. A pod, a workflow, a
-// Google machine and a person each name their own session, and each could otherwise carry project
-// P in the named scope, or take the name before the daemon traded.
+// A resource server takes a named-scope token of legion-daemon:<P> with the one project P and the
+// scope oauthwire.ScopeLegionStatus, which the broker grants a daemon's own entry alone
+// (Claims.LegionStatus), for the daemon of P, which may then stop other sessions' registrations at
+// the listener and send uncounted there, so the exchange gives such a name only as an entry's fixed
+// session, which the configuration reserves for that entry's principal from the broker's start. A
+// pod, a workflow, a Google machine and a person each name their own session, and each could
+// otherwise carry project P in the named scope, or take the name before the daemon traded.
 func DaemonNamed(name string) bool {
 	return strings.HasPrefix(name, oauthwire.LegionDaemonSessionPrefix)
 }

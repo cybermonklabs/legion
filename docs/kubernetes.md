@@ -14082,17 +14082,18 @@ The daemon's token transport drops that token, and its next call trades again, s
 Every other refused credential gets the same plain `401` as before.
 
 The listener holds a broker token to the session it names, and takes a Legion daemon's own token for what the shared bearer allowed it (`daemonCaller`):
-a token whose session is `legion-daemon:<P>`, under the named project scope an exchange account row mints, with the one project `P`.
+a token whose session is `legion-daemon:<P>`, under the named project scope, with the one project `P`, that carries the broker's Legion status, the scope `legion-status` that Dispatch reads a daemon's token by too.
+The secrets broker grants that status only to a daemon's own `BROKER_EXCHANGE_ACCOUNTS` entry, one that names project `P` and fixes the session `legion-daemon:<P>` (`isLegionDaemon`, `packages/envoy/internal/cipher/identity/kubernetes/pods.go`), so only that entry mints the token.
 The secrets broker gives a session that opens `legion-daemon:` only as the fixed session of an entry, which the broker reserves for that entry's own account from its start.
 It refuses such a name in every request that names its own session, and in every pod-session registration (`DaemonNamed`, `packages/envoy/internal/cipher/exchange/exchange.go`).
-So only the daemon's own `BROKER_EXCHANGE_ACCOUNTS` entry mints that token.
-Such a token may make the daemon's clean stop of another session's registration, a `DELETE /v1/sessions/<session>` that names `if_not_registered_after`, so a role whose process ended is still `gone` at once.
+A token without the status gets only what any other session's token gets, whatever its session, scope and projects: a self-named `legion-daemon:<P>` token that an older broker minted, and the token of an entry that fixes such a session and is not a daemon's own account entry, such as a Google machine's.
+The daemon's own token may make the daemon's clean stop of another session's registration, a `DELETE /v1/sessions/<session>` that names `if_not_registered_after`, so a role whose process ended is still `gone` at once.
 The stop's moment is the daemon's own clock when the process ended, and the listener takes it only up to five minutes past its own clock (`daemonCleanStopSkew`), which catches a daemon whose clock runs well ahead.
 That bound does not narrow what the token can do: a stop dated at the listener's now removes every registration written before the request arrives, so a daemon's token can remove the current registration of any session, of any project, as the shared bearer could.
 Only a later narrowing to sessions of the daemon's own project, which needs the listener's session record to carry its projects, will bound that.
 Its unconditional delete of another session, a delete that names only `client_instance_id`, and a stop dated more than five minutes ahead are refused `403`.
 The listener's sender limit does not count its notices, which carry no sender, as it never counted the daemon's notices under the bearer.
-The listener recognises the daemon by that token's session and project alone, not by the projects of the session it stops.
+The listener recognises the daemon by that token's session, project and Legion status alone, not by the projects of the session it stops.
 
 #### Network shares
 

@@ -328,8 +328,9 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 // identity trades for (ciphertest.DaemonExchangeAccount, the account whose exchange row fixes the
 // session legion-daemon:EXAMPLE and the project EXAMPLE) introspects as exactly what the listener
 // takes for a Legion daemon's own token (packages/envoy/cmd/listener's daemonCaller): that session,
-// the named project scope, and the one project EXAMPLE. A listener that recognised a daemon by
-// another shape would refuse this daemon's clean stop and count its notices.
+// the named project scope, the one project EXAMPLE, and the broker's Legion status, the scope word
+// legion-status, which the broker grants a daemon's own exchange row alone. A listener that
+// recognised a daemon by another shape would refuse this daemon's clean stop and count its notices.
 func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -364,8 +365,9 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	requireDPoP(t, listener.URL, publishes[0], token)
 
 	read := rig.Introspect(t, token)
-	if !read.Active || read.Session != "legion-daemon:EXAMPLE" || read.ProjectScope != "named" || !slices.Equal(read.Projects, []string{"EXAMPLE"}) {
-		t.Fatalf("the broker reads the daemon's token as %+v, want an active token of the session legion-daemon:EXAMPLE, the named scope and the one project EXAMPLE", read)
+	if !read.Active || read.Session != "legion-daemon:EXAMPLE" || read.ProjectScope != "named" || !slices.Equal(read.Projects, []string{"EXAMPLE"}) ||
+		!slices.Contains(strings.Fields(read.Scope), "legion-status") {
+		t.Fatalf("the broker reads the daemon's token as %+v, want an active token of the session legion-daemon:EXAMPLE, the named scope, the one project EXAMPLE and the scope word legion-status", read)
 	}
 }
 
