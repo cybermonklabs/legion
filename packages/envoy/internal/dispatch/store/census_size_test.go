@@ -121,6 +121,19 @@ func TestTheCensusHoldsEachClassOnBothSidesOfTheLimit(t *testing.T) {
 // sizeRuleFrom is one more than the last migration shipped before the size rule was added.
 const sizeRuleFrom = 20261201075934
 
+// TestEveryMigrationSinceTheSizeRuleChangesNoRecordedLargeTableInPlace takes the census of each
+// shipped migration from sizeRuleFrom on at the sizes the table records give, each table whose
+// record sets over_census_limit one byte above pgmigrate.CensusTableLimit, and fails on every
+// refusal on size. It takes each migration's census alone, in version order, over a store that has
+// applied every migration before it, and applies the migration before it takes the next one's:
+// the census the deploy of the release that carries the migration takes, since a migration's
+// header names the release that must be applied before its own
+// (20261201081635_graph_supertags_check_ci_repo's names legion-envoy-v35.69.0). One census with
+// all of them pending would read a statement off the census's keep-on list, such as
+// 20261202010918_pull_request_link_reads's `create sequence`, pending ahead of the migrations after
+// it, and take their size exemptions (cmd/dispatch/README.md, "Pre-deploy census"), which no
+// deploy's census does. The second subtest plants a migration the census must refuse on size, the
+// check's negative control.
 func TestEveryMigrationSinceTheSizeRuleChangesNoRecordedLargeTableInPlace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -137,27 +150,35 @@ func TestEveryMigrationSinceTheSizeRuleChangesNoRecordedLargeTableInPlace(t *tes
 	store := openMigratedTestStore(t, sizeRuleFrom-1)
 	url := store.Pool.Config().ConnString()
 	t.Run("shipped migrations", func(t *testing.T) {
-		report, err := census(ctx, url, migrationFiles, options)
-		if err != nil {
-			t.Fatalf("census: %v", err)
-		}
-		want := 0
-		for _, migration := range shippedMigrations(t) {
-			if migration.Version >= sizeRuleFrom {
-				want++
+		// A store of its own: this subtest moves it forward, and the control below takes its census
+		// over store, at sizeRuleFrom-1.
+		deployed := openMigratedTestStore(t, sizeRuleFrom-1)
+		deployedURL := deployed.Pool.Config().ConnString()
+		migrations := shippedMigrations(t)
+		applied, judged := sizeRuleFrom-1, 0
+		for _, migration := range migrations {
+			if migration.Version < sizeRuleFrom {
+				continue
 			}
-		}
-		if report.SchemaVersion != sizeRuleFrom-1 || len(report.Pending) != want {
-			t.Fatalf("want a database at %d and %d pending migrations, got:\n%s", sizeRuleFrom-1, want, reportText(report))
-		}
-		if want == 0 {
-			t.Logf("no shipped migrations from %d on", sizeRuleFrom)
-		}
-		for _, reason := range refusals(report) {
-			if strings.Contains(reason, tableSizeRefusal) {
-				t.Error(reason)
+			report, err := census(ctx, deployedURL, migrationsThrough(t, migration.Version), options)
+			if err != nil {
+				t.Fatalf("census through %s: %v", migration.Name, err)
 			}
+			if report.SchemaVersion != applied || len(report.Pending) != 1 || report.Pending[0].Migration.Version != migration.Version {
+				t.Fatalf("want a database at %d and %s alone pending, got:\n%s", applied, migration.Name, reportText(report))
+			}
+			for _, reason := range refusals(report) {
+				if strings.Contains(reason, tableSizeRefusal) {
+					t.Error(reason)
+				}
+			}
+			if err := deployed.applyMigration(ctx, migrations, migration); err != nil {
+				t.Fatalf("apply %s: %v", migration.Name, err)
+			}
+			applied = migration.Version
+			judged++
 		}
+		t.Logf("took the census of %d shipped migrations from %d on, each alone", judged, sizeRuleFrom)
 	})
 
 	t.Run("volatile default on a recorded large table", func(t *testing.T) {
