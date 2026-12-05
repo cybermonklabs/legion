@@ -788,9 +788,9 @@ func unfitInt4(columns []int4Column) (int4Column, bool) {
 const ClaimsPageLimit = 1000
 
 // EveryClaimOfProject reads every claim of project with its pending delivery, in token order, in
-// one statement through claims_project. A stored locator that does not validate refuses the whole
-// read, naming the claim: a daemon that loaded it would believe in a process it has no way to act
-// on.
+// one statement through claims_project: EveryClaimOfProjectTx through a read-only transaction of
+// its own. A stored locator that does not validate refuses the whole read, naming the claim: a
+// daemon that loaded it would believe in a process it has no way to act on.
 //
 // Only the three answers that hold every claim the daemon records may call it (spec R1 of
 // dispatch://INFRA-7786): the boot (the supervisor's machines and the stranded report), the
@@ -798,7 +798,9 @@ const ClaimsPageLimit = 1000
 // (EveryClaimOfProjectTx). Every other caller reads the claims its answer names: one claim, one
 // issue's or a set of issues' claims, one tree's live claims or the project's live claims.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
-	return s.readClaimsOnly(ctx, "read the claims of project "+project, " where c.project = $1", project)
+	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.EveryClaimOfProjectTx(ctx, tx, project)
+	})
 }
 
 // EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
@@ -809,15 +811,13 @@ func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project st
 }
 
 // LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
-// order, through claims_live: what the minute sweeps and the pod update request act on. It plans
-// with random_page_cost at liveReadPageCost, scoped to the read (liveRead), since under
-// PostgreSQL's default the planner reads the whole table instead once most of the project's claims
-// are retired.
+// order, through claims_live: what the minute sweeps and the pod update request act on. It is
+// LiveClaimsTx through a read-only transaction of its own, so it plans with random_page_cost at
+// liveReadPageCost, scoped to the read (liveRead), since under PostgreSQL's default the planner
+// reads the whole table instead once most of the project's claims are retired.
 func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-			return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
-		})
+		return s.LiveClaimsTx(ctx, tx, project)
 	})
 }
 
@@ -837,10 +837,13 @@ func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]sup
 }
 
 // IssueClaims reads every claim of issue in project, in any state, in token order, through
-// claims_issue. A claim of the issue keeps the tree it was made in, so a child carried into a
-// tree of its own still has its claims of the tree it left here.
+// claims_issue: IssueClaimsTx through a read-only transaction of its own. A claim of the issue
+// keeps the tree it was made in, so a child carried into a tree of its own still has its claims of
+// the tree it left here.
 func (s *Store) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
-	return s.readClaimsOnly(ctx, "read the claims of issue "+issue, " where c.issue = $1 and c.project = $2", issue, project)
+	return ReadOnly(ctx, s.pool, "read the claims of issue "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.IssueClaimsTx(ctx, tx, project, issue)
+	})
 }
 
 // IssueClaimsTx is IssueClaims through tx's snapshot.
@@ -849,16 +852,19 @@ func (s *Store) IssueClaimsTx(ctx context.Context, tx pgx.Tx, project, issue str
 }
 
 // IssuesClaims reads every claim of the named issues in project, in any state, in token order,
-// through claims_issue. No issue named reads no claim and sends no statement.
+// through claims_issue: IssuesClaimsTx through a read-only transaction of its own. No issue named
+// reads no claim and opens no transaction.
 func (s *Store) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	return s.readClaimsOnly(ctx, "read the claims of issues "+strings.Join(issues, ","),
-		" where c.issue = any($1) and c.project = $2", issues, project)
+	return ReadOnly(ctx, s.pool, "read the claims of issues "+strings.Join(issues, ","), func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.IssuesClaimsTx(ctx, tx, project, issues)
+	})
 }
 
-// IssuesClaimsTx is IssuesClaims through tx's snapshot.
+// IssuesClaimsTx is IssuesClaims through tx's snapshot. No issue named reads no claim and sends no
+// statement.
 func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -886,9 +892,17 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 // ClaimOfProject is the claim of token with its pending delivery, read as ReadClaim reads it, and
 // false with no error where no claim of project holds token: the operator's request for one
 // token, which answers no claim of another project, as the list of every claim of the project
-// does.
+// does. It is ClaimOfProjectTx through a read-only transaction of its own.
 func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.Token) (supervise.Claim, bool, error) {
-	return firstClaim(s.readClaimsOnly(ctx, "read claim "+string(token), " where c.token = $1 and c.project = $2", string(token), project))
+	type found struct {
+		claim supervise.Claim
+		ok    bool
+	}
+	read, err := ReadOnly(ctx, s.pool, "read claim "+string(token), func(ctx context.Context, tx pgx.Tx) (found, error) {
+		c, ok, err := s.ClaimOfProjectTx(ctx, tx, project, token)
+		return found{claim: c, ok: ok}, err
+	})
+	return read.claim, read.ok, err
 }
 
 // ClaimOfProjectTx is ClaimOfProject through tx's snapshot: the record route's read of the

@@ -302,20 +302,17 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int)
 
 // liveReads are the reads of the project's live claims, each by its inventory line: the reads that
 // plan with liveReadPageCost (claims.go).
-var liveReads = []string{"internal/store Store.LiveClaims 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
 // liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
-// project, infra.
+// project, infra. LiveClaimsTx's statement is sent through LiveClaims, the read the minute sweeps
+// and the pod update request make, which runs LiveClaimsTx in a read-only transaction of its own.
 func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	tx := func(body func(ctx context.Context, tx pgx.Tx) error) func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
 	}
 	return map[string]func() error{
-		"internal/store Store.LiveClaims 1": func() error { _, err := st.LiveClaims(ctx, "infra"); return err },
-		"internal/store Store.LiveClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.LiveClaimsTx(ctx, tx, "infra")
-			return err
-		}),
+		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "infra"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.RecordClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-1"})
 			return err
@@ -482,6 +479,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}
 	roots := []string{"INFRA-1", "INFRA-201", "INFRA-401", "INFRA-601", "INFRA-801"}
 	token := claim.Token("legion-infra-infra-7-implementer")
+	// The statement of each Tx read that a standalone read runs in a read-only transaction of its
+	// own (EveryClaimOfProject, ClaimOfProject, IssueClaims, IssuesClaims) is sent through that
+	// standalone read: the call the boot, the supervisor and the Sandbox runtime make.
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			// The session of the tree's last claim in its index's order, a retired child's: the
@@ -494,7 +494,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "INFRA-1", "ses-r115700")
 			return err
 		}),
-		"internal/store Store.EveryClaimOfProject 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "infra"); return err },
+		"internal/store Store.EveryClaimOfProjectTx 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "infra"); return err },
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ProjectClaims(ctx, tx, "infra", members)
 			return err
@@ -539,34 +539,18 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
 			return err
 		}),
-		"internal/store Store.ClaimOfProject 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "infra", token); return err },
-		"internal/store Store.ClaimOfProjectTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := nowStore.ClaimOfProjectTx(ctx, tx, "infra", token)
-			return err
-		}),
-		"internal/store Store.ClaimsPage 1": func() error { _, _, err := nowStore.ClaimsPage(ctx, "infra", "", ClaimsPageLimit); return err },
-		"internal/store Store.EveryClaimOfProjectTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.EveryClaimOfProjectTx(ctx, tx, "infra")
-			return err
-		}),
+		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "infra", token); return err },
+		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "infra", "", ClaimsPageLimit); return err },
 		"internal/store Store.GrantClaim 1": func() error {
 			_, _, err := nowStore.GrantClaim(ctx, "infra", "INFRA-7", "INFRA-1", "ses-l32")
 			return err
 		},
-		"internal/store Store.IdlePods 1":    func() error { _, err := nowStore.IdlePods(ctx, "infra"); return err },
-		"internal/store Store.IssueClaims 1": func() error { _, err := nowStore.IssueClaims(ctx, "infra", "INFRA-7"); return err },
-		"internal/store Store.IssueClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.IssueClaimsTx(ctx, tx, "infra", "INFRA-7")
-			return err
-		}),
-		"internal/store Store.IssuesClaims 1": func() error {
+		"internal/store Store.IdlePods 1":      func() error { _, err := nowStore.IdlePods(ctx, "infra"); return err },
+		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "infra", "INFRA-7"); return err },
+		"internal/store Store.IssuesClaimsTx 1": func() error {
 			_, err := nowStore.IssuesClaims(ctx, "infra", []string{"INFRA-7", "INFRA-8"})
 			return err
 		},
-		"internal/store Store.IssuesClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := nowStore.IssuesClaimsTx(ctx, tx, "infra", []string{"INFRA-7", "INFRA-8"})
-			return err
-		}),
 		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "infra"); return err },
 		"internal/store Store.TreeLiveClaims 1":               func() error { _, err := nowStore.TreeLiveClaims(ctx, "infra", "INFRA-1"); return err },
 		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -663,7 +647,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond))
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
-	const everyClaimOfProject = "internal/store Store.EveryClaimOfProject 1"
+	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	for _, row := range rows {
 		mainBlocks, nowBlocks := pgplan.SharedBlocks(t, row.main.Plan), pgplan.SharedBlocks(t, row.now.Plan)
 		main := row.pair.main

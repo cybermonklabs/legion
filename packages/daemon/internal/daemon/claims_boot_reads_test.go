@@ -227,12 +227,13 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 // A retired claim is retried after a restart through the machine the boot's one read of every
 // claim of the project restored: over the project's history of 10,000 retired claims of other
 // issues and trees, more than ten pages' worth, the restarted daemon's store, traced until the
-// boot's stranded report has finished (overrides.strandedReported), sends one statement of every
-// claim of the project (store.EveryClaimOfProject) outside the report's transaction, the
-// supervisor's restore, one inside it, the report's own (store.EveryClaimOfProjectTx, as
+// boot's stranded report has finished (overrides.strandedReported), sends the statement of every
+// claim of the project (store.EveryClaimOfProjectTx's) once outside the report's transaction, the
+// supervisor's restore (store.EveryClaimOfProject, which sends it in a read-only transaction of
+// its own), and once inside it, the report's own (as
 // TestTheStrandedReportReadsTheProjectsClaimsInOneStatement holds), and no page of them
-// (store.ClaimsPage). The two have one text, so the trace tells them apart by the transaction each
-// was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
+// (store.ClaimsPage). The two are one statement, so the trace tells them apart by the transaction
+// each was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
 // restore's read only (store.ReadOnly). The report runs beside the API, so the trace is read once
 // it has finished, not once /healthz answers. The operator's retry of the retired claim answers
 // 200 and resumes the session the claim recorded, not a fresh one (R1 of dispatch://INFRA-7786,
@@ -272,7 +273,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	restore, report := 0, 0
 	for _, read := range reads {
 		switch {
-		case !read.is("internal/store Store.EveryClaimOfProject 1"):
+		case !read.is("internal/store Store.EveryClaimOfProjectTx 1"):
 		case read.Begin == reportBegin:
 			report++
 		default:

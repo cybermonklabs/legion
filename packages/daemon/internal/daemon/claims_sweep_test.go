@@ -56,7 +56,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("the sweep's read: %v", err)
 	}
 	reads := claimsReads(t, trace.since(mark))
-	if len(reads) != 1 || !reads[0].is("internal/store Store.LiveClaims 1") {
+	if len(reads) != 1 || !reads[0].is("internal/store Store.LiveClaimsTx 1") {
 		t.Errorf("the sweep read %v, want one read of the project's live claims", reads)
 	}
 	at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })

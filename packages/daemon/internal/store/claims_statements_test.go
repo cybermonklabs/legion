@@ -281,7 +281,9 @@ func storeInventory(t *testing.T) []string {
 // of claims than the keys it names hold, in its generic and its custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees (R1 of dispatch://INFRA-7786, cd-plan). The rows
 // of kind project and project-page run on the project fixture, and the writes of claims on copies
-// of a roomy template; the rows' lines equal the inventory's.
+// of a roomy template; the rows' lines equal the inventory's. A Tx read that a standalone read runs
+// in a read-only transaction of its own (LiveClaims and LiveClaimsTx, for one) has a row of each
+// call, both under the Tx's line, since both send its statement.
 func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
@@ -376,7 +378,7 @@ func fixtureRows() []planRow {
 			_, err := f.st.ClaimUnretired(ctx, planToken)
 			return err
 		}),
-		one("internal/store Store.ClaimOfProject 1", byToken(), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.ClaimOfProjectTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ClaimOfProject(ctx, "legion", planToken)
 			return err
 		}),
@@ -414,7 +416,7 @@ func fixtureRows() []planRow {
 			_, err := f.st.IdlePods(ctx, "legion")
 			return err
 		}),
-		one("internal/store Store.IssueClaims 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.IssueClaimsTx 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssueClaims(ctx, "legion", planIssue)
 			return err
 		}),
@@ -422,7 +424,7 @@ func fixtureRows() []planRow {
 			_, err := f.st.IssueClaimsTx(ctx, tx, "legion", planIssue)
 			return err
 		})),
-		one("internal/store Store.IssuesClaims 1", byIssue(7), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.IssuesClaimsTx 1", byIssue(7), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssuesClaims(ctx, "legion", []string{planIssue, "LEGION-41"})
 			return err
 		}),
@@ -464,7 +466,7 @@ func fixtureRows() []planRow {
 			_, err := f.st.UnownedPods(ctx, "legion", "legion", []string{"done"})
 			return err
 		}),
-		one("internal/store Store.LiveClaims 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.LiveClaimsTx 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.LiveClaims(ctx, "legion")
 			return err
 		}),
@@ -610,7 +612,7 @@ func projectRows() []planRow {
 			_, _, err := f.st.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProject 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.EveryClaimOfProject(ctx, "legion")
 			return err
 		}),

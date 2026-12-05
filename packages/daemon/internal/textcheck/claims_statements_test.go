@@ -99,6 +99,11 @@ var everyClaimReaders = []string{
 	"internal/daemon supervisor.EveryClaimOfProject",
 }
 
+// everyClaimStandalone is the one call of the two reads that everyClaimReaders does not name, as
+// package, function and method: store.EveryClaimOfProject's call of EveryClaimOfProjectTx, the
+// same read through a read-only transaction of its own, whose own callers the list holds.
+const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClaimOfProjectTx"
+
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds (R1 of dispatch://INFRA-7786): a statement added with no line, or a
 // line whose statement is gone, fails here, naming it. A statement with no where on claims fails
@@ -160,6 +165,9 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 		}
 	}
 	for _, call := range result.Calls {
+		if call.Package+" "+call.Function+" "+call.Method == everyClaimStandalone {
+			continue
+		}
 		if !slices.Contains(everyClaimReaders, call.Package+" "+call.Function) {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s %s calls %s, which only %v may call",
 				call.File, call.Line, call.Package, call.Function, call.Method, everyClaimReaders))
@@ -169,7 +177,9 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 }
 
 // The walk finds each form a statement that reads claims takes, and the rules fail a planted
-// statement with no where and a planted caller of EveryClaimOfProject outside R1's paths.
+// statement with no where and a planted caller of EveryClaimOfProject outside R1's paths; they
+// pass the store's EveryClaimOfProject that calls EveryClaimOfProjectTx, and fail that call made
+// by another method of the store.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "internal", "store")
@@ -183,6 +193,8 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		"type querier interface { Query(any, string, ...any) (any, error); Exec(any, string, ...any) (any, error) }\n\n" +
 		"type Store struct{}\n\n" +
 		"func (s *Store) Claims() {}\n\n" +
+		"func (s *Store) EveryClaimOfProject() { s.EveryClaimOfProjectTx() }\n\n" +
+		"func (s *Store) IssueClaims() { s.EveryClaimOfProjectTx() }\n\n" +
 		"func forms(ctx any, tx querier) {\n" +
 		"\ttx.Query(ctx, `select 1 " + "from claims c`)\n" +
 		"\ttx.Query(ctx, `select 1 from issues i join " + "claims c on c.issue = i.key where i.key = $1`)\n" +
@@ -224,10 +236,14 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		inventory[key] = inventoryLine{pkg: fields[0], function: fields[1], order: fields[2], changed: "same", kind: kind}
 	}
 	failures := strings.Join(inventoryFailures(t, result, inventory), "\n")
-	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims", "reader calls EveryClaimOfProject"} {
+	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims", "reader calls EveryClaimOfProject",
+		"Store.IssueClaims calls EveryClaimOfProjectTx"} {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
+	}
+	if strings.Contains(failures, "Store.EveryClaimOfProject calls") {
+		t.Errorf("the rules report the store's EveryClaimOfProject, which calls EveryClaimOfProjectTx alone:\n%s", failures)
 	}
 	delete(inventory, "internal/store forms 9")
 	inventory["internal/store gone 1"] = inventoryLine{pkg: "internal/store", function: "gone", order: "1", changed: "same", kind: "token"}

@@ -97,7 +97,7 @@ func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1)", refusal)
 	}
 	reads := claimsReads(t, trace.since(0))
-	if live := countReads(reads, "internal/store Store.LiveClaims 1"); live != 1 {
+	if live := countReads(reads, "internal/store Store.LiveClaimsTx 1"); live != 1 {
 		t.Errorf("the request read the project's live claims %d times, want once", live)
 	}
 	if every := projectReads(reads); len(every) != 0 {
@@ -165,7 +165,7 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
 		rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
 		reads := slices.DeleteFunc(claimsReads(t, trace.since(0)), func(read claimsRead) bool {
-			return read.is("internal/store Store.EveryClaimOfProject 1")
+			return read.is("internal/store Store.EveryClaimOfProjectTx 1")
 		})
 		requireOneIssueReads(t, "the kept pod", podUpdateIssue, reads, true)
 	})
