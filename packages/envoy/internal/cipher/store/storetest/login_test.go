@@ -51,3 +51,88 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 		t.Fatalf("the second login's copy records %d migrations, want the %d the store embeds", recorded, want)
 	}
 }
+
+// A login of the test's own (newLogin) owns its template and the copies it makes, and a backend of
+// another role can be on one of them when the test ends: an autovacuum worker, which has no role,
+// or another login's connection. The login's cleanup still drops each such database, and then the
+// login. The test has the login make a database and holds a connection to it as the server's login
+// past the end of the subtest whose login it is, so newLogin's cleanup runs with that backend on
+// the database, then reads pg_database and pg_roles for both. Control: a cleanup that drops as the
+// login, which may end only its own role's backends, fails on that backend with "permission denied
+// to terminate process" (SQLSTATE 42501) and then cannot drop the login, which still owns the
+// database, as CI job 145692591513 did.
+func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	raw := serverURL(t)
+	server, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse", DatabaseURLEnv)
+	}
+	// pg_database and pg_roles are the server's, the same from any of its databases, so the login's
+	// create statement runs, and the end reads them, in an empty database of this test's own, never
+	// in the one the server's URL names.
+	admin := testdb.DatabaseOn(t, raw, "", "broker_cleanup_test")
+	parent := t
+	var role, name string
+	t.Run("a login whose database another role is on", func(t *testing.T) {
+		login := newLogin(t, *server, "broker_cleanup_test")
+		role = login.User.Username()
+		var err error
+		name, err = testdb.NewDatabaseName("broker_cleanup_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		asLogin, err := url.Parse(admin)
+		if err != nil {
+			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+			t.Fatal("the URL of the test's own database does not parse")
+		}
+		asLogin.User = login.User
+		owner, err := pgx.Connect(ctx, asLogin.String())
+		if err != nil {
+			t.Fatalf("connect as the login %s to the test's own database: %v", role, err)
+		}
+		defer owner.Close(ctx)
+		// Nothing but newLogin's cleanup drops this database, as nothing else dropped the login's
+		// template in CI job 145692591513.
+		for _, statement := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
+			if _, err := owner.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s as the login %s: %v", statement, role, err)
+			}
+		}
+		holder, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, name))
+		if err != nil {
+			t.Fatalf("connect as the server's login to the database %s: %v", name, err)
+		}
+		// Closed when the parent ends, so this subtest's cleanups, newLogin's among them, run while
+		// this backend is on the database.
+		parent.Cleanup(func() { holder.Close(context.Background()) })
+		var on string
+		if err := holder.QueryRow(ctx, "select current_database()").Scan(&on); err != nil {
+			t.Fatalf("read the database the server's login is on: %v", err)
+		}
+		if on != name {
+			t.Fatalf("the server's login is on the database %s, want %s", on, name)
+		}
+	})
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatalf("connect to the test's own database on the server: %v", err)
+	}
+	defer conn.Close(ctx)
+	var left bool
+	if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&left); err != nil {
+		t.Fatalf("read whether the database %s is on the server: %v", name, err)
+	}
+	if left {
+		t.Errorf("the database %s is still on the server after the cleanup of the login %s, which owns it", name, role)
+	}
+	if err := conn.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", role).Scan(&left); err != nil {
+		t.Fatalf("read whether the login %s is on the server: %v", role, err)
+	}
+	if left {
+		t.Errorf("the login %s is still on the server after its cleanup", role)
+	}
+}
