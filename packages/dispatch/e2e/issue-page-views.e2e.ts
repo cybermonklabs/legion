@@ -196,6 +196,7 @@ import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createComment,
   createIssue,
+  createIssueArtifact,
   editArtifact,
   editAsk,
   getAsk,
@@ -207,7 +208,7 @@ import {
 import { blockId } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { asPlanner } from "./issue-layout-seed-support";
-import { requirementBlockId } from "./issue-layout-seed-text";
+import { planTaskBlockId, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
 import {
   closeDetails,
   contentsPane,
@@ -3774,6 +3775,88 @@ test("A22 at 390 px other parents stand in two lines, a focused step draws its o
       )
       .toBe(true);
   });
+});
+
+/** A statement whose first line wraps over three lines of a step's line of links at 390 px. */
+const WRAPPING_STATEMENT =
+  "A step's line of links under Plan's Steps names this statement by a first line long enough to wrap, three lines at 390 px, so the line's last words stand where the step's kind mark starts.";
+
+// SLOW(>=2s): an issue of one statement and one plan step written, then Plan's Steps loaded at
+// 390 px and at 600 px by touch, and every run of words of the step's row read by its boxes.
+// The tester read, on the preview's copy of INFRA-1196 at ca42139b (and of INFRA-481), the kind
+// mark "plan task" of a step whose line of links ends in a statement wrapped over three lines
+// drawn over that statement's last line ("it is off for…"), 8 by 15 px at 390 px and 8 by 5 px at
+// 600 px by touch, in 2 of the 34 steps of each issue; with a mouse no run overlaps.
+test("A22 by touch, a step under Plan's Steps draws no word over another where its line of links wraps @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  const issue = await createIssue({
+    force: true,
+    project: VIEWS_PROJECT,
+    spec: `:::requirement{#${requirementBlockId(1)}}\n${WRAPPING_STATEMENT}\n:::\n`,
+    title: "A22: a step's line of links that wraps",
+  });
+  await patchIssue(issue.key, { assignee: VIEWS_READER });
+  await createIssueArtifact(issue.key, {
+    content: `How the row is built.\n\n:::plan_task{#${planTaskBlockId(1)} serves="${specBlockRef(issue.key, requirementBlockId(1))}"}\nThe one step of the row is one task of the build.\n:::\n`,
+    name: "plan.md",
+  });
+  for (const size of [PHONE, { height: 900, touch: true, width: 600 }]) {
+    await withViews(browser, seed, size, async (page) => {
+      await openView(page, seed, "plan", { key: issue.key });
+      await settleAfter(page, () =>
+        issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).tap()
+      );
+      const read = await issuePage(page).evaluate((root) => {
+        const overlaps: string[] = [];
+        let wrapped = 0;
+        for (const row of root.querySelectorAll<HTMLElement>("[data-node-row]")) {
+          const runs: { element: Element; rect: DOMRect; words: string }[] = [];
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+            const element = text.parentElement;
+            if ((text.textContent ?? "").trim() === "" || element === null) continue;
+            if (!element.checkVisibility({ visibilityProperty: true })) continue;
+            const range = document.createRange();
+            range.selectNodeContents(text);
+            const rects = [...range.getClientRects()].filter((r) => r.width > 2 && r.height > 2);
+            // A link's words that run over more than one line: the statement of the step's line.
+            if (element.closest("a[href]") !== null && rects.length > 1) wrapped += 1;
+            for (const rect of rects) {
+              runs.push({ element, rect, words: (text.textContent ?? "").trim().slice(0, 30) });
+            }
+          }
+          for (const [at, one] of runs.entries()) {
+            for (const other of runs.slice(at + 1)) {
+              if (one.element.contains(other.element) || other.element.contains(one.element))
+                continue;
+              const wide =
+                Math.min(one.rect.right, other.rect.right) -
+                Math.max(one.rect.left, other.rect.left);
+              const tall =
+                Math.min(one.rect.bottom, other.rect.bottom) -
+                Math.max(one.rect.top, other.rect.top);
+              if (wide > 3 && tall > 3)
+                overlaps.push(
+                  `"${one.words}" and "${other.words}" overlap by ${Math.round(wide)} by ${Math.round(tall)} px`
+                );
+            }
+          }
+        }
+        return { overlaps, wrapped };
+      });
+      expect(
+        read.wrapped,
+        `at ${sizeName(size)}, the step's line of links draws the statement on one line, so nothing was read`
+      ).toBeGreaterThan(0);
+      expect(
+        read.overlaps,
+        `at ${sizeName(size)}, words of the step's row stand over each other`
+      ).toEqual([]);
+    });
+  }
 });
 
 // SLOW(>=2s): the views seed, then at two sizes each view loaded cold and opened again from the
