@@ -69,6 +69,9 @@ func TestWebTextReadFixture(t *testing.T) {
 	handler, db, documents := sourceDocumentServer(t, nil)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
+	// Each case's document is the primary document of an issue of its own, in one project made
+	// once: a project made per case answers 409 PROJECT_EXISTS from the second case on.
+	createReferenceAPIProject(t, handler, "TEST")
 	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich release?\n\n- Ship: Start the rollout\n- Hold: Wait for review\n:::\n"
 	comment := func(quote string) webTextReadMarkSeed {
 		return webTextReadMarkSeed{quote: quote, kind: docs.MarkComment}
@@ -111,7 +114,7 @@ func TestWebTextReadFixture(t *testing.T) {
 	captures := make(map[string]webTextRead, len(cases))
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			issue := createInteractionIssue(t, handler, "TEST", "Web text fixture "+test.name, "Fixture context.")
+			issue := createReferenceAPIIssue(t, handler, "TEST")
 			artifact := createIssueDocument(t, handler, issue.Key, "fixture.md", test.markdown)
 			anchored := make([]model.Anchor, 0, len(test.marks))
 			markNames := make(map[string]string)
