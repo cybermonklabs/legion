@@ -998,13 +998,6 @@ func writeAtomically(t *testing.T, path, text string) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// promSeries is one series of an exporter's scrape.
-type promSeries struct {
-	name   string
-	labels map[string]string
-	value  float64
-}
-
 var promLabel = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)
 
 // scrape reads every series the exporter on port serves.
