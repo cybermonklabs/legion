@@ -4,10 +4,18 @@ import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { PendingState, PendingSync } from "./pending-sync";
 
-const presenceColors = ["#0284c7", "#7c3aed", "#c2410c", "#047857", "#be123c", "#4338ca"] as const;
+const PRESENCE_COLOR_TOKENS = [
+  "--color-presence-1",
+  "--color-presence-2",
+  "--color-presence-3",
+  "--color-presence-4",
+  "--color-presence-5",
+  "--color-presence-6",
+] as const;
 
 export type ConnectionState = "connecting" | "connected" | "offline" | "failed";
 function savedEdits(count: number): string {
@@ -101,7 +109,9 @@ export function colorForLogin(login: string): string {
   for (const character of login) {
     hash = (hash * 31 + character.charCodeAt(0)) | 0;
   }
-  return presenceColors[Math.abs(hash) % presenceColors.length] ?? presenceColors[0];
+  return readColorToken(
+    PRESENCE_COLOR_TOKENS[Math.abs(hash) % PRESENCE_COLOR_TOKENS.length] ?? PRESENCE_COLOR_TOKENS[0]
+  );
 }
 
 export function isSchemaReadOnly(scope: string | undefined): boolean {

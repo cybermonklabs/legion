@@ -37,14 +37,15 @@ import {
   trustWarningBorder,
 } from "../../theme/classes";
 import {
+  borderDefault,
   borderStrong,
   calloutDangerBg,
   calloutDangerBorder,
-  card,
   dangerText,
   focusVisibleRing,
   linkHoverText,
   linkText,
+  surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -674,8 +675,12 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${card} ${cardHoverBorder} ${rowFocusRing} ${
-          distrusted ? `border-dashed ${trustWarningBorder}` : selected ? borderStrong : ""
+        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+          distrusted
+            ? `border-dashed ${trustWarningBorder}`
+            : selected
+              ? borderStrong
+              : borderDefault
         }`}
         data-component-row={component.id}
         tabIndex={-1}

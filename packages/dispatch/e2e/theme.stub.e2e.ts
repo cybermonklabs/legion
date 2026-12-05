@@ -75,6 +75,40 @@ async function expectBorderColor(locator: Locator, swatch: Swatch): Promise<void
   expect(normalizeComputedColor(actual)).toBe(expectedRgb(swatch));
 }
 
+/** The `--tw-prose-*` colours Typography's `prose` reads that `.dispatch-markdown` binds each to
+ *  its own `--color-prose-*` token (`styles.css`), whose dark value the dark scheme's `:root`
+ *  sets. */
+const PROSE_BINDINGS = [
+  ["--tw-prose-links", "--color-prose-link"],
+  ["--tw-prose-counters", "--color-prose-counters"],
+  ["--tw-prose-bullets", "--color-prose-bullets"],
+  ["--tw-prose-code", "--color-prose-code"],
+  ["--tw-prose-pre-bg", "--color-prose-pre-bg"],
+  ["--tw-prose-quote-borders", "--color-prose-quote-borders"],
+  ["--tw-prose-kbd-shadows", "--color-prose-kbd-shadows"],
+] as const;
+
+/** Reads each of `PROSE_BINDINGS` off the Markdown body `body` and expects it to be the value of
+ *  its own token on `:root`, which no other token of the list holds in either scheme, so a binding
+ *  to the wrong token fails. Answers the values read, by variable. */
+async function expectProseBindings(body: Locator): Promise<Record<string, string>> {
+  const read = await body.first().evaluate((element, bindings) => {
+    const own = getComputedStyle(element);
+    const root = getComputedStyle(document.documentElement);
+    return {
+      bound: Object.fromEntries(
+        bindings.map(([variable]) => [variable, own.getPropertyValue(variable).trim()])
+      ),
+      tokens: Object.fromEntries(
+        bindings.map(([variable, token]) => [variable, root.getPropertyValue(token).trim()])
+      ),
+    };
+  }, PROSE_BINDINGS);
+  expect(Object.values(read.tokens)).not.toContain("");
+  expect(read.bound).toEqual(read.tokens);
+  return read.bound;
+}
+
 // A row of this suite attaches no screenshot of its own. A shot nothing compares is a file an
 // upload carries and nobody reads, and the shots that are compared are the visual review's
 // (e2e/visual.e2e.ts), against committed baselines.
@@ -158,9 +192,13 @@ test("the Inbox, an issue's spec and its Conversation render each palette token 
   await expectBorderColor(header, C.BORDER_DEFAULT.dark);
 
   // Collapsed, the turn shows the comment as a two-line `MarkdownPreview` with live links,
-  // whose `<a>` Typography colours through `--tw-prose-links`.
+  // whose `<a>` Typography colours through `--tw-prose-links`. Its `.dispatch-markdown` binds
+  // that and the rest of `prose`'s colours to the `--color-prose-*` tokens, so each scheme's
+  // reading is its tokens' and the dark one differs from the light in every colour. This page
+  // draws no `[data-node-words]` body, the new issue page's, whose links take the words' ink.
   const turn = page.locator(`[data-turn="comment:${scene.comment}"]`);
-  const link = turn.locator(".dispatch-markdown").getByRole("link", { name: "the plan" });
+  const preview = turn.locator(".dispatch-markdown");
+  const link = preview.getByRole("link", { name: "the plan" });
 
   // The composer docked at the foot of the Conversation route sits on `SURFACE`, the token
   // that separates a writing surface from the canvas behind it. Read here rather than left to
@@ -173,11 +211,16 @@ test("the Inbox, an issue's spec and its Conversation render each palette token 
   await page.goto(`/issues/${scene.issue}/conversation`);
   await expect(link).toBeVisible();
   await expectTextColor(link, C.LINK.light);
+  const lightProse = await expectProseBindings(preview);
   await expect(dock).toBeVisible();
   await expectBackgroundColor(dock, C.SURFACE.light);
 
   await page.emulateMedia({ colorScheme: "dark" });
   await expectTextColor(link, C.LINK.dark);
+  const darkProse = await expectProseBindings(preview);
+  expect(
+    Object.keys(darkProse).filter((variable) => darkProse[variable] === lightProse[variable])
+  ).toEqual([]);
   await expectBackgroundColor(dock, C.SURFACE.dark);
 
   // Expanded, the turn swaps that preview for the full `MarkdownBody` - in place above the

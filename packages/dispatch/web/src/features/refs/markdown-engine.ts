@@ -551,8 +551,7 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its

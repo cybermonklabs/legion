@@ -8,9 +8,16 @@ import type {
   DeliverySessionGroup,
 } from "../../api/types";
 import { brushBand, textMutedOnCanvas } from "../../theme/classes";
+import { useColorTokens } from "../../theme/color-tokens";
 import { borderDefault, surfaceBg } from "../../theme/shell-classes";
-import { useMediaQuery } from "../shell/useDialog";
-import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
+import {
+  COLOR_PALETTE,
+  type ColorFacet,
+  colorKeyFor,
+  OTHER_COLOR,
+  PLACEHOLDER_COLOR,
+  type SeriesToken,
+} from "./lib/colorScale";
 import type { Filters } from "./lib/facets";
 import {
   brushWindow,
@@ -33,15 +40,20 @@ const GLOBAL_WAITING_X0 = 0.15;
 const GLOBAL_WAITING_X1 = 0.85;
 const INITIAL_VISIBLE_MS = 5 * 86_400_000; // ~5 days on first paint
 
-// The chart draws on a canvas, so its colours are values, not Tailwind classes: the prototype's
-// own dark palette, and its light counterpart for a light colour scheme.
-const CHART_COLORS = {
-  dark: { axis: "#334155", label: "#94a3b8", split: "#1e293b", outline: "#0f172a" },
-  light: { axis: "#cbd5e1", label: "#64748b", split: "#e2e8f0", outline: "#ffffff" },
-};
-const DEPLOY_COLOR = "#22c55e";
-const FAILURE_COLOR = "#ef4444";
-const WAITING_COLOR = "#f59e0b";
+// The chart draws on a canvas, so its colours are values, not Tailwind classes: each is read from
+// its `styles.css` token, which carries its light and its dark value.
+const TIMELINE_COLOR_TOKENS = [
+  "--color-chart-axis",
+  "--color-chart-label",
+  "--color-chart-split",
+  "--color-chart-outline",
+  "--color-chart-deploy",
+  "--color-chart-failure",
+  "--color-chart-waiting",
+  ...COLOR_PALETTE,
+  PLACEHOLDER_COLOR,
+  OTHER_COLOR,
+] as const;
 
 export type TimelineSelection =
   | { kind: "pr"; id: string }
@@ -56,7 +68,7 @@ interface Props {
   runs: readonly DeliveryRun[];
   window: { start: string; end: string };
   colorBy: ColorFacet;
-  colorScale: Map<string, string>;
+  colorScale: ReadonlyMap<string, SeriesToken>;
   lanes: boolean;
   filters: Filters;
   components: Readonly<Record<string, DeliveryComponent>>;
@@ -124,8 +136,7 @@ export function Timeline({
   const [containerWidth, setContainerWidth] = useState(900);
   // The band drawn while a brush drag is in progress, in chart pixels.
   const [dragBand, setDragBand] = useState<{ y0: number; y1: number } | null>(null);
-  const dark = useMediaQuery("(prefers-color-scheme: dark)");
-  const palette = dark ? CHART_COLORS.dark : CHART_COLORS.light;
+  const colors = useColorTokens(TIMELINE_COLOR_TOKENS);
 
   const windowStartMs = new Date(timeWindow.start).getTime();
   const windowEndMs = new Date(timeWindow.end).getTime();
@@ -340,7 +351,7 @@ export function Timeline({
           tip: `${pr.id}: ${pr.title}`,
           symbol: pr.rework ? "diamond" : "circle",
           symbolSize: pr.rework ? 9 : 7,
-          itemStyle: { color: colorScale.get(key) ?? PLACEHOLDER_COLOR },
+          itemStyle: { color: colors[colorScale.get(key) ?? PLACEHOLDER_COLOR] },
         };
       });
 
@@ -410,12 +421,12 @@ export function Timeline({
           type: "time",
           min: windowStartMs,
           max: windowEndMs,
-          axisLine: { lineStyle: { color: palette.axis } },
+          axisLine: { lineStyle: { color: colors["--color-chart-axis"] } },
           // Object form: echarts picks the tick granularity to fit the current zoom level (day
           // ticks zoomed out, hour ticks once zoomed in); this only supplies the format per
           // granularity, so scrolled-back dates stay dated (month + day).
           axisLabel: {
-            color: palette.label,
+            color: colors["--color-chart-label"],
             fontSize: 10,
             formatter: {
               year: "{yyyy}",
@@ -428,7 +439,7 @@ export function Timeline({
               none: "{MMM} {d} {HH}:{mm}",
             },
           },
-          splitLine: { lineStyle: { color: palette.split } },
+          splitLine: { lineStyle: { color: colors["--color-chart-split"] } },
         },
         dataZoom: [
           {
@@ -471,7 +482,7 @@ export function Timeline({
             data: waitingSeriesData,
             showSymbol: false,
             step: "end",
-            lineStyle: { color: WAITING_COLOR, width: 1.5 },
+            lineStyle: { color: colors["--color-chart-waiting"], width: 1.5 },
             silent: true,
             z: 1,
           },
@@ -479,7 +490,11 @@ export function Timeline({
             name: "Deploys",
             type: "scatter",
             data: deploySeriesData,
-            itemStyle: { color: DEPLOY_COLOR, borderColor: palette.outline, borderWidth: 1 },
+            itemStyle: {
+              color: colors["--color-chart-deploy"],
+              borderColor: colors["--color-chart-outline"],
+              borderWidth: 1,
+            },
             z: 3,
           },
           {
@@ -487,7 +502,11 @@ export function Timeline({
             type: "scatter",
             symbol: "triangle",
             data: failureSeriesData,
-            itemStyle: { color: FAILURE_COLOR, borderColor: palette.outline, borderWidth: 1 },
+            itemStyle: {
+              color: colors["--color-chart-failure"],
+              borderColor: colors["--color-chart-outline"],
+              borderWidth: 1,
+            },
             symbolSize: 12,
             z: 3,
           },
@@ -513,7 +532,7 @@ export function Timeline({
     windowEndMs,
     totalLanes,
     timeWindow,
-    palette,
+    colors,
     summary,
   ]);
 
