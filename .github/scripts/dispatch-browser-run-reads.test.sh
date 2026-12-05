@@ -10,7 +10,7 @@
 # - `blobs-refused`: the line that says a blob download could not be completed.
 #
 # A3 reads F3, an answer of the real system kept at
-# .github/scripts/testdata/dispatch-browser-run-reads/artifacts-46179591750-per-page-60.json: the
+# .github/scripts/testdata/dispatch-browser-leg-check/artifacts-46179591750-per-page-60.json: the
 # artifacts of run 46179591750 of ci.yaml, a pull request labelled full-ci that ran
 # dispatch-browser and dispatch-browser-pr together, read with
 # GET repos/cybermonklabs/legion/actions/runs/46179591750/artifacts?per_page=60&page=P for pages
@@ -56,7 +56,7 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 read_script="$script_dir/dispatch-browser-run-reads.sh"
-f3="$script_dir/testdata/dispatch-browser-run-reads/artifacts-46179591750-per-page-60.json"
+f3="$script_dir/testdata/dispatch-browser-leg-check/artifacts-46179591750-per-page-60.json"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

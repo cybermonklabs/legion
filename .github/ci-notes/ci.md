@@ -3405,7 +3405,7 @@ run the whole called workflow once per leg, its binaries and dashboard builds wi
 leg of a matrix shares one job id, and each job of the called workflow, each leg among them,
 ends with .github/actions/ci-ok-report under its caller's id, the workflow's `job` input, so the
 first job of a call that fails posts the failing ci-ok of a merge-group run its result decides
-(.github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow).
+(.github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow).
 
 No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
 Each job of dispatch-browser.yaml carries its own limit.
@@ -3548,12 +3548,14 @@ ordinary pull request. The merge-group attempt term is the one check-ci-filters.
 every job of ci.yaml to. The nightly's report job carries the first two, since no merge group
 runs that file.
 
-Best effort under a cancelled run: a run cancelled before its report job ran has no merged report,
-and no code makes one (dispatch://INFRA-7837/comment/47266b7b-d57a-40aa-90b9-64407a24b076). Every
-leg's blob report stays on the run as an artifact, and a re-run of the report job reads them again.
+The report is best effort under a cancelled run, as
+.github/ci-notes/dispatch-browser.md#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them
+says (dispatch://INFRA-7837/comment/47266b7b-d57a-40aa-90b9-64407a24b076).
 
 Their permissions are `contents: read`, for the checkout and the pinned tools setup-bun downloads,
-and `actions: read`, for the step "Read this run's jobs" and the download of the run's artifacts.
+and `actions: read`, for the step "Read this run's jobs" alone: the action's download of the
+legs' blob reports passes no `github-token`, so it reads them through the runner's artifact
+service and not the API (.github/scripts/dispatch-browser-run-reads.sh's head says how).
 No `checks: write`: a report job posts no check. They run on arm64, as the job that made the
 report before did
 (.github/ci-notes/dispatch-browser.md#why-the-report-jobs-run-on-arm64).
@@ -3563,12 +3565,12 @@ Three steps each. The checkout; "Read this run's jobs", which runs
 $RUNNER_TEMP/jobs.json, which readings one and three read; and the report action, given the
 caller's id. The jobs read is a step of the job and not of the action, so the jobs API lists it
 among the job's steps, which do not show the steps inside a composite action. Its
-`timeout-minutes` and STEP_TIMEOUT_MINUTES are 4: gh-read.sh's ladder, 210 s, and the step's work
-at a whole second, 1 x 1.15, give 211.15 s, at the next whole minute above. The action's step
-carries `if: ${{ !cancelled() }}`: a step with no condition runs on `success()` alone, so a
-refused jobs read would skip the whole report, where with it the download, the merge and the
-upload still run and readings one and three name that step. Each job's `timeout-minutes` and
-JOB_TIMEOUT_MINUTES are 5, which check-workflow-files.sh holds equal:
+`timeout-minutes` and STEP_TIMEOUT_MINUTES are 4, which
+.github/ci-notes/dispatch-browser.md#the-report-jobs-measured-steps-and-their-budget derives. The
+action's step carries `if: ${{ !cancelled() }}`: a step with no condition runs on `success()`
+alone, so a refused jobs read would skip the whole report, where with it the download, the merge
+and the upload still run and readings one and three name that step. Each job's `timeout-minutes`
+and JOB_TIMEOUT_MINUTES are 5, which check-workflow-files.sh holds equal:
 .github/ci-notes/dispatch-browser.md#the-report-jobs-measured-steps-and-their-budget derives them,
 240 + 40 = 280 s at the next whole minute above.
 

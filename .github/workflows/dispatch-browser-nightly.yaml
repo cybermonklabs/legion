@@ -15,10 +15,10 @@ name: Dispatch browser nightly
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
 # modified the cron syntax in the workflow file." Nothing else is told: this call passes no
-# `ci-ok-changes`, so the report step each job of the lane ends with does not run and the run
-# posts no check, files no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader
-# for nightly results, and this workflow deliberately builds no second one: a reader written here
-# is the thing R22 would then have to replace.
+# `ci-ok-changes`, so the ci-ok report step each job of the lane ends with does not run and the
+# run posts no check, files no issue and sends no message. dispatch://INFRA-1066's R22 owns a
+# reader for nightly results, and this workflow deliberately builds no second one: a reader
+# written here is the thing R22 would then have to replace.
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states

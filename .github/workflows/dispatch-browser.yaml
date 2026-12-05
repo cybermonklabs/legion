@@ -99,7 +99,7 @@ jobs:
           name: ${{ inputs.job }}-binaries
           path: ${{ runner.temp }}/dispatch-e2e-bin
           if-no-files-found: error
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -131,7 +131,7 @@ jobs:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/web/dist
           if-no-files-found: error
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -309,7 +309,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-leg-check.sh rows "${{ inputs.job }}"
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -453,7 +453,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-leg-check.sh rows "${{ inputs.job }}"
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -468,7 +468,7 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s, 120 s and the report step's 1 s = 21 min 2 s -> 22 min.
+    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s, 120 s and the ci-ok report step's 1 s = 21 min 2 s -> 22 min.
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -570,7 +570,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -580,7 +580,7 @@ jobs:
           job-status: ${{ job.status }}
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s, 120 s and the report step's 1 s = 18 min 17 s -> 19 min.
+  # 4 + 4 + 2 + 2 + 2 min plus 136 s, 120 s and the ci-ok report step's 1 s = 18 min 17 s -> 19 min.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
@@ -672,7 +672,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
@@ -770,7 +770,7 @@ jobs:
             packages/dispatch/e2e/__screenshots__
             ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
           if-no-files-found: ignore
-      # why: .github/ci-notes/dispatch-browser.md#the-report-step-on-every-job-of-this-workflow
+      # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report

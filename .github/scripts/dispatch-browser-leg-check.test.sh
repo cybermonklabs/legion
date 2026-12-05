@@ -14,8 +14,8 @@
 #   together, 122 jobs, read with GET repos/cybermonklabs/legion/actions/runs/46179591750/attempts/N/jobs?per_page=30&page=P
 #   for pages 1 to 5 at attempts 1 and 2, on 2026-12-04T13:24:09Z, through curl with the broker's
 #   GITHUB_READ, one page a request, kept as the array the paginated slurped read gives.
-# - F2, jobs-42468236584-attempt-1.json and jobs-42468236584-attempt-6.json: run 42468236584,
-#   the same route at attempts 1 and 6, pages 1 and 2, read at the same time the same way.
+# - F2, jobs-42468236584-attempt-6.json: run 42468236584, the same route at attempt 6, pages 1
+#   and 2, read at the same time the same way.
 # - F3, artifacts-46179591750-per-page-60.json: GET repos/cybermonklabs/legion/actions/runs/46179591750/artifacts?per_page=60&page=P,
 #   pages 1 and 2 (60 and 40 artifacts), read on 2026-12-04T13:24:09Z the same way.
 # - F4, report-shard-1.zip, report-shard-1-short.zip, report-alone-webkit-alone.zip and
@@ -82,7 +82,6 @@ cat > "$work/gh" <<'GH'
 set -euo pipefail
 fx=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [ "${1:-}" = --version ]; then
-  echo --version >> "$fx/gh/version-calls"
   echo "gh version 2.98.0 (stand-in)"
   exit 0
 fi
@@ -177,7 +176,6 @@ new_fx() {
   ln -s "$real_bunx" "$fx/bin/bunx"
   printf '%s\n' "$real_bunx" > "$fx/real-bunx"
   : > "$fx/gh/calls"
-  : > "$fx/gh/version-calls"
   : > "$fx/fetch-calls"
   : > "$fx/bunx-calls"
   : > "$fx/merge-dirs"
@@ -211,7 +209,6 @@ add_artifact() {
 # set_job <job name> <jq update>: changes one job of this attempt's answer.
 set_job() { jq_in "$fx/gh/jobs.json" --arg n "$1" "map(.jobs |= map(if .name == \$n then $2 else . end))"; }
 drop_job() { jq_in "$fx/gh/jobs.json" --arg n "$1" 'map(.jobs |= map(select(.name != $n)))'; }
-# shard_names <job>: the job names of a caller's shard legs.
 in_progress='.status = "in_progress" | .conclusion = null | .completed_at = null'
 
 row() { printf '["chromium","e2e/file-%s.e2e.ts","row %s"]\n' "$1" "$1"; }
@@ -268,7 +265,7 @@ compared() { grep -c '^using dispatch-browser[a-z-]*-rows-shard-' <<<"$out" || t
 leg_rows_ran() { contains "$out" 'title=dispatch-browser leg rows'; }
 re() { sed 's/[][\.*^$()]/\\&/g' <<<"$1"; }
 
-# complete_f1a1 [<legs>]: F1 attempt 1 and F3, with a rows artifact for each leg, made from its
+# complete_f1a1: F1 attempt 1 and F3, with a rows artifact for each leg, made from its
 # blob entry, and six complete lists that agree.
 complete_f1a1() {
   local n
@@ -850,9 +847,39 @@ check "fails" "$(is "$status" 1)"
 check "naming shard (1) in an ::error::" "$(contains "$out" '^::error::shard (1) ended completed (conclusion: success)')"
 check "and shard (5) too" "$(contains "$out" 'shard (5)')"
 
-# F2's carried leg, as the jobs read gives it: shard (1) at attempt 6 holds attempt 1's started_at.
-check "F2: shard (1) at attempt 6 carries attempt 1's started_at" \
-  "$(is "$(jq -r '.[].jobs[] | select(.name == "dispatch-browser / shard (1)") | "\(.id) \(.run_attempt) \(.started_at)"' "$f2a6")" \
-    '128737742824 6 2026-11-08T09:41:30Z')"
+echo "case: S18 F2's attempt 6, shard (1) carried forward with its rows artifact of attempt 1"
+# Run 42468236584 ran the four shard legs dispatch-browser.yaml held then, so this case's copy of
+# the workflow holds those four. At attempt 6, shard (1) carries attempt 1's started_at,
+# 2026-11-08T09:41:30Z, and shards (2) to (4) upload at attempt 6.
+# f2_fx <created_at>: F2 attempt 6, shard (1)'s attempt-1 rows artifact made at <created_at>.
+f2_fx() {
+  local n
+  new_fx
+  cp "$f2a6" "$fx/gh/jobs.json"
+  yq -i '.jobs.shard.strategy.matrix.shard = [1, 2, 3, 4]' "$fx/.github/workflows/dispatch-browser.yaml"
+  echo '[{"total_count": 0, "artifacts": []}]' > "$fx/gh/artifacts.json"
+  good_lists 4
+  add_artifact dispatch-browser-rows-shard-1-1 "$1" 990001
+  stage_rows dispatch-browser 1 1
+  for n in 2 3 4; do
+    add_artifact "dispatch-browser-rows-shard-$n-6" 2026-11-08T12:57:1${n}Z $((990000 + n))
+    stage_rows dispatch-browser "$n" 6
+  done
+}
+f2_fx 2026-11-08T09:51:10Z
+rows 6 42468236584
+check "made after that started_at: passes" "$(is "$status" 0)"
+check "counting shard (1)'s artifact of attempt 1 as uploaded" \
+  "$(contains "$out" '^using dispatch-browser-rows-shard-1-1 (id 990001, attempt 1)')"
+check "and attempt 6 of the three others" \
+  "$(is "$(grep -c '^using dispatch-browser-rows-shard-[234]-6 (id [0-9]*, attempt 6)' <<<"$out" || true)" 3)"
+check "comparing the four" "$(is "$(compared)" 4)"
+f2_fx 2026-11-08T09:41:29Z
+rows 6 42468236584
+check "made one second before that started_at: fails" "$(is "$status" 1)"
+check "naming shard (1), its conclusion and the started_at its artifact must follow" \
+  "$(contains "$out" '^::error::shard (1) ended completed (conclusion: success) with no usable rows artifact (expected dispatch-browser-rows-shard-1-6, or one of dispatch-browser-rows-shard-1-1, .* created at or after 2026-11-08T09:41:30Z)')"
+check "and no other leg" "$(is "$(errors)" 1)"
+check "comparing nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
 summary "dispatch-browser-leg-check.sh checks each leg and compares the legs' row lists"

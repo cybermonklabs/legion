@@ -163,7 +163,7 @@ run that misses it builds five commands cold, which the planner measured at 3m37
 ./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum. The ci-ok report step this job ends
-with ([its section](#the-report-step-on-every-job-of-this-workflow)) adds its measured 1 s to
+with ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)) adds its measured 1 s to
 that sample's 84 s, which leaves the cold build's margin as it was.
 
 ## Why the binaries job restores go-browser-binaries
@@ -249,7 +249,7 @@ records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 
 45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
 host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
 Using 218 s in place of 7 s, and the ci-ok report step this job ends with at its measured 1 s
-([its section](#the-report-step-on-every-job-of-this-workflow)), gives 358 s. The job limit
+([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)), gives 358 s. The job limit
 rounds that estimate up to 6 minutes; measure the producer itself before using either estimate
 as its usual run time.
 
@@ -1410,7 +1410,7 @@ remains local to this job. Counting B's build at the previous dashboard build's 
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
 The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
 21 min 1 s, rounded up to 22 minutes. The ci-ok report step this job ends with adds its measured
-1 s ([its section](#the-report-step-on-every-job-of-this-workflow)): 21 min 2 s, still 22 minutes.
+1 s ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)): 21 min 2 s, still 22 minutes.
 The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
 `bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
@@ -1562,7 +1562,7 @@ connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 1
 -> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 The ci-ok report step this job ends with adds its measured 1 s
-([its section](#the-report-step-on-every-job-of-this-workflow)): 18 min 17 s, still 19 minutes.
+([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)): 18 min 17 s, still 19 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1674,7 +1674,7 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The ci-ok report step
-this job ends with adds its measured 1 s ([its section](#the-report-step-on-every-job-of-this-workflow)):
+this job ends with adds its measured 1 s ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)):
 898 s, or 14 min 58 s. The job allows 15 minutes.
 
 ## Why the visual job restores go-envoy-test
@@ -1804,7 +1804,7 @@ no leg waits for another to end before it fails:
 - each shard and alone leg compares the shard legs' row ids
   ([its section](#the-comparison-of-the-shard-legs-row-ids-and-its-budget));
 - every job of this file ends with the ci-ok report step, so a job that fails posts on a merge
-  group it decides ([its section](#the-report-step-on-every-job-of-this-workflow)).
+  group it decides ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)).
 
 A job of the call that fails or is cancelled fails the call's result, which ci-ok judges.
 [The section on the old verdict](#where-each-failure-the-verdict-step-held-fails-now) says where
@@ -2030,7 +2030,7 @@ that did not run, which left every one of those jobs skipped too. The dashboard 
 `needs:` either, so it runs in every call that runs: it is skipped only where the whole call is,
 and a failed build fails the call's result as any other job's failure does.
 
-## The report step on every job of this workflow
+## The ci-ok report step on every job of this workflow
 
 ci.yaml's dispatch-browser and dispatch-browser-pr calls only: on a merge-group run whose group
 the job's own result decides, the step posts the failing ci-ok at once, and on every other run it

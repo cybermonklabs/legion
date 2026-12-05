@@ -97,12 +97,13 @@
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>,
 # .github/scripts/dispatch-browser-run-reads.sh artifacts <out-file> <job>, or
 # .github/scripts/dispatch-browser-run-reads.sh blobs-refused
-# CI runs the jobs mode at the step "Read this run's jobs" of each report job of ci.yaml and in
-# the rows check of dispatch-browser-leg-check.sh; the artifacts mode in both checks of
-# dispatch-browser-leg-check.sh, at the steps "Check this leg's own blob report and row lists"
-# and "Compare the shard legs' row ids" of each shard and alone leg of dispatch-browser.yaml; the
-# blobs-refused mode at the step "Report a refused blob download as a refused read" of the report
-# action, .github/actions/dispatch-browser-report/action.yml; and its tests in ci.yaml's test job.
+# CI runs the jobs mode at the step "Read this run's jobs" of each report job (ci.yaml's three and
+# the nightly's dispatch-browser-report) and in the rows check of dispatch-browser-leg-check.sh;
+# the artifacts mode in both checks of dispatch-browser-leg-check.sh, at the steps
+# "Check this leg's own blob report and row lists" and "Compare the shard legs' row ids" of each
+# shard and alone leg of dispatch-browser.yaml; the blobs-refused mode at the step
+# "Report a refused blob download as a refused read" of the report action,
+# .github/actions/dispatch-browser-report/action.yml; and its tests in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
