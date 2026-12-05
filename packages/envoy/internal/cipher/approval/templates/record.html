@@ -35,7 +35,10 @@
 <dd><code>{{.Name}}</code></dd>
 <dt>Source</dt>
 <dd><code>{{.Source}}</code></dd>
-{{- if .Accounts}}
+{{- if .AppToken}}
+<dt>Grants</dt>
+<dd>{{.AppToken}}</dd>
+{{- else if .Accounts}}
 <dt>GitHub accounts</dt>
 <dd>{{.Accounts}}</dd>
 <dt>Repositories</dt>
