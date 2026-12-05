@@ -344,8 +344,8 @@ jobs:
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
-  # smoke test in the root workspace, and envoy-infra's host live tests and plugin in the infra
-  # module's go.work.
+  # smoke test in packages/envoy's own workspace, and envoy-infra's host live tests and plugin in
+  # the infra module's go.work.
   # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
   envoy-smoke:
     if: inputs.only != 'dispatch-builds'

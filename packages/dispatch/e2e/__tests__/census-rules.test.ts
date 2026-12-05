@@ -128,6 +128,14 @@ const rows: readonly Row[] = [
     what: "a test whose one expect is expect.soft ending in a mock-call matcher is an item",
     expected: ["the title saves softly"],
   },
+  // R-M11 holds that a soft expect is an expect: one that asks what the page draws keeps the
+  // test from being an item, as an `expect(…)` of it would.
+  {
+    id: "R-M11",
+    rule: mockOnly,
+    what: "a test with a mock-call matcher and a soft expect of what the page draws is none",
+    expected: 0,
+  },
 
   {
     id: "R-W1",
@@ -159,6 +167,21 @@ const rows: readonly Row[] = [
     id: "R-W7",
     rule: stoppedWriteNote,
     what: "a call of the note under the name an aliased import gives it is an item",
+    expected: 1,
+  },
+  // R-W8 and R-W9 hold that the note is found by its module and its export, not by a local name:
+  // the alias of R-W7 bound to another module's export is none, and a name destructured off an
+  // `import()` of the note's module is the note.
+  {
+    id: "R-W8",
+    rule: stoppedWriteNote,
+    what: "a call under the R-W7 alias of an export of that name from another module is none",
+    expected: 0,
+  },
+  {
+    id: "R-W9",
+    rule: stoppedWriteNote,
+    what: "a call of the note destructured under another name off an import() of its module is an item",
     expected: 1,
   },
 
@@ -223,25 +246,64 @@ const rows: readonly Row[] = [
     what: "a read under the census comment of three words is an item",
     expected: 1,
   },
-  // R-T12 and R-T13 hold that a name is read through the `const` its own scope binds, and that a
-  // path is the literal it ends in, not every literal a `const` named anywhere in it holds.
+  // R-T12 and R-T13 hold that a read whose path is not built of literals is an item in a file that
+  // names a .ts or .tsx path, while a path ending in a literal of another kind stays none.
   {
     id: "R-T12",
     rule: sourceTextRead,
-    what: "a read of a loop's variable or a parameter, where another scope binds the name to a .tsx path, is none",
-    expected: 0,
+    what: "a read of a loop's variable or a parameter, in a file that names a .tsx path, is an item",
+    expected: 2,
   },
   {
     id: "R-T13",
     rule: sourceTextRead,
-    what: "a read of a path under a property of a const that holds a .ts literal is none",
-    expected: 0,
+    what: "a read of a property in a file that names a .ts path is an item, and a read whose path ends in a literal of another kind is none",
+    expected: 1,
   },
   {
     id: "R-T14",
     rule: sourceTextRead,
     what: "a read of app.tsx through an aliased import of readFileSync is an item",
     expected: 1,
+  },
+  // R-T15 and R-T16 hold that a read is found by its module and its export: the R-T14 alias bound
+  // to another module's export is none, and a name destructured off a `require` or an `import()`
+  // of an fs module is a read.
+  {
+    id: "R-T15",
+    rule: sourceTextRead,
+    what: "a read of app.tsx under the R-T14 alias of readFileSync from a module that is not fs is none",
+    expected: 0,
+  },
+  {
+    id: "R-T16",
+    rule: sourceTextRead,
+    what: "a read of app.tsx under a name destructured off a require of node:fs or an import() of fs/promises is an item",
+    expected: 1,
+  },
+  {
+    id: "R-T17",
+    rule: sourceTextRead,
+    what: "a read of a parameter or a loop variable in a file that names a .ts or .tsx path is an item",
+    expected: 1,
+  },
+  {
+    id: "R-T18",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal in a file that names web/src or a src/ segment is an item",
+    expected: 1,
+  },
+  {
+    id: "R-T19",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal in a file that names only .json paths is none",
+    expected: 0,
+  },
+  {
+    id: "R-T20",
+    rule: sourceTextRead,
+    what: "a read whose path is not a literal under the census comment of eight words or more is none",
+    expected: 0,
   },
 
   {
@@ -312,6 +374,88 @@ const rows: readonly Row[] = [
     what: "the R-C7 form in an e2e spec and in a proof-editor test is an item in each",
     expected: ["a hit is drawn in its surface's class"],
   },
+  // R-C14 to R-C20 are the sites the rule missed that #7104's rewrite of the web tests' class
+  // checks found, each in a minimal case of its shape; R-C21 to R-C25 are comparisons that pin no
+  // class string, which stay none; R-C26 is a recorded markup that holds each class, which stays
+  // an item now that a function of the file reads by what it returns.
+  {
+    id: "R-C14",
+    rule: classString,
+    what: "getAttribute of class compared with toBe to an imported constant is an item",
+    expected: ["the compact size draws Request changes at the header's size"],
+  },
+  {
+    id: "R-C15",
+    rule: classString,
+    what: "getAttribute of class compared with toBe to a property of a namespace import is an item",
+    expected: ["outside NoTooltips a refusal draws in main's danger text"],
+  },
+  {
+    id: "R-C16",
+    rule: classString,
+    what: "a map of class reads compared with toEqual to a list of imported constants is an item",
+    expected: ["outside NoTooltips both triggers keep main's compact button"],
+  },
+  {
+    id: "R-C17",
+    rule: classString,
+    what: "className compared with toBe to an imported constant is an item",
+    expected: ["an issue's picture draws in the picture's class"],
+  },
+  {
+    id: "R-C18",
+    rule: classString,
+    what: "a class read compared with a property of an imported object, alone and as a list, is an item",
+    expected: ["Sparkbars colours its bars"],
+  },
+  {
+    id: "R-C19",
+    rule: classString,
+    what: "a filter callback's parameter over the class reads a function of the test pushes and returns, compared with a string, is an item",
+    expected: ["ApprovalSteps with layout contents adds no box of its own"],
+  },
+  {
+    id: "R-C20",
+    rule: classString,
+    what: "that filter inside a flatMap whose result is compared with an empty list is an item",
+    expected: ["ApprovalSteps with layout contents keeps each item the line's own"],
+  },
+  {
+    id: "R-C21",
+    rule: classString,
+    what: "getAttribute of class compared with toBeNull is none",
+    expected: 0,
+  },
+  {
+    id: "R-C22",
+    rule: classString,
+    what: "class reads compared with toEqual to expect.arrayContaining of a list is none",
+    expected: 0,
+  },
+  {
+    id: "R-C23",
+    rule: classString,
+    what: "class reads compared with toEqual to an empty list is none",
+    expected: 0,
+  },
+  {
+    id: "R-C24",
+    rule: classString,
+    what: "two elements' class reads compared with each other, directly and through a variable, are none",
+    expected: 0,
+  },
+  {
+    id: "R-C25",
+    rule: classString,
+    what: "a callback's parameter over the tokens of a class compared with a token is none",
+    expected: 0,
+  },
+  {
+    id: "R-C26",
+    rule: classString,
+    what: "a record filled by a function of the file that returns a markup of each element's class, compared with a const, is an item",
+    expected: ["the held claim keeps its recorded markup"],
+  },
 
   {
     id: "R-K1",
@@ -346,6 +490,14 @@ const rows: readonly Row[] = [
     what: "a skip on an aliased import of existsSync of a source path is an item",
     expected: ["the foot draws its box"],
   },
+  // R-K7 holds that the gate is found by its module and its export: a function of the file named
+  // like the R-K6 alias is none.
+  {
+    id: "R-K7",
+    rule: sourceSkip,
+    what: "a skip on a function of the file named like the R-K6 alias, of a source path, is none",
+    expected: 0,
+  },
 
   {
     id: "R-Q1",
@@ -363,8 +515,8 @@ const rows: readonly Row[] = [
   {
     id: "R-Q4",
     rule: handSql,
-    what: "a statement reading a constant that names no table is none",
-    expected: 0,
+    what: "a statement reading a constant that names no table, handed to sql of e2e/psql.ts, is an item",
+    expected: 2,
   },
   {
     id: "R-Q5",
@@ -384,7 +536,7 @@ const rows: readonly Row[] = [
     id: "R-Q9",
     rule: handSql,
     what: "a statement making a temporary table is an item",
-    expected: 1,
+    expected: 2,
   },
   {
     id: "R-Q10",
@@ -408,6 +560,54 @@ const rows: readonly Row[] = [
     id: "R-Q13",
     rule: handSql,
     what: "a jq program filtering on a field named from, and building a key of that name, is none",
+    expected: 0,
+  },
+  {
+    id: "R-Q14",
+    rule: handSql,
+    what: "a string or template passed to sql or sqlAt of e2e/psql.ts, under any local name, is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q15",
+    rule: handSql,
+    what: "a string or template written to a psql child's stdin is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q16",
+    rule: handSql,
+    what: "a string passed to a database client's query, unsafe, exec or execute method is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q17",
+    rule: handSql,
+    what: "a sql or Bun.sql tagged template is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q18",
+    rule: handSql,
+    what: "a psql -c argument or psql heredoc body is an item whatever its first word",
+    expected: 1,
+  },
+  {
+    id: "R-Q19",
+    rule: handSql,
+    what: "a statement that matches a SQL shape and is passed to a database client or psql is one item, not two",
+    expected: 1,
+  },
+  {
+    id: "R-Q20",
+    rule: handSql,
+    what: "a page.evaluate string, a RegExp.exec call and a query call on page, document or locator are none",
+    expected: 0,
+  },
+  {
+    id: "R-Q21",
+    rule: handSql,
+    what: "a statement reading a constant that names no table, in a literal that no client call takes, is none",
     expected: 0,
   },
 
@@ -453,6 +653,44 @@ const rows: readonly Row[] = [
     rule: psqlChild,
     what: "an execSync whose command line runs psql is an item",
     expected: 1,
+  },
+  // R-P9 and R-P10 hold that a psql command line starts a child whatever helper or import takes it:
+  // an execSync of another module, and exec through a namespace or under an alias through promisify.
+  {
+    id: "R-P9",
+    rule: psqlChild,
+    what: "an execSync of a psql command line imported from a module that is not child_process is an item, as any helper's is",
+    expected: 1,
+  },
+  {
+    id: "R-P10",
+    rule: psqlChild,
+    what: "exec of child_process through a namespace, and under an alias through promisify, whose command line runs psql is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P11",
+    rule: psqlChild,
+    what: "a call of a helper with an options object whose argv property starts with psql is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P12",
+    rule: psqlChild,
+    what: "a call of any helper with an argv array, directly or through a const, whose first word ends in /psql is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P13",
+    rule: psqlChild,
+    what: "a call of any helper with a command line whose program is psql, as an argument or an options property, is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P14",
+    rule: psqlChild,
+    what: "a call of a helper with an argv array whose first element is pg_dump is none",
+    expected: 0,
   },
 
   { id: "R-L1", rule: shellSleep, what: "a sleep of five seconds is an item", expected: 1 },

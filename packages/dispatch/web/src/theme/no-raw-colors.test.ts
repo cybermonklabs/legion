@@ -121,6 +121,7 @@ describe("no raw Tailwind color utilities outside theme/", () => {
   });
 
   test.each(SCANNED_FILES)("%s has no raw color utility literal", (_relativePath, file) => {
+    // census: checks how source is written: source files outside theme use semantic tokens rather than raw colors
     expect(rawColorOffenders(readFileSync(file, "utf8"))).toEqual([]);
   });
 
@@ -238,6 +239,7 @@ function dynamicClassOffenders(source: string): Offender[] {
 describe("no dynamic Tailwind class construction in classes.ts or shell-classes.ts", () => {
   test("neither module of classes glues a hyphen directly onto a template expression", () => {
     const offenders = ["classes.ts", "shell-classes.ts"].flatMap((file) =>
+      // census: checks how source is written: theme class modules spell Tailwind utilities literally with no dynamic hyphens
       dynamicClassOffenders(readFileSync(join(WEB_SRC_ROOT, "theme", file), "utf8")).map(
         (offender) => ({ file, ...offender })
       )

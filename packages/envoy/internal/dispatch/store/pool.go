@@ -112,9 +112,11 @@ func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ct
 
 // InXidWindow reports whether ctx's caller holds one of this pool's connections and its
 // transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. The xid window rigs'
-// collaborator check (storetest/collabtest) reads it. Nothing in production opens a window, so
-// there it is always false, and nothing in production reads it.
+// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
+// openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
+// collaborator can read it to refuse a call made inside the window; no rig wraps one today.
+// Nothing in production opens a window, so there it is always false, and nothing in production
+// reads it.
 func InXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && state.connection.Load() && state.wrote.Load()

@@ -1,12 +1,15 @@
 /** Job: bun test runs each row and cannot say which spellings of a fixed wait Biome's GritQL
  *  plugin finds, so these rows hand the pinned Biome planted waits and hold each diagnostic.
  *
- *  The rows W-1 to W-32 hold the plugin `biome/no-fixed-wait.grit` run through its config
+ *  The rows W-1 to W-45 hold the plugin `biome/no-fixed-wait.grit` run through its config
  *  `biome/fixed-waits.json`: each spelling of a fixed wait it finds, each timer it leaves alone,
  *  and which files the census hands it. W-30 and W-32 hold a timer whose callback is the resolve
  *  of a whole `Promise.withResolvers` and `window.setTimeout` of such a resolve, and W-31 holds
  *  that a resolver is a name a declaration binds in a scope around the call, not any name of the
- *  file.
+ *  file. W-33 to W-45 hold the optional calls of `waitForTimeout`, `globalThis.Bun`, and the
+ *  waits imported from `"bun"` and `scheduler.wait` of `node:timers/promises` under each import
+ *  form (W-44 and W-45: names in braces after a default import), and the calls that are no
+ *  wait: `scheduler.yield()`, a `sleep` of another module and `Bun.spawn`.
  *
  *  THE FIXTURES. Each planted input is a case of `fixtures/census/no-fixed-wait.txt`, read by
  *  `census-cases.ts`, because no census rule reads a `.txt` file: a wait planted in this file's
@@ -209,6 +212,87 @@ const rows: readonly Row[] = [
     id: "W-36",
     what: "globalThis.Bun.sleep is one wait",
     spans: [on(2)],
+  },
+  {
+    id: "W-37",
+    what: "scheduler.yield of node:timers/promises, named or through a namespace, is no wait",
+    spans: [none],
+  },
+  {
+    id: "W-38",
+    what: "sleep and sleepSync imported from a module other than bun are no wait",
+    spans: [none],
+  },
+  {
+    id: "W-39",
+    what: "Bun.spawn, on Bun, on a namespace import of bun and on globalThis.Bun, is no wait",
+    spans: [none],
+  },
+  {
+    id: "W-40",
+    what: "sleep and sleepSync imported from bun under other names are one wait each, spawn none",
+    spans: [
+      [
+        [5, 5],
+        [6, 6],
+      ],
+    ],
+  },
+  {
+    id: "W-41",
+    what: "sleep and sleepSync of a namespace or default import of bun are one each, Bun's once",
+    spans: [
+      [
+        [4, 4],
+        [5, 5],
+      ],
+      on(4),
+      on(4),
+    ],
+  },
+  {
+    id: "W-42",
+    what: "scheduler.wait aliased beside setTimeout, or of a namespace or default import, is one each",
+    spans: [
+      [
+        [4, 4],
+        [5, 5],
+      ],
+      on(4),
+      on(4),
+    ],
+  },
+  {
+    id: "W-43",
+    what: "an optional call or member of waitForTimeout, and globalThis.Bun.sleepSync, are one each",
+    spans: [
+      [
+        [2, 2],
+        [3, 3],
+        [4, 4],
+      ],
+      on(2),
+    ],
+  },
+  {
+    id: "W-44",
+    what: "sleep and sleepSync imported from bun beside a default import are one wait each",
+    spans: [
+      [
+        [4, 4],
+        [5, 5],
+      ],
+    ],
+  },
+  {
+    id: "W-45",
+    what: "scheduler.wait and setTimeout beside a default import of timers/promises are one each",
+    spans: [
+      [
+        [4, 4],
+        [5, 5],
+      ],
+    ],
   },
 ];
 

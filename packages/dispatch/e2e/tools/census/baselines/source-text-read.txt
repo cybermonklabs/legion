@@ -4,4 +4,5 @@ packages/dispatch/e2e/__tests__/zero-wait-calls.test.ts	readFileSync(join(e2eDir
 packages/dispatch/e2e/__tests__/zero-wait-cases.test.ts	readFileSync(join(e2eDirectory, fixture), "utf8")
 packages/dispatch/e2e/__tests__/zero-wait-loops.test.ts	readFileSync(join(e2eDirectory, fixture), "utf8")
 packages/dispatch/e2e/__tests__/zero-wait-probes.test.ts	readFileSync(join(e2eDirectory, fixture), "utf8")
+packages/dispatch/web/src/__tests__/clock-movers.ts	readFileSync(join(import.meta.dir, "setup.ts"), "utf8")	#7125
 packages/dispatch/web/src/features/refs/surface-lists.test.ts	readFileSync(join(REPO_ROOT, API_CONTRACT), "utf8")

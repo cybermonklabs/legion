@@ -214,6 +214,100 @@ export async function pause(): Promise<number> {
 export async function pause(): Promise<void> {
   await Bun.sleep(29);
 }
+=== W-37 packages/dispatch/e2e/x.ts
+import * as timers from "node:timers/promises";
+import { scheduler } from "node:timers/promises";
+
+export async function yieldTwice(): Promise<void> {
+  await scheduler.yield();
+  await timers.scheduler.yield();
+}
+=== W-38 packages/dispatch/e2e/x.ts
+import { sleep, sleepSync as hold } from "./pause";
+
+export async function pause(): Promise<void> {
+  await sleep(10);
+  hold(5);
+}
+=== W-39 packages/dispatch/e2e/x.ts
+import * as bun from "bun";
+
+export function run(): void {
+  Bun.spawn(["true"]);
+  bun.spawn(["true"]);
+  globalThis.Bun.spawn(["true"]);
+}
+=== W-40 packages/dispatch/e2e/x.ts
+import { spawn, sleepSync as hold, sleep as nap } from "bun";
+
+export async function pause(): Promise<void> {
+  spawn(["true"]);
+  await nap(10);
+  hold(5);
+}
+=== W-41 packages/dispatch/e2e/x.ts
+import * as bun from "bun";
+
+export async function pause(): Promise<void> {
+  await bun.sleep(10);
+  bun.sleepSync(5);
+}
+=== W-41 packages/dispatch/e2e/y.ts
+import runtime from "bun";
+
+export async function pause(): Promise<void> {
+  await runtime.sleep(10);
+}
+=== W-41 packages/dispatch/e2e/z.ts
+import Bun from "bun";
+
+export async function pause(): Promise<void> {
+  await Bun.sleep(10);
+}
+=== W-42 packages/dispatch/e2e/x.ts
+import { setTimeout as later, scheduler as s } from "timers/promises";
+
+export async function pause(): Promise<void> {
+  await later(10);
+  await s.wait(25);
+}
+=== W-42 packages/dispatch/e2e/y.ts
+import * as timers from "node:timers/promises";
+
+export async function pause(): Promise<void> {
+  await timers.scheduler.wait(25);
+}
+=== W-42 packages/dispatch/e2e/z.ts
+import timers from "node:timers/promises";
+
+export async function pause(): Promise<void> {
+  await timers.scheduler.wait(25);
+}
+=== W-43 packages/dispatch/e2e/x.e2e.ts
+export async function settle(page: { waitForTimeout(ms: number): Promise<void> }) {
+  await page.waitForTimeout?.(5);
+  await page?.["waitForTimeout"](6);
+  await page?.waitForTimeout?.(7);
+}
+=== W-43 packages/dispatch/e2e/y.ts
+export function pause(): void {
+  globalThis.Bun.sleepSync(5);
+}
+=== W-44 packages/dispatch/e2e/x.ts
+import runtime, { sleep as nap, sleepSync } from "bun";
+
+export async function pause(): Promise<void> {
+  await nap(10);
+  sleepSync(5);
+}
+=== W-45 packages/dispatch/e2e/x.ts
+import timers, { scheduler, setTimeout as later } from "node:timers/promises";
+
+export async function pause(): Promise<void> {
+  await scheduler.wait(25);
+  await later(10);
+  await scheduler.yield();
+}
 === W-33 packages/dispatch/e2e/x.e2e.ts
 export async function settle(page?: { waitForTimeout(ms: number): Promise<void> }) {
   await page?.waitForTimeout(5);

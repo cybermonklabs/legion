@@ -245,7 +245,7 @@ implementer's and merger's pane. A rate-limit answer ends the start's reads ther
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
 App too, and is refused `HANDOFF_NO_PULL_REQUEST` when there is none and the record holds none
-merged.
+merged, or when the open pull request's head is not the completion's commit.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the

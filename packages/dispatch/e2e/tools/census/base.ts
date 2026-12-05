@@ -286,6 +286,35 @@ export function resolveBase(
   return { sha, label: "merge-base(HEAD, origin/main)" };
 }
 
+type ResolvedHead = {
+  readonly sha: string | undefined;
+  readonly label: string;
+};
+
+/** Resolve the commit whose baselines are compared with the base: `--head`, `CENSUS_HEAD`, on
+ *  `pull_request` the payload's `pull_request.head.sha`, or `undefined` when the checked tree
+ *  itself is the head. */
+export function resolveHead(
+  repoRoot: string,
+  options: { readonly cliHead?: string; readonly env?: NodeJS.ProcessEnv }
+): ResolvedHead {
+  const env = options.env ?? process.env;
+  const explicit = options.cliHead ?? (env.CENSUS_HEAD || undefined);
+  if (explicit !== undefined) {
+    const sha = ensureCommit(repoRoot, explicit, { label: `head ${explicit}`, env });
+    return { sha, label: explicit };
+  }
+
+  const eventName = env.GITHUB_EVENT_NAME ?? "";
+  if (eventName === "pull_request") {
+    const prHead = readPullRequestHeadSha(env.GITHUB_EVENT_PATH);
+    const sha = ensureCommit(repoRoot, prHead, { label: `head ${prHead}`, env });
+    return { sha, label: "pull_request.head.sha" };
+  }
+
+  return { sha: undefined, label: "the working tree" };
+}
+
 /** The UTF-8 text of each file under `repoRelDir` at `rev`, by its path from the repository root:
  *  one `git ls-tree` of the directory and one `git show` of each file it lists, so a directory the
  *  revision does not hold reads as no file. Throws on any git failure, so a failed read never

@@ -193,6 +193,7 @@ type calloutPublishers struct {
 // config gains fails this test until the gate classifies it, and so does a kind whose grant, in
 // any phase, gains or loses such a publish.
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
+	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
 	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
@@ -224,6 +225,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 
 // The rule itself, held on the shapes the gate's rows hold it on (legacy-subjects-gate.test.sh).
 func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		grant natsgrant.Permissions

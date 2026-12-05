@@ -272,3 +272,11 @@ import { test } from "@playwright/test";
 test("the foot draws its box", async () => {
   test.skip(!holds("../web/src/features/issue-page/IssueComposer.tsx"));
 });
+=== R-K7 packages/dispatch/e2e/issue-page-foot.e2e.ts
+import { test } from "@playwright/test";
+
+const holds = (path: string) => path.endsWith(".tsx");
+
+test("the foot draws its box", async () => {
+  test.skip(!holds("../web/src/features/issue-page/IssueComposer.tsx"));
+});

@@ -255,33 +255,36 @@ export function fallbackCommits(
 /** The single comparison function every rule uses. */
 export function compareRule(options: {
   readonly rule: Rule;
-  readonly headItems: readonly Item[];
+  readonly treeItems: readonly Item[];
+  readonly treeBaselineText: string | undefined;
   readonly headBaselineText: string | undefined;
   readonly baseBaselineText: string | undefined;
   readonly fallback: FallbackRuleInputs;
 }): ComparisonResult {
-  const { rule, headItems, headBaselineText, baseBaselineText, fallback } = options;
+  const { rule, treeItems, treeBaselineText, headBaselineText, baseBaselineText, fallback } =
+    options;
   const accepted: string[] = [];
   const warnings: string[] = [];
   const errors: string[] = [];
-  const headSource = baselineRelPath(rule.id);
-  const baseSource = `base:${headSource}`;
+  const treeSource = baselineRelPath(rule.id);
+  const headSource = `head:${treeSource}`;
+  const baseSource = `base:${treeSource}`;
 
   if (rule.counts) {
-    const headCounts = countByFile(headItems);
-    const headEntries =
-      headBaselineText === undefined ? [] : parseCountBaseline(headBaselineText, headSource);
+    const treeCounts = countByFile(treeItems);
+    const treeEntries =
+      treeBaselineText === undefined ? [] : parseCountBaseline(treeBaselineText, treeSource);
 
-    // 1. Head items vs head baseline
+    // 1. Checked-tree items vs checked-tree baseline
     const byFile = new Map<string, CountEntry[]>();
-    for (const entry of headEntries) {
+    for (const entry of treeEntries) {
       const list = byFile.get(entry.file) ?? [];
       list.push(entry);
       byFile.set(entry.file, list);
     }
-    const allFiles = [...new Set([...headCounts.keys(), ...byFile.keys()])].sort(compareCodeUnit);
+    const allFiles = [...new Set([...treeCounts.keys(), ...byFile.keys()])].sort(compareCodeUnit);
     for (const file of allFiles) {
-      const actual = headCounts.get(file) ?? 0;
+      const actual = treeCounts.get(file) ?? 0;
       const entries = byFile.get(file) ?? [];
       const allowance = entries.length === 0 ? 0 : Math.max(...entries.map((e) => e.count));
       if (actual > allowance) {
@@ -299,7 +302,9 @@ export function compareRule(options: {
       }
     }
 
-    // 2. Head baseline vs base baseline (or fallback over base tree + pinned PRs)
+    // 2. Head baseline vs base baseline (or landing rule over base tree + pinned PRs)
+    const headEntries =
+      headBaselineText === undefined ? [] : parseCountBaseline(headBaselineText, headSource);
     if (baseBaselineText !== undefined) {
       const baseEntries = parseCountBaseline(baseBaselineText, baseSource);
       const baseByKey = new Map<string, number>();
@@ -333,7 +338,8 @@ export function compareRule(options: {
         const line = formatCountEntry(entry);
         if (entry.pr === undefined) {
           const baseCount = countAt(fallback.base, entry.file);
-          if (entry.count > baseCount) {
+          const treeCount = treeCounts.get(entry.file) ?? 0;
+          if (Math.min(entry.count, treeCount) > baseCount) {
             errors.push(`${rule.id}: raised count: ${line} (base count ${baseCount})`);
           }
           continue;
@@ -356,14 +362,14 @@ export function compareRule(options: {
   }
 
   // Non-count rule
-  const headEntries =
-    headBaselineText === undefined ? [] : parseItemBaseline(headBaselineText, headSource);
+  const treeEntries =
+    treeBaselineText === undefined ? [] : parseItemBaseline(treeBaselineText, treeSource);
 
-  // 1. Head items vs head baseline (unnumbered lines match first, so stale reports numbered ones)
-  const headMultiset = countBy(headItems, itemPairKey);
-  const headLines = linesOfItems(headItems);
+  // 1. Checked-tree items vs checked-tree baseline (unnumbered lines match first, so stale reports numbered ones)
+  const treeMultiset = countBy(treeItems, itemPairKey);
+  const treeLines = linesOfItems(treeItems);
   const baselineGroups = new Map<string, { unnumbered: number; numbered: string[] }>();
-  for (const entry of headEntries) {
+  for (const entry of treeEntries) {
     const key = itemPairKey(entry);
     let group = baselineGroups.get(key);
     if (group === undefined) {
@@ -374,11 +380,11 @@ export function compareRule(options: {
     else group.numbered.push(entry.pr);
   }
 
-  const allPairs = [...new Set([...headMultiset.keys(), ...baselineGroups.keys()])].sort(
+  const allPairs = [...new Set([...treeMultiset.keys(), ...baselineGroups.keys()])].sort(
     compareCodeUnit
   );
   for (const pair of allPairs) {
-    const actual = headMultiset.get(pair) ?? 0;
+    const actual = treeMultiset.get(pair) ?? 0;
     const group = baselineGroups.get(pair);
     const unnumbered = group?.unnumbered ?? 0;
     const numbered = group === undefined ? [] : [...group.numbered].sort(compareCodeUnit);
@@ -386,7 +392,7 @@ export function compareRule(options: {
     const { file, content } = splitPairKey(pair);
 
     if (actual > totalAllowed) {
-      const where = linesSuffix(headLines.get(pair));
+      const where = linesSuffix(treeLines.get(pair));
       for (let i = 0; i < actual - totalAllowed; i += 1) {
         errors.push(`${rule.id}: new item: ${file}: ${content}${where}`);
       }
@@ -402,7 +408,9 @@ export function compareRule(options: {
     }
   }
 
-  // 2. Head baseline vs base baseline (or fallback over base tree + pinned PRs)
+  // 2. Head baseline vs base baseline (or landing rule over base tree + pinned PRs)
+  const headEntries =
+    headBaselineText === undefined ? [] : parseItemBaseline(headBaselineText, headSource);
   if (baseBaselineText !== undefined) {
     const baseMulti = countBy(parseItemBaseline(baseBaselineText, baseSource), formatItemEntry);
     const headMulti = countBy(headEntries, formatItemEntry);
@@ -421,8 +429,9 @@ export function compareRule(options: {
     );
     for (const pair of [...unnumbered.keys()].sort(compareCodeUnit)) {
       const want = unnumbered.get(pair) ?? 0;
+      const atTree = treeMultiset.get(pair) ?? 0;
       const atBase = baseMulti.get(pair) ?? 0;
-      for (let i = 0; i < want - atBase; i += 1) {
+      for (let i = 0; i < Math.min(want, atTree) - atBase; i += 1) {
         errors.push(`${rule.id}: added entry: ${pair} (not at base)`);
       }
     }

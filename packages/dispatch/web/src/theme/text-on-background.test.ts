@@ -57,7 +57,10 @@ const WEB_SRC_ROOT = join(THEME_DIR, "..");
 // ------------------------------------------------------------------------------------------
 
 const classesSource = ["shell-classes.ts", "classes.ts"]
-  .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
+  .map((name) => {
+    // census: checks how source is written: theme class modules spell literal tokens that Tailwind scans statically
+    return readFileSync(join(THEME_DIR, name), "utf8");
+  })
   .join("\n");
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
@@ -375,6 +378,7 @@ const offenders: Offender[] = [];
 
 for (const file of componentFiles) {
   const relativePath = file.slice(WEB_SRC_ROOT.length + 1);
+  // census: checks how source is written: every component's text-on-background composition is registered in the contrast table
   const source = readFileSync(file, "utf8");
   const findings = scanFile(file, source);
   offenders.push(...findOffenders(relativePath, findings));

@@ -418,6 +418,7 @@ export function IssueTableToolbar({
  */
 export function IssueTableSelection({
   barRef,
+  marked,
   returnFocus,
   table,
   epics,
@@ -430,6 +431,9 @@ export function IssueTableSelection({
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
    *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
   barRef: RefObject<HTMLElement | null>;
+  /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
+   *  List reads from TanStack's own row selection. */
+  marked: () => readonly Element[];
   /** Where the focus goes when the bar goes with it (`SelectionBar`), which the List names. */
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
@@ -466,6 +470,7 @@ export function IssueTableSelection({
         ) : undefined
       }
       label="Selected issues"
+      marked={marked}
       returnFocus={returnFocus}
       size="compact"
     >

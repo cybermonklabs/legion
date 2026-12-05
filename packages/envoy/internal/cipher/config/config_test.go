@@ -160,6 +160,39 @@ func TestTheDispatchSignInSwitchIsOnOrOff(t *testing.T) {
 	}
 }
 
+// TestTheUppercaseNamesSwitchIsOnOrOff: BROKER_UPPERCASE_NAMES unset, empty or on leaves the
+// uppercase names served, and off turns them off; any other value, a word a person would read as
+// on or off and a padded off included, refuses the start with exactly the setting, the three
+// things it takes and the value, so a misspelled off never leaves the uppercase names served.
+func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
+	for _, row := range []struct {
+		value string
+		set   bool
+		off   bool
+	}{
+		{set: false, off: false},
+		{value: "", set: true, off: false},
+		{value: "on", set: true, off: false},
+		{value: "off", set: true, off: true},
+	} {
+		e := validEnv()
+		if row.set {
+			e["BROKER_UPPERCASE_NAMES"] = row.value
+		}
+		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		}
+	}
+	for _, bad := range []string{"yes", "ON", " off", "false"} {
+		e := validEnv()
+		e["BROKER_UPPERCASE_NAMES"] = bad
+		want := "BROKER_UPPERCASE_NAMES must be on, off or unset, got " + strconv.Quote(bad)
+		if _, err := Load(env(e)); err == nil || err.Error() != want {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q) = %v, want %q", bad, err, want)
+		}
+	}
+}
+
 func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 	for _, row := range []struct{ configured, want string }{
 		{"", "/var/run/secrets/azure/tokens/azure-identity-token"},
@@ -178,7 +211,7 @@ func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 }
 
 func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
-	for _, name := range []string{"", "AZURE_LOGIN"} {
+	for _, name := range []string{"", "AZURE_LOGIN", "azure.acme.login"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		cfg, err := Load(env(e))
@@ -186,7 +219,7 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 			t.Fatalf("Load AzureLoginSecret = %q, %v, want %q", cfg.AzureLoginSecret, err, name)
 		}
 	}
-	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN"} {
+	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN", "azure.ac_me.login", "azure"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_LOGIN_SECRET") {
@@ -215,12 +248,12 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 
 	e := validEnv()
-	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\n"
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\ngcp.acme.admin=" + admin + "\n"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
 		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
 	}
 
@@ -239,6 +272,7 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	for _, row := range []struct{ entry, want string }{
 		{"DEV_PERSON", "must be <SECRET NAME>=<account email> entries"},
 		{"dev-aditya=" + dev, "not an agent secret name"},
+		{"gcp.ac_me.admin=" + admin, "not an agent secret name"},
 		{"DEV_PERSON=aditya@example.com", "user-managed Google service account"},
 		{"DEV_PERSON=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
 		{"DEV_PERSON=" + admin, "names the secret DEV_PERSON twice"},
@@ -3330,14 +3364,15 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the eleven settings the broker's local
-// stack configures with: the airlock's ten — the four minter stand-ins (GitHub's and Google's
+// TestLoadReadsTheAirlocksTestOnlySettings pins each of the twelve settings the broker's local
+// stack configures with: the airlock's eleven — the four minter stand-ins (GitHub's and Google's
 // bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
 // secret's identity token is read), the addresses the proxy may dial although they are loopback,
 // the extra upstream roots, where a name resolves to, the token authority the azure exchange is
-// held to, and its two negative-control switches — and the judge's one, the switch that turns its
-// checks before the model off. Each is read as it is given and is empty or off when unset. The
-// refusal of each on a production start is cmd/cipherd's, which has its own rows.
+// held to, the GitHub API host the App's JSON Web Token is held to, and its two negative-control
+// switches — and the judge's one, the switch that turns its checks before the model off. Each is
+// read as it is given and is empty or off when unset. The refusal of each on a production start is
+// cmd/cipherd's, which has its own rows.
 func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -3346,7 +3381,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
 		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
 		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
-		cfg.AirlockTestAzureAuthority != "" ||
+		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" ||
 		cfg.JudgeTestSkipChecks {
 		t.Fatalf("with none of them set the local stack's test settings read %+v; want every one empty or off", cfg)
 	}
@@ -3362,6 +3397,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	e["BROKER_AIRLOCK_TEST_KEEP_VALUES"] = "true"
 	e["BROKER_AIRLOCK_TEST_NO_KIND"] = "1"
 	e["BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"] = " microsoft.airlock.test "
+	e["BROKER_AIRLOCK_TEST_GITHUB_API_HOST"] = " api.github.test "
 	e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = "true"
 	cfg, err = Load(env(e))
 	if err != nil {
@@ -3389,6 +3425,9 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestAzureAuthority != "microsoft.airlock.test" {
 		t.Errorf("the azure token authority reads %q; want microsoft.airlock.test, the host the environment named", cfg.AirlockTestAzureAuthority)
 	}
+	if cfg.AirlockTestGitHubAPIHost != "api.github.test" {
+		t.Errorf("the GitHub API host reads %q; want api.github.test, the host the environment named", cfg.AirlockTestGitHubAPIHost)
+	}
 	if !cfg.AirlockTestKeepValues || !cfg.AirlockTestNoKind || !cfg.JudgeTestSkipChecks {
 		t.Errorf("the three switches read %v, %v and %v; want all three on", cfg.AirlockTestKeepValues, cfg.AirlockTestNoKind, cfg.JudgeTestSkipChecks)
 	}
@@ -3397,8 +3436,8 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 // TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy or the judge
 // could not act on refuses the start naming the setting, rather than being read as none: an
 // address with no port, an entry that is no IP address, a host resolved twice, a token authority
-// that is no lower-case host name a rules entry can bind, and a switch that is neither true nor
-// false.
+// or a GitHub API host that is no lower-case host name a rules entry can bind, and a switch that is
+// neither true nor false.
 func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	for _, c := range []struct{ setting, value, want string }{
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test", "must be <host>:<port>"},
@@ -3420,6 +3459,8 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		// grammar's reason: config reads the authority by the grammar the rules file is read by.
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "microsoft.airlock.0x1f", "ends in a number"},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "ab--cd.airlock.test", "third and fourth characters"},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "Api.GitHub.Test", "must be a host name"},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "api.github.test:443", "must be a host name"},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", "skip", "must be true or false"},
 	} {
 		e := validEnv()

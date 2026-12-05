@@ -4,9 +4,11 @@
  *  An item is a test (`test`, `it` and their modifiers, `.each(rows)` included) that holds at
  *  least one `expect`, each of whose chains ends in a mock-call matcher (`toHaveBeenCalled`,
  *  `toHaveBeenCalledWith`, `toHaveReturned` and the rest below), with or without `.not`,
- *  `.resolves` or `.rejects` before it. The `expect` calls counted are those of the test's own
- *  body, the callbacks in it (`waitFor`) included, and none of a test nested in it or of a helper
- *  it calls. Its content is the test's titles (`titlesOf`).
+ *  `.resolves` or `.rejects` before it. An `expect.soft(…)` is an `expect` as `expect(…)` is, so
+ *  a soft expect that ends in a mock-call matcher is one of them and one that ends in any other
+ *  matcher keeps the test from being an item. The `expect` calls counted are those of the test's
+ *  own body, the callbacks in it (`waitFor`) included, and none of a test nested in it or of a
+ *  helper it calls. Its content is the test's titles (`titlesOf`).
  */
 
 import * as ts from "typescript";
@@ -39,6 +41,18 @@ const mockMatchers = new Set([
   "toHaveNthReturnedWith",
 ]);
 
+/** Whether a call is an `expect`: `expect(…)` or `expect.soft(…)`. */
+function isExpect(call: ts.CallExpression): boolean {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) return callee.text === "expect";
+  return (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "soft" &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "expect"
+  );
+}
+
 /** Whether an `expect(…)` call's chain ends in a call of a mock-call matcher. */
 function endsInMockMatcher(expectCall: ts.CallExpression): boolean {
   let chain: ts.Node = expectCall;
@@ -67,13 +81,7 @@ export const rule: Rule = {
     for (const test of testCalls(parseCode(file))) {
       const expects: ts.CallExpression[] = [];
       forEachNodeOfTest(test, (node) => {
-        if (
-          ts.isCallExpression(node) &&
-          ts.isIdentifier(node.expression) &&
-          node.expression.text === "expect"
-        ) {
-          expects.push(node);
-        }
+        if (ts.isCallExpression(node) && isExpect(node)) expects.push(node);
       });
       if (expects.length > 0 && expects.every(endsInMockMatcher)) {
         items.push(titlesOf(test) ?? "");

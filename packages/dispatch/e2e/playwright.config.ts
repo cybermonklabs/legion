@@ -332,7 +332,17 @@ const parallelProjects = [
   // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
   // The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
   // Agents composer's Issue list is driven by: the five rows of `keyboard-agents-picker` that
-  // drive that list from the keyboard.
+  // drive that list from the keyboard, and the row of `table-controls-interactions` that Tab
+  // and Escape never leave a panel for the page behind it. It leaves a list's text box by Tab
+  // on a page and by Shift+Tab in a dialog, and reads the focus on the list's trigger.
+  // A press opens Hand on's shared listbox and a person can be picked: the Inbox move rows in
+  // `asked-of` and `issue-page-m`. Where the shared list focuses its text box, which options
+  // typing leaves, and which keys close the list or pick a person: the list sweep in
+  // `table-controls-interactions`.
+  // Focus at the phone Inbox options panel and the chips beside it: four
+  // `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
+  // a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
+  // and recover focus inside Inbox options when Mark all read goes.
   // A send held open across two in-app navigations, with the row's draft, its picker and its
   // Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
   // left mid-send, which carries `@webkit` alone because each of its six measured failures was
@@ -361,59 +371,106 @@ const parallelProjects = [
   // The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
   // socket the engine reconnects and the paint after it.
   // A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
-  // does with no `focusout`: `table-controls`'s row whose focused row a live update takes away,
-  // its row that a date the reader gives the search bar's Updated since is their press, whose box
-  // the date takes away, its row that clear brush window pressed with the Window control scrolled
-  // out of sight scrolls the Delivery page nothing, whose button the cleared brush takes away and
-  // whose landing each engine scrolls into view its own way, its row that a bulk action that takes
-  // the marked rows out of the project List's view hands the focus to the row now at their place,
-  // whose bar and rows the action takes away, its row that Unpin on a pinned agent keeps the
-  // keyboard focus on a control in sight, whose row the unpin moves to its new place, its two rows
-  // that a control held under the reader's press keeps the keyboard focus - a references Retry on
-  // the Artifacts tab and a group card's Rename in the Session groups dialog - which a native
-  // `disabled` takes the focus from, and its row that offline, Take out of epic hands the focus to
-  // the marked row's checkbox in the render the bar goes, whose bar and rows the action takes away
-  // and whose frames each engine paces its own way.
-  // Measured in WebKit as well as Firefox: neither fires a `focusout` for it. And a table scrolled
-  // while one of its rows holds the focus, whose row the virtual list takes away out of sight:
-  // `table-controls`'s scrolling-table row.
+  // does with no `focusout`, is read by rows of `table-controls` and
+  // `table-controls-interactions`: the page-own focus row, the row whose focused row a
+  // live update takes away, the row that Edit priorities opens its list in view with the focus in
+  // its text box and Escape gives the focus back, whose Escape takes the focused text box away,
+  // its row that Change answer opens the answer form with its first choice whole in the window,
+  // whose button takes itself away, its row that an ask withdrawn
+  // while the reader types its answer in the Inbox's list takes none of their next keys as text,
+  // whose answer box the record takes away, its row that a Conversation turn resolved
+  // elsewhere while its Reply holds the focus hands the focus into no other turn, whose turn the
+  // Open filter takes away, its row that a pinned card unpinned on another device while its
+  // Unpin holds the focus hands the focus into no other card, whose card the Pinned tab takes
+  // away, its row that a date the reader gives the search bar's Updated since is their press,
+  // whose box the date takes away, its row that a Snooze pick in the reading column's head
+  // takes none of the reader's next keys as text, whose Snooze the snoozed row takes away, its
+  // row that clear brush window pressed with the Window control scrolled out of sight scrolls
+  // the Delivery page nothing, whose button the cleared brush takes away and whose landing each
+  // engine scrolls into view its own way, its row that a bulk Dismiss deep in the Inbox's list
+  // hands the focus to the row now at the marked row's place in sight, whose bar and rows the
+  // Dismiss takes away, its row that a bulk action that takes the marked rows out of the project
+  // List's view hands the focus to the row now at their place, whose bar and rows the action
+  // takes away, its row that Unpin on a pinned agent keeps the keyboard focus on a control in
+  // sight, whose row the unpin moves to its new place, its row that a thread's Dismiss in the
+  // Inbox's list scrolls nothing, and its row that the same Dismiss at 1440 leaves a reading
+  // column that can scroll where it stood, whose row the Dismiss takes away, its five rows that a control
+  // held under the reader's press keeps the keyboard focus - the Inbox's Decline dialog, a
+  // references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unfollow and
+  // Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
+  // dialog - which a native `disabled` takes the focus from, its row that offline, Take out
+  // of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
+  // and rows the action takes away and whose frames each engine paces its own way, and its row
+  // that an epic group's Merge hands the focus to the Epic actions of the heading line now at
+  // their place, whose heading line the merge takes away with the focused Epic actions.
+  // Measured in WebKit as well as Firefox:
+  // neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
+  // focus, whose row the virtual list takes away out of sight: `table-controls`'s
+  // scrolling-table row.
+  // The order in which the engine fires a text box's blur and lets React commit the save the
+  // blur made, which takes the box away: `issue`'s row that Enter in the title's editor, and a
+  // click outside it, close it and leave the next key to the page: Enter blurs the box
+  // (`saveTitleOnEnter` in `IssueHeader.tsx`) and a click on the page's text blurs it too, so the
+  // box no longer holds the focus when the save takes it away.
+  // The engine's own Tab order - a stop for each field of a date box, one for a radio group -
+  // which decides when a Tab leaves a panel's last control, where the panel puts the focus on its
+  // trigger: the row of `table-controls-interactions` that Tab and Escape never leave a panel
+  // for the page behind it.
+  // How the engine lays out a scroll box, lands a wheel step's scroll and clamps a scroll, which
+  // a panel cut to a short window is scrolled by: the row of `table-controls-interactions` that
+  // such a panel scrolls to its last control, by the wheel and by Tab.
   // How the engine names a download from the `filename*` and `filename` of its
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
   // WebKit writes each space of the name it read from `filename*` as `_`, which the row of a name
   // with spaces reads.
-  // The rows the round-25 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
-  // and that a Move with only closed issues marked keeps no press live.
-  // The rows the round-26 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
-  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
-  // header filters draw no count before the read they count answers, that a double click on a
-  // marked row's held control and the List bar's partly cut landing leave the focus where it
-  // belongs, and that a Board move whose dry run is out leaves the focus where the reader's click
-  // put it.
-  // The rows the round-27 tester pinned, each measured in this engine: `table-controls`'s
+  // The following tester rows are in `table-controls` and `table-controls-interactions`.
+  // The rows the round-25 tester pinned, each measured in this engine: the
+  // rows that the issue header's Status list keeps the option its arrows mark active inside its
+  // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
+  // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
+  // before the read they count answers, that a Move with only closed issues marked keeps no
+  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
+  // The rows the round-26 tester pinned, each measured in this engine: the
+  // rows that the shared list keeps the option it marks active inside its box when a typed word
+  // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
+  // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
+  // the read they count answers, that a double click on a marked row's held control and the List
+  // bar's partly cut landing leave the focus where it belongs, and that a Board move whose dry run
+  // is out leaves the focus where the reader's click put it.
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
-  // whole by the least scroll: to a row the table has not drawn, and to a row at the place cut by
-  // 70%.
-  // The rows the round-28 tester pinned, each measured in this engine: `table-controls`'s
+  // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
+  // and at 390 to a checkbox cut by the window's bottom edge.
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
-  // return shows its landing whole by the least scroll at 390 on the List after Take out of epic
-  // with the rows marked last far below the view.
-  // The rows the round-29 tester pinned, each measured in this engine: `table-controls`'s
+  // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
+  // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
+  // and at 390 on the List after Take out of epic with the rows marked last far below the view.
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
-  // refilling while a poll is out five minutes on; that the project List's box keeps its frame
-  // after Take out of epic lands; and that with Take out of epic's writes held and both marks
-  // unticked the List keeps the focus on the list.
+  // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
+  // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
+  // after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
+  // nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
+  // Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+  // The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
+  // 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
   // HTML drag and drop, which the engine dispatches to the element under the pointer by its own
   // rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
   // The events the engine fires for a socket the server closes right after the handshake, where
   // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
   // retired-build row, whose socket Dispatch closes with 4002 as it opens.
+  // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
+  // it belongs to: Space on its checked choice, for which this engine sends no click; a second
+  // press on its control, whose press and click this engine orders by its own focus rule for a
+  // pressed button; and Outline pressed while its menu is open, the press taking no focus as
+  // Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
@@ -439,24 +496,42 @@ const parallelProjects = [
   // cover on a phone, the decision card's phone layout on Dashboard
   // (`decision-card-first-line.e2e.ts`'s phone row), which WebKit lays out from its own flex and
   // container-query engine, and the one-socket invariant also run in WebKit, the engine iOS
-  // Safari uses; only those rows, since the rest of each spec is engine-agnostic. So does an
-  // empty box that grows with its text, which WebKit sizes without its placeholder and the touch
-  // floor holds to one line: `ask-header-at-width`'s row on the empty reason box and answer box.
-  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag: 19
-  // rows is already as narrow as a tag would make it, and Playwright reads an array of regexes
-  // as OR (`createTitleMatcher` answers on the first that matches), so a tag beside the titles
-  // below would widen the project rather than narrow it. That OR is what lets the `grep` below
-  // be an array: the titles this project owns, then the one constant below.
+  // Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
+  // placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
+  // reason box and answer box.
+  // So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
+  // the two Snooze refusals that must wrap without widening the page, the phone reading view
+  // row that answers, reviews and hands on a question, and the three rows in which a dialog meets
+  // More (the search bar opened over it, Request changes and Reviews opened in it), as on an
+  // iPhone.
+  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
+  // titles select only those rows. Playwright reads an array of regexes as OR
+  // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
+  // below would widen the project rather than narrow it.
   // One of those rows, `delivery-live.e2e.ts`'s phone row, is this project's alone, and
   // `chromium` inverts it. Both name `webkitPhoneDeliveryRow`, the one place that title
   // fragment is written, and the comment above it says why the row is this project's.
   {
     name: "webkit-iphone",
     testMatch:
-      /(agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width)\.e2e\.ts/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
     grep: [
       /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
+      /on a phone the Inbox lists its first row/,
+      /on a phone an opened item's card body starts/,
+      /on a phone with the keyboard up an opened item/,
+      /on a phone the navigation is one tap away while the Inbox loads/,
+      /on a phone a narrowed Inbox shows its filter chips/,
+      /on a phone emptying a search the address brought/,
+      /on a phone an opened item's strip comes first in the focus order/,
+      /on a phone f opens the search and h opens More/,
+      /on a phone a question withdrawn while the reader answers it/,
+      /on a phone the search bar's key over an open More/,
+      /on a phone Escape in Request changes opened from More/,
+      /on a phone the approval chip and Request changes, pressed in More/,
+      /a refused snooze wraps beside its own control and never widens the page:/,
+      /on a phone the reading view answers a decision block/,
     ],
     use: { ...devices["iPhone 13"] },
   },
@@ -471,7 +546,9 @@ const parallelProjects = [
   // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
   // The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
   // Agents composer's Issue list is driven by: the five rows of `keyboard-agents-picker` that
-  // drive that list from the keyboard.
+  // drive that list from the keyboard, and the row of `table-controls-interactions` that Tab
+  // and Escape never leave a panel for the page behind it. It leaves a list's text box by Tab
+  // on a page and by Shift+Tab in a dialog, and reads the focus on the list's trigger.
   // The engine's cancellation of a chunk the navigation away from it left downloading, and the
   // margin hold's frame and scroll order: seven `deep-links` rows - the held chunk's, the press
   // raced against the landing's own frames, the two hidden-editor rows that run with the page's
@@ -496,42 +573,67 @@ const parallelProjects = [
   // row carries the kept-file question with it.
   // The reload line a read-only admission names: `doc-reload-line`'s one row.
   // A focused control taken away, itself or with a parent, for which this engine fires no
-  // `focusout`, as measured above `webkit`: every `table-controls` row the `webkit` clause names
-  // for it, from its row whose focused row a live update takes away to its row that offline, Take
-  // out of epic hands the focus to the marked row's checkbox, and its scrolling-table row, whose
-  // focused row a scroll takes away. Each of those rows carries `@firefox` as well as `@webkit`,
-  // and its own comment names this clause.
+  // `focusout`, as measured above `webkit`: the rows of `table-controls` and
+  // `table-controls-interactions` that the `webkit` clause names
+  // for it, from its page-own focus row to its row that offline, Take out of epic hands the focus
+  // to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll takes
+  // away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
+  // this clause.
+  // The order in which the engine fires a text box's blur and lets React commit the save the blur
+  // made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
+  // outside it, close it and leave the next key to the page, as above `webkit`.
+  // The engine's own Tab order - a stop for each field of a date box, one for a radio group -
+  // which decides when a Tab leaves a panel's last control, where the panel puts the focus on its
+  // trigger: the row of `table-controls-interactions` that Tab and Escape never leave a panel
+  // for the page behind it.
+  // How the engine lays out a scroll box, lands a wheel step's scroll and clamps a scroll, which
+  // a panel cut to a short window is scrolled by: the row of `table-controls-interactions` that
+  // such a panel scrolls to its last control, by the wheel and by Tab.
   // How the engine names a download from the `filename*` and `filename` of its
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
-  // The rows the round-25 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
-  // and that a Move with only closed issues marked keeps no press live.
-  // The rows the round-26 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
-  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
-  // header filters draw no count before the read they count answers, and that a double click on a
-  // marked row's held control and the List bar's partly cut landing leave the focus where it
-  // belongs.
-  // The rows the round-27 tester pinned, each measured in this engine: `table-controls`'s
+  // The following tester rows are in `table-controls` and `table-controls-interactions`.
+  // The rows the round-25 tester pinned, each measured in this engine: the
+  // rows that the issue header's Status list keeps the option its arrows mark active inside its
+  // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
+  // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
+  // before the read they count answers, that a Move with only closed issues marked keeps no
+  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
+  // The rows the round-26 tester pinned, each measured in this engine: the
+  // rows that the shared list keeps the option it marks active inside its box when a typed word
+  // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
+  // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
+  // the read they count answers, and that a double click on a marked row's held control and the
+  // List bar's partly cut landing leave the focus where it belongs.
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
-  // whole by the least scroll: to a row the table has not drawn, and to a row at the place cut by
-  // 70%.
-  // The rows the round-28 tester pinned, each measured in this engine: `table-controls`'s
+  // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
+  // and at 390 to a checkbox cut by the window's bottom edge.
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
-  // return shows its landing whole by the least scroll at 390 on the List after Take out of epic
-  // with the rows marked last far below the view.
-  // The rows the round-29 tester pinned, each measured in this engine: `table-controls`'s
+  // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
+  // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
+  // and at 390 on the List after Take out of epic with the rows marked last far below the view.
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
-  // refilling while a poll is out five minutes on; that the project List's box keeps its frame
-  // after Take out of epic lands; and that with Take out of epic's writes held and both marks
-  // unticked the List keeps the focus on the list.
+  // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
+  // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
+  // after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
+  // nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
+  // Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+  // The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
+  // 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
+  // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on its control:
+  // Space on its checked choice, for which this engine sends the press's click where Chromium and
+  // WebKit send none, and a second press on its control, whose press and click this engine orders
+  // by its own focus rule for a pressed button.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",

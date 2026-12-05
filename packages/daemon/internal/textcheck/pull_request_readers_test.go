@@ -110,6 +110,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"},
 	{file: "internal/workflow/engine.go", fn: "Engine.signOff"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
 		test: "TestASignOffNamesItsTask"},
+	{file: "internal/workflow/engine.go", fn: "Engine.SignOffRefusal"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
+		test: "TestASignOffNamesItsTask"},
 	{file: "internal/workflow/linger.go", fn: "Engine.leave"}: {reads: []string{"PullRequestRow", "PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/linger.go", fn: "Engine.closeCheckOfARunThatLeft"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
