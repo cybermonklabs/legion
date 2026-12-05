@@ -235,6 +235,7 @@
   - TestARetargetedPullRequestDoesNotBounceBetweenBases  # 0.3 s
   - TestARetireLookRowRetiresOnlyThatLooksTask  # 2.9 s
   - TestARetiredClaimIsRetriedAfterARestart
+  - TestARetriedClaimIsNamedInTheRecoveredReplacementsReport
   - TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop  # 2.1 s
   - TestARetroAfterACloseSurvivesARestart  # 0.1 s
   - TestARetroBoundRowEndsTheRetroAfterItsClose  # 0.3 s
