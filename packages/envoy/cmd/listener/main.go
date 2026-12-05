@@ -1149,7 +1149,7 @@ func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDe
 			return int64(count), err == nil
 		})
 	}
-	// FAULT F5 (INFRA-7863, planted, reverted in the next commit): envoy_active_interests is not registered.
+	interestGauge("envoy_active_interests", "Number of active interest subscriptions", false)
 	interestGauge("envoy_stopped_interests", "Number of stopped interest subscriptions", true)
 	roleClaimRepairGauge := func(name, help string, value func(store.RoleClaimRepairReport) int64) {
 		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
