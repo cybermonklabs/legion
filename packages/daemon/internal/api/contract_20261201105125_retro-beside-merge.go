@@ -4,7 +4,9 @@ package api
 // its task's last step moves the issue into `merging` and gives the implementer the retro as a task
 // of no phase beside the merger, and `POST /legion/v1/handoff/complete` takes that retro's report
 // while its issue stands in `merging` or is held from it (`phase: held`, `heldFrom: merging`, where
-// a failed merger's claim leaves it). A completion from the implementer's claim that serves the
+// a failed merger's claim leaves it), and after the merge while the issue waits in `verifying` for
+// its close on its checks, where the retro goes on (record.RetroTaskHolds). A completion from the
+// implementer's claim that serves the
 // retro beside the merge (the task of no phase that the retro's start row carries,
 // supervise.Claim.ServingRetro) is that retro's report, as the report of the retro after a close is
 // (20261126014218): answered 200 with the empty body (`HandoffCompleteResponse`) and recorded as
@@ -17,8 +19,10 @@ package api
 // this contract, which sends none of them. The daemon and the plugins do not deploy together, and
 // a refusal of those fields would end each such retro at its bound with no rating. A move of the
 // issue out of `merging` back into its steps stops an open retro beside the merge
-// (`record.RetroEndReturn`), and a late report of it is refused `409 RETRO_NOT_OPEN`, naming the
-// stop. `400 RETRO_COMMIT_UNEXPECTED` and `409 HANDOFF_RECORD_MISMATCH` still refuse a commit and
+// (`record.RetroEndReturn`), and so does the start of a next change of the issue, which takes it
+// out of `verifying` into a new generation (`record.RetroEndNextChange`); a late report of such a
+// retro is refused `409 RETRO_NOT_OPEN`, naming the stop. `400 RETRO_COMMIT_UNEXPECTED` and
+// `409 HANDOFF_RECORD_MISMATCH` still refuse a commit and
 // a handoff record in the report of a retro after a close, whose issue is out of the workflow, and
 // every other refusal of a retro's report stays as 20261126014218 lists it.
 //

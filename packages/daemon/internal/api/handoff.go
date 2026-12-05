@@ -958,7 +958,9 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // That retro is the one Legion runs after the close of the issue's run, or the retro beside the
 // merge, which the pass of its task's last step gives the implementer while issue, the record as
 // the route read it, stands in merging, which goes on while a failed merger's claim holds the issue
-// from merging and after the merge closes it. Each refusal names it as record.RetroName does, by
+// from merging and after the merge takes the issue to verifying, where it waits for its close on
+// its checks, which comes later and does not wait for the retro. Each refusal names it as
+// record.RetroName does, by
 // where issue stood at the run the report names. Every refusal below is written before the fact is
 // applied — the apply marks the event processed before any handler runs (intake.ApplyFact) — so a
 // refused report changes nothing, leaves the retro open, and the report sent again, corrected, is
@@ -966,8 +968,9 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 //
 //   - RETRO_NOT_OPEN: the issue holds no retro of no phase of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
-//     (workflow.RetroAfterCloseBound), at a todo that took the issue into a new run, or when the
-//     merger sent the work back, each named. A retro its own report ended is left to the apply, so
+//     (workflow.RetroAfterCloseBound), at a todo that took the issue into a new run, when the
+//     merger sent the work back, or when a next change of the issue started, each named. A retro
+//     its own report ended is left to the apply, so
 //     the same report sent again is answered as already received, as a phase completion's is.
 //   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.

@@ -372,14 +372,14 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // recorded, which that start cannot carry. The three releases are the restart of a stopped task
 // at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
-// a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took
-// the approved version, which is owed nothing and queues no reconcile. The holder each release
-// starts is the implementer, and what it took is its own record: the restart and the retro bring it
-// back to its task, where it keeps the record its first entry wrote and is owed what that record
-// lacks, and the retry, with no record of its own, starts from the issue's. The deployment gates
-// the spec of each root, and no reconcile stands queued before the release, so the count is the
-// release's own.
+// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
+// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
+// control, a holder that took the approved version, which is owed nothing and queues no
+// reconcile. The holder each release starts is the implementer, and what it took is its own
+// record: the restart and the retro bring it back to its task, where it keeps the record its first
+// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
+// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
+// before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
