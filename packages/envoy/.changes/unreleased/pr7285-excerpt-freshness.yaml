@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Marking stale excerpts now leaves a document's freshness behind while one of its mentions is owed.
+  So where a reconciliation pass outlives its lease in a rolling upgrade, the next record of the latest version, such as the block-index pass's, replaces an older excerpt the previous build recorded.
+custom:
+    Issue: pr7285

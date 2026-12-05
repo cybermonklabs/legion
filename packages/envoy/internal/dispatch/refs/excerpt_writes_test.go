@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold what dispatch://INFRA-7790 asks of the writers of a mention's
-// excerpt (refs.excerpt_version, excerpt_block_id, excerpt_text): a write of a document's version
-// writes a mention row only where the row is owed or its excerpt changes (R1), and writes no
-// column of a row whose excerpt it leaves as it was (R2), while every row keeps main's contract (a
-// null excerpt_version is owed; a set one holds the cut of the document's latest version, or of
-// the text a reconciliation read at that version). The version at which this build last checked
-// every mention row of a document is kept once for the document, in reference_excerpt_freshness,
-// rather than stamped on each row.
+// The tests of this file hold the writers of a mention's excerpt (refs.excerpt_version,
+// excerpt_block_id, excerpt_text) to two rules: a write of a document's version writes a mention
+// row only where the row is owed or its excerpt changes (R1), and writes no column of a row whose
+// excerpt it leaves as it was (R2), while every row keeps main's contract (a null excerpt_version is
+// owed; a set one holds the cut of the document's latest version, or of the text a reconciliation
+// read at that version). The version at which this build last checked every mention row of a
+// document is kept once for the document, in reference_excerpt_freshness, rather than stamped on
+// each row.
 
 // stampedExcerpt is what a mention row holds of its excerpt: the version stamped on it, 0 where
 // the row is owed (excerpt_version null), and its block and text, "" for a null one. No row these
@@ -507,21 +507,19 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 }
 
 // The rows of the check that a version which cuts its excerpts writes only the mention rows whose
-// excerpt changes, and changes no column of the others
-// (dispatch://INFRA-7790/artifact/verification-md#b-ce-written-once): a document of 50 mentions
-// of distinct issues, each in a block of its own, recorded at version 1 before the measurement.
-// Each later version is one transaction, and inside it, before the commit, the updates of refs its
-// write phase made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the
-// block that cites nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as
-// it was, and moves the document's freshness to 2, and no mention's stamp. Version 3 rewrites one
-// cited block: it updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts),
-// run on a twin document's version 2, updates all 50 rows, which proves the counter counts.
+// excerpt changes, and changes no column of the others: a document of 50 mentions of distinct
+// issues, each in a block of its own, recorded at version 1 before the measurement. Each later
+// version is one transaction, and inside it, before the commit, the updates of refs its write phase
+// made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the block that cites
+// nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as it was, and moves
+// the document's freshness to 2, and no mention's stamp. Version 3 rewrites one cited block: it
+// updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts), run on a twin
+// document's version 2, updates all 50 rows, which proves the counter counts.
 //
 // A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
 // its request: its ClearExcerpts updates the 50 rows, and the block-index pass's record at that
 // version 50 more, each row once; a replay of the same version updates none. These two writes of
-// each row are the previous build's, which this release keeps and dispatch://INFRA-7808 makes one,
-// as R1 says.
+// each row are the previous build's, and this release keeps them.
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1034,9 +1032,11 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 // a rendered version, a replay of it, the reconciliation's record, a version too large to cut
 // (which checks nothing), the block-index pass that records it, a reconciliation's read a newer
 // version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
-// and over a document main wrote, which has none - the document holds one row at the version it
-// was last checked at. ForgetDocument deletes the row of the document it removes, and rebuild-refs'
-// orphan sweep the row of a document that is gone, each leaving every other document's.
+// (which owes the rows stamped below it and so checks nothing, leaving the version for the
+// reconciliation's record of it) and over a document main wrote, which has none - the document
+// holds one row at the version it was last checked at. ForgetDocument deletes the row of the
+// document it removes, and rebuild-refs' orphan sweep the row of a document that is gone, each
+// leaving every other document's.
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1100,7 +1100,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	if _, err := MarkStaleExcerpts(ctx, database.Pool); err != nil {
 		t.Fatalf("mark stale excerpts: %v", err)
 	}
-	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 4)
+	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 3)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", mains, 1)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", kept, 1)
 	writeInTx(t, ctx, database.Pool, record(4))

@@ -30,8 +30,8 @@ import (
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
 // deletes (migration 20261117025906). The excerpt freshness is deleted in that same statement, so
-// the removal sends no statement more than it did before the table: its transaction runs inside
-// the xid window the removal route holds to (api's TestXidWindowRouteTable).
+// that the removal's transaction stays inside the xid window the removal route is held to (api's
+// TestXidWindowRouteTable).
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
