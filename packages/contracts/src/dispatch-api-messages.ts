@@ -63,6 +63,9 @@ export const messageDeliveryFields = {
    *  Unconfirmed means the session went away without a write receipt or stored reply. */
   write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullable().optional(),
   written_at: z.string().nullable().optional(),
+  /** When a stop removed this message from the attempt's session queue. An absent field or `null`
+   *  means the attempt was not withdrawn. */
+  withdrawn_at: z.string().nullable().optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -214,3 +217,16 @@ export const MessageAcceptedEventPayloadSchema = z
   .readonly();
 
 export type MessageAcceptedEventPayload = z.output<typeof MessageAcceptedEventPayloadSchema>;
+
+/** `message.withdrawn`: a stop removed the message from one session's queue. */
+export const MessageWithdrawnEventPayloadSchema = z
+  .strictObject({
+    message_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    target: z.string(),
+    turn_id: z.string(),
+  })
+  .readonly();
+
+export type MessageWithdrawnEventPayload = z.output<typeof MessageWithdrawnEventPayloadSchema>;

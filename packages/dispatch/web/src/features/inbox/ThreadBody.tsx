@@ -51,7 +51,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
@@ -582,12 +582,21 @@ function AskThreadBody({
 /** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Said under a reply the session took as its user's own turn: the answer is streamed in the live
- *  view rather than stored under the reply. */
-function AcceptedAsTurn({ sessionId }: { sessionId: string }): ReactNode {
+/** Links the live view for a message the session accepted or a stop withdrew. */
+function LiveTurnNote({
+  sessionId,
+  withdrawn,
+}: {
+  sessionId: string;
+  withdrawn: boolean;
+}): ReactNode {
   return (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      {withdrawn ? (
+        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : (
+        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
         to={buildAgentLivePath({ left: sessionId, right: null })}
@@ -630,13 +639,14 @@ function AgentThreadBody({
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
     const answered = [read?.message, ...(read?.replies ?? [])].some(
       (reply) => reply?.in_reply_to === message.id && reply.author.kind === "session"
     );
     return messageTurn(
       message,
-      answered ? undefined : takenAsUserTurn(attempts) ? (
-        <AcceptedAsTurn sessionId={sessionId} />
+      answered && !withdrawn ? undefined : withdrawn || takenAsUserTurn(attempts) ? (
+        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
       ) : attempts.at(-1)?.writeReceipt != null ? (
         <DeliveryStatus deliveries={attempts} targetName={{ sessionId, storedTitle: undefined }} />
       ) : undefined

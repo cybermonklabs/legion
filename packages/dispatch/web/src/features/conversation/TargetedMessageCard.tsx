@@ -76,6 +76,7 @@ export interface TargetedMessageAttempt {
   /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
    *  address it was aimed at; a role address is text. */
   readonly targetName?: AgentPart;
+  readonly withdrawnAt?: string | null;
 }
 
 /** Only the latest attempt decides the message's outcome. Native write evidence outranks a
@@ -94,6 +95,8 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     ? endedByDeleteText
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
+
+const WITHDRAWN = "A stop withdrew this message before it ran.";
 
 /** The headline one targeted message gets: who answered it, that it reached the session's own
  *  conversation, that the post's delete ended it or why it failed, that it is queued for a
@@ -115,6 +118,7 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
+  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
   if (delivery !== undefined && nativeTurnWritten(delivery)) {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
@@ -151,6 +155,7 @@ function deliveryHeadline(
  *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
+  if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
   if (attempt.writeReceipt != null && !attempt.answeredWithError)
     return deliveryHeadline(undefined, attempt, reached, false).parts;

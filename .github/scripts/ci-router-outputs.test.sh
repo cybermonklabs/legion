@@ -569,6 +569,21 @@ for parity in 0 1 all none; do
   esac
 done
 
+echo "case: a round-trips mode changes no router output"
+declare -A default_outputs=()
+for verdicts in true false; do
+  # As in the comparison below, use stdout and leave stderr visible even if outputs fails.
+  printf -v "default_outputs[$verdicts]" '%s' \
+    "$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")"
+done
+for mode in default plain delay-0.5ms delay-1ms sample-alone; do
+  for verdicts in true false; do
+    args=(--event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")
+    check "$mode with filters $verdicts keeps the default outputs" \
+      "$(is "$(outputs "${args[@]}" --input round-trips="$mode")" "${default_outputs[$verdicts]}")"
+  done
+done
+
 echo "case: every-job selects every job on a branch"
 got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)
 check "every one of them is true" "$(is "$(off_of "$got")" "")"
