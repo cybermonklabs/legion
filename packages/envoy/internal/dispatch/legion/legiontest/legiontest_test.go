@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked: a seed of the default history, read
 // back through metrics.ReadProject and shared out by metrics.ProjectFactsClosed, grown to the
@@ -27,7 +27,7 @@ func TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
 	started := time.Now()
-	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Now: now, AwaitingChildren: true, DeploymentStep: true})
+	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Now: now, AwaitingChildren: true, Verifying: true, DeploymentStep: true})
 	seeded := time.Since(started)
 
 	population, err := metrics.ReadProject(t.Context(), database.Pool, fixture.Project, now)

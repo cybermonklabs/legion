@@ -128,7 +128,11 @@ jobs:
 
   dispatch-ui-harness:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
+    # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
+    # This measurement does not guarantee future run times.
+    # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
+    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
@@ -180,7 +184,8 @@ jobs:
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+        timeout-minutes: 1
+        uses: ./.github/actions/install-zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
       # has no `postgres:` service. A container of the pinned image for

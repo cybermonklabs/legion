@@ -2322,7 +2322,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 			queueTheNewer(h, doubt)
 
 			h.wantAbandonedToldBy("", "after the newer task retired the task whose confirmation was in doubt")
-			wantTheNewerSent(h, before, abandonedTask(h.claim(), true)+newer.Task)
+			wantTheNewerSent(h, before, abandonedTask(h.claim(), nil, true)+newer.Task)
 		})
 
 		t.Run("a record another delivery told", func(t *testing.T) {
