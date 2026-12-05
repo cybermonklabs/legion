@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The list of terms of a root of The Spec now reads the current version of the spec and the
+  Verification document of an issue converted into its issue room, once a person approved a
+  version of the document. A person's approval of such a document covers the digest of its query,
+  which holds no term line, so a version that changes only a definition leaves the approval
+  standing. Before this change the list kept the definition of the version that the person
+  approved, so it could show a definition that the text no longer held. Now the list shows the new
+  definition at once, with no new approval. A term that such a version adds joins the list when
+  Dispatch writes that version, so it takes the place of no definition that the list already
+  holds. On an issue that has not converted, and for the root's `terms.md`, the list still reads
+  the latest version that a person approved.
+time: 2026-12-05T15:24:18Z
+custom:
+    Issue: INFRA-1253

@@ -21,8 +21,10 @@ import (
 // file is the one place that judges its form. A process builds its form once (NewSpecForm), which
 // sets the gate of its document service, and the API judges with that same form (Deps.SpecForm).
 // The list of a root is the term lines of the latest version of each covered document under it
-// that a person approved, its terms.md among them, with one definition of each term
-// (approvedSpecTexts), and a covered document that defines a term of the list again is refused.
+// that a person approved, its terms.md among them - for a query document of a converted issue that
+// a person approved, its current version, which its standing approval covers - with one definition
+// of each term (approvedSpecTexts), and a covered document that defines a term of the list again is
+// refused.
 // refuseSpecForm refuses, at its two call sites: the opening or hand-back of an approval request
 // (requestApproval, the work both versions' route hands it: requestArtifactApproval at /api/v1,
 // requestArtifactApprovalV2 at /api/v2), and an approval in a person's name (approvalDocuments),

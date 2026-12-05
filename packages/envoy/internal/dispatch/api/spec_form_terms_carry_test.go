@@ -23,7 +23,8 @@ import (
 // the gate refuses the person's own approval of that version when its block breaks the form, so
 // she approves it outside every root, where no root's form gate judges it, and the issue then moves
 // under the root, where she answers the block. Each row of R5's case takes these steps, its
-// controls among them.
+// controls among them, on issues created as before the issue room (newUnconvertedSpecFormTree),
+// since INFRA-1253's R14 writes no carry on a converted query document.
 
 // carriedTermsBlock is a decision block whose options are the lines options.
 func carriedTermsBlock(question string, options ...string) string {
@@ -105,7 +106,7 @@ func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) 
 		{"zephyr under Wind", "zephyr", "The warm wind of one harbour.", true, false},
 		{"control, sirocco under Wind", "sirocco", "The hot wind of one desert.", true, true},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		x, ask := approvedWithABlock(t, tree, carriedSpec("mistral", "The cold north wind of one coast.", c.wind),
 			termLine(c.term, c.definition), "Other: Another wind.")
 		y := createFormIssue(t, tree.handler, tree.root, "Defines zephyr", specWithTerms(termLine("zephyr", "The west wind of one valley.")))
@@ -152,7 +153,7 @@ func TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice(t *testing.T) {
 		{"control, bora twice under Wind, which nothing defines", "levanter", termLine("bora", "The dry wind of one winter coast."), true, true},
 		{"control, bora and foehn under Wind", "levanter", termLine("foehn", "The dry wind of one winter coast."), true, true},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		x, ask := approvedWithABlock(t, tree, carriedSpec(c.term, "The east wind of one sea.", c.wind), cold, c.second)
 		reparentFormIssue(t, tree.handler, x.Key, tree.root)
 		answerTheBlock(t, tree, x, ask, "bora")
@@ -183,7 +184,7 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 		{"lease", true},
 		{"sirocco", false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 		verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
 			"# Verification\n\n## Terms\n\n- "+termLine(test.term, otherLease)+"\n")

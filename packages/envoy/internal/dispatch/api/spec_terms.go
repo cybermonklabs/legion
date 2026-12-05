@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -134,6 +136,13 @@ func listedWhere(document string, version int, issue string) string {
 // its slug gives (documentRole). So an agent's version adds nothing to the list until the person
 // approves it.
 //
+// A document that is a query node of a converted issue (graphstore.QueryNodeSQL beside its
+// issue_trees row, as docs.ReviewStandJoin reads it) is read at its current version instead, once
+// a person approved any version of it. Its approval covers the digest of its query's record, which
+// holds no term line, so the approval stands across a version that changes a definition alone
+// (INFRA-1253's R14, the root's R28: "A change anywhere else leaves the digest where it is"), and
+// the list reads the text that approval stands on, never a definition the text no longer holds.
+//
 // The list holds one definition of each term (R50), by specform.TermKey. A term that one document
 // alone defines, or that the root's terms.md defines, has that definition. Of the definitions of a
 // term in several other documents, the list holds the one that joined it first, and it keeps
@@ -142,13 +151,16 @@ func listedWhere(document string, version int, issue string) string {
 // own date (definitionJoins): the later of the move that last brought its issue under the root
 // and the first approval of the earliest approved version of its document from which each later
 // approved version holds the term. So a term that a later version added joins at the approval of
-// that version, and a definition that a later version changed keeps its date. The move is read
-// from the events (readParentHistory, parentHistory.arrival), which every build of Dispatch writes
-// for every move, so the build that handled a move changes no order, and a rollback changes none.
-// So a definition that the list holds is never displaced by an arrival, and a change of a listed
-// definition waits for the person's approval. Two definitions that joined at one move come in the
-// order of their approvals, then in the order in which Dispatch created their documents. A
-// reparent into the root, or an approval from before the setting named the root, can put a second
+// that version, and a definition that a later version changed keeps its date. On a document read
+// at its current version, that version comes first, at the event that wrote it, so a term that it
+// added since the newest approval joins when that version was written. The move is read from the
+// events (readParentHistory, parentHistory.arrival), which every build of Dispatch writes for every
+// move, so the build that handled a move changes no order, and a rollback changes none. So a
+// definition that the list holds is never displaced by an arrival, and on every document but one
+// read at its current version a change of a listed definition waits for the person's approval. Two
+// definitions that joined at one move come in the order of their approvals, then in the order in
+// which Dispatch created their documents. A reparent into the root, an approval from before the
+// setting named the root, or a version of a document read at its current version can put a second
 // definition under the root, and the read of its document names the definition that the list
 // holds as a finding. When the document that the list keeps a term from leaves the root, the list
 // holds the definition that joined next: the person approved each, and a move changes the tree and
@@ -174,17 +186,25 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	}
 	rows, err := q.Query(ctx, `
 		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
-			approved.version, approved.number, approved.markdown
+			approved.version, approved.unapproved, approved.number, approved.markdown
 		from artifacts covered
 		cross join lateral (
-			select latest.version, stored.number, coalesce(stored.markdown, '') as markdown
+			select reads.version, coalesce(reads.version <> latest.version, false) as unapproved, stored.number,
+				coalesce(stored.markdown, '') as markdown
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
 				order by `+model.ReviewOrder+`
 				limit 1
 			) latest
-			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
+			cross join lateral (
+				select case when exists (
+						select 1 from issue_trees t join graph_nodes n on `+graphstore.QueryNodeSQL("n", "covered")+`
+						where t.issue_key = covered.issue_key)
+					then (select max(v.number) from artifact_versions v where v.artifact_id = covered.id)
+					else latest.version end as version
+			) reads
+			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = reads.version
 		) approved
 		where covered.kind = 'doc' and (
 			(covered.issue_key = any($1::text[]) and (covered.is_primary or `+documentRolePredicate("covered", model.ArtifactRoleVerification)+`))
@@ -203,7 +223,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
 		var each approvedVersion
 		document := &each.document
-		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown)
+		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &document.unapproved, &each.stored, &each.markdown)
 		return each, err
 	})
 	if err != nil {
@@ -347,14 +367,17 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 }
 
 // approvedSpecDocument is a covered document with an approved version, as the list reads it: its
-// id, its name, its issue, its slug and when Dispatch created it, its latest approved version, the
-// term lines of that version, and whether it is the root's terms.md.
+// id, its name, its issue, its slug and when Dispatch created it, the version the list reads, the
+// term lines of that version, whether it is the root's terms.md, and whether that version is one
+// no review approves: the current version of a query document of a converted issue, read in place
+// of its newest approved version (approvedSpecTexts).
 type approvedSpecDocument struct {
 	id, name, issue, slug string
 	createdAt             time.Time
 	version               int
 	terms                 []specform.Term
 	termsMd               bool
+	unapproved            bool
 }
 
 // moment is a place in the order of Dispatch's writes: the id of an event (events.id), which
@@ -398,7 +421,10 @@ type definitionOf struct {
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
 // version's markdown, so one query reads every older approved version. The approvals are read from
-// artifact_reviews alone, under that name, since model.ReviewOrder names its columns so.
+// artifact_reviews alone, under that name, since model.ReviewOrder names its columns so. Ahead of
+// the approvals of each document that $3 marks unapproved - one read at a current version that no
+// review approves (approvedSpecDocument.unapproved) - stands the artifact.version that wrote that
+// version, the newest of its issue's events that names it, in the place of an approval of it.
 const definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
@@ -408,14 +434,31 @@ const definitionJoinsQuery = `
 		where artifact_id = any($1::uuid[]) and state = 'approved'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
-		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(v.markdown, '') end
+		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(v.markdown, '') end, ap.newest
 	from approved ap
 	join unnest($1::uuid[], $2::int[]) as latest(id, version) on latest.id = ap.artifact_id
 	join artifacts a on a.id = ap.artifact_id
 	left join events e on e.issue_key = a.issue_key and e.seq = ap.event_seq
 	left join artifact_versions v on v.artifact_id = ap.artifact_id and v.number = ap.version
-	order by ap.artifact_id, ap.newest
+	union all
+	select a.id::text, latest.version, written.id, written.created_at, null::text, 0::bigint
+	from unnest($1::uuid[], $2::int[], $3::bool[]) as latest(id, version, unapproved)
+	join artifacts a on a.id = latest.id
+	cross join lateral (
+		select e.id, e.created_at from events e
+		where e.issue_key = a.issue_key and e.type = 'artifact.version'
+		  and e.payload->>'artifact_id' = a.id::text and (e.payload->'version'->>'number')::int = latest.version
+		order by e.seq desc
+		limit 1
+	) written
+	where latest.unapproved
+	order by 1, 6
 `
+
+// afterEveryWrite is the place in the order of Dispatch's writes of a definition that only a
+// version no review approves holds, where no event that wrote that version is found: after every
+// write, so such a definition displaces none that the list holds.
+var afterEveryWrite = moment{event: math.MaxInt64}
 
 // definitionJoins is when each definition that contested names joined the list of root: for each
 // document, by its index among documents, the keys of its terms whose join order counts
@@ -423,9 +466,14 @@ const definitionJoinsQuery = `
 // in one query (definitionJoinsQuery), and the moves of their issues (readParentHistory), and
 // nothing when contested is empty. A definition joins at the first approval of the earliest
 // approved version from which each later approved version holds its term, or at the arrival of its
-// issue under root (parentHistory.arrival), when that came later. An older approved version that
-// the parser refuses holds no term, so a definition joins at a version that Dispatch can read, and
-// the version is named in unread as one that only orders the list (specFormUnread.orders).
+// issue under root (parentHistory.arrival), when that came later. The current version of a document
+// read at it (approvedSpecDocument.unapproved) counts as approved at the event that wrote it, which
+// its standing approval covers (approvedSpecTexts), so a term that it added since the newest
+// approval joins at that event, and at afterEveryWrite where no such event is found. That write
+// takes no lock of the list (lockSpecTerms), so among approvals at one time its place is its
+// event's id. An older approved version that the parser refuses holds no term, so a definition
+// joins at a version that Dispatch can read, and the version is named in unread as one that only
+// orders the list (specFormUnread.orders).
 func definitionJoins(ctx context.Context, q queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
@@ -434,6 +482,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	var (
 		ids      = make([]string, 0, len(contested))
 		versions = make([]int, 0, len(contested))
+		current  = make([]bool, 0, len(contested))
 		moved    []string
 		unread   []specFormUnread
 	)
@@ -443,6 +492,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		document := documents[index]
 		ids = append(ids, document.id)
 		versions = append(versions, document.version)
+		current = append(current, document.unapproved)
 		byID[document.id] = document
 		if issue := document.issue; issue != root && !queued[issue] {
 			queued[issue] = true
@@ -455,7 +505,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	}
 	approvals := map[string][]approval{}
 	held := map[string]map[int]map[string]bool{} // the keys of each approved version of each document
-	rows, err := q.Query(ctx, definitionJoinsQuery, ids, versions)
+	rows, err := q.Query(ctx, definitionJoinsQuery, ids, versions, current)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
@@ -465,8 +515,9 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		event      int64
 		approvedAt time.Time
 		markdown   *string
+		rank       int64
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown, &rank}, func() error {
 		one.at = moment{event: event}
 		if event == 0 {
 			one.at = moment{at: approvedAt}
@@ -507,9 +558,12 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		if event, ok := history.arrival(document.issue, root, roots); ok {
 			arrived = &moment{event: event}
 		}
-		list := approvals[document.id] // newest first
+		list := approvals[document.id] // newest first, the write of an unapproved current version first
 		for _, key := range keys {
 			order := joinOrder{arrived: arrived}
+			if document.unapproved {
+				order.approved = afterEveryWrite
+			}
 			for at := 0; at < len(list) && holds(list[at].version, key); at++ {
 				order.approved = list[at].at
 			}

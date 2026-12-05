@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The carry of an approval (docs/approval_carry.go) writes an approval in the person's name, so
@@ -17,6 +19,23 @@ import (
 // through a judged route. Both kinds of carry go through the gate: the person's answer to an ask
 // block, whose version changes only the block's server-owned attributes (R5's case), and a version
 // whose text is the approved text again.
+//
+// Both carries run only on a document whose issue has not converted: INFRA-1253's R14 says "On a
+// converted query document `docs.carryApproval` writes no carry, the answer carry among them",
+// since such a version leaves the record's digest, and with it the approval, where it stands, and
+// "On a document whose issue has not converted, `main`'s carries, the answer carry among them, are
+// unchanged". So each tree of these tests creates its issues as before the issue room
+// (newUnconvertedSpecFormTree), where the carry writes the approval it carries.
+
+// newUnconvertedSpecFormTree is newSpecFormTree with each issue of the tree created as before the
+// issue room (holdIssuesUnconverted), its root and the issue outside every root among them, so a
+// version that the carry would approve writes a carried review, through the form gate.
+func newUnconvertedSpecFormTree(t *testing.T, options testServerOptions) specFormTree {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
+	holdIssuesUnconverted(t, database)
+	return seedSpecFormTree(t, handler, database, deps)
+}
 
 // carryThreeSentences and carryTwoSentences are a statement that breaks the form and one that
 // keeps it.
@@ -56,7 +75,7 @@ func approvedVersions(t *testing.T, tree specFormTree, artifactID string) []int 
 // and the spec's id once version 3 is written.
 func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string) {
 	t.Helper()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 	document := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 	asks := insertDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, carryBlock(statement), 2,
 		map[string]string{"which": "Which statement does this spec keep?"})
@@ -122,7 +141,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 		{"the control: a changed word, in a text of two sentences", carryTwoSentences,
 			replaceOp("Dispatch keeps", "Dispatch stores"), replaceOp("Dispatch stores", "Dispatch keeps"), false, false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)
@@ -164,7 +183,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 		{"The check passes when pull request #12 merges.", true},
 		{"The check passes when the change merges.", false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 		verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
 		reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
@@ -254,7 +273,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	t.Parallel()
 	restored := func(t *testing.T, fault formFault, approved string) (specFormTree, string) {
 		t.Helper()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		document := createFormIssue(t, tree.handler, tree.outside, "Restore "+fault.name, fault.document(approved))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)
@@ -289,4 +308,98 @@ func specFormReadAtVersion(t *testing.T, tree specFormTree, artifactID string, v
 		t.Fatalf("read the form of version %d of %s: status=%d body=%s", version, artifactID, response.Code, response.Body.String())
 	}
 	return decodeBody[specFormRead](t, response)
+}
+
+// standingEntry and standingOption are the statement of an entry line and the words of an option
+// of an ask block of standingSpec: texts that the form of The Spec reads, and that no node of the
+// spec query holds.
+const (
+	standingEntry  = "Dispatch shows each record."
+	standingOption = "One file for each record."
+)
+
+// standingSpec is a spec of one requirement, keep-record, beside a term line under Terms, an entry
+// line, and an ask block whose options are no entry lines.
+const standingSpec = "# Spec\n\n:::requirement{#keep-record}\n" + keptRecord + "\n:::\n\n" +
+	"## Terms\n\n- **lease**: " + leaseDefinition + "\n\n" +
+	"## Entries\n\n- **" + standingEntry + "** `show-records` · under: `dispatch` · check: none\n\n" +
+	"## Store\n\n:::ask{#store urgency=\"med\" multiple=\"false\"}\nWhich store keeps the records?\n\n" +
+	"- Postgres: The store that the server runs on.\n- Files: " + standingOption + "\n:::\n"
+
+// approvedStandingSpec is a converted issue outside every root whose spec is spec, settled, and the
+// person's approval of its latest version.
+func approvedStandingSpec(t *testing.T, tree specFormTree, spec string) (formIssue, model.ArtifactReview) {
+	t.Helper()
+	issue := createFormIssue(t, tree.handler, tree.outside, "Keeps each record", spec)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+	return issue, reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
+}
+
+// requireDigestVerdict fails t unless version number of the document artifactID, which what
+// wrote, holds an artifact.digest that answers approval_current as stands for approved, the
+// person's approval, and unless the document reads approved at approved's version where it stands
+// and stale where it does not, with approved its only review: no version writes a carried one.
+func requireDigestVerdict(t *testing.T, tree specFormTree, artifactID string, number int, approved model.ArtifactReview, stands bool, what string) {
+	t.Helper()
+	digests := testwait.Until(t, fmt.Sprintf("the artifact.digest of version %d of %s, which %s wrote", number, artifactID, what), func() ([]hashGateEvent, bool) {
+		held := digestEventsOf(t, tree.database, artifactID, number)
+		return held, len(held) > 0
+	})
+	payload := digests[len(digests)-1].payload
+	if current, present := payload["approval_current"].(bool); !present || current != stands {
+		t.Errorf("%s: the artifact.digest of version %d carries approval_current %v, want %t", what, number, payload["approval_current"], stands)
+	}
+	if version, _ := payload["approved_version"].(float64); int(version) != approved.Version {
+		t.Errorf("%s: the artifact.digest of version %d carries approved_version %v, want %d", what, number, payload["approved_version"], approved.Version)
+	}
+	if reviews := documentReviews(t, tree.handler, artifactID); len(reviews) != 1 || reviews[0].ID != approved.ID {
+		t.Errorf("%s: the reviews are %+v, want the person's approval %s alone: no version writes a carried review", what, reviews, approved.ID)
+	}
+	want := map[bool]string{true: "approved", false: "stale"}[stands]
+	if approval := readApproval(t, tree.handler, artifactID).Approval; approval == nil || approval.State != want ||
+		approval.Version == nil || *approval.Version != approved.Version {
+		t.Errorf("%s: the approval reads %+v, want %s, of version %d", what, approval, want, approved.Version)
+	}
+}
+
+// The root's R28 (dispatch://INFRA-1098/spec#b-r-approval-hash): "An approval covers the digest of
+// a query"; the spec query returns the memo callout and the criterion and requirement nodes "and
+// nothing else"; "A change anywhere else leaves the digest where it is". INFRA-1253's R14 holds a
+// converted issue to it: "a prose edit, an ask-attribute rewrite, a reading, a restore of the
+// approved text and a recorded result each leave the covered digest where it stands: the fill's
+// `artifact.digest` answers `approval_current: true`, and no review is written." So on a converted
+// spec a version that changes only a term line, only an entry line, or only an option of an ask
+// block keeps the person's approval standing, though the form of The Spec reads each of those
+// texts: its artifact.digest answers approval_current true for the approved version, the approval
+// reads approved, and the person's review stays the only one. The control is
+// TestAVersionThatChangesARequirementStalesTheApproval.
+func TestAVersionThatChangesNoNodeOfTheSpecQueryKeepsTheApproval(t *testing.T) {
+	t.Parallel()
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	issue, approved := approvedStandingSpec(t, tree, standingSpec)
+	for _, row := range []struct {
+		name string
+		edit map[string]string
+	}{
+		{"a term line", replaceOp(leaseDefinition, otherLease)},
+		{"an entry line", replaceOp(standingEntry, "Dispatch lists each record.")},
+		{"an option of an ask block", replaceOp(standingOption, "One file of each record.")},
+	} {
+		number := newestVersionOf(t, tree.database, issue.PrimaryArtifactID) + 1
+		agentEdit(t, tree.handler, issue.PrimaryArtifactID, number, row.edit)
+		requireDigestVerdict(t, tree, issue.PrimaryArtifactID, number, approved, true, "a version that changes only "+row.name)
+	}
+}
+
+// The control of TestAVersionThatChangesNoNodeOfTheSpecQueryKeepsTheApproval: a version that
+// changes the words of the requirement changes a node that the spec query returns, so it moves the
+// digest that the approval covers (R28) and stales the approval: its artifact.digest answers
+// approval_current false, the approval reads stale, and no review is written for it.
+func TestAVersionThatChangesARequirementStalesTheApproval(t *testing.T) {
+	t.Parallel()
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	issue, approved := approvedStandingSpec(t, tree, standingSpec)
+	number := newestVersionOf(t, tree.database, issue.PrimaryArtifactID) + 1
+	agentEdit(t, tree.handler, issue.PrimaryArtifactID, number, replaceOp(keptRecord, storedRecord))
+	requireDigestVerdict(t, tree, issue.PrimaryArtifactID, number, approved, false, "a version that changes the words of the requirement")
 }
