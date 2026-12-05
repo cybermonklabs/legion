@@ -31,28 +31,38 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the repository's last complete read
 // (ReadAt, nil before the first), its default branch and that branch's head, the checks its
-// rules require, the heads of its open merge groups, its pull requests, and the issues they name.
+// rules require, the heads of its open merge groups, its merge queue as the last recorded read of
+// it found it, front first, and when that read began (QueueReadAt, nil before the first), its pull
+// requests, and the issues they name.
 type SnapshotInput struct {
 	Repo                   string
 	ReadAt                 *time.Time
 	DefaultBranch, BaseSHA string
 	RequiredChecks         []string
 	MergeGroups            []string
+	Queue                  []QueueEntry
+	QueueReadAt            *time.Time
 	PullRequests           []SnapshotPullRequest
 	Issues                 map[string]IssueFacts
 }
 
-// BuildSnapshot applies the snapshot's two rules to in at now. A pull request's rank is known
+// BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
 // when its head row names an issue Dispatch holds, or when a read decided it names none, and no
 // read an issue link asked for is owed; an issue link no read has decided, a read a link change
 // still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
 // never no issue and never the issue of the overtaken read. A repository with no complete read
-// within GitHubReadBound of now is unread as a whole.
+// within GitHubReadBound of now is unread as a whole. A merge queue is the unread fact "the merge
+// queue of <repo>", never an empty queue, where no read of it is recorded, where the recorded read
+// is older than the repository's last complete read (a replica of an older release completes reads
+// that record no queue), and where it is older than GitHubReadBound.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups,
+		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, Queue: in.Queue,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
+	}
+	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound {
+		s.QueueUnread = "the merge queue of " + in.Repo
 	}
 	switch {
 	case in.ReadAt == nil:

@@ -915,8 +915,9 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 // cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
 // search, served as the last, a direct read of a merged pull request, and its branch rules. Each
 // searched pull request is recorded at its head with each of its opinionated reviews, each queue
-// entry is queued and its head a merge group, the rules give ci-ok, pr-title and the CodeQL tool,
-// and the merged pull request leaves the retained set.
+// entry is queued, its head commit, where GitHub builds it a merge group, a merge group, and the
+// queue is recorded whole, each entry with its place and its state; the rules give ci-ok, pr-title
+// and the CodeQL tool, and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -959,7 +960,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 							Head struct {
 								OID string `json:"oid"`
 							} `json:"headCommit"`
-							Pull struct {
+							Position int    `json:"position"`
+							State    string `json:"state"`
+							Pull     struct {
 								Number int `json:"number"`
 							} `json:"pullRequest"`
 						} `json:"nodes"`
@@ -1060,8 +1063,17 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		if err := pool.QueryRow(ctx, `
 			select coalesce((select queued from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1), false),
 				exists (select 1 from merge_window_merge_groups where repo = 'cybermonklabs/legion' and head_sha = $2)`,
-			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || !isGroup {
-			t.Fatalf("the queue entry #%d at %s: queued %t, a merge group %t (%v); want both", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
+			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || isGroup != (entry.Head.OID != "") {
+			t.Fatalf("the queue entry #%d at %q: queued %t, a merge group %t (%v); want queued, and a merge group where it has a head commit", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
+		}
+	}
+	recorded, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	if err != nil || len(recorded.Queue) != len(queued.Data.Repository.Queue.Entries.Nodes) {
+		t.Fatalf("the recorded queue = %+v, %v; want the %d captured entries", recorded.Queue, err, len(queued.Data.Repository.Queue.Entries.Nodes))
+	}
+	for k, entry := range queued.Data.Repository.Queue.Entries.Nodes {
+		if got := recorded.Queue[k]; got.Number != entry.Pull.Number || got.Position != entry.Position || got.State != entry.State || got.Group != entry.Head.OID {
+			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
 		}
 	}
 	read, err := ReadWindow(ctx, pool, "cybermonklabs/legion")

@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The merge window can cap a repository's merge queue. `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`
+  (`owner/name=<cap>`, each a repository of `DISPATCH_MERGE_WINDOW_REPOS`) gives a repository a
+  cap, and the `gcp:Dispatch` input `mergeWindowQueueCaps` renders it. With a cap, the window frees
+  a pull request for the queue only while the queue holds fewer entries than the cap: the ready
+  ones first, by delivery rank, then by the earliest approval, and a pull request that is not ready
+  only with a place no ready one takes. Every entry counts, one put in against a held verdict
+  included. A pull request that waits gets the failure `Waiting for the queue cap:`, which names the
+  queue's length, the cap and how many pull requests wait above it. A repository with no entry is
+  judged as before. The reconcile now records each queue read whole, each entry with its place and
+  its state (migration `20261205141619_merge_window_queues`), and a record older than the last
+  complete read or than 15 minutes is not read. Each evaluator pass logs the queue's length, its
+  cap, the entries put in against a held verdict and the admission list. The read-only
+  `envoy-dispatch merge-window-tail <owner/name>` prints the one removal of a queue's tail when a
+  cap first applies: every entry behind the hindmost one GitHub builds a merge group for (any state
+  but `QUEUED`), tail first, with its place and its state.
+time: 2026-12-05T14:29:31Z
+custom:
+    Issue: merge-window-queue-cap

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -40,10 +41,11 @@ const (
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
 	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready, CompareRank,
-	// BuildSnapshot and the check run's copy. Raise it on any change to them. A stamped build is a
-	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
-	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 1
+	// BuildSnapshot, the queue cap and the check run's copy. Raise it on any change to them. A
+	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
+	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
+	// to tell it apart.
+	verdictRules = 2
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -58,7 +60,11 @@ type Evaluator struct {
 	GitHub *githubapp.Client
 	Worker *conflicts.Client
 	Repos  []string
-	Log    *slog.Logger
+	// QueueCaps is each repository's queue cap, applied to each snapshot Load answers before it is
+	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
+	// verdicts.
+	QueueCaps QueueCaps
+	Log       *slog.Logger
 	// Clock is the evaluator's time: clock.Real when nil. A test sets a clocktest.Fake.
 	Clock clock.Clock
 	// Build names the build whose rules judge, which each pass's completed input is of
@@ -146,7 +152,24 @@ type passCost struct {
 	// with no run because none was published there.
 	kept, withheld int
 
+	// againstHeld counts the queue's entries clients put in against a held verdict
+	// (QueueEntry.AgainstHeld), and admissions is the admission list the pass judged
+	// (admissionLog).
+	againstHeld int
+	admissions  []string
+
 	requests githubapp.RequestCounter
+}
+
+// admissionLog is the admission list as a pass's log line carries it, in its order: each pull
+// request's number and whether its head is freed, waits for the queue cap or is not judged.
+func admissionLog(admissions []Admission) []string {
+	words := map[VerdictKind]string{Free: "free", WaitsForCap: "waits", NotJudged: "not judged"}
+	logged := make([]string, len(admissions))
+	for k, a := range admissions {
+		logged[k] = fmt.Sprintf("#%d %s", a.Number, words[a.Kind])
+	}
+	return logged
 }
 
 // repository is one repository's pass at now. It answers when a verdict the post bound left
@@ -158,6 +181,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return time.Time{}
 	}
+	s = e.QueueCaps.Apply(s)
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
@@ -200,6 +224,11 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	// or one derived from it: the two token mints, the check-run writes, and, through post's own
 	// read context, the App identity read and the check-run reads.
 	var cost passCost
+	for _, entry := range s.Queue {
+		if entry.AgainstHeld {
+			cost.againstHeld++
+		}
+	}
 	ctx = cost.requests.Observe(ctx, repo)
 	// The pass line is written on every return from here on, so a pass whose check-token mint
 	// fails still logs the requests the mint made. Its other counts are zero.
@@ -207,7 +236,9 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
 			"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
 			"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
-			"queue_stays_withheld", cost.withheld, "github_unread", s.Unread, "requests", cost.requests.Counts())
+			"queue_stays_withheld", cost.withheld, "queue_entries", len(s.Queue), "queue_cap", s.QueueCap,
+			"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
+			"github_unread", s.Unread, "requests", cost.requests.Counts())
 	}()
 	token, err := e.repoToken(ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	if err != nil {
@@ -245,8 +276,9 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	w := newWindow(s)
 	answers, asked := e.ask(workerCtx, repo, fetch, w, &cost)
 	cancel()
-	verdicts := w.evaluate(answers)
-	cost.heads = len(verdicts)
+	evaluation := w.evaluate(answers)
+	verdicts := evaluation.Heads
+	cost.heads, cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
 	var posted bool
 	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, queueStays(s), now, &cost, reads)
 	complete = carried && asked && posted

@@ -23,13 +23,14 @@ var windowIssuesQuery = `
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types. The
 // issue key, its checked time, whether a link's read of it is owed and the selected in-repository
 // stack layer come from that read; this adapter neither rereads a head's issue link nor chooses a
-// different stack branch. A queue stay comes from the same row as the pull request's queue facts.
+// different stack branch. A queue stay comes from the same row as the pull request's queue facts,
+// and the merge queue from the last read of it recorded.
 func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	read, err := ReadWindow(ctx, q, repo)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Issues: map[string]mergewindow.IssueFacts{}}
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
 	}
@@ -64,9 +65,10 @@ func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now ti
 }
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
-// approvals, its facts at the head they were read at (none, and its state unread, where no facts
-// row is), and its stack, known where it was read at its head and base. Only the layer selected
-// by ReadWindow keeps a HeadRef, so forks and alternate candidates cannot define a second chain.
+// approvals, each with the time it was given, its facts at the head they were read at (none, and
+// its state unread, where no facts row is), and its stack, known where it was read at its head and
+// base. Only the layer selected by ReadWindow keeps a HeadRef, so forks and alternate candidates
+// cannot define a second chain.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
 	if !p.SelectedLayer {
@@ -74,7 +76,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	for _, r := range p.Reviews {
 		if r.State == "APPROVED" {
-			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA})
+			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA, At: r.SubmittedAt})
 		}
 	}
 	f := p.Facts

@@ -9,10 +9,12 @@ import (
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix).
+// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
+// queueCapPrefix).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
+	queueCapPrefix  = "Waiting for the queue cap: "
 	mergeGroupTitle = "Merge group: the queued pull requests land"
 )
 
@@ -23,7 +25,9 @@ const MaxSummaryBytes = 60_000
 const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else an unread fact names the first; else a pass names a pull request, preferring a top one.
+// else an unread fact names the first; else a wait for the queue cap names the queue's length,
+// its cap and how many ready pull requests wait above the first that waits; else a pass names a
+// pull request, preferring a top one.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -44,6 +48,11 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		if v.Kind == NotJudged && len(v.Unread) > 0 {
 			title, _ := text.HeadBytes(notJudgedPrefix+v.Unread[0], maxTitleBytes)
 			return title
+		}
+	}
+	for _, v := range verdicts {
+		if v.Kind == WaitsForCap {
+			return fmt.Sprintf("%sthe queue holds %s, its cap is %d, and %s above #%d", queueCapPrefix, entriesText(v.Wait.Length), v.Wait.Cap, aboveText(v.Wait.Above), v.Number)
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {
@@ -93,6 +102,31 @@ func pullNames(numbers []int, prs []PullRequest) []string {
 		names[k] = fmt.Sprintf("#%d", n)
 	}
 	return names
+}
+
+// entriesText is n queue entries in words.
+func entriesText(n int) string {
+	if n == 1 {
+		return "1 entry"
+	}
+	return fmt.Sprintf("%d entries", n)
+}
+
+// aboveText is how many pull requests wait above one for the queue cap, as the subject and verb
+// of a clause.
+func aboveText(n int) string {
+	switch n {
+	case 0:
+		return "no pull request waits"
+	case 1:
+		return "1 pull request waits"
+	}
+	return fmt.Sprintf("%d pull requests wait", n)
+}
+
+// capWaitText is what a pull request that waits for the queue cap waits on, as its line says it.
+func capWaitText(w CapWait) string {
+	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
@@ -197,6 +231,8 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + b.String() + shared
 	case NotJudged:
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+	case WaitsForCap:
+		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }

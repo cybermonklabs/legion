@@ -34,9 +34,10 @@ You write the issue workspace for one thing only: a merge of the base forward an
 
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
-   - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
+   - A `failure` whose title starts `Held by `, `Not judged: ` or `Waiting for the queue cap: ` is a wait.
+     `Waiting for the queue cap: ` is the repository's merge queue cap: the title names the queue's length, its cap and how many pull requests wait above yours, and a place frees as an entry lands or leaves, the highest-ranked waiting pull request first.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
-     End the turn with a line starting `WAITING` that names the holder or unread fact from the title.
+     End the turn with a line starting `WAITING` that names the holder, the unread fact, or the queue's length and cap, from the title.
      For `Held by #123`, write `WAITING merge-window: Held by #123`.
      Its success arrives through a CI settlement that wakes you: begin again at step 1.
    - A read that fails (the command exits other than 0), or any other run, decides nothing: merge nothing, enqueue nothing, and do not complete.

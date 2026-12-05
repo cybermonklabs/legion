@@ -10,13 +10,18 @@ import (
 
 // Snapshot is one repository's window as Dispatch read it: its default branch and that branch's
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
-// in delivery), the heads of its open merge groups, and, in Unread, why its GitHub facts cannot be
-// trusted as a whole ("" when they can).
+// in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
+// found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
+// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), and, in Unread, why its
+// GitHub facts cannot be trusted as a whole ("" when they can).
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
+	Queue                        []QueueEntry
+	QueueUnread                  string // "", or "the merge queue of <repo>"
+	QueueCap                     int
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 }
 
@@ -48,6 +53,9 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
+	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
+	// rank under the repository's queue cap.
+	WaitsForCap
 )
 
 // Holder is a ready pull request of higher rank that a pull request's merge would add a conflict
@@ -59,20 +67,44 @@ type Holder struct {
 }
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
-// summary.
+// summary. Wait is what a pull request that waits for the queue cap waits on.
 type PullRequestVerdict struct {
 	Number  int
 	Kind    VerdictKind
 	Holders []Holder
 	Unread  []string
+	Wait    CapWait
 	Line    string
 }
+
+// CapWait is what a pull request that waits for the queue cap waits on: the queue's length and
+// its cap when it was judged, and how many ready pull requests wait above it.
+type CapWait struct{ Length, Cap, Above int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	PullRequests                     []PullRequestVerdict
+}
+
+// Evaluation is Evaluate's answer: the verdict of each head, and the admission list, the pull
+// requests every rule of the window but the queue cap frees, in the order the cap gives them
+// places (admit), the ready ones first, which an enqueuer or a page of the repository's queue
+// reads.
+type Evaluation struct {
+	Heads      []HeadVerdict
+	Admissions []Admission
+}
+
+// Admission is one pull request of the admission list, at its head: Free where its head gets a
+// success, WaitsForCap where it waits for a place, and NotJudged where the cap could not judge it;
+// Reason says why, in the words of its line.
+type Admission struct {
+	Number int
+	Head   string
+	Kind   VerdictKind
+	Reason string
 }
 
 // maxChain is the most layers a landing run may have: a longer chain is broken.
@@ -355,7 +387,13 @@ func (w *window) countsAgainstRun(q, i, x int) bool {
 // outranks is whether q's effective rank is above every rank of places, each read: one rank q
 // counts at, read, is above each of them. A rank not read is above none and below none.
 func (w *window) outranks(q int, places []int) bool {
-	return slices.ContainsFunc(w.sources[q], func(s int) bool {
+	return w.ranksAbove(w.sources[q], places)
+}
+
+// ranksAbove is outranks of the ranks of sources: one of them, read, is above every rank of
+// places, each read.
+func (w *window) ranksAbove(sources, places []int) bool {
+	return slices.ContainsFunc(sources, func(s int) bool {
 		return w.prs[s].Rank.Known && !slices.ContainsFunc(places, func(r int) bool {
 			return !w.prs[r].Rank.Known || CompareRank(w.prs[s].Rank, w.prs[r].Rank) != Above
 		})
@@ -394,12 +432,14 @@ func (w *window) needed() []conflicts.Question {
 	return needed
 }
 
-// judgement is one subject's own verdict before its head is judged.
+// judgement is one subject's own verdict before its head is judged, and, where it waits for the
+// queue cap, what it waits on.
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
 	unread        []string
 	subjectUnread bool
+	wait          CapWait
 }
 
 // facts collects unread facts in the order found, each once.
@@ -495,11 +535,14 @@ func score(k VerdictKind) int {
 // with tied tops the head is held only when every top is. With no ready subject at it, each keeps
 // its own verdict, and the head fails when one is Held or Not judged.
 // If a subject is already queued, the shared check stays successful for that stay.
-func Evaluate(s Snapshot, a Answers) []HeadVerdict {
+// The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
+// highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
+// verdicts, Evaluate answers that order, the admission list.
+func Evaluate(s Snapshot, a Answers) Evaluation {
 	return newWindow(s).evaluate(a)
 }
 
-func (w *window) evaluate(a Answers) []HeadVerdict {
+func (w *window) evaluate(a Answers) Evaluation {
 	var heads []string
 	at := map[string][]int{}
 	for i, p := range w.prs {
@@ -511,19 +554,35 @@ func (w *window) evaluate(a Answers) []HeadVerdict {
 		}
 		at[p.Head] = append(at[p.Head], i)
 	}
+	judged := make([]headJudgement, len(heads))
+	for k, head := range heads {
+		judged[k] = w.judgeHead(head, at[head], a)
+	}
+	admissions := w.admit(judged)
 	verdicts := make([]HeadVerdict, 0, len(heads)+len(w.s.MergeGroups))
-	for _, head := range heads {
-		verdicts = append(verdicts, w.judgeHead(head, at[head], a))
+	for _, h := range judged {
+		verdicts = append(verdicts, w.render(h))
 	}
 	for _, group := range w.s.MergeGroups {
 		verdicts = append(verdicts, mergeGroupVerdict(group))
 	}
 	slices.SortFunc(verdicts, func(x, y HeadVerdict) int { return cmp.Compare(x.Head, y.Head) })
-	return verdicts
+	return Evaluation{Heads: verdicts, Admissions: admissions}
+}
+
+// headJudgement is one head's verdict before its copy is written: its subjects (members, in
+// number order), each one's judgement, the places in members of its top ready subjects (tops),
+// and the place of the queued subject that keeps its check successful (queued, -1 for none).
+type headJudgement struct {
+	head    string
+	members []int
+	judged  []judgement
+	tops    []int
+	queued  int
 }
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
-func (w *window) judgeHead(head string, members []int, a Answers) HeadVerdict {
+func (w *window) judgeHead(head string, members []int, a Answers) headJudgement {
 	own := make([]judgement, len(members))
 	for k, i := range members {
 		own[k] = w.judge(i, a)
@@ -567,34 +626,42 @@ func (w *window) judgeHead(head string, members []int, a Answers) HeadVerdict {
 			}
 		}
 	}
-	verdict := HeadVerdict{Head: head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(members))}
-	queuedAt := -1
-	for k, i := range members {
-		j := judged[k]
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread}
-		if j.kind == Queued && (queuedAt < 0 || slices.Contains(tops, k) && !slices.Contains(tops, queuedAt)) {
-			queuedAt = k
+	queued := -1
+	for k, j := range judged {
+		if j.kind == Queued && (queued < 0 || slices.Contains(tops, k) && !slices.Contains(tops, queued)) {
+			queued = k
 		}
-		if j.kind == Held || j.kind == NotJudged {
+	}
+	return headJudgement{head: head, members: members, judged: judged, tops: tops, queued: queued}
+}
+
+// render is the check run of a judged head: its conclusion, its title and each subject's line of
+// its summary.
+func (w *window) render(h headJudgement) HeadVerdict {
+	verdict := HeadVerdict{Head: h.head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(h.members))}
+	for k, i := range h.members {
+		j := h.judged[k]
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait}
+		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap {
 			verdict.Conclusion = "failure"
 		}
 	}
-	topNumbers := make([]int, len(tops))
-	for n, k := range tops {
-		topNumbers[n] = w.prs[members[k]].Number
+	topNumbers := make([]int, len(h.tops))
+	for n, k := range h.tops {
+		topNumbers[n] = w.prs[h.members[k]].Number
 	}
 	queuedNumber := 0
-	if queuedAt >= 0 {
-		queuedNumber = verdict.PullRequests[queuedAt].Number
+	if h.queued >= 0 {
+		queuedNumber = verdict.PullRequests[h.queued].Number
 		verdict.Conclusion = "success"
 		verdict.Title = fmt.Sprintf("In the merge queue: #%d lands", queuedNumber)
 	} else {
 		verdict.Title = headTitle(verdict.PullRequests, w.s.DefaultBranch, topNumbers)
 	}
-	for k, i := range members {
+	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
 		v.Line = w.line(i, *v, topNumbers)
-		if queuedAt >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
+		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
 		}
 	}

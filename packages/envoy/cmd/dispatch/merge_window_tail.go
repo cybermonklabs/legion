@@ -1,0 +1,127 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pgdsn"
+)
+
+// mergeWindowTail is `envoy-dispatch merge-window-tail <owner/name>`: the one removal of the tail
+// of a repository's merge queue that comes when a queue cap first applies to it
+// (mergewindow.TailRemovals), printed from the window's facts in the database DATABASE_URL names,
+// read in one read-only transaction, with the repository's cap as DISPATCH_MERGE_WINDOW_QUEUE_CAPS
+// sets it. It prints when the queue and GitHub were last read and when it read them, the queue's
+// length and its cap, the merge groups being built, front first, and the entries to take out of
+// the queue, tail first, each by its place and pull request. It writes nothing and dequeues
+// nothing: a role dequeues what it lists, reading the queue again before each dequeue. Exit 0
+// when it lists, the list empty included; 1 when the plan lists nothing (no cap, GitHub or the
+// queue not read), when a setting it reads is refused, or when the database cannot be read; 2 on
+// a usage error.
+func mergeWindowTail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(errOut, "merge-window-tail: name one repository, as owner/name: envoy-dispatch merge-window-tail <owner/name>")
+		return 2
+	}
+	repos, err := mergeWindowRepos(env, false)
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
+		return 1
+	}
+	repo := strings.ToLower(strings.TrimSpace(args[0]))
+	if !slices.Contains(repos, repo) {
+		fmt.Fprintf(errOut, "merge-window-tail: %s is not a repository DISPATCH_MERGE_WINDOW_REPOS names\n", repo)
+		return 2
+	}
+	caps, err := mergeWindowQueueCaps(env, repos)
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
+		return 1
+	}
+	databaseURL := env.get("DATABASE_URL")
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintln(errOut, "merge-window-tail: DATABASE_URL is required")
+		return 1
+	}
+	if err := pgdsn.Refusal(store.DSNSetting, databaseURL); err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
+		return 1
+	}
+	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch merge-window-tail")
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", pgdsn.ConnectError(store.DSNSetting, databaseURL, err))
+		return 1
+	}
+	defer conn.Close(ctx)
+	// One snapshot of the database for both reads, and no write.
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: open the read-only transaction: %v\n", err)
+		return 1
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now()
+	read, err := delivery.ReadWindow(ctx, tx, repo)
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: read the window of %s: %v\n", repo, err)
+		return 1
+	}
+	snapshot, err := delivery.LoadWindowSnapshot(ctx, tx, repo, now)
+	if err != nil {
+		fmt.Fprintf(errOut, "merge-window-tail: read the window of %s: %v\n", repo, err)
+		return 1
+	}
+	snapshot = caps.Apply(snapshot)
+	queueRead, gitHubRead := "not read yet", "not yet"
+	if read.QueueReadAt != nil {
+		queueRead = "read at " + read.QueueReadAt.UTC().Format(time.RFC3339)
+	}
+	if read.Repository != nil {
+		gitHubRead = "at " + read.Repository.ReadAt.UTC().Format(time.RFC3339)
+	}
+	fmt.Fprintf(out, "merge-window-tail %s: the merge queue as %s, GitHub last read completely %s, this plan made at %s\n",
+		repo, queueRead, gitHubRead, now.UTC().Format(time.RFC3339))
+	plan := mergewindow.TailRemovals(snapshot)
+	if plan.Refused != "" {
+		fmt.Fprintf(out, "merge-window-tail %s: lists nothing: %s\n", repo, plan.Refused)
+		return 1
+	}
+	fmt.Fprintf(out, "the queue holds %d entries and its cap is %d\n", len(snapshot.Queue), snapshot.QueueCap)
+	writeQueuePlaces(out, "merge groups being built, front first:", plan.Building)
+	writeQueuePlaces(out, "remove, tail first:", plan.Remove)
+	return 0
+}
+
+// writeQueuePlaces writes heading and each of places on a line of its own, with its pull request,
+// its state and its head commit, the merge group GitHub builds for it, or "none" beside the
+// heading where there is no place.
+func writeQueuePlaces(out io.Writer, heading string, places []mergewindow.QueuePlace) {
+	if len(places) == 0 {
+		fmt.Fprintln(out, heading, "none")
+		return
+	}
+	fmt.Fprintln(out, heading)
+	for _, p := range places {
+		entry := "an entry GitHub names no pull request for"
+		if p.Number != 0 {
+			entry = fmt.Sprintf("#%d at %s", p.Number, p.Head)
+		}
+		entry += " (" + p.State + ")"
+		if p.Group != "" {
+			entry += ", merge group " + p.Group
+		}
+		if p.AgainstHeld {
+			entry += ", put in against a held verdict"
+		}
+		fmt.Fprintf(out, "  place %d: %s\n", p.Place, entry)
+	}
+}
