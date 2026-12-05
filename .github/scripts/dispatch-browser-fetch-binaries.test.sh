@@ -118,9 +118,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for id_, other in ((2001, "dispatch-browser-binaries"), (2002, "dispatch-browser-dashboard"),
                                        (2003, f"dispatch-browser-pr-{other_kind}"))]
             def this(id_, at, path, expired=False):
+                # archive-unreachable: an address nothing listens at, so each archive attempt gets
+                # no HTTP answer at all (curl's 000).
+                host = "127.0.0.1:1" if mode == "archive-unreachable" else f"127.0.0.1:{port}"
                 artifact = {"id": id_, "name": name, "expired": expired, "created_at": at,
                             "size_in_bytes": len(blob) if path == "/zip" else len(old),
-                            "archive_download_url": f"http://127.0.0.1:{port}{path}"}
+                            "archive_download_url": f"http://{host}{path}"}
                 if mode != "nodigest":
                     artifact["digest"] = digest if path == "/zip" else old_digest
                 return artifact
@@ -410,6 +413,26 @@ fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=4
 check "exits 1 ($status)" "$(is "$status" 1)"
 check "downloads the blob only once" "$(is "$(grep -c '^blob ' "$log")" 1)"
 check "says the sha256 is not the artifact's" "$(contains "$output" 'their sha256 is not the artifact')"
+stop
+
+echo "case: an archive that gets no HTTP answer waits as a 5xx does, and stops when its 120 s are spent"
+# The stand-in clock is a sleep this case exports as a function, which the script, a bash, takes
+# in place of the command: it records each wait and moves the script's SECONDS on by it, so the
+# window is spent after the waits alone, 5, 10, 20, 40 and 40 s, and the sixth attempt is the last.
+start binaries archive-unreachable
+: > "$work/slept"
+status=0
+output=$(sleep() { printf '%s\n' "$1" >> "$FETCH_TEST_SLEPT"; SECONDS=$((SECONDS + $1)); }
+  export -f sleep
+  fetch_as_step 30 FETCH_TEST_SLEPT="$work/slept"
+  printf '%s\n' "$output"
+  exit "$status") || status=$?
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "makes 6 attempts, each answered by no HTTP status" \
+  "$(is "$(grep -c '^attempt [0-9]*: curl exit [0-9]*, HTTP 000,' <<<"$output")" 6)"
+check "waits 5, 10, 20, 40 and 40 s between them" "$(is "$(tr '\n' ' ' < "$work/slept")" '5 10 20 40 40 ')"
+check "and stops on the last answer once the window is spent" \
+  "$(contains "$output" 'was not read whole in 6 attempts (0 of [0-9]* bytes, the last answered HTTP 000;')"
 stop
 
 echo "case: the artifacts list outlasts 500 for 60 s"

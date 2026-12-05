@@ -12,9 +12,11 @@
 # already points at the row's digest is held, and nothing is copied, so the common run copies
 # nothing and takes seconds. Any other answer is copied with
 # `crane copy <the row's upstream>@<the row's digest> <registry>:<tag>`, and the same read runs
-# again. crane parses that source with go-containerregistry's `name.NewDigest`, which drops a
-# tag written before the `@`, so the source names the row's repository at the row's digest
-# whatever tag the row's upstream carries. The copy never names the row's upstream tag alone:
+# again; it follows this run's own write, so it reads again on `manifest unknown` within
+# gh-read.sh's 2-minute window (registry_read --after-write). crane parses that source with
+# go-containerregistry's `name.NewDigest`, which drops a tag written before the `@`, so the
+# source names the row's repository at the row's digest whatever tag the row's upstream
+# carries. The copy never names the row's upstream tag alone:
 # an upstream tag floats, and two runs that read it on different days copy different bytes
 # under one mirror tag. A copy that lands at another digest fails, naming the row: a consumer
 # pins the digest the row says, and the package now holds other bytes under that tag.
@@ -187,7 +189,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   fi
   echo "copy   $source -> $registry:$tag"
   crane copy "$source" "$registry:$tag"
-  have=$(registry_read crane digest "$registry:$tag")
+  have=$(registry_read --after-write crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
     echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1

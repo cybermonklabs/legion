@@ -100,17 +100,19 @@ retransmitted() {
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
 # the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
-# digest all come from that one selection. One read of the run's artifact list, under R1's curl
-# rule: no --fail, --retry 7 --retry-all-errors --retry-max-time 120, permanent 4xx stops after
-# one request, non-curl-retried 5xx (501, 505, ...) is tried again within the 120-s window.
+# digest all come from that one selection. One read of the run's artifact list, under the curl rule
+# written above `.github/scripts/ci-tools.sh#ci_tools_curl`: no --fail, and --retry 7
+# --retry-all-errors --retry-max-time 120; a 5xx curl does not repeat (501, 505, ...) is tried
+# again here within the same 120-s window; any other status, a permanent 4xx after its one request
+# among them, prints the line curl's --fail prints for it and returns 22.
 fetch_list() {
   local url=$1 dest=$2
-  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 left=120 wait before status code
+  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 wait before status code
   while :; do
     before=$SECONDS
     status=0
     code=$(curl -sS --connect-timeout 10 --max-time 30 --retry 7 --retry-all-errors \
-      --retry-max-time "$left" -w '%{http_code}' \
+      --retry-max-time "$((window - elapsed))" -w '%{http_code}' \
       -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
       -o "$dest" "$url") || status=$?
     elapsed=$((elapsed + SECONDS - before))
@@ -120,26 +122,21 @@ fetch_list() {
     fi
     case $code in
       2??) return 0 ;;
-      408 | 429 | 500 | 502 | 503 | 504)
-        rm -f -- "$dest"
-        return 22
-        ;;
+      408 | 429 | 500 | 502 | 503 | 504) ;;
       5??)
-        rm -f -- "$dest"
         wait=${waits[retry]:-${waits[-1]}}
         retry=$((retry + 1))
-        if [ $((elapsed + wait)) -ge "$window" ]; then
-          return 22
+        if [ $((elapsed + wait)) -lt "$window" ]; then
+          rm -f -- "$dest"
+          sleep "$wait"
+          elapsed=$((elapsed + wait))
+          continue
         fi
-        sleep "$wait"
-        elapsed=$((elapsed + wait))
-        left=$((window - elapsed))
-        ;;
-      *)
-        rm -f -- "$dest"
-        return 22
         ;;
     esac
+    rm -f -- "$dest"
+    printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
+    return 22
   done
 }
 fetch_list "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100" "$work/artifacts.json"
@@ -210,16 +207,20 @@ for attempt in $(seq 1 "$attempts"); do
   echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
     "(${speed:-0} bytes/s), $have of $size bytes on disk, $lost TCP segments retransmitted" \
     "$(head -c 300 "$work/error" | tr '\n' ' ')"
-  # A 4xx other than 408 and 429 ends the attempts at once, except a 416 to a resume of a file
-  # already whole, which the size and digest checks below judge.
+  # A 408, a 429, a 5xx, or no HTTP answer at all (000: a connection refused, reset or never
+  # answered) is waited out with growing waits while 120 s have not passed since the first
+  # attempt; once they have, or at the last attempt, the attempts end on that answer. A 4xx other
+  # than those ends them at once, except a 416 to a resume of a file already whole, which the size
+  # and digest checks below judge.
   case ${code:-} in
-    408 | 429)
-      if [ "$attempt" -lt "$attempts" ]; then
-        wait=${http_waits[http_retries]:-${http_waits[-1]}}
-        http_retries=$((http_retries + 1))
-        if [ $((SECONDS - http_started + wait)) -lt 120 ]; then sleep "$wait"; fi
+    408 | 429 | 5?? | 000)
+      wait=${http_waits[http_retries]:-${http_waits[-1]}}
+      http_retries=$((http_retries + 1))
+      if [ "$attempt" -lt "$attempts" ] && [ $((SECONDS - http_started + wait)) -lt 120 ]; then
+        sleep "$wait"
+        continue
       fi
-      continue
+      break
       ;;
     416)
       if [ "$have" -lt "$size" ]; then
@@ -232,14 +233,6 @@ for attempt in $(seq 1 "$attempts"); do
       echo "::error::attempt $attempt answered HTTP $code, which a retry cannot change; refusing"
       rm -f "$zip"
       exit 1
-      ;;
-    5??)
-      if [ "$attempt" -lt "$attempts" ]; then
-        wait=${http_waits[http_retries]:-${http_waits[-1]}}
-        http_retries=$((http_retries + 1))
-        if [ $((SECONDS - http_started + wait)) -lt 120 ]; then sleep "$wait"; fi
-      fi
-      continue
       ;;
   esac
   # curl's 33 is a server that answered a resumed read with the whole object rather than the
@@ -260,9 +253,10 @@ for attempt in $(seq 1 "$attempts"); do
   break
 done
 if [ "$done" != true ]; then
-  echo "::error::the $name artifact was not read whole in $attempts attempts" \
-    "($(stat -c %s "$zip" 2>/dev/null || echo 0) of $size bytes, each attempt's line above says" \
-    "how it ended): a failed read of the run's artifact, not a failed browser row"
+  echo "::error::the $name artifact was not read whole in $attempt attempts" \
+    "($(stat -c %s "$zip" 2>/dev/null || echo 0) of $size bytes, the last answered HTTP ${code:-none};" \
+    "each attempt's line above says how it ended): a failed read of the run's artifact, not a" \
+    "failed browser row"
   exit 1
 fi
 unzip -q -o "$zip" -d "$out"

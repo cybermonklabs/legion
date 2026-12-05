@@ -376,16 +376,20 @@ jobs:
 
           print(row_tag(BUILT, ".github/docker/browser.Dockerfile", os.environ["DIGEST"]))
           ')
+          # Where this run pushed and tagged the image, the reads below follow that write, and
+          # read again on a manifest the registry does not show yet (gh-read.sh's registry_read).
+          after=()
           if [ "$PUBLISH" = "true" ]; then
             crane tag "$ref" "$tag"
             echo "tagged $ref as $REGISTRY:$tag"
+            after=(--after-write)
           fi
-          manifest=$(registry_read crane manifest "$ref")
+          manifest=$(registry_read "${after[@]}" crane manifest "$ref")
           # An index names one manifest per platform and holds no layers of its own, so where the
           # push left one, the amd64 child is the manifest whose layers this image is.
           child=$(jq -r 'first(.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest) // ""' <<<"$manifest")
           if [ -n "$child" ]; then
-            manifest=$(registry_read crane manifest "$REGISTRY@$child")
+            manifest=$(registry_read "${after[@]}" crane manifest "$REGISTRY@$child")
           fi
           layers=$(jq '.layers | length' <<<"$manifest")
           size=$(jq '[.layers[].size] | add' <<<"$manifest")

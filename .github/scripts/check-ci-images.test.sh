@@ -991,7 +991,7 @@ check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")
 check "and compared its built row" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 
-# R1 registry_read_py cases: local HTTP registry stand-in + stand-in clock + stand-in crane.
+# registry_read_py cases: local HTTP registry stand-in + stand-in clock + stand-in crane.
 reg_state="$work/reg-state"
 mkdir -p "$reg_state" "$work/reg-clockbin" "$work/reg-cranebin"
 {
@@ -1132,9 +1132,9 @@ reg_start() {
   : > "$reg_state/log"
   : > "$reg_state/crane.log"
   : > "$reg_state/pauses"
+  rm -f "$work/reg.port"
   python3 "$work/reg-server.py" "$reg_state" "$work/reg.port" &
   reg_server_pid=$!
-  rm -f "$work/reg.port"
   for _ in $(seq 50); do [ -s "$work/reg.port" ] && break; sleep 0.05; done
   reg_base="http://127.0.0.1:$(<"$work/reg.port")"
 }

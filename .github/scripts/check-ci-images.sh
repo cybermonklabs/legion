@@ -288,7 +288,7 @@ REGISTRY_PERMANENT_RE = re.compile(
     r"|invalid status code from registry 40[0134]"
     r"|unexpected status (?:code |from [A-Z]+ request to .*: )40[0134]\b"
     r"|does not match requested digest|verification failed for digest",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
@@ -672,9 +672,9 @@ def _http_retryable(error: urllib.error.HTTPError) -> bool:
 
 
 def registry_read_py(fn):
-    """Run one registry read (`urlopen` or `crane config`) on R1's read ladder: growing waits
-    (5, 10, 20, 40, 40 s) within 120 s on a 5xx, 408, 429 without a reset, timeout, URLError or
-    non-permanent crane failure; permanent 4xx and crane permanent answers make one request."""
+    """Run one registry read (`urlopen` or `crane config`) on gh-read.sh's read ladder: growing
+    waits (5, 10, 20, 40, 40 s) within 120 s on a 5xx, 408, 429 without a reset, timeout, URLError
+    or non-permanent crane failure; permanent 4xx and crane permanent answers make one request."""
     started = _registry_clock()
     credit = 0.0
     reads = 0

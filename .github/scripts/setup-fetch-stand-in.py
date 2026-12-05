@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Local HTTP stand-in server for .github/scripts/setup-fetch.test.sh.
+"""Local HTTP stand-in server for .github/scripts/setup-fetch.test.sh and
+.github/scripts/release-push.test.sh's leak engine cases.
 
     python3 .github/scripts/setup-fetch-stand-in.py <state dir> <port file>
 
@@ -9,8 +10,7 @@ according to <state dir>/routes.json (reloaded on each request):
     {
       "/path": {"mode": "file", "path": "/abs/file"},
       "/path": {"mode": "status", "code": 404},
-      "/path": {"mode": "500-for", "seconds": 60, "path": "/abs/file"},
-      "/path": {"mode": "plan", "steps": [502, "serve"], "path": "/abs/file"}
+      "/path": {"mode": "500-for", "seconds": 60, "path": "/abs/file"}
     }
 
 Appends `<monotonic> <method> <path>` to <state dir>/log for every request.
@@ -27,7 +27,6 @@ import time
 state_dir, port_file = sys.argv[1:3]
 LOCK = threading.Lock()
 FIRST_SEEN: dict[str, float] = {}
-PLAN_INDEX: dict[str, int] = {}
 
 
 def load_routes() -> dict[str, dict]:
@@ -81,19 +80,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             with open(spec["path"], "rb") as fh:
                 self._send_bytes(200, fh.read(), head_only)
-            return
-        if mode == "plan":
-            steps = spec["steps"]
-            with LOCK:
-                idx = PLAN_INDEX.get(self.path, 0)
-                PLAN_INDEX[self.path] = idx + 1
-            step = steps[idx] if idx < len(steps) else steps[-1]
-            if step == "serve":
-                with open(spec["path"], "rb") as fh:
-                    self._send_bytes(200, fh.read(), head_only)
-                return
-            code = int(step)
-            self._send_bytes(code, f"HTTP {code}\n".encode(), head_only)
             return
         self._send_bytes(500, b"unknown mode\n", head_only)
 

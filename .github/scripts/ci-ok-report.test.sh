@@ -479,7 +479,6 @@ check "warns of no refused read" "$(is "$(contains "$out" "refused this run's jo
 
 echo "case: GitHub refuses the post"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
-touch "$work/post-fails"
 # gh's own words for a refusal of the write, which is no rate limit: one post, as a 4xx is an
 # answer a retry cannot change.
 echo "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/check-runs)" > "$work/post-fails"

@@ -821,6 +821,7 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+TWO_BUILDS_HISTORY_STEP = "Fetch main's history and the release tags, without their files"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -920,20 +921,22 @@ def ceiling_reads(job, workflow=""):
 # .github/scripts/postgres-service-settings.sh prints and reads the settings back with that script
 # in its SERVICE_SETTINGS_STEP, before its tests (.github/scripts/check-workflow-files.sh refuses a
 # service or a job that does not). The check reads the step's run: line, not what the script runs,
-# so each such gate declares the script, and FETCH_DEPTH_IF_SHALLOW, through which the script
-# fetches a workflow revision the checkout lacks.
+# so each such gate declares the script, FETCH_DEPTH_IF_SHALLOW, through which the script fetches
+# a workflow revision the checkout lacks, and GH_READ, whose gh_read that fetch goes through.
 SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
 FETCH_DEPTH_IF_SHALLOW = ".github/scripts/fetch-depth-if-shallow.sh"
+GH_READ = ".github/scripts/gh-read.sh"
 
 
 def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
-    """postgres-service-settings.sh itself, which `job`'s read-back step runs, and the script it
-    fetches a workflow revision through."""
+    """postgres-service-settings.sh itself, which `job`'s read-back step runs, the script it
+    fetches a workflow revision through, and the gh_read that fetch goes through."""
     where = at(job, step, workflow)
     return reads((SERVICE_SETTINGS, f"{where} runs it"),
                  (FETCH_DEPTH_IF_SHALLOW, f"postgres-service-settings.sh, which {where} runs, fetches a "
-                                          "workflow revision through it"))
+                                          "workflow revision through it"),
+                 (GH_READ, f"fetch-depth-if-shallow.sh, which {where} reaches, fetches through its gh_read"))
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
@@ -1018,8 +1021,8 @@ def two_builds_same_step():
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
-    test runs this tree's dispatch command with."""
+    runs against, the gh_read its history step fetches main through, the checks of the Postgres it
+    runs on, and the Go and the Bun install its CLI test runs this tree's dispatch command with."""
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
@@ -1037,6 +1040,10 @@ def two_builds_go_reads():
          "`packages/envoy/scripts/build-dispatch-build.sh#install-frozen-bun.sh` runs it in the archive of each build "
          f"{at(TWO_BUILDS_JOB, 'Build the previous build')} and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} make"),
+        (GH_READ,
+         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_HISTORY_STEP)} and "
+         f"{at(TWO_BUILDS_SAME_JOB, TWO_BUILDS_HISTORY_STEP, job_file(TWO_BUILDS_JOB))} source it and fetch "
+         "main's history through its gh_read"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 

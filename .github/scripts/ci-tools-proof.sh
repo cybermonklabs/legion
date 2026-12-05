@@ -307,11 +307,14 @@ DEAD_ADDRESS="127.0.0.1:1"
 
 # The window in seconds the one case that keeps the pinned ladder must measure inside.
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 120` against a source that
-# refuses at once (1+2+4+8+16+32 = 63 s on the 7th attempt, up to 127 s on the 8th); job
-# 129874475871, whose stand-in measured every fetch of the job, read that case at 63 s. The floor
-# is 45 s (headroom below 63 s), and the ceiling is the worst the bound allows: two minutes in
-# which a new attempt may still start, and one last attempt of the row's own `max_time` of 60 s,
-# with headroom on top (210 s).
+# refuses at once: back-offs of 1+2+4+8+16+32 s start the 7th attempt at 63 s, and the 2-minute
+# bound still lets curl start the 8th, which curl 8.14.1 started at about 127 s against a local
+# source that refused at once (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). Job
+# 129874475871, whose stand-in measured every fetch of the job, read that case at 63 s under the
+# earlier `--retry-max-time 60`, which ended the ladder at the 7th attempt. The floor is 45 s
+# (headroom below 63 s), and the ceiling is the worst the bound allows: about 127 s in which a
+# new attempt may still start, and one last attempt of the row's own `max_time` of 60 s, with
+# headroom on top (210 s).
 # Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
 # nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
 # that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
@@ -337,9 +340,11 @@ LADDER_CEILING=210
 # Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
 # three, as records 18 to 20 of its listing at 63 s, 0 s and 1 s, when the blob request still
 # followed that redirect inside its own call.
-# A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
-# stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
-# followed inside that same process, so it adds none either. Of the six second-source words only
+# A retry curl makes adds no record, because each call of ci_tools_curl runs one curl process
+# with `--retry 7` and the stand-in writes one line for each time it is called; a redirect
+# ci_tools_curl follows is followed inside that same process, so it adds none either. A 5xx curl
+# does not repeat (a 501, a 505) is the one answer that adds records: ci_tools_curl asks for it
+# again in a new curl process, one record each time. Of the six second-source words only
 # `ghcr-mirror` costs more than one request, so another second source for that row can only
 # lower this count, and a primary that answers after all lowers it to one.
 # What moves this number is a change in this tree: a ghcr path that reads a manifest before it

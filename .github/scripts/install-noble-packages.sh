@@ -10,8 +10,8 @@
 # refuses before dpkg runs on any difference. Then `dpkg -G -i` installs them all, through sudo
 # unless it runs as root: -G keeps a newer copy of a library the runner already holds.
 #
-# Each zsh package's fetch is capped at 22 s, as #6900 capped it: claude-envoy's 12-minute budget
-# gives its zsh step 60 s (INFRA-7846's decision D1). Each tmux package's fetch takes
+# Each zsh package's fetch is capped at 22 s, as #6900 capped it, so the zsh step fits the 60 s
+# that claude-envoy's 12-minute budget gives it. Each tmux package's fetch takes
 # ci_tools_curl's whole ladder (120 s of new attempts, 10 s per attempt). The steps that use the
 # two actions take limits sized from those bounds (`.github/scripts/step-limits.py#BOUNDS`).
 #

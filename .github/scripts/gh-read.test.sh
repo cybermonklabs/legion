@@ -228,14 +228,16 @@ sleep_stand_in() {
 }
 slept() { cat "$work/sleepbin/slept" 2>/dev/null; }
 # drive_recording_sleep <as for drive>: drive with that stand-in sleep first on PATH, so a case that
-# must not sleep reads whether the helper slept from the record, not from the time it took.
+# must not sleep reads whether the helper slept from the record, not from the time it took. It
+# passes GH_RETRY_SECONDS=10, which a case's own assignment overrides: under drive's 0 the ladder
+# sleeps none of its waits, so a wait it wrongly made would never reach the record.
 drive_recording_sleep() {
   sleep_stand_in
   if [ "$1" = --no-worker ]; then
     shift
-    drive --no-worker PATH="$work/sleepbin:$PATH" "$@"
+    drive --no-worker PATH="$work/sleepbin:$PATH" GH_RETRY_SECONDS=10 "$@"
   else
-    drive PATH="$work/sleepbin:$PATH" "$@"
+    drive PATH="$work/sleepbin:$PATH" GH_RETRY_SECONDS=10 "$@"
   fi
 }
 
@@ -1128,7 +1130,7 @@ check "fails after one request, with no sleep" "$(is "$status|$(calls /repos/o/r
 echo "case: a POST answered 502 makes three"
 github never
 plan /repos/o/r/check-runs 502
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --method POST repos/o/r/check-runs -f name=ci-ok'
 check "fails after three requests" "$(is "$status|$(calls /repos/o/r/check-runs)" '1|3')"
 check "10 and 20 s apart" "$(is "$(slept | tr '\n' ' ')" '10 20 ')"
 
@@ -1136,7 +1138,7 @@ echo "case: a PATCH answered 502 makes three"
 github never
 plan /repos/o/r/check-runs/5 502
 echo '{"conclusion":"success"}' > "$work/patch.json"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api --silent --method PATCH repos/o/r/check-runs/5 --input "$PWD/patch.json"'
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --silent --method PATCH repos/o/r/check-runs/5 --input "$PWD/patch.json"'
 check "fails after three requests, 10 and 20 s apart" \
   "$(is "$status|$(calls /repos/o/r/check-runs/5)|$(slept | tr '\n' ' ')" '1|3|10 20 ')"
 
@@ -1250,10 +1252,11 @@ plan "$refs" stall serve
 drive JOB_TIMEOUT_MINUTES=5 -- "gh_read timeout 3 git ls-remote $remote"
 check "lists the refs of the second request" "$(is "$status|$(calls "$refs")|$(contains "$out" "^$head_sha	refs/heads/main$")" '0|2|true')"
 
-echo "case: gh_read_git_answer reads a 404, a 401 and a missing ref as permanent, and a 500, a reset and a timeout as network"
+echo "case: gh_read_git_answer reads a 404, a 401, a missing ref and a missing branch as permanent, and a 500, a reset and a timeout as network"
 # Each stderr is the real git's against the stand-in. A 401 is read in both of git's words: with
 # no credential to offer (a job's token in an extraheader, no terminal) and with one refused; a
-# missing ref in both: a ref by its name, and a commit by its id.
+# missing ref in both: a ref by its name, and a commit by its id; and a branch a clone asks for
+# that the remote does not hold (`fatal: Remote branch nowhere not found in upstream origin`).
 git_answer() {
   git_github
   [ "$1" = - ] || plan "$refs" "$1"
@@ -1267,14 +1270,15 @@ answers=$(
   git_answer 401 git ls-remote "http://x:y@github.localhost/o/r.git"
   git_answer - git -C "$work/clone" fetch -q origin refs/heads/nowhere
   git_answer - git -C "$work/clone" fetch -q origin 0123456789012345678901234567890123456789
+  git_answer - git clone -q --branch nowhere "$remote" "$work/clone-nowhere"
   git_answer 500 git ls-remote "$remote"
   git_answer reset git ls-remote "$remote"
   git_answer stall timeout 2 git ls-remote "$remote"
 )
 answers=${answers//$'\n'/ }
-check "permanent five times, then network three times ($answers)" \
-  "$(is "$answers" 'permanent permanent permanent permanent permanent network network network')"
-rm -f "$work/git-error"
+check "permanent six times, then network three times ($answers)" \
+  "$(is "$answers" 'permanent permanent permanent permanent permanent permanent network network network')"
+rm -rf "$work/git-error" "$work/clone-nowhere"
 
 echo "case: git fetch answered 404 makes one request"
 git_github
@@ -1533,6 +1537,42 @@ drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUT
 check "buildx denied fails after one request with no sleep" \
   "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
 
+# A read that follows this run's own write of the same image: registry_read --after-write.
+echo "case: a registry read after a write answered manifest unknown once reads again, and gets the manifest"
+reg_reset
+printf 'err %s\nok {"mediaType":"application/vnd.oci.image.manifest.v1+json"}\n' \
+  "$reg_fixtures/crane-manifest-unknown.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read --after-write crane manifest ghcr.io/cybermonklabs/legion/ci@sha256:1111'
+check "crane: passes with 2 reads, 5 s apart" \
+  "$(is "$status|$(reg_calls)|$(slept)|$out" '0|2|5|{"mediaType":"application/vnd.oci.image.manifest.v1+json"}')"
+reg_reset
+printf 'err %s\nok sha256:aaaa\n' "$reg_fixtures/buildx-manifest-unknown.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read --after-write docker buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/cybermonklabs/legion/ci:tag'
+check "buildx's not found: passes with 2 reads, 5 s apart" "$(is "$status|$(reg_calls)|$(slept)|$out" '0|2|5|sha256:aaaa')"
+
+echo "case: a registry read after a write answered manifest unknown to the end stops when its window is spent"
+github never
+freeze_clock
+reg_reset
+printf 'err %s\n' "$reg_fixtures/crane-digest-unknown.stderr" > "$work/regstate/plan"
+drive_on_clock PATH="$work/regbin:$work/clockbin:$PATH" GH_RETRY_SECONDS=10 -- \
+  'registry_read --after-write crane digest ghcr.io/cybermonklabs/legion/ci:tag'
+check "fails after its sixth read, 115 stand-in seconds after its first" \
+  "$(is "$status|$(reg_calls)|$(reg_span)" '1|6|115')"
+
+echo "case: a registry read after a write answered a denial makes one request"
+for f in crane-manifest-no-package.stderr crane-manifest-badlogin.stderr buildx-no-package.stderr; do
+  reg_reset
+  printf 'err %s\n' "$reg_fixtures/$f" > "$work/regstate/plan"
+  read_command='crane manifest ghcr.io/cybermonklabs/legion/ci@sha256:0000'
+  [[ $f != buildx-* ]] || read_command='docker buildx imagetools inspect --raw ghcr.io/cybermonklabs/legion/ci@sha256:0000'
+  drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+    "registry_read --after-write $read_command"
+  check "$f: fails after one request with no sleep" "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
+done
+
 echo "case: a registry read that fails with a 502 reads again"
 reg_reset
 printf 'err %s\nok {"mediaType":"application/vnd.oci.image.manifest.v1+json"}\n' \
@@ -1558,7 +1598,7 @@ drive_on_clock PATH="$work/regbin:$work/clockbin:$PATH" GH_RETRY_SECONDS=10 -- \
 check "succeeds on its fifth attempt at 75 stand-in seconds" \
   "$(is "$status|$(reg_calls)|$(reg_span)|$out" '0|5|75|sha256:bbbb')"
 
-echo "case: gh_read_registry_answer reads each captured permanent answer as permanent and a 502, a reset and a timeout as network"
+echo "case: gh_read_registry_answer reads each captured permanent answer as permanent, manifest unknown and not found after a write as network, and a 502, a reset and a timeout as network"
 reg_answers=$(
   for f in \
     crane-manifest-unknown.stderr crane-config-unknown.stderr crane-digest-unknown.stderr \
@@ -1572,6 +1612,19 @@ reg_answers=$(
 )
 perm_wrong=$(tr ' ' '\n' <<<"$reg_answers" | grep -v '^$' | grep -v '=permanent$' || true)
 check "every captured permanent answer reads permanent" "$(is "$perm_wrong" '')"
+written_answers=$(
+  for f in \
+    crane-manifest-unknown.stderr crane-config-unknown.stderr crane-digest-unknown.stderr \
+    buildx-manifest-unknown.stderr buildx-format-unknown.stderr skopeo-manifest-unknown.stderr \
+    crane-manifest-no-package.stderr crane-config-no-package.stderr crane-manifest-badlogin.stderr \
+    crane-manifest-mismatch.stderr buildx-no-package.stderr skopeo-no-package.stderr \
+    skopeo-denied-creds.stderr; do
+    drive -- "gh_read_registry_answer $(printf '%q' "$reg_fixtures/$f") written"
+    printf '%s ' "$out"
+  done
+)
+check "after a write, the six manifest unknown and not found answers read network and the seven others permanent" \
+  "$(is "$written_answers" "$(printf 'network %.0s' 1 2 3 4 5 6)$(printf 'permanent %.0s' 1 2 3 4 5 6 7)")"
 printf 'Error: Get "https://ghcr.io/v2/": read tcp 127.0.0.1:43210->140.82.112.34:443: read: connection reset by peer\n' > "$work/reg-reset.stderr"
 printf 'Error: Get "https://ghcr.io/v2/": context deadline exceeded (Client.Timeout exceeded while awaiting headers)\n' > "$work/reg-timeout.stderr"
 net_answers=$(

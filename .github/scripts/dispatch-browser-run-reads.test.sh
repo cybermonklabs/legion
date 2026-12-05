@@ -771,6 +771,9 @@ echo "case: the first attempts answered a status and the bound ended the last"
 # status the earlier five were answered, and must still say what those five did, since they
 # did something else.
 fixture 6 "HTTP 502"
+# The clause of the five attempts these four cases answer 502 before the sixth, which ends them
+# otherwise: each named with its own number, in order, and none left out.
+five_earlier='where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502 and attempt 3 answered HTTP 502 and attempt 4 answered HTTP 502 and attempt 5 answered HTTP 502; the ladder made 6 attempts'
 touch "$work/stub-timeout.5"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
@@ -780,11 +783,10 @@ check "and gh runs on the five the bound did not end" "$(is "$(calls)" 5)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the bound for the attempt that decided the failure" \
   "$(contains "$(error_line)" 'attempt 6, which decided the failure, stopped at its 30 s bound')"
-check "and not handing that attempt the status only the earlier two were answered" \
+check "and not handing that attempt the status only the earlier five were answered" \
   "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
 check "while those five are named with it, each with its own attempt number" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
+  "$(contains "$(error_line)" "$five_earlier")"
 
 echo "case: the deciding attempt exited a status that is neither 1 nor 124"
 # The third branch names the status it read rather than calling the attempt refused, and the
@@ -811,8 +813,7 @@ check "and not the 1 that the attempts gh refused exited" \
 check "nor the bound, which no call in this drive was answered with" \
   "$(is "$(contains "$(error_line)" 'stopped at its 30 s bound')" false)"
 check "while the five that were answered a status are named with their own numbers" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
+  "$(contains "$(error_line)" "$five_earlier")"
 
 echo "case: an attempt whose wrapper was killed leaves no exit status on record"
 # describe_attempt's fourth branch, the one shape no stand-in gh can reach by answering
@@ -850,8 +851,7 @@ check "and names no exit status for it, there being none to name" \
 check "nor hands it a status an earlier attempt was answered" \
   "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
 check "while the five that were answered are named, each with its own attempt number" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
+  "$(contains "$(error_line)" "$five_earlier")"
 check "and the attempt the wrapper never finished is still counted" \
   "$(contains "$(error_line)" 'the ladder made 6 attempts')"
 
@@ -885,8 +885,7 @@ check "reads the deciding attempt from the stderr its gh had written" \
 check "rather than from the status file nothing wrote" \
   "$(is "$(contains "$(error_line)" 'decided the failure, left no exit status')" false)"
 check "while the five earlier attempts keep the status they were answered" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
+  "$(contains "$(error_line)" "$five_earlier")"
 check "and the attempt the wrapper never finished is still counted" \
   "$(contains "$(error_line)" 'the ladder made 6 attempts')"
 
