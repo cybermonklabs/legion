@@ -35,6 +35,8 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
                f"run by {ROUNDTRIPS_STARTS}; {ROUNDTRIPS_REPORTS} run the same script without building",
                ENVOY, ["./internal/testpg/roundtrips"], mode="build"),
 ], exact=[
+    # Each job's build of pg-counters, before its tests, for go-cpu-exec.py's checkpoint readings.
+    *[pg_counters_step(job, ENVOY_GO_FILE) for job in POSTGRES_JOBS],
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that hold no bound on the wall
     # clock here, and those that a load on the runner can fail alone, in envoy-go-alone. A package's

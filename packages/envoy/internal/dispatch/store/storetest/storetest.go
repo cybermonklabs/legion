@@ -17,6 +17,13 @@
 // test runs, so no test pays for them; any other template is still made by the first test that
 // asks.
 //
+// Main or Run with KeepClonesReady keeps clones ready per template key, off the tests' path.
+// Each key's first two requests clone inline; the second starts its stock. The stock keeps at
+// most min(-test.parallel, 4) ready and in-flight clones per key, and no template over 100 MB.
+// A later test takes a clone already made, waits for one in flight, or makes one inline when none
+// is available. One producer shares the admin pool with the drops; Run stops it and drops its
+// unused clones within the same bound as the other teardown work.
+//
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
 // 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
@@ -34,9 +41,9 @@
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
 //
-// Run reports the number of per-test databases made, the time spent acquiring admin connections,
-// creating databases and opening pools, and the wall time with at least one database being made.
-// The summary excludes template creation (including filled templates) and teardown.
+// Run reports the number of per-test databases handed out, the time tests spent waiting for admin
+// connections or stocked clones, creating databases and opening pools, and the wall time of that
+// work. The summary excludes template creation, background creation for the stock, and teardown.
 package storetest
 
 import (
@@ -65,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -83,8 +91,8 @@ var shared struct {
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
-	// dropping is each drop not yet ended, by its database, with the statement it runs or last
-	// ran (goDrop, teardownExec): what Run names at its bound.
+	// dropping names each unfinished drop, and, at teardown, the stock's create in flight,
+	// with its statement (goDropAfter, teardownExec, stopStock): what Run names at its bound.
 	dropping map[string]string
 }
 
@@ -101,9 +109,12 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
 // autovacuum off for embeddings (embeddingsStatistics): Open's template. It closes its pool before
-// it returns, so the template is left with no connection.
+// it returns, so the template is left with no connection. Both are timed as one migrate span of
+// the template's, in which each migration the runner applies is a store run of its own.
 func migrateWithThisTree(databaseURL string) error {
-	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) (err error) {
+		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		defer func() { span.End(err) }()
 		if err := database.Migrate(ctx); err != nil {
 			return err
 		}
@@ -371,13 +382,17 @@ func serverFromEnv() (raw string, set bool, err error) {
 
 // clone returns a store on a new database cloned from template, dropped after t ends. The store's
 // pool closes before the drop runs (closeThroughTheSharedWait), and the drop, which runs after it,
-// ends the connections still held (dropDatabase's forced drop).
-func clone(t testing.TB, template string) *store.Store {
+// ends the connections still held (dropDatabase's forced drop). An inline create and its JIT
+// statement are one create span of t's; a stocked clone records only its take span of t's.
+func clone(t testing.TB, key, template string) *store.Store {
 	t.Helper()
-	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, template, &timing)
+	name := takeStock(t, key, template, &timing)
+	if name == "" {
+		name = randomName(t, "dispatch_test_")
+		createTestDatabase(t, name, template, &timing)
+	}
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
 	database, err := store.Open(context.Background(), url)
@@ -453,7 +468,8 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 
 // Empty returns the connection string of a new database that holds nothing, not even the
 // version table, dropped after t ends: for a test that migrates it itself, as the two-build
-// suite has the builds it runs migrate theirs, in production's order. It makes no template.
+// suite has the builds it runs migrate theirs, in production's order. It makes no template. The
+// create and the turn of JIT off are timed as one create span of t's.
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
@@ -464,16 +480,28 @@ func Empty(t testing.TB) string {
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
+// createTestDatabase creates name, a test's database, as a file copy of template, and turns JIT off
+// on it, both timed in the clone summary (timing) and as one create span of t's: storetest.clone's
+// from a template, or storetest.Empty's where template is emptyTemplate.
 func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming) {
 	t.Helper()
+	key, from := "storetest.clone", "template"
+	if template == emptyTemplate {
+		key, from = "storetest.Empty", "empty"
+	}
+	span := testdbcost.Start(t, "create", key, testdbcost.String("database", "test"),
+		testdbcost.String("from", from), testdbcost.DB(name))
 	if err := adminExec(t, cloneStatement(name, template), timing); err != nil {
+		span.End(err)
 		if template == emptyTemplate {
 			t.Fatalf("create empty database: %v", err)
 		}
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
+	err := adminExec(t, testdb.WithoutJIT(name), timing)
+	span.End(err)
+	if err != nil {
 		if template == emptyTemplate {
 			t.Fatalf("turn JIT off on %s: %v", name, err)
 		}
@@ -488,12 +516,295 @@ var templates = struct {
 	byKey map[string]*templateDatabase
 }{byKey: map[string]*templateDatabase{}}
 
-// templateDatabase is one template: once makes it, name is its database, and err is why it could
-// not be made.
+// templateDatabase is one template: once makes it, name is its database, err is why it could not
+// be made, and bytes is its size as makeTemplate read it, 0 where it read none.
 type templateDatabase struct {
-	once sync.Once
-	name string
-	err  error
+	once  sync.Once
+	name  string
+	err   error
+	bytes int64
+}
+
+// stockLimit is the largest recorded template size whose clones the stock keeps:
+// 100 MB in SI units, exactly 100,000,000 bytes, not 100 MiB.
+const stockLimit = 100_000_000
+
+// stock keeps clones by template key. One producer serves the binary, holding at most one
+// admin connection, so it waits behind drops as an inline clone does (acquireAdminUntil).
+var stock struct {
+	sync.Mutex
+	on       bool
+	keep     int
+	keys     map[string]*stockedKey
+	order    []*stockedKey
+	running  bool
+	failed   bool
+	flight   *stockFlight
+	stop     chan struct{}
+	wake     chan struct{}
+	done     chan struct{}
+	producer sync.WaitGroup
+
+	// Test hooks, nil outside this package's tests: before the admin acquire, between CREATE
+	// and WithoutJIT (an error stands for a failed JIT statement), and once a clone is stocked.
+	aheadAcquiring func(name string)
+	aheadCreated   func(name string) error
+	aheadStocked   func(key, name string)
+}
+
+// stockedKey holds one template key's requests and ready clones, oldest first.
+type stockedKey struct {
+	key, template string
+	requests      int
+	started       bool
+	ready         []string
+}
+
+// stockFlight belongs to the producer until it hands the clone to the stock or its one taker.
+// awaited says teardown registered this create among the work awaitDrops waits for and names.
+type stockFlight struct {
+	entry           *stockedKey
+	name, statement string
+	copied          chan struct{}
+	taker           chan string
+	awaited         bool
+}
+
+// Option configures Main or Run before the tests start.
+type Option func()
+
+// KeepClonesReady keeps up to min(-test.parallel, 4) clones of each template key ready or in
+// flight. The first two requests clone inline; the second starts that key's stock, unless its
+// template is larger than 100 MB (100,000,000 bytes) or its size could not be read. Later requests
+// take a ready clone, wait for one in flight, or clone inline when neither is available. The stock
+// is off by default. Run stops its producer, drops unused clones and waits within TeardownGrace.
+func KeepClonesReady() Option { return func() { keepReady(0) } }
+
+// keepReady turns the stock on. Zero reads the parsed -test.parallel at the first request; tests
+// of this package can name a smaller stock without changing the binary's flag.
+func keepReady(keep int) {
+	stock.Lock()
+	defer stock.Unlock()
+	stock.on, stock.keep = true, keep
+	stock.keys, stock.order = map[string]*stockedKey{}, nil
+	stock.running, stock.failed, stock.flight = false, false, nil
+	stock.stop, stock.wake, stock.done = make(chan struct{}), make(chan struct{}, 1), make(chan struct{})
+}
+
+// takeStock returns a clone of key's template, ready or claimed from its create in flight, and
+// registers its test's drop. A claim has one taker; another request with nothing ready clones
+// inline. Only a successful take writes a take span, never a second create for that database.
+func takeStock(t testing.TB, key, template string, timing *cloneTiming) string {
+	stock.Lock()
+	if !stock.on {
+		stock.Unlock()
+		return ""
+	}
+	began := time.Now()
+	entry := stock.keys[key]
+	if entry == nil {
+		entry = &stockedKey{key: key, template: template}
+		stock.keys[key] = entry
+	}
+	entry.requests++
+	if entry.requests <= 2 {
+		if entry.requests == 2 {
+			templates.Lock()
+			bytes := templates.byKey[key].bytes
+			templates.Unlock()
+			if bytes > 0 && bytes <= stockLimit {
+				entry.started = true
+				stock.order = append(stock.order, entry)
+				if stock.keep == 0 {
+					stock.keep = min(4, max(1, flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int)))
+				}
+				if !stock.running && !stock.failed {
+					stock.running = true
+					shared.drops.Add(1)
+					stock.producer.Go(produceStock)
+				}
+				wakeStock()
+			}
+		}
+		stock.Unlock()
+		return ""
+	}
+	var name string
+	var pending chan string
+	if len(entry.ready) > 0 {
+		name, entry.ready = entry.ready[0], entry.ready[1:]
+		wakeStock()
+	} else if f := stock.flight; f != nil && f.entry == entry && f.taker == nil {
+		pending = make(chan string, 1)
+		f.taker = pending
+	}
+	stock.Unlock()
+	if name == "" && pending == nil {
+		return ""
+	}
+	span := testdbcost.Start(t, "take", "storetest.clone", testdbcost.String("database", "test"))
+	if pending != nil {
+		name = <-pending
+	}
+	if name == "" {
+		return "" // The producer failed; this request makes its clone inline instead.
+	}
+	testcleanup.Add(t, func() { dropDatabase(name) })
+	span.Set(testdbcost.DB(name))
+	span.End(nil)
+	timing.start, timing.end = began, time.Now()
+	timing.wait = timing.end.Sub(began)
+	return name
+}
+
+// wakeStock wakes the producer without waiting: one pending wake is enough, since it reads the
+// whole stock each time. The caller holds stock's lock.
+func wakeStock() {
+	select {
+	case stock.wake <- struct{}{}:
+	default:
+	}
+}
+
+// produceStock makes one clone at a time for the started key holding the fewest ready clones,
+// ties going to the first started. It starts only below keep, so ready plus in flight never
+// exceeds keep for a key. A failed producer stops; tests then use the stock left or clone inline.
+func produceStock() {
+	defer shared.drops.Done()
+	defer close(stock.done)
+	for {
+		stock.Lock()
+		if !stock.on || stock.failed {
+			stock.Unlock()
+			return
+		}
+		var wanted *stockedKey
+		fewest := stock.keep
+		for _, entry := range stock.order {
+			if len(entry.ready) < fewest {
+				wanted, fewest = entry, len(entry.ready)
+			}
+		}
+		if wanted == nil {
+			wake, stop := stock.wake, stock.stop
+			stock.Unlock()
+			select {
+			case <-wake:
+			case <-stop:
+			}
+			continue
+		}
+		suffix, err := randomSuffix()
+		if err != nil {
+			stock.Unlock()
+			stockFailure(err)
+			return
+		}
+		f := &stockFlight{entry: wanted, name: "dispatch_test_" + suffix, copied: make(chan struct{})}
+		f.statement = cloneStatement(f.name, wanted.template)
+		stock.flight = f
+		acquiring, createdHook, stocked := stock.aheadAcquiring, stock.aheadCreated, stock.aheadStocked
+		span := testdbcost.Start(nil, "create", "storetest.clone", testdbcost.String("database", "test"),
+			testdbcost.String("from", "template"), testdbcost.DB(f.name), testdbcost.Bool("background", true))
+		stock.Unlock()
+		if acquiring != nil {
+			acquiring(f.name)
+		}
+		end, bounded := testwait.MainGiveUpAt()
+		connection, err := acquireAdminUntil(end, bounded, nil)
+		created := false
+		if err == nil {
+			_, err = connection.Exec(context.Background(), f.statement)
+			created = err == nil
+			close(f.copied)
+			if err == nil && createdHook != nil {
+				err = createdHook(f.name)
+			}
+			if err == nil {
+				_, err = connection.Exec(context.Background(), testdb.WithoutJIT(f.name))
+			}
+			connection.Release()
+		} else {
+			close(f.copied)
+		}
+		span.End(err)
+		stock.Lock()
+		stock.flight = nil
+		ready := err == nil && stock.on
+		if ready && f.taker == nil {
+			wanted.ready = append(wanted.ready, f.name)
+		} else if created && !ready {
+			// The producer still owns a failed or stopped clone, even after its CREATE.
+			dropDatabase(f.name)
+		}
+		if f.taker != nil {
+			name := ""
+			if ready {
+				name = f.name
+			}
+			f.taker <- name
+		}
+		if f.awaited && !created {
+			shared.dropMu.Lock()
+			delete(shared.dropping, f.name)
+			shared.dropMu.Unlock()
+		}
+		stock.Unlock()
+		if err != nil {
+			stockFailure(fmt.Errorf("make clone %s ahead of its test: %w", f.name, err))
+			return
+		}
+		if ready && f.taker == nil && stocked != nil {
+			stocked(wanted.key, f.name)
+		}
+	}
+}
+
+// stockFailure records a producer failure beside background drop failures, so Run reports it and
+// fails an otherwise passing run.
+func stockFailure(err error) {
+	stock.Lock()
+	stock.failed = true
+	stock.Unlock()
+	shared.dropMu.Lock()
+	shared.dropFails = append(shared.dropFails, "the stock's producer: "+err.Error())
+	shared.dropMu.Unlock()
+}
+
+// stopStock stops new production and drops each ready spare once. A create in flight is named
+// among the teardown's unfinished work; the producer drops it once it ends. The producer itself
+// is counted in shared.drops. The returned channel closes when its file copy ends, so templates
+// may be dropped even if the producer is still finishing the clone's JIT statement.
+func stopStock() <-chan struct{} {
+	stock.Lock()
+	defer stock.Unlock()
+	if !stock.on {
+		return stock.done
+	}
+	stock.on = false
+	close(stock.stop)
+	if !stock.running {
+		close(stock.done)
+	}
+	if f := stock.flight; f != nil {
+		f.awaited = true
+		shared.dropMu.Lock()
+		if shared.dropping == nil {
+			shared.dropping = map[string]string{}
+		}
+		shared.dropping[f.name] = f.statement
+		shared.dropMu.Unlock()
+	}
+	for _, entry := range stock.order {
+		for _, name := range entry.ready {
+			dropDatabase(name)
+		}
+		entry.ready = nil
+	}
+	if f := stock.flight; f != nil {
+		return f.copied
+	}
+	return stock.done
 }
 
 // emptyTemplate is the database Open's template, each OpenFrom caller's and Empty's database copy:
@@ -509,12 +820,17 @@ const emptyTemplate = "template1"
 // deadline less testwait's margin (testdb.WithConnectEnd with the connect end of the test that
 // asks, or RunEager's), so a template first asked for long after the admin pool opened still fails
 // on pgx's error inside the margin. A template whose migrate failed, or ended its test, fails every
-// test that asks for it again.
+// test that asks for it again. migrate is timed as a prepare span of the template's: whatever it
+// does, NATS and processes it starts included, is the template's time, and a migration it applies
+// through a store or pgmigrate is a store run of its own.
 func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) *store.Store {
 	t.Helper()
 	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
-		return makeTemplate(key, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
-			return migrate(databaseURL)
+		return makeTemplate(key, end, bounded, emptyTemplate, "migrate", func(name, databaseURL string) error {
+			span := testdbcost.Start(nil, "prepare", "storetest.OpenFrom", testdbcost.String("database", "template"), testdbcost.DB(name))
+			err := migrate(databaseURL)
+			span.End(err)
+			return err
 		})
 	})
 }
@@ -584,7 +900,7 @@ func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bo
 	if err != nil {
 		t.Fatalf("prepare template database %q: %v", key, err)
 	}
-	return clone(t, name)
+	return clone(t, key, name)
 }
 
 // makeOpen answers Open's template, made where no caller has made it yet (makeTemplate). It is
@@ -607,7 +923,10 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 		return "", fmt.Errorf("prepare the template it copies, %q: %w", openKey, err)
 	}
 	return makeTemplate(filled.Key, end, bounded, open, "fill", func(name, databaseURL string) error {
+		// The Fill's writes, timed as a seed span of the template's.
+		span := testdbcost.Start(nil, "seed", "storetest.Fill", testdbcost.DB(name))
 		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
+		span.End(err)
 		if err != nil {
 			return err
 		}
@@ -712,6 +1031,10 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 // names fill in fill's error ("<step> template database: …") and in the error a fill that ended
 // its test leaves. A caller after the maker gets what the maker got: the template's database, or
 // why it could not be made.
+//
+// The making is timed as one create span of no test's, from before the create's admin connection
+// until the template is closed to connections, which names the template's size where the span
+// records it (templateBytes); fill's own spans, a migrate, a prepare or a seed, are inside it.
 func makeTemplate(key string, end time.Time, bounded bool, from, step string, fill func(name, databaseURL string) error) (string, error) {
 	templates.Lock()
 	entry := templates.byKey[key]
@@ -730,6 +1053,15 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 			return
 		}
 		name := "dispatch_template_" + suffix
+		source := "template"
+		if from == emptyTemplate {
+			source = "empty"
+		}
+		span := testdbcost.Start(nil, "create", "storetest.makeTemplate", testdbcost.String("database", "template"),
+			testdbcost.String("from", source), testdbcost.DB(name))
+		// Deferred, so the span ends with what the making ended with, a fill that ended its test
+		// included.
+		defer func() { span.End(entry.err) }()
 		// The template is a file copy of from, for the reason each clone of it is one.
 		if err := adminExecUntil(end, bounded, cloneStatement(name, from), nil); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
@@ -750,6 +1082,17 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 			entry.err = fmt.Errorf("%s template database: %w", step, err)
 			return
 		}
+		// Read the size for the span and for the stock's 100 MB limit. An unread size keeps a
+		// template out of the stock, without failing a template that was otherwise made.
+		stock.Lock()
+		measuring := span != nil || stock.on
+		stock.Unlock()
+		if measuring {
+			if bytes, err := templateBytes(end, bounded, name); err == nil {
+				entry.bytes = bytes
+				span.Set(testdbcost.Int64("bytes", bytes))
+			}
+		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
 		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false", nil); err != nil {
@@ -759,6 +1102,21 @@ func makeTemplate(key string, end time.Time, bounded bool, from, step string, fi
 		entry.err = nil
 	})
 	return entry.name, entry.err
+}
+
+// templateBytes is the size of the template database name (pg_database_size), read on an admin
+// connection whose wait is adminExecUntil's: what each clone copies, recorded in makeTemplate's
+// span and used for the stock's size limit. Read only with a recording span or the stock on;
+// like the rest of a template's making, it is not in the clone summary.
+func templateBytes(end time.Time, bounded bool, name string) (int64, error) {
+	connection, err := acquireAdminUntil(end, bounded, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Release()
+	var bytes int64
+	err = connection.QueryRow(context.Background(), "select pg_database_size($1)", name).Scan(&bytes)
+	return bytes, err
 }
 
 // cloneStatement returns the create database that makes name a copy of template's files rather
@@ -878,7 +1236,7 @@ func SetDefaultParallel() {
 // TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default: each
 // template is made by the first test that asks for it, which pays for it. MainEager makes Open's
 // and the filled templates before the tests instead.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M, options ...Option) int { return Run(m.Run, options...) }
 
 // Run is Main for a package whose tests also need another harness's Main, which runs m.Run
 // itself: run runs the package's tests through that Main, and Run then does what Main does after
@@ -896,19 +1254,21 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // drop with it, leaving the database on the server (measured on PostgreSQL 18.6 and 16), so each
 // drop runs to its end or to the process's exit, whose closed socket the server does not read
 // while a drop waits: the server finishes the drop once the backend it waits on accepts the
-// barrier. The templates'
-// drops start as soon as the tests return, beside the drops their cleanups started: a clone is a
-// database of its own, so no template's drop waits on one. One wait, under the one bound, covers
-// them all, so at the bound Run names every database whose drop is still in flight, templates
-// among them, with the statement it ran; a template's drop that could start only after the
-// clones' left every template unnamed and its drop unsent once a clone's drop reached the bound.
+// barrier. Templates' drops start beside the drops the tests' cleanups started, once any file
+// copy the stock has in flight ends; they need not wait for its JIT statement or any clone's drop.
+// One wait, under one bound, covers drops and the producer. At the bound Run names every database
+// whose drop is unfinished, including templates waiting for that file copy, and the stock's
+// create in flight, with their statements.
 // Each template is dropped through dropThenForce, as a test's database is. At the bound Run reads
 // once what the server's backends wait on (testdb.WaitingOn), and returns the tests' exit code
 // with the failures of the drops that ended, since every test has reported by then. It leaves the
 // admin pool open, because closing it waits for the connections those drops hold; the process's
 // exit closes them, and a database whose drop the server never read stays on the server under the
 // name Run printed.
-func Run(run func() int) int {
+func Run(run func() int, options ...Option) int {
+	for _, option := range options {
+		option()
+	}
 	shared.main = true
 	started := time.Now()
 	code := run()
@@ -916,6 +1276,7 @@ func Run(run func() int) int {
 	if shared.admin == nil {
 		return code
 	}
+	copied := stopStock()
 	templates.Lock()
 	names := make([]string, 0, len(templates.byKey))
 	for _, entry := range templates.byKey {
@@ -925,7 +1286,7 @@ func Run(run func() int) int {
 	}
 	templates.Unlock()
 	for _, name := range names {
-		goDrop(name, func() string { return dropThenForce(name, "template database") })
+		goDropAfter(name, true, copied)
 	}
 	if awaitDrops(started, testdb.TeardownDeadline(started)) {
 		shared.admin.Close()
@@ -1082,18 +1443,43 @@ type teardownKey struct{}
 
 var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 
-// goDrop runs drop, the drop of database, in the background, as one of the drops Run waits for:
-// what it answers is a failure Run prints ("" for none), and until it returns Run names database
-// at its bound (shared.dropping).
-func goDrop(database string, drop func() (failure string)) {
+// goDrop drops database in the background, through dropThenForce, as one of the drops Run waits
+// for: a test's own, or, where template is true, one of Run's templates. A drop that failed leaves
+// the failure Run prints, and until it ends Run names database at its bound (shared.dropping), with
+// the drop's statement before the drop has sent one. The drop is timed as a drop span of no test's,
+// marked background since no test waits for it, which names how many statements it sent.
+func goDrop(database string, template bool) {
+	goDropAfter(database, template, nil)
+}
+
+// goDropAfter is goDrop with a gate before the drop starts. Run's templates wait for the stock's
+// file copy to finish: a create waiting for its admin connection must not find its template gone.
+// They are registered now, so awaitDrops still names them if that create never ends.
+func goDropAfter(database string, template bool, copied <-chan struct{}) {
+	kind, what := "test", "isolated database"
+	if template {
+		kind, what = "template", "template database"
+	}
+	statement := "drop database " + database
 	shared.dropMu.Lock()
 	if shared.dropping == nil {
 		shared.dropping = map[string]string{}
 	}
-	shared.dropping[database] = "drop database " + database
+	shared.dropping[database] = statement
 	shared.dropMu.Unlock()
 	shared.drops.Go(func() {
-		failure := drop()
+		if copied != nil {
+			<-copied
+		}
+		span := testdbcost.Start(nil, "drop", "storetest.dropThenForce", testdbcost.String("database", kind),
+			testdbcost.Bool("background", true), testdbcost.DB(database))
+		failure, attempts := dropThenForce(database, statement, what)
+		span.Set(testdbcost.Int("attempts", attempts))
+		var failed error
+		if failure != "" {
+			failed = errors.New(failure)
+		}
+		span.End(failed)
 		shared.dropMu.Lock()
 		defer shared.dropMu.Unlock()
 		delete(shared.dropping, database)
@@ -1115,14 +1501,14 @@ func teardownExec(database, statement string) error {
 
 // dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
 // up to its bound. Drops in flight together share one checkpoint. Run drops each template the
-// same way (dropThenForce).
+// same way (goDrop).
 func dropDatabase(name string) {
-	goDrop(name, func() string { return dropThenForce(name, "isolated database") })
+	goDrop(name, false)
 }
 
 // dropThenForce drops name, a database of the kind what names ("isolated database", a test's, or
-// "template database", one of Run's templates), and answers the failure Run prints for it, "" where
-// the database was dropped.
+// "template database", one of Run's templates), by statement, its plain drop, and answers the
+// failure Run prints for it, "" where the database was dropped, and how many statements it sent.
 //
 // Postgres ends each backend for `drop database ... with (force)` under TerminateOtherDBBackends's
 // rule: a login may end a backend of a role whose privileges it has, its own among them, or any
@@ -1143,12 +1529,13 @@ func dropDatabase(name string) {
 // the server. The force ends the session. That hides no leak: the template failed as its Fill
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
 // every test that asked for it failed with that error.
-func dropThenForce(name, what string) string {
+func dropThenForce(name, statement, what string) (failure string, attempts int) {
 	deadline := time.Now().Add(dropWindow)
 	var err error
 	for {
-		if err = teardownExec(name, "drop database "+name); err == nil {
-			return ""
+		attempts++
+		if err = teardownExec(name, statement); err == nil {
+			return "", attempts
 		}
 		var pgError *pgconn.PgError
 		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
@@ -1156,13 +1543,14 @@ func dropThenForce(name, what string) string {
 		}
 		time.Sleep(dropPause)
 	}
-	forced := teardownExec(name, "drop database "+name+" with (force)")
+	attempts++
+	forced := teardownExec(name, statement+" with (force)")
 	if forced == nil {
-		return ""
+		return "", attempts
 	}
 	// The forced drop is the last attempt, so its error is the one reported; the plain drop's
 	// says what the force was for.
-	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err)
+	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err), attempts
 }
 
 // openAdmin opens the admin pool, on the server raw names, that every database and template is

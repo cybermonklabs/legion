@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -101,20 +102,24 @@ var leftNamesOnPostgres16 = leftNames{client: "legion_client", lockedOut: "left_
 // leftServer is how the case runner reaches the servers: the URLs of the test's superuser,
 // directly, on names.database (admin), on names.readOnly (adminRO) and on a database no case
 // writes (maintenance); of the client's login on names.database and on names.readOnly, and of
-// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; and
-// the path of the server's jsonlog file.
+// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; the
+// path of the server's jsonlog file; and the label of PostgreSQL 16's run, "own:<instance id>"
+// (testdb.ServerReading), which the spans of the databases made there carry.
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
 	client, clientRO, lockedOut        string
 	pooled, pooled4, pooledRO, console string
 	log                                string
+	instanceID                         string
 }
 
 // startLeftServers starts PostgreSQL 16 (Postgres16Image) with docker, as startPool starts the
 // pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
 // socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
-// at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
+// at all. It reads the server's checkpoint counters once it answers and again before the container
+// is removed (testdb.ServerReading), so the checkpoints the test makes there are put on this
+// server. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
 // (PoolImage) in front of it through the same socket: pool_mode = transaction,
 // max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
 // one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
@@ -144,6 +149,10 @@ func startLeftServers(t *testing.T, docker string) leftServer {
 		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
 		"--entrypoint", "sh", Postgres16Image, "-c", postgres16Start)
 	awaitConnection(t, docker, name, "PostgreSQL 16", server.maintenance)
+	server.instanceID = testdb.ServerReading(t, server.maintenance, "before")
+	// Registered after runContainer's removal, so it runs before the container is removed.
+	maintenance := server.maintenance
+	t.Cleanup(func() { testdb.ServerReading(t, maintenance, "after") })
 	prepareLeftServer(t, server)
 
 	poolDir := startPool(t, docker, poolTarget{
@@ -192,7 +201,8 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
 // login locked out of every table; and the two databases, each made as docs/testing.md asks
-// (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
+// (strategy file_copy, then testdb.WithoutJIT), and each timed as a create span of its own, on the
+// server the test started (testdbcost.Server). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
 // table. names.readOnly gets Oh My Pi's two tables, which the client's login may read and write,
@@ -204,22 +214,40 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	ctx := context.Background()
 	n, noRights := s.names, noRightsRole(t)
 	login := func(role string) string { return "CREATE ROLE " + role + " LOGIN" }
-	run := func(address string, statements ...string) {
-		t.Helper()
+	exec := func(address string, statements ...string) error {
 		conn, err := pgx.Connect(ctx, address)
 		if err != nil {
-			t.Fatalf("connect to prepare the server: %v", err)
+			return fmt.Errorf("connect to prepare the server: %w", err)
 		}
 		defer func() { _ = conn.Close(ctx) }()
 		for _, statement := range statements {
 			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Fatalf("prepare the server: %s: %v", statement, err)
+				return fmt.Errorf("prepare the server: %s: %w", statement, err)
 			}
 		}
+		return nil
 	}
-	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut),
-		"create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database),
-		"create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+	run := func(address string, statements ...string) {
+		t.Helper()
+		if err := exec(address, statements...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut))
+	database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
+	err := exec(s.maintenance, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
+	database.End(err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
+	err = exec(s.maintenance, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+	readOnly.End(err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	run(s.admin, schema...)
 	run(s.adminRO, slices.Concat(schema, createTables, []string{
