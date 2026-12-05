@@ -166,7 +166,7 @@ export const WRITTEN_ELSEWHERE_WORDS = {
     after: ". Discard it to write here.",
     became: { deleted: "was deleted, which takes no reply", gone: "is no longer listed" },
     before: {
-      ask: "This message was written as a reply to a ask that ",
+      ask: "This message was written as a reply to an ask that ",
       comment: "This message was written as a reply to a comment that ",
       message: "This message was written as a reply to a message that ",
     },
