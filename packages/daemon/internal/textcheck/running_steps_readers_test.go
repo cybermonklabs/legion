@@ -54,7 +54,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/daemon/outbox.go", fn: "outbox.pausedCancel"}: {calls: 1, tests: []string{
 		"TestPausedCancelReadsEachTasksStepsAgent"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.startPhaseRow"}: {calls: 1, tests: []string{
-		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
+		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry", "TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep"}},
 	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1, tests: []string{
 		"TestOpenPhaseWorkerReadsEachTasksStepsAgent"}},
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewHead"}: {calls: 1, tests: []string{

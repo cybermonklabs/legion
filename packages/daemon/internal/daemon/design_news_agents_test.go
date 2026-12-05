@@ -95,6 +95,71 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	}
 }
 
+// A news-only start of an agent of a plan of several tasks is weighed, when it runs, against the
+// entry of the phases row of its own task's step, as the reconcile that queued it weighed it
+// (record.ReadOwedHolders), and not against its role's row now. Agents p and q each work a
+// checker's step, p task a's at entry 1 and q task b's at entry 2, so the checker's row now is
+// b's. Each agent's claim was given its own step's entry, and each agent is owed the spec from 4
+// to 5. The reconcile queues a news-only start for each, and each start, run, hands its agent a
+// task telling the spec from 4 to 5 on that agent's record: p's too, whose entry is below the
+// role's row now.
+//
+// The fault it catches is a news-only start weighed against its role's row now, under which p's
+// start finishes without acting, since p was given entry 1 and that row names entry 2, and p's
+// claim is handed no task (its control: startNewsOf reading r.phaseRowAt(ctx, issue.Key,
+// payload.Role, "", 0) in place of r.startPhaseRow(ctx, issue, payload)).
+func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}}, "b": {{"checker", "q"}}})
+	given := map[claim.Agent]int64{"p": 1, "q": 2}
+	r.runStep("a", 1, "checker", tokens["p"], given["p"])
+	r.runStep("b", 1, "checker", tokens["q"], given["q"])
+	r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.ctx, `update claims set given_entry = $2 where token = $1`, string(tokens["q"]), given["q"])
+		return err
+	})
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, "p", 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, "q", 4)
+	r.record(reconcilePair, "")
+
+	if err := r.reconcile(0); err != nil {
+		t.Fatalf("reconcile the tree's news: %v", err)
+	}
+	starts := r.newsStarts()
+	byAgent := map[claim.Agent]entryStartRow{}
+	for _, start := range starts {
+		for agent, token := range tokens {
+			if start.request.Claim == token {
+				byAgent[agent] = start
+			}
+		}
+	}
+	if len(starts) != 2 || byAgent["p"].request.PlanTask != "a" || byAgent["q"].request.PlanTask != "b" {
+		t.Fatalf("the news-only starts = %+v, want one under p's claim at task a and one under q's at task b: the case's premise", starts)
+	}
+	for _, agent := range []claim.Agent{"p", "q"} {
+		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+			Role: "checker", State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
+			GivenEntry: given[agent]}, "")
+		if err != nil {
+			t.Fatalf("create the claim of %s: %v", agent, err)
+		}
+		if err := r.runner.execute(r.ctx, byAgent[agent].row); err != nil {
+			t.Fatalf("run %s's news-only start: %v", agent, err)
+		}
+		machine.Wait()
+		if pending := machine.Claim().Pending; pending == nil {
+			t.Fatalf("%s's news-only start handed its claim no task, want one telling the spec from 4 to 5 on %s's record: "+
+				"the claim was given entry %d, its own step's", agent, agent, given[agent])
+		}
+		if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(agent)}) {
+			t.Fatalf("%s's task carries %+v, want the spec from 4 to 5 on %s's record", agent, news.Items, agent)
+		}
+	}
+}
+
 // A fresh agent starts from what the agent before it on its task took. One task: its tester is at
 // work when a person approves version 5 of the spec. Where the tester takes it, by the news-only
 // start the reconcile queues, the reviewer, a fresh agent whose entry the tester's completion
