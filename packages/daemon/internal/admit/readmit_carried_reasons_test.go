@@ -61,12 +61,31 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 
 // rcMerging stands key's record in merging at the generation it holds, on its open pull request
 // number: the re-run of a re-admission reaching its merge, which these tests do not walk step by
-// step.
+// step. Where that generation has plan rows, its task that merges stands running at its merge, as
+// the retro's completion leaves it: a fact of the pull request reads where that task stands
+// (workflow's pullRequestScope), not the issue's phase. A run with no plan rows is its issue.
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
 	merging.Phase, merging.Status, merging.DispatchStatus = phase.Merging, "retro", "retro"
 	putIssue(t, pool, merging)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		stored, err := records.Plan(ctx, tx, key, merging.Generation)
+		if err != nil {
+			t.Fatalf("read the plan of %s at generation %d: %v", key, merging.Generation, err)
+		}
+		if stored == nil {
+			return
+		}
+		task, ok := stored.MergingTask()
+		if !ok {
+			t.Fatalf("the plan of %s at generation %d holds no one task that merges", key, merging.Generation)
+		}
+		if err := records.MoveTask(ctx, tx, key, merging.Generation, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			t.Fatalf("stand task %s of %s at its merge: %v", task, key, err)
+		}
+	})
 	rcPullRequest(t, pool, key, number)
 }
 
