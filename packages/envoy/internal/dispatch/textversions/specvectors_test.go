@@ -1037,6 +1037,9 @@ func staleMarks(t *testing.T) *store.Store {
 			cuts = append(cuts, row.startedAt)
 		}
 	}
+	// Each search matches match_search by the query's words alone, its querytree with each phrase
+	// operator made &, as a search at a past time does (api.searchAsOfQueryWords), and keeps and
+	// ranks the rows whose search matches the query.
 	searches := func(tx pgx.Tx) []string {
 		t.Helper()
 		var answers []string
@@ -1047,7 +1050,7 @@ func staleMarks(t *testing.T) *store.Store {
 					select coalesce(array_agg(r.id || '/' || r.event_seq || ' ' || ts_rank_cd(r.search, x.q)::text order by r.id, r.event_seq), '{}')
 					  from `+store.TextVersions{Cut: cut}.SQL()+` r
 					  cross join (select quote_literal($1::text)::tsquery as q) x
-					 where r.kind = 'issue' and r.match_search @@ search_text_versions_match(x.q) and r.search @@ x.q`, d.dropped).Scan(&hits); err != nil {
+					 where r.kind = 'issue' and r.match_search @@ regexp_replace(querytree(x.q), '<[0-9]*-?>', '&', 'g')::tsquery and r.search @@ x.q`, d.dropped).Scan(&hits); err != nil {
 					t.Fatalf("search for %q at %s: %v", d.dropped, cut, err)
 				}
 				answers = append(answers, fmt.Sprintf("%q at %s: %v", d.dropped, cut.Format(time.RFC3339Nano), hits))

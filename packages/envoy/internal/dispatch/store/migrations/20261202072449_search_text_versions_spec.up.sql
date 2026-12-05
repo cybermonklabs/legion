@@ -56,32 +56,12 @@
 -- delete such marks, a bounded number a batch, before any batch marks a row. A reset of this
 -- release's fill deletes every mark itself.
 --
--- search_text_versions_match(q) answers a query that each stored vector whose whole vector q
--- matches matches too: for each vector whole that q matches, ts_filter(whole, '{a}') ||
--- strip(av.search) matches search_text_versions_match(q). A lexeme stored without positions
--- answers a query of words exactly, but not a phrase: PostgreSQL answers a phrase (<->, <N>) false
--- where one of its lexemes has no position. So each phrase under an even number of negations
--- becomes the & of its operands, and a negated operand inside such a phrase is dropped: the whole
--- vector holds each lexeme of a phrase it matches, and the stored one holds the same lexemes. A
--- phrase under an odd number of negations stays as it is: the stored vector answers it true only
--- where each of its lexemes has a position, which only the key's and the title's have, at the
--- positions the whole vector gives them, so where the stored vector answers it true the whole one
--- does too. That proof needs a phrase with no negation inside it; for one with a negation inside,
--- which websearch_to_tsquery never writes, the answer asks nothing of the negated phrase. A lexeme
--- stored without positions answers every weight, so a weight ('a':B) under an even number of
--- negations is dropped, and a weighted lexeme under an odd number becomes the phrase of the lexeme
--- with itself at distance 0, which only a position of that weight answers. A query with no phrase
--- and no weight answers q itself, the empty query included. websearch_to_tsquery, which every
--- search at a past time runs, writes phrases (of quoted words, and of a token its parser splits,
--- as o'brien and INFRA-7359), negates only a lexeme or a phrase, and writes no weight or prefix.
---
--- The function parses q::text, PostgreSQL's own text of the query, which doubles a quote or a
--- backslash inside a lexeme and may write a prefix or weights after it ('a':*AB). It builds its
--- answer as a tsquery value with tsquery's operators (&&, ||, !!, tsquery_phrase), each lexeme cast
--- from the text PostgreSQL wrote for it, so no precedence of pasted text can change the tree, and
--- it raises for no text PostgreSQL writes. A search at a past time matches through the GIN index
--- on match_search with its answer, and keeps the rows whose whole vector matches q
--- (api/search_as_of.go, searchAsOfVersions).
+-- A search at a past time matches match_search through the GIN index by the query's words alone
+-- (api/search_as_of.go, searchAsOfQueryWords): the query's querytree with each phrase operator
+-- made &, which holds lexemes, & and | and no negation. A narrowed row's stored vector holds the
+-- same lexemes as its whole vector, so it answers the words alone as its whole vector does. The
+-- search keeps and ranks the rows whose whole vector, search, matches the query. It tests a query
+-- whose querytree is T, which holds no part the index can answer, on search alone.
 --
 -- server_processes (migration 0135) gains keyword_spec_vectors: 1 for a process whose build reads
 -- a narrowed row whole, through store.TextVersions.SQL() (processes.KeywordSpecVectors), and 0,
@@ -90,20 +70,19 @@
 -- (processes.EarlierKeywordSpecVectors): such a build would rank a narrowed row's spec words at 0
 -- and miss its phrases.
 --
--- The release before this one names neither the new table, the function nor the two columns: its
--- insert into server_processes names its columns and not keyword_spec_vectors, so its row reads 0,
--- and its insert into search_text_versions_fill names its columns and not token, so its row takes
--- a new token. No statement here names search_text_versions, over 1 GiB in production, whose
--- shape and rows stay as they are. The new table holds no row, creating the function writes only
--- the catalog, and keyword_spec_vectors's default is a constant, which rewrites no row of
--- server_processes, a table of a few rows that takes ACCESS EXCLUSIVE for the catalog write until
--- the migration commits. token's default is volatile, so PostgreSQL rewrites
--- search_text_versions_fill, which holds the cursor row or none, to give that row its token: a
--- rewrite of one row at most, under ACCESS EXCLUSIVE until the migration commits, so a batch of
--- the fill (which waits 5 s at most for its lock) and a read of the cursor row wait for the
--- migration's last statements and no longer. No value a row holds is refused or changed, and the
--- census answers 0. The identifier is the UTC moment this file was created, as every migration
--- past the numbered series is named.
+-- The release before this one names neither the new table nor the two columns: its insert into
+-- server_processes names its columns and not keyword_spec_vectors, so its row reads 0, and its
+-- insert into search_text_versions_fill names its columns and not token, so its row takes a new
+-- token. No statement here names search_text_versions, over 1 GiB in production, whose shape and
+-- rows stay as they are. The new table holds no row, and keyword_spec_vectors's default is a
+-- constant, which rewrites no row of server_processes, a table of a few rows that takes ACCESS
+-- EXCLUSIVE for the catalog write until the migration commits. token's default is volatile, so
+-- PostgreSQL rewrites search_text_versions_fill, which holds the cursor row or none, to give that
+-- row its token: a rewrite of one row at most, under ACCESS EXCLUSIVE until the migration commits,
+-- so a batch of the fill (which waits 5 s at most for its lock) and a read of the cursor row wait
+-- for the migration's last statements and no longer. No value a row holds is refused or changed,
+-- and the census answers 0. The identifier is the UTC moment this file was created, as every
+-- migration past the numbered series is named.
 create table search_text_versions_spec (
     id text not null,
     event_seq integer not null,
@@ -115,126 +94,6 @@ create table search_text_versions_spec (
 
 alter table search_text_versions_fill
   add column token uuid not null default gen_random_uuid();
-
-create function search_text_versions_match(q tsquery) returns tsquery
-language plpgsql immutable strict parallel safe
-as $function$
-declare
-  -- The tokens of q::text, in order: a lexeme, quoted as PostgreSQL writes it with any suffix
-  -- after it; a phrase operator, <-> or <N>; or one of ! & | ( ).
-  tokens text[];
-  token text;
-  i integer := 1;
-  suffix text;
-  bare tsquery;
-  first_bare tsquery;
-  -- The precedence of a binary operator token, PostgreSQL's own: | 1, & 2, a phrase 3 (! is 4).
-  level integer;
-  -- The operator stack and the operand stack of the parse, each operand a node's index.
-  ops text[] := '{}';
-  nodes integer[] := '{}';
-  op text;
-  x integer;
-  y integer;
-  k integer;
-  -- For each node, built as the parse closes it:
-  --   written    the node as q writes it.
-  --   negates    whether a negation is inside it.
-  --   even       its answer under an even number of negations; null where it needs nothing (true).
-  --   odd        its answer under an odd number of negations; null where no stored vector meets
-  --              it (false).
-  --   in_phrase  its answer under an even number of negations as an operand of a phrase, whose
-  --              negations are dropped; null where it needs nothing (true).
-  written tsquery[] := '{}';
-  negates boolean[] := '{}';
-  even tsquery[] := '{}';
-  odd tsquery[] := '{}';
-  in_phrase tsquery[] := '{}';
-  -- Whether q holds a phrase or a weight, without which the answer is q.
-  rewrites boolean := false;
-begin
-  select array_agg(t.token[1] order by t.n) into tokens
-    from regexp_matches(q::text, $re$'(?:[^']|'')*'(?::[*A-D]+)?|<(?:-|[0-9]+)>|[!&|()]$re$, 'g')
-         with ordinality as t (token, n);
-  loop
-    token := tokens[i];
-    level := case when token = '|' then 1 when token = '&' then 2 when left(token, 1) = '<' then 3 end;
-    op := ops[cardinality(ops)];
-    -- Close the operator on top of the stack at the end, at a ")", and before a binary operator
-    -- that binds no tighter; operators of one precedence group to the left, as PostgreSQL's.
-    if op <> '(' and (token is null or token = ')'
-                      or level <= case op when '|' then 1 when '&' then 2 when '!' then 4 else 3 end) then
-      ops := ops[1:cardinality(ops) - 1];
-      k := cardinality(written) + 1;
-      if op = '!' then
-        x := nodes[cardinality(nodes)];
-        nodes := nodes[1:cardinality(nodes) - 1];
-        written[k] := !! written[x];
-        negates[k] := true;
-        even[k] := !! odd[x];
-        odd[k] := !! even[x];
-        in_phrase[k] := null;
-      else
-        x := nodes[cardinality(nodes) - 1];
-        y := nodes[cardinality(nodes)];
-        nodes := nodes[1:cardinality(nodes) - 2];
-        negates[k] := negates[x] or negates[y];
-        if op = '&' then
-          written[k] := written[x] && written[y];
-          even[k] := coalesce(even[x] && even[y], even[x], even[y]);
-          odd[k] := odd[x] && odd[y];
-          in_phrase[k] := coalesce(in_phrase[x] && in_phrase[y], in_phrase[x], in_phrase[y]);
-        elsif op = '|' then
-          written[k] := written[x] || written[y];
-          even[k] := even[x] || even[y];
-          odd[k] := coalesce(odd[x] || odd[y], odd[x], odd[y]);
-          in_phrase[k] := in_phrase[x] || in_phrase[y];
-        else
-          written[k] := tsquery_phrase(written[x], written[y],
-                                       case op when '<->' then 1 else substr(op, 2, length(op) - 2)::integer end);
-          in_phrase[k] := coalesce(in_phrase[x] && in_phrase[y], in_phrase[x], in_phrase[y]);
-          even[k] := in_phrase[k];
-          odd[k] := case when negates[k] then null else written[k] end;
-        end if;
-      end if;
-      nodes := nodes || k;
-      continue;
-    end if;
-    exit when token is null;
-    if left(token, 1) = '''' then
-      -- A lexeme: the cast reads PostgreSQL's quoting back. bare is it without its weight.
-      suffix := substring(token from $re$'(:[*A-D]+)$$re$);
-      bare := (left(token, length(token) - coalesce(length(suffix), 0))
-               || case when strpos(suffix, '*') > 0 then ':*' else '' end)::tsquery;
-      k := cardinality(written) + 1;
-      written[k] := token::tsquery;
-      negates[k] := false;
-      even[k] := bare;
-      in_phrase[k] := bare;
-      odd[k] := written[k];
-      if suffix ~ '[A-D]' then
-        odd[k] := tsquery_phrase(written[k], written[k], 0);
-        rewrites := true;
-      end if;
-      first_bare := coalesce(first_bare, bare);
-      nodes := nodes || k;
-    elsif token = ')' then
-      ops := ops[1:cardinality(ops) - 1];
-    else
-      ops := ops || token;
-      if level = 3 then
-        rewrites := true;
-      end if;
-    end if;
-    i := i + 1;
-  end loop;
-  if not rewrites then
-    return q;
-  end if;
-  -- A query that needs nothing of a vector answers every vector: a lexeme or not that lexeme.
-  return coalesce(even[nodes[1]], first_bare || !! first_bare);
-end
-$function$;
 
 alter table server_processes
   add column keyword_spec_vectors integer not null default 0;

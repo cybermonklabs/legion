@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/store/testdata/websearch_tsquery.tsv r3Queries reads the inputs of TestTheMatchQueryIsASupersetOfStoredVectors's list, the first field of each line (../store/testdata/websearch_tsquery.tsv)
-
 import (
 	"context"
 	"fmt"
@@ -87,10 +85,10 @@ func r3When(held bool, paragraph string) string {
 // versions 2 and 3, whose spec starts with a word that makes a phrase with the last word of its
 // first title; one with the halved spec at version 2, a word only its first version holds and one
 // only its later versions hold; one whose version 3's stored document vector differs; one whose
-// specs hold the tokens of the match function's fixtures (paths whose words a quote and a doubled
-// quote split, URLs, an email address, a key and the rest); one whose title's words stand next to
-// each other only in its spec; and one whose title holds a word no other text does and whose spec
-// holds a word comments hold too.
+// specs hold the tokens of r3ShapeQueries (paths whose words a quote and a doubled quote split,
+// URLs, an email address, a key and the rest); one whose title's words stand next to each other
+// only in its spec; and one whose title holds a word no other text does and whose spec holds a
+// word comments hold too.
 var r3Issues = []r3Issue{
 	{title: "Wombat census of the eastern ridge", retitle: "Wombat census of the eastern ridge, counted twice", retitledBefore: 3, versions: 7,
 		spec: func(v int) string {
@@ -153,8 +151,46 @@ var r3Issues = []r3Issue{
 		}},
 }
 
-// r3ExtraQueries are the queries the test reads beside the match function's fixtures, each a case
-// of this fixture (r3Issues and r3World.writeRound) that those fixtures do not hold.
+// r3ShapeQueries are queries of the shapes websearch_to_tsquery writes: words, an or, negated
+// words and phrases, quoted phrases, a phrase under two negations, tokens its parser splits into a
+// phrase (a quote, a hyphenated word, a key, and paths and URLs that hold quotes or a backslash),
+// a host, stop words alone, accented words, numbers and versions, the marks of a weight and of a
+// prefix, which it reads as no operator, parentheses, an email address, and two phrases joined by
+// an or beside a negated one.
+var r3ShapeQueries = []string{
+	`wombat`,
+	`wombat census`,
+	`wombat or census`,
+	`-wombat`,
+	`"wombat census"`,
+	`"over the lazy dog"`,
+	`-"quick brown"`,
+	`fox -"quick brown"`,
+	`fox or -"quick brown"`,
+	`--"quick brown"`,
+	`o'brien`,
+	`fox-cat`,
+	`INFRA-7359`,
+	`dispatch.example.com`,
+	`the of and`,
+	`-wombat -census`,
+	`"quick brown" "lazy dog"`,
+	`example.com/it's`,
+	`x.org/o'neil''s`,
+	`http://example.com/a'b''c`,
+	`example.com/a\b'c`,
+	`don't stop`,
+	`café naïve`,
+	`3.14 v2.0`,
+	`a:b c:*`,
+	`(wombat census)`,
+	`"a-b c"`,
+	`user@example.com`,
+	`"quick brown" or "lazy dog" -"red fox"`,
+}
+
+// r3ExtraQueries are the queries the test reads beside r3ShapeQueries, each a case of this fixture
+// (r3Issues and r3World.writeRound) that those queries do not hold.
 var r3ExtraQueries = []string{
 	"marsupial",        // a word only in a title, RULE-6's
 	"eucalyptus",       // a word only in an early spec version, RULE-2's first
@@ -171,24 +207,9 @@ var r3ExtraQueries = []string{
 // first, the middle and the last cut.
 var r3RouteQueries = []string{"wombat", `"ridge survey"`, `"signing keys"`, "eucalyptus", "dingo", "quokka"}
 
-// r3Queries is the test's query list: every input of the match function's fixtures
-// (store/testdata/websearch_tsquery.tsv, which TestTheMatchQueryIsASupersetOfStoredVectors reads,
-// a tab and the text PostgreSQL writes for it on each line), then r3ExtraQueries.
-func r3Queries(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "store", "testdata", "websearch_tsquery.tsv"))
-	if err != nil {
-		t.Fatalf("read the match function's fixtures: %v", err)
-	}
-	var queries []string
-	for number, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
-		input, _, found := strings.Cut(line, "\t")
-		if !found {
-			t.Fatalf("line %d of the match function's fixtures holds no tab: %q", number+1, line)
-		}
-		queries = append(queries, input)
-	}
-	return append(queries, r3ExtraQueries...)
+// r3Queries is the test's query list: r3ShapeQueries, then r3ExtraQueries.
+func r3Queries() []string {
+	return slices.Concat(r3ShapeQueries, r3ExtraQueries)
 }
 
 // r3World is the database the fixture is written into, W, with the server that writes it, and what
@@ -623,7 +644,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	t.Helper()
 	ctx := t.Context()
 	var queries []r3Query
-	for _, text := range r3Queries(t) {
+	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader}
 		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
@@ -743,17 +764,18 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 }
 
 // r3RankOnStored is statement with each keyword arm's match ranked on the vector its row stores
-// (match_search) in place of its whole vector (search): text_index_matches carries match_search
-// too, and text_matched ranks on it (searchAsOfVersions). It is r3StoredRankSwitch's statement,
-// and refuses a statement that holds either text other than once.
+// (match_search) in place of its whole vector (search): each select of text_matched ranks on
+// match_search, and the first select's subquery carries match_search beside search for the select
+// over it to rank on (searchAsOfVersions). It is r3StoredRankSwitch's statement, and refuses a
+// statement that does not hold the subquery's columns once and text_matched's rank twice.
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
-	ranked := searchKeywordRank("v.search") + " as r from text_index_matches v"
-	if strings.Count(statement, carried) != 1 || strings.Count(statement, ranked) != 1 {
-		return "", fmt.Errorf("the keyword statement does not hold %q and %q once each, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
+	ranked := searchKeywordRank("v.search") + " as r\n"
+	if strings.Count(statement, carried) != 1 || strings.Count(statement, ranked) != 2 {
+		return "", fmt.Errorf("the keyword statement does not hold %q once and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
 	statement = strings.Replace(statement, carried, "v.search, v.match_search from text_versions v", 1)
-	return strings.Replace(statement, ranked, searchKeywordRank("v.match_search")+" as r from text_index_matches v", 1), nil
+	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
 }
 
 // r3IssueVersionsAt is, of B's issue versions at cut, the items ("issue/<key>") whose version there

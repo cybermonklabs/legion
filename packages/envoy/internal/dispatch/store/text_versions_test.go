@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,9 +13,8 @@ import (
 // searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
 const searchTextVersionsVersion = 20261120021308
 
-// searchTextVersionsSpecVersion creates the table of the issue versions' spec vector marks, the
-// function search_text_versions_match, server_processes.keyword_spec_vectors and
-// search_text_versions_fill.token.
+// searchTextVersionsSpecVersion creates the table of the issue versions' spec vector marks,
+// server_processes.keyword_spec_vectors and search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
 // textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
@@ -392,14 +389,14 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 
 // A search over the relation reads the table's indexes: a statement shaped as the present
 // search's comment arm (match, rank and snippet over the vector and body, the comment joined by
-// its id), which matches the stored vector, match_search, with search_text_versions_match of its
-// query, read once as a scalar subquery, and keeps the versions whose whole vector, search,
-// matches the query, as a search at a past time does, finds its matches through the GIN index and
-// tests each for a later version of its item through the item index or the primary key, looked up
-// by the item, with sequential scans off. The table holds versions of every kind, analyzed, few of
-// which match, so the planner prices the plan as it would over a filled table rather than over an
-// empty one, where reading every comment's versions in the item index costs as little as any
-// other plan.
+// its id), which matches the stored vector, match_search, by the query's words alone, its
+// querytree with each phrase operator made & (api.searchAsOfQueryWords), and keeps the versions
+// whose whole vector, search, matches the query, as a search at a past time does, finds its
+// matches through the GIN index and tests each for a later version of its item through the item
+// index or the primary key, looked up by the item, with sequential scans off. The table holds
+// versions of every kind, analyzed, few of which match, so the planner prices the plan as it
+// would over a filled table rather than over an empty one, where reading every comment's versions
+// in the item index costs as little as any other plan.
 func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -427,7 +424,7 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		       ts_headline('english', v.body, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
 		  from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC)}.SQL()+` v
 		  join public.comments c on c.id = v.id::uuid, q
-		 where v.kind = 'comment' and v.match_search @@ (select search_text_versions_match(q.tsq) from q) and v.search @@ q.tsq
+		 where v.kind = 'comment' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery and v.search @@ q.tsq
 		 order by r desc, v.id
 		 limit 100`)
 	t.Logf("plan:\n%s", plan)
@@ -686,316 +683,5 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		case answered[1] != row.match:
 			t.Errorf("%s, %s: the relation's match_search is %s, want %s", row.what, row.item, answered[1], row.match)
 		}
-	}
-}
-
-// websearchAnswers is each input that testdata/websearch_tsquery_capture.sql selects, in its
-// order, beside what search_text_versions_match answers for the text PostgreSQL writes for its
-// websearch_to_tsquery('english', input), which testdata/websearch_tsquery.tsv holds: each phrase
-// under an even number of negations an &, a phrase under an odd number as it is, and a query with
-// no phrase itself.
-var websearchAnswers = []struct{ input, answer string }{
-	{`wombat`, `'wombat'`},
-	{`wombat census`, `'wombat' & 'census'`},
-	{`wombat or census`, `'wombat' | 'census'`},
-	{`-wombat`, `!'wombat'`},
-	{`"wombat census"`, `'wombat' & 'census'`},
-	{`"over the lazy dog"`, `'lazi' & 'dog'`},
-	{`-"quick brown"`, `!( 'quick' <-> 'brown' )`},
-	{`fox -"quick brown"`, `'fox' & !( 'quick' <-> 'brown' )`},
-	{`fox or -"quick brown"`, `'fox' | !( 'quick' <-> 'brown' )`},
-	{`--"quick brown"`, `!!( 'quick' & 'brown' )`},
-	{`o'brien`, `'o' & 'brien'`},
-	{`fox-cat`, `'fox-cat' & 'fox' & 'cat'`},
-	{`INFRA-7359`, `'infra' & '-7359'`},
-	{`dispatch.example.com`, `'dispatch.example.com'`},
-	{`the of and`, ``},
-	{`-wombat -census`, `!'wombat' & !'census'`},
-	{`"quick brown" "lazy dog"`, `'quick' & 'brown' & 'lazi' & 'dog'`},
-	{`example.com/it's`, `'example.com/it''s' & 'example.com' & '/it''s'`},
-	{`x.org/o'neil''s`, `'x.org/o''neil''''s' & 'x.org' & '/o''neil''''s'`},
-	{`http://example.com/a'b''c`, `'http' & '/example.com/a' & 'b' & 'c'`},
-	{`example.com/a\b'c`, `'example.com/a' & 'example.com' & '/a' & 'b' & 'c'`},
-	{`don't stop`, `'stop'`},
-	{`café naïve`, `'café' & 'naïv'`},
-	{`3.14 v2.0`, `'3.14' & 'v2.0'`},
-	{`a:b c:*`, `'b' & 'c'`},
-	{`(wombat census)`, `'wombat' & 'census'`},
-	{`"a-b c"`, `'a-b' & 'b' & 'c'`},
-	{`user@example.com`, `'user@example.com'`},
-	{`"quick brown" or "lazy dog" -"red fox"`, `'quick' & 'brown' | 'lazi' & 'dog' & !( 'red' <-> 'fox' )`},
-}
-
-// tsqueryAnswers are texts PostgreSQL writes for a tsquery that websearch_to_tsquery never writes,
-// beside what search_text_versions_match answers for each: a prefix, weights, a backslash and a
-// quote inside a lexeme, lexemes that spell operators, a negation inside a phrase, and a phrase
-// inside a phrase. A weight under an even number of negations is dropped, and a weighted lexeme
-// under an odd number becomes the phrase of the lexeme with itself at distance 0; a negated phrase
-// with a negation inside asks nothing, and a query that asks nothing answers every vector.
-var tsqueryAnswers = []struct{ query, answer string }{
-	{`'quick':*`, `'quick':*`},
-	{`'quick':AB`, `'quick'`},
-	{`'quick':*B & 'brown'`, `'quick':* & 'brown'`},
-	{`!'quick':C`, `!( 'quick':C <0> 'quick':C )`},
-	{`!( 'quick':A <-> 'brown' )`, `!( 'quick':A <-> 'brown' )`},
-	{`'a\\b' <-> 'fox'`, `'a\\b' & 'fox'`},
-	{`'''' <-> 'fox'`, `'''' & 'fox'`},
-	{`'quick' <0> 'brown' & '<->' <-> '!'`, `'quick' & 'brown' & '<->' & '!'`},
-	{`'quick' <-> !'brown'`, `'quick'`},
-	{`!( 'quick' <-> !'brown' )`, `'quick' | !'quick'`},
-	{`'fox' | !'quick' <-> !'brown'`, `'fox' | !'fox'`},
-	{`'quick' <-> ( 'brown' | 'fox' )`, `'quick' & ( 'brown' | 'fox' )`},
-	{`'quick' <-> ( 'brown' <2> 'fox' )`, `'quick' & 'brown' & 'fox'`},
-	{`!!!( 'quick' <-> 'brown' )`, `!!!( 'quick' <-> 'brown' )`},
-}
-
-// A stored vector, ts_filter(whole, '{a}') || strip(spec), matches search_text_versions_match(q)
-// wherever its whole vector, ts_filter(whole, '{a}') || setweight(spec, 'C'), matches q, so a
-// search at a past time that matches through the GIN index on the stored vectors loses no version
-// its whole vector matches (migration 20261202072449). The function parses PostgreSQL's own text
-// of a query, so the test first requires the test server to write each input's query as
-// testdata/websearch_tsquery.tsv holds it, captured from PostgreSQL 18.7. For each row it then
-// asserts the function's answer (websearchAnswers) and that every vector that matches the query
-// still matches as stored under the answer: the vectors of the row's own words, split between a
-// title and a spec at each word, in order and reversed; of the query's own lexemes in the order it
-// writes them, split the same way, since the parser of a document can read a token otherwise than
-// websearch_to_tsquery does (http://example.com/a'b''c); and of other words. Then the same over
-// 2,000 queries of a seeded grammar of those shapes and the texts websearch_to_tsquery never
-// writes (tsqueryAnswers), against 40 vectors whose title and spec are drawn from one vocabulary,
-// so titles share words with the phrases and a phrase can run from a title into its spec; and a
-// query of the grammar with no phrase answers itself. Each check is one statement over arrays.
-func TestTheMatchQueryIsASupersetOfStoredVectors(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedEmptyStore(t)
-
-	capture, err := os.ReadFile("testdata/websearch_tsquery.tsv")
-	if err != nil {
-		t.Fatalf("read the captured queries: %v", err)
-	}
-	lines := strings.Split(strings.TrimSuffix(string(capture), "\n"), "\n")
-	if len(lines) != len(websearchAnswers) {
-		t.Fatalf("testdata/websearch_tsquery.tsv holds %d lines, and websearchAnswers %d inputs", len(lines), len(websearchAnswers))
-	}
-	inputs, captured := make([]string, len(lines)), make([]string, len(lines))
-	for i, line := range lines {
-		input, text, found := strings.Cut(line, "\t")
-		if !found {
-			t.Fatalf("line %d of testdata/websearch_tsquery.tsv holds no tab: %q", i+1, line)
-		}
-		if input != websearchAnswers[i].input {
-			t.Fatalf("line %d of testdata/websearch_tsquery.tsv is the input %q, and websearchAnswers names %q there", i+1, input, websearchAnswers[i].input)
-		}
-		inputs[i], captured[i] = input, text
-	}
-
-	rows, err := store.Pool.Query(ctx, `
-		select websearch_to_tsquery('english', u.input)::text from unnest($1::text[]) with ordinality as u (input, n) order by u.n`, inputs)
-	if err != nil {
-		t.Fatalf("read the test server's queries: %v", err)
-	}
-	var served []string
-	for rows.Next() {
-		var text string
-		if err := rows.Scan(&text); err != nil {
-			t.Fatalf("scan a query: %v", err)
-		}
-		served = append(served, text)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the test server's queries: %v", err)
-	}
-	for i, text := range served {
-		if text != captured[i] {
-			t.Errorf("the test server writes websearch_to_tsquery('english', %q) as %q, and testdata/websearch_tsquery.tsv holds %q: "+
-				"search_text_versions_match parses PostgreSQL's text of a query, so a server that writes it otherwise is a parse this test has not proved",
-				inputs[i], text, captured[i])
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-
-	rows, err = store.Pool.Query(ctx, `
-		with queries as materialized (
-		       select u.n, u.input, websearch_to_tsquery('english', u.input) as q
-		         from unnest($1::text[]) with ordinality as u (input, n)),
-		     answers as materialized (select q.n, q.q, search_text_versions_match(q.q) as m from queries q),
-		     candidates as (
-		       select q.n, setweight(to_tsvector('english', array_to_string(w.words[1:k], ' ')), 'A') as head,
-		              to_tsvector('english', array_to_string(w.words[k + 1:], ' ')) as spec
-		         from queries q,
-		              lateral (select regexp_split_to_array(q.input, '\s+') as words
-		                       union all
-		                       select array(select u.word from unnest(regexp_split_to_array(q.input, '\s+')) with ordinality as u (word, o)
-		                                     order by u.o desc)) w,
-		              generate_series(0, cardinality(w.words)) as k
-		       union all
-		       select q.n, setweight(coalesce((select string_agg(u.lexeme || ':' || u.o, ' ') from unnest(l.lexemes[1:k]) with ordinality as u (lexeme, o)), '')::tsvector, 'A'),
-		              coalesce((select string_agg(u.lexeme || ':' || u.o, ' ') from unnest(l.lexemes[k + 1:]) with ordinality as u (lexeme, o)), '')::tsvector
-		         from queries q,
-		              lateral (select array(select m.lexeme[1] from regexp_matches(q.q::text, $$'(?:[^']|'')*'$$, 'g') with ordinality as m (lexeme, o)
-		                                     order by m.o) as lexemes) l,
-		              generate_series(0, cardinality(l.lexemes)) as k
-		       union all
-		       select q.n, setweight(to_tsvector('english', 'an unrelated title'), 'A'), to_tsvector('english', 'a note on something else')
-		         from queries q),
-		     vectors as materialized (
-		       select c.n, c.head || setweight(c.spec, 'C') as whole, ts_filter(c.head || setweight(c.spec, 'C'), '{a}') || strip(c.spec) as stored
-		         from candidates c)
-		select a.m::text,
-		       (select count(*) from vectors v where v.n = a.n and v.whole @@ a.q),
-		       (select count(*) from vectors v where v.n = a.n and v.whole @@ a.q and not v.stored @@ a.m)
-		  from answers a
-		 order by a.n`, inputs)
-	if err != nil {
-		t.Fatalf("answer the captured queries: %v", err)
-	}
-	row := 0
-	for rows.Next() {
-		var answer string
-		var matched, missed int
-		if err := rows.Scan(&answer, &matched, &missed); err != nil {
-			t.Fatalf("scan an answer: %v", err)
-		}
-		input := websearchAnswers[row].input
-		if answer != websearchAnswers[row].answer {
-			t.Errorf("search_text_versions_match(%s), the query of %q, = %q, want %q", captured[row], input, answer, websearchAnswers[row].answer)
-		}
-		if matched == 0 && captured[row] != "" {
-			t.Errorf("no vector of the words of %q matches its query %s, so the row proves nothing", input, captured[row])
-		}
-		if missed != 0 {
-			t.Errorf("%d vectors of the words of %q match its query %s whole and not %s as stored", missed, input, captured[row], answer)
-		}
-		row++
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("answer the captured queries: %v", err)
-	}
-	if row != len(inputs) {
-		t.Fatalf("the captured queries gave %d answers, want %d", row, len(inputs))
-	}
-
-	// The grammar's vocabulary: words, a hyphenated word, keys, a word with a quote and a URL with
-	// one, which websearch_to_tsquery splits into phrases. No lexeme of it holds a '<', so a query
-	// of it holds a phrase exactly where its text holds one.
-	vocabulary := []string{"wombat", "census", "quick", "brown", "lazy", "dog", "red", "fox", "signing", "key",
-		"fox-cat", "INFRA-7359", "INFRA-12", "o'brien", "example.com/it's"}
-	random := rand.New(rand.NewPCG(7359, 2000))
-	word := func() string { return vocabulary[random.IntN(len(vocabulary))] }
-	draw := func(least, most int) []string {
-		words := make([]string, least+random.IntN(most-least+1))
-		for i := range words {
-			words[i] = word()
-		}
-		return words
-	}
-	titles, specs, texts := make([]string, 40), make([]string, 40), make([][]string, 40)
-	for i := range titles {
-		title, spec := draw(1, 4), draw(4, 20)
-		titles[i], specs[i] = strings.Join(title, " "), strings.Join(spec, " ")
-		texts[i] = append(append([]string{}, title...), spec...)
-	}
-	// A phrase of two or three adjacent words of a vector's text, which may run from its title
-	// into its spec.
-	phrase := func() string {
-		text := texts[random.IntN(len(texts))]
-		length := 2 + random.IntN(2)
-		start := random.IntN(len(text) - length + 1)
-		return `"` + strings.Join(text[start:start+length], " ") + `"`
-	}
-	term := func() string {
-		switch random.IntN(9) {
-		case 0, 1, 2:
-			return word()
-		case 3, 4:
-			return phrase()
-		case 5:
-			return "-" + word()
-		case 6:
-			return "-" + phrase()
-		case 7:
-			return "--" + phrase()
-		default:
-			return `"` + word() + " " + word() + `"`
-		}
-	}
-	queries := make([]string, 2000)
-	for i := range queries {
-		var query strings.Builder
-		for j := range 1 + random.IntN(3) {
-			if j > 0 {
-				query.WriteString([]string{" ", " ", " ", " or "}[random.IntN(4)])
-			}
-			query.WriteString(term())
-		}
-		queries[i] = query.String()
-	}
-	written := make([]string, len(tsqueryAnswers))
-	for i, row := range tsqueryAnswers {
-		written[i] = row.query
-	}
-
-	rows, err = store.Pool.Query(ctx, `
-		with queries as materialized (
-		       select u.n, websearch_to_tsquery('english', u.input) as q from unnest($1::text[]) with ordinality as u (input, n)
-		       union all
-		       select cardinality($1::text[]) + u.n, u.query::tsquery from unnest($2::text[]) with ordinality as u (query, n)),
-		     answers as materialized (select q.n, q.q, search_text_versions_match(q.q) as m from queries q),
-		     vectors as materialized (
-		       select x.head || setweight(x.spec, 'C') as whole,
-		              ts_filter(x.head || setweight(x.spec, 'C'), '{a}') || strip(x.spec) as stored
-		         from unnest($3::text[], $4::text[]) as u (title, spec),
-		              lateral (select setweight(to_tsvector('english', u.title), 'A') as head, to_tsvector('english', u.spec) as spec) x)
-		select a.q::text, a.m::text,
-		       count(*) filter (where v.whole @@ a.q),
-		       count(*) filter (where v.whole @@ a.q and not v.stored @@ a.q),
-		       count(*) filter (where v.whole @@ a.q and not v.stored @@ a.m)
-		  from answers a cross join vectors v
-		 group by a.n, a.q, a.m
-		 order by a.n`, queries, written, titles, specs)
-	if err != nil {
-		t.Fatalf("answer the grammar's queries: %v", err)
-	}
-	row = 0
-	var pairs, rescued, rewritten int
-	for rows.Next() {
-		var query, answer string
-		var matched, unmatched, missed int
-		if err := rows.Scan(&query, &answer, &matched, &unmatched, &missed); err != nil {
-			t.Fatalf("scan an answer: %v", err)
-		}
-		input := "the tsquery " + query
-		if row < len(queries) {
-			input = fmt.Sprintf("%q", queries[row])
-			if !strings.Contains(query, "<") && answer != query {
-				t.Errorf("search_text_versions_match(%s), the query of %s, which holds no phrase, = %s, want the query itself", query, input, answer)
-			}
-		} else if want := tsqueryAnswers[row-len(queries)].answer; answer != want {
-			t.Errorf("search_text_versions_match(%s) = %q, want %q", query, answer, want)
-		}
-		if missed != 0 {
-			t.Errorf("%d of the vectors match %s (%s) whole and not its answer %s as stored", missed, input, query, answer)
-		}
-		pairs += matched
-		rescued += unmatched
-		if answer != query {
-			rewritten++
-		}
-		row++
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("answer the grammar's queries: %v", err)
-	}
-	if row != len(queries)+len(written) {
-		t.Fatalf("the grammar's queries gave %d answers, want %d", row, len(queries)+len(written))
-	}
-	t.Logf("%d pairs of a query and a vector match whole, %d of them not as stored under the query itself; the function rewrote %d of %d queries",
-		pairs, rescued, rewritten, row)
-	// The grammar must reach the case the function exists for: a whole vector that matches a
-	// phrase the stored one does not.
-	if rescued == 0 {
-		t.Errorf("no vector matches a query of the grammar whole and misses it as stored, so the grammar proves nothing of the rewrite")
 	}
 }
