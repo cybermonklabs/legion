@@ -1794,7 +1794,8 @@ def overlapping_window(where: str, row: dict, hits: list[Invocation], path: str)
             return ran[0]
         if not ran:
             raise MissingEvidence(
-                f"{where}: no overlapping invocation window ran only tests this row's -test.run names: "
+                f"{where}: no overlapping invocation window ran one or more of the tests "
+                f"this row's -test.run names and no other: "
                 f"{', '.join(inv.name for inv in hits)}"
             )
         hits = ran
