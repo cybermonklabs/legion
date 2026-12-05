@@ -1,7 +1,19 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
+import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
+import {
+  type CarryRuleDeclaration,
+  entryPayload,
+  withPayload,
+} from "@legion/pi-shared/carry-rules";
 import { encode } from "@toon-format/toon";
 import { customEntries } from "./custom-entries";
-import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
+import {
+  branchRecordTime,
+  foldedCards,
+  foldedLedger,
+  REPLAY_DELIVERED_ENTRY,
+  writtenCardIdentity,
+} from "./missed-messages";
 
 /**
  * How long a card may take from its send to this session before its card states the wait in
@@ -24,6 +36,64 @@ export const CARD_AGES_LIMIT = 20_000;
  * data's shape takes a new custom type: a reader passes over an entry it cannot read.
  */
 export const CARD_DELIVERED_ENTRY = "envoy-card-delivered";
+
+/** A resume record's fold of the delivery records (`CARD_DELIVERED_CARRY`): the newest delivery of
+ *  each event on the compaction's branch, of the 72 hours before the compaction. */
+function foldedDeliveries(data: unknown): Readonly<Record<string, CardDelivered>> | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const deliveries = Reflect.get(data, "deliveries");
+  if (typeof deliveries !== "object" || deliveries === null || Array.isArray(deliveries)) {
+    return undefined;
+  }
+  return Object.entries(deliveries).every(
+    ([event, delivery]) => isCardDelivered(delivery) && delivery.event_id === event
+  )
+    ? (deliveries as Readonly<Record<string, CardDelivered>>)
+    : undefined;
+}
+
+/**
+ * `newest-on-path`, the records folded into the newest delivery of each event (`foldedDeliveries`),
+ * of the 72 hours before the compaction (`DELIVERY_LEDGER_TTL_MS`): a resumed process reads the
+ * branch's newest record of each card its requests hold (`recordedDeliveries`), a record that can
+ * lie just before the cut as Oh My Pi may write the card's own entry after it, and of a card the
+ * stream shows again, which it keeps 72 hours from the frame's first delivery. A delivery is ~90
+ * bytes folded, one per card.
+ */
+export const CARD_DELIVERED_CARRY: CarryRuleDeclaration = {
+  name: CARD_DELIVERED_ENTRY,
+  spec: {
+    rule: "newest-on-path",
+    accepts: (entry) => {
+      const data = entryPayload(entry);
+      return (
+        entry.type === "custom" && (foldedDeliveries(data) !== undefined || isCardDelivered(data))
+      );
+    },
+    fold: (kept, entry, context) => {
+      const deliveries: Record<string, CardDelivered> = {
+        ...foldedDeliveries(entryPayload(kept)),
+      };
+      const data = entryPayload(entry);
+      const own = foldedDeliveries(data);
+      if (own !== undefined) Object.assign(deliveries, own);
+      else if (isCardDelivered(data)) {
+        deliveries[data.event_id] = {
+          event_id: data.event_id,
+          at: data.at,
+          ...(data.clock_offset === undefined ? {} : { clock_offset: data.clock_offset }),
+        };
+      }
+      const after = context.now - DELIVERY_LEDGER_TTL_MS;
+      const recent = Object.fromEntries(
+        Object.entries(deliveries).filter(([, delivery]) => delivery.at > after)
+      );
+      return Object.keys(recent).length === 0
+        ? undefined
+        : withPayload(entry, { deliveries: recent });
+    },
+  },
+};
 
 /**
  * The delivery a session first gave a card, as the session records it (`CARD_DELIVERED_ENTRY`'s
@@ -303,14 +373,17 @@ function sessionReads(branch: () => readonly unknown[]): SessionReads {
 
 /**
  * The delivery each card's event has in the session's entries (`CARD_DELIVERED_ENTRY`), by event
- * id: the newest record of it, which carries the clock difference once one was measured. Data that
- * does not read as a recorded delivery (`isCardDelivered`) is passed over.
+ * id: the newest record of it, which carries the clock difference once one was measured, a resume
+ * record's fold of them included (`CARD_DELIVERED_CARRY`). Data that does not read as a recorded
+ * delivery (`isCardDelivered`) is passed over. Exported for the carry rules' test.
  */
-function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
+export function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
   const recorded = new Map<string, Delivery>();
   for (const data of customEntries(entries, CARD_DELIVERED_ENTRY)) {
-    if (!isCardDelivered(data)) continue;
-    recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset });
+    for (const delivery of Object.values(foldedDeliveries(data) ?? { data })) {
+      if (!isCardDelivered(delivery)) continue;
+      recorded.set(delivery.event_id, { at: delivery.at, clockOffset: delivery.clock_offset });
+    }
   }
   return recorded;
 }
@@ -343,9 +416,11 @@ function isCardDelivered(data: unknown): data is CardDelivered {
  * the card, so such an entry can stand before the card's entry with a later stamp, and no entry of
  * another type moves the time. `message` and `custom_message` entries go through the same queue,
  * in message_end order, so the newest of them up to the card's own is no later than the time the
- * session first showed the card.
+ * session first showed the card. A resume record's folds of the records and of the cards hold
+ * each event's first record time and first card time on the branch (`FoldedLedger.pathFirst`,
+ * `FoldedCards.positions`). Exported for the carry rules' test.
  */
-function branchTimes(entries: readonly unknown[]): Map<string, number> {
+export function branchTimes(entries: readonly unknown[]): Map<string, number> {
   const ledger = new Map<string, number>();
   const positions = new Map<string, number>();
   let newest = Number.NEGATIVE_INFINITY;
@@ -358,6 +433,13 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
       if (!Number.isNaN(stamp)) newest = Math.max(newest, stamp);
     }
     if (entry.type === "custom_message") {
+      const folded = foldedCards(entry);
+      if (folded !== undefined) {
+        for (const [eventID, at] of Object.entries(folded.positions)) {
+          if (!positions.has(eventID)) positions.set(eventID, at);
+        }
+        continue;
+      }
       const eventID = writtenCardIdentity(entry)?.event_id;
       if (eventID !== undefined && !positions.has(eventID) && Number.isFinite(newest)) {
         positions.set(eventID, newest);
@@ -367,11 +449,12 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
     if (entry.type !== "custom") continue;
     if (!("customType" in entry) || entry.customType !== REPLAY_DELIVERED_ENTRY) continue;
     const data: unknown = "data" in entry ? entry.data : undefined;
-    if (typeof data !== "object" || data === null) continue;
-    const eventID = "event_id" in data ? data.event_id : undefined;
-    const at = "at" in data ? data.at : undefined;
-    if (typeof eventID !== "string" || typeof at !== "number" || ledger.has(eventID)) continue;
-    ledger.set(eventID, at);
+    const folded = foldedLedger(data);
+    const times =
+      folded !== undefined
+        ? Object.entries(folded.pathFirst).map(([event, at]) => ({ event, at }))
+        : [branchRecordTime(data)].filter((time) => time !== undefined);
+    for (const { event, at } of times) if (!ledger.has(event)) ledger.set(event, at);
   }
   for (const [eventID, at] of positions) if (!ledger.has(eventID)) ledger.set(eventID, at);
   return ledger;

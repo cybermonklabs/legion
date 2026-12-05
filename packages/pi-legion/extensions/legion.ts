@@ -12,6 +12,7 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
+import { type CarryRuleDeclaration, declareCarryRules } from "@legion/pi-shared/carry-rules";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -31,10 +32,12 @@ import {
   type EnvoyPublish,
   OWED_READ_BOUND_MS,
   ompReminderSender,
+  PHASE_REMINDER_CARRY,
 } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
+  PHASE_STALL_CARRY,
   PHASE_STALL_ENTRY,
   restorePhaseStallEntry,
   turnEndOf,
@@ -84,19 +87,36 @@ import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
-import { createStallAborter } from "../src/stall-abort";
-import { createStallTeller } from "../src/stall-evidence";
+import { createStallAborter, STALL_RESTART_CARRY } from "../src/stall-abort";
+import { createStallTeller, STALL_WATCH_CARRY } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
+import { WATCHED_WORKFLOWS_CARRY } from "../src/watched-workflows";
 import {
   branchHoldsWorkspaceRecreatedNotice,
+  WORKSPACE_RECREATED_CARRY,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+
+/**
+ * The carry rule of every custom type this extension writes (`pi.appendEntry`, `pi.sendMessage`'s
+ * `customType`, and the message `before_agent_start` hands back), each declared beside its type's
+ * name, which the factory declares at load. A writer of a new type declares its rule beside the
+ * name and adds it here; `carry-rules.test.ts` holds this list to the types the extension writes.
+ */
+const LEGION_CARRY_RULES: readonly CarryRuleDeclaration[] = [
+  PHASE_STALL_CARRY,
+  PHASE_REMINDER_CARRY,
+  STALL_WATCH_CARRY,
+  STALL_RESTART_CARRY,
+  WATCHED_WORKFLOWS_CARRY,
+  WORKSPACE_RECREATED_CARRY,
+];
 
 /** What Dispatch requests this plugin makes name it as: the program and the release it
  *  ships in. */
@@ -194,6 +214,10 @@ function envoyPluginRefusal(): string | undefined {
 }
 
 export default function legionExtension(pi: PiApi): void {
+  // What a compaction's resume record carries of each type this extension writes, so a resumed
+  // session reads from its newest compaction on with its record under the cap. A host without
+  // the method is left as it is.
+  declareCarryRules(pi, LEGION_CARRY_RULES);
   // One instance per session (a `task` subagent gets its own); the id tells them apart in the log.
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });

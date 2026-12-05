@@ -1,3 +1,4 @@
+import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import type { StallWatchdogAborter } from "@legion/pi-shared/stall-watchdog";
 
@@ -43,6 +44,13 @@ import type { StallWatchdogAborter } from "@legion/pi-shared/stall-watchdog";
  * `legion-phase-reminder`: a person reading the session tells the worker's own restart from an
  * assignment, and the phase check does not read it as a message from outside the session. */
 export const STALL_RESTART_MESSAGE = "legion-stall-restart";
+
+/** `none`: no reader takes a restart message from the session's entries; the model reads one
+ * only while it lies in its context, from the newest compaction's kept entries on. */
+export const STALL_RESTART_CARRY: CarryRuleDeclaration = {
+  name: STALL_RESTART_MESSAGE,
+  spec: { rule: "none" },
+};
 
 export interface StallAborterDeps {
   /** The handler context the plugin kept from `session_start`, which is where `abort` lives;

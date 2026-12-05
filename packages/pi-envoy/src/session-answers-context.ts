@@ -4,6 +4,7 @@ import {
   type SessionAnswersRead,
   sessionAnswersChanged,
 } from "@legion/envoy-client/session-answers";
+import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
 
@@ -275,6 +276,19 @@ export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undef
  * read, and the message it recorded then leaves the request.
  */
 export const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
+
+/** `all-on-path`, the newest 4 that read as one: a request rebuilds only an entry whose anchor it
+ * holds (`rebuilt`), a message from the newest compaction's kept entries on, and Oh My Pi appends
+ * the entry as it prepares a request while it writes the anchor through its message_end queue, so
+ * the newest entries can stand just before the cut with their anchor after it. */
+export const ANSWERS_SENT_CARRY: CarryRuleDeclaration = {
+  name: ANSWERS_SENT_ENTRY,
+  spec: {
+    rule: "all-on-path",
+    accepts: (entry) => entry.type === "custom" && isAnswersSent(entry.data),
+    limit: 4,
+  },
+};
 
 /** One answers message a request sent, as the session records it (`ANSWERS_SENT_ENTRY`'s data):
  *  `after`, the `messageKey` of the request's last message before the answers message was added,

@@ -1,4 +1,5 @@
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
+import { type CarryRuleDeclaration, entryPayload, withPayload } from "./carry-rules";
 
 /**
  * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
@@ -48,13 +49,53 @@ export const MOVED_COMMAND_REFUSAL =
  */
 export const HANDLED_ATTEMPT_ENTRY = "envoy-dispatch-handled-attempt";
 
+/**
+ * `newest`, every valid record folded into one entry: `{ handled: { <message_id>: [attempt, …] } }`,
+ * since both readers build a set from every record of every branch (`handledAttempts` for the
+ * accept check, `handledMessages` for the agent stream's restore), and a turn the compaction keeps
+ * can be tagged by a record written just before the cut. A record is ~40 bytes folded, one per
+ * delivered attempt of a person's message.
+ */
+export const HANDLED_ATTEMPT_CARRY: CarryRuleDeclaration = {
+  name: HANDLED_ATTEMPT_ENTRY,
+  spec: {
+    rule: "newest",
+    accepts: (entry) => entry.type === "custom" && handledOf(entry).length > 0,
+    fold: (kept, entry) => {
+      const handled: Record<string, number[]> = {};
+      for (const { messageId, attempt } of [...handledOf(kept), ...handledOf(entry)]) {
+        const attempts = handled[messageId] ?? [];
+        if (!attempts.includes(attempt)) handled[messageId] = [...attempts, attempt];
+      }
+      return withPayload(entry, { handled });
+    },
+  },
+};
+
 /** One attempt's key in the set of handled attempts: a message id and an attempt number. */
 export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
+/** The `{ message_id, attempt }` records `entry` holds: one, for a record, or each one a resume
+ *  record's fold of them holds (`HANDLED_ATTEMPT_CARRY`); none for any other entry. */
+function handledOf(entry: unknown): { readonly messageId: string; readonly attempt: number }[] {
+  const data = entryPayload(entry);
+  if (data === undefined) return [];
+  if (typeof data.message_id === "string" && typeof data.attempt === "number") {
+    return [{ attempt: data.attempt, messageId: data.message_id }];
+  }
+  const folded = data.handled;
+  if (typeof folded !== "object" || folded === null || Array.isArray(folded)) return [];
+  return Object.entries(folded).flatMap(([messageId, attempts]) =>
+    Array.isArray(attempts)
+      ? attempts.flatMap((attempt) => (typeof attempt === "number" ? [{ messageId, attempt }] : []))
+      : []
+  );
+}
+
 /** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written. */
+ *  holds, in the order written, a resume record's fold of them included. */
 function handledRecords(
   entries: readonly unknown[]
 ): { readonly messageId: string; readonly attempt: number }[] {
@@ -63,11 +104,7 @@ function handledRecords(
     if (typeof entry !== "object" || entry === null) continue;
     if (!("type" in entry) || entry.type !== "custom") continue;
     if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const { data } = entry;
-    if (!("message_id" in data) || typeof data.message_id !== "string") continue;
-    if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id });
+    records.push(...handledOf(entry));
   }
   return records;
 }

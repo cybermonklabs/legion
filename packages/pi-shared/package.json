@@ -17,6 +17,14 @@
       "types": "./src/pi-types.ts",
       "bun": "./src/pi-types.ts"
     },
+    "./carry-rules": {
+      "types": "./src/carry-rules.ts",
+      "bun": "./src/carry-rules.ts"
+    },
+    "./envoy-notice": {
+      "types": "./src/envoy-notice.ts",
+      "bun": "./src/envoy-notice.ts"
+    },
     "./role-claim-bridge": {
       "types": "./src/role-claim-bridge.ts",
       "bun": "./src/role-claim-bridge.ts"
@@ -120,6 +128,10 @@
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
+    },
+    "./test/carry-census": {
+      "types": "./test/carry-census.ts",
+      "bun": "./test/carry-census.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
