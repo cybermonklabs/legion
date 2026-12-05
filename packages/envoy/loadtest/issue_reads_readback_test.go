@@ -497,6 +497,20 @@ func TestMovedCensusLiveFields(t *testing.T) {
 					Facts: &seedArtifactFacts{Approval: &seedApproval{}}},
 			},
 		},
+		{
+			// PRJA-3 had one open ask at the census; the writes upload one more open ask block (doc-4),
+			// which a later capture read. One of its two children is claimed by a session whose
+			// origin holds a session_title.
+			Key: "PRJA-3", Children: 2, OpenAsks: 1, CensusOpenAsks: new(1),
+			Facts: &seedIssueFacts{
+				Children: []seedChildGroup{
+					{childGroupFacts: childGroupFacts{N: 1, Status: "done"}},
+					{childGroupFacts: childGroupFacts{N: 1, Status: "in_progress"},
+						Claim: actor{"id": "session-9", "kind": "session", "origin": map[string]any{"cwd": "cwd-9", "session_title": "title-9"}}},
+				},
+			},
+			Artifacts: []seedArtifact{{Name: "doc-4", Filename: "doc-4.md", Kind: "doc", Primary: true, Versions: 1}},
+		},
 	}
 	// doc-1 has 1 open ask block uploaded by writes (so census total open asks = 1 + 1 = 2) and is marked Moved in writes.json.
 	writes := writesFile{Documents: []writesDocument{
@@ -505,6 +519,9 @@ func TestMovedCensusLiveFields(t *testing.T) {
 			Asks:   []writesAsk{{State: "open"}}, Moved: true},
 		{Artifact: "doc-2", OwnerKind: "issue", Owner: "PRJA-1",
 			Newest: writesText{Number: 2, Bytes: 100}, Moved: false},
+		{Artifact: "doc-4", OwnerKind: "issue", Owner: "PRJA-3",
+			Newest: writesText{Number: 1, Bytes: 100, Blocks: []writesBlock{{Type: "ask", Bytes: 100}}},
+			Asks:   []writesAsk{{State: "open"}}},
 	}}
 	census := newMovedCensus(shapes, writes)
 	downloadLen := int64(512)
@@ -523,6 +540,45 @@ func TestMovedCensusLiveFields(t *testing.T) {
 					"artifacts":[{"kind":"doc","versions":[{},{},{},{}],"approval":{"state":"stale"}},{"kind":"doc","versions":[{},{}],"approval":{"state":"awaiting"}}],
 					"claim":{"actor":{"kind":"session"}},"holder_state":"live","last_seen":"2026-12-04T00:00:00Z","takeable_at":null}`, 0),
 			},
+		},
+		{
+			name: "v1-issue-read whose open asks and children's claims match the census is unmoved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-read", Route: "/api/v1/issues/{key}", TargetKind: targetIssue, From: "production",
+				Target: readTarget{Issue: "PRJA-3"},
+				Skeleton: testSkeletonOf(t, `{"key":"PRJA-3","open_asks":[{}],"artifacts":[{"kind":"doc","versions":[{}]}],
+					"children":[{"status":"done"},{"status":"in_progress","claim":{"actor":{"id":"s","kind":"session","origin":{"cwd":"c","session_title":"t"}}}}]}`, 0),
+			},
+		},
+		{
+			name: "v1-issue-read with open asks past the census's, counted with a later capture's, is moved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-read", Route: "/api/v1/issues/{key}", TargetKind: targetIssue, From: "production",
+				Target: readTarget{Issue: "PRJA-3"},
+				Skeleton: testSkeletonOf(t, `{"key":"PRJA-3","open_asks":[{},{}],"artifacts":[{"kind":"doc","versions":[{}]}],
+					"children":[{"status":"done"},{"status":"in_progress","claim":{"actor":{"id":"s","kind":"session","origin":{"cwd":"c","session_title":"t"}}}}]}`, 0),
+			},
+			wantMoved: "$.open_asks",
+		},
+		{
+			name: "v1-issue-read whose child's claim lost a key of its actor's origin is moved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-read", Route: "/api/v1/issues/{key}", TargetKind: targetIssue, From: "production",
+				Target: readTarget{Issue: "PRJA-3"},
+				Skeleton: testSkeletonOf(t, `{"key":"PRJA-3","open_asks":[{}],"artifacts":[{"kind":"doc","versions":[{}]}],
+					"children":[{"status":"done"},{"status":"in_progress","claim":{"actor":{"id":"s","kind":"session","origin":{"cwd":"c"}}}}]}`, 0),
+			},
+			wantMoved: "$.children[].claim.actor.origin.session_title",
+		},
+		{
+			name: "v1-issue-read whose unclaimed child became claimed is moved",
+			entry: skeletonEntry{
+				Variant: "v1-issue-read", Route: "/api/v1/issues/{key}", TargetKind: targetIssue, From: "production",
+				Target: readTarget{Issue: "PRJA-3"},
+				Skeleton: testSkeletonOf(t, `{"key":"PRJA-3","open_asks":[{}],"artifacts":[{"kind":"doc","versions":[{}]}],
+					"children":[{"status":"done","claim":{"actor":{"id":"u","kind":"user"}}},{"status":"in_progress","claim":{"actor":{"id":"s","kind":"session","origin":{"cwd":"c","session_title":"t"}}}}]}`, 0),
+			},
+			wantMoved: "$.children[].claim",
 		},
 		{
 			name: "v1-issue-summary whose documents' newest versions match the census is unmoved",

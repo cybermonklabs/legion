@@ -61,6 +61,10 @@ type Shape struct {
 	AnsweredAsks int `json:"answered_asks,omitempty"`
 	ResolvedAsks int `json:"resolved_asks,omitempty"`
 	OwnComments  int `json:"own_comments,omitempty"`
+	// CensusOpenAsks is the census's own count of the issue's open asks, before the writes'
+	// uploads took the open ask blocks they make again from OpenAsks: the read-back holds
+	// production's open asks to it (loadgen's movedCensus). The seed writes nothing of it.
+	CensusOpenAsks *int `json:"census_open_asks,omitempty"`
 	// Claim is who holds the issue, nil for nobody; Route its route's placeholder (route-<n>),
 	// stored as the session route session:route-<n>, "" for none.
 	Claim *Claim `json:"claim,omitempty"`

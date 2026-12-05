@@ -791,10 +791,13 @@ func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]s
 	if got, has := nodes["$.children"]; has {
 		if want := arrayFact(shape.Children); !maps.Equal(got, want) {
 			*reasons = append(*reasons, fmt.Sprintf("$.children: production %s, census %s", factsText(got), factsText(want)))
-		} else if gotStatus, hasStatus := nodes["$.children[].status"]; hasStatus && shape.Facts != nil {
-			if wantStatus, ok := childStatusFacts(shape.Facts.Children, shape.Children); ok && !maps.Equal(gotStatus, wantStatus) {
-				*reasons = append(*reasons, fmt.Sprintf("$.children[].status: production %s, census %s", factsText(gotStatus), factsText(wantStatus)))
+		} else if shape.Facts != nil {
+			if gotStatus, hasStatus := nodes["$.children[].status"]; hasStatus {
+				if wantStatus, ok := childStatusFacts(shape.Facts.Children, shape.Children); ok && !maps.Equal(gotStatus, wantStatus) {
+					*reasons = append(*reasons, fmt.Sprintf("$.children[].status: production %s, census %s", factsText(gotStatus), factsText(wantStatus)))
+				}
 			}
+			childClaimsMoved(nodes, shape.Facts.Children, reasons)
 		}
 	}
 	if e.Route == "/api/v1/issues/{key}" && nodes["$.key"] != nil {
@@ -805,7 +808,13 @@ func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]s
 		}
 	}
 	if got, has := nodes["$.open_asks"]; has {
+		// The census's own count of open asks, never one a later capture read
+		// (dispatch://INFRA-7290/comment/b944723b-583e-4bdf-b9b9-80271655177d); a shape built before
+		// it carried that count holds its open asks less the ask blocks the writes upload open.
 		want := arrayFact(shape.OpenAsks + c.uploaded[shape.Key]["open"])
+		if shape.CensusOpenAsks != nil {
+			want = arrayFact(*shape.CensusOpenAsks)
+		}
 		if !maps.Equal(got, want) {
 			*reasons = append(*reasons, fmt.Sprintf("$.open_asks: production %s, census %s", factsText(got), factsText(want)))
 		}
@@ -817,6 +826,57 @@ func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]s
 	}
 	if got, has := nodes["$.claim"]; has {
 		claimMoved(nodes, got, shape, reasons)
+	}
+}
+
+// childClaimsMoved adds a reason where production's children's claims differ from the census's:
+// how many children hold a claim ($.children[].claim, which an unclaimed child omits) and, under
+// each, the keys of its actor and of the actor's origin, each counted once for each child that
+// holds it (dispatch://INFRA-7290/comment/b944723b-583e-4bdf-b9b9-80271655177d). Production can
+// claim a child again between the census and the skeleton capture with an actor of other keys.
+func childClaimsMoved(nodes map[string]map[string]int, groups []seedChildGroup, reasons *[]string) {
+	want := map[string]int{}
+	var keys func(prefix string, a map[string]any, n int)
+	keys = func(prefix string, a map[string]any, n int) {
+		for key, value := range a {
+			path := prefix + "." + key
+			want[path] += n
+			if nested, ok := value.(map[string]any); ok {
+				keys(path, nested, n)
+			}
+		}
+	}
+	for _, g := range groups {
+		if g.Claim == nil {
+			continue
+		}
+		want["$.children[].claim"] += g.N
+		want["$.children[].claim.actor"] += g.N
+		keys("$.children[].claim.actor", g.Claim, g.N)
+	}
+	got := map[string]int{}
+	for path, facts := range nodes {
+		// An array of the actor (an act's scopes) counts as its key alone, as the census's
+		// signature names it; its elements' paths are not keys.
+		if path != "$.children[].claim" && !strings.HasPrefix(path, "$.children[].claim.actor") ||
+			strings.Contains(strings.TrimPrefix(path, "$.children[]"), "[]") {
+			continue
+		}
+		for fact, n := range facts {
+			if fact != "null" {
+				got[path] += n
+			}
+		}
+	}
+	for path := range maps.Keys(want) {
+		if _, held := got[path]; !held {
+			got[path] = 0
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(got)) {
+		if got[path] != want[path] {
+			*reasons = append(*reasons, fmt.Sprintf("%s: production %d, census %d", path, got[path], want[path]))
+		}
 	}
 }
 

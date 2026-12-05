@@ -41,28 +41,32 @@ import (
 // The shape file's form, which seed-issue-shape reads with every unknown field refused: its
 // Shape, Artifact and VersionRead (internal/dispatch/cmd/seed-issue-shape/shape_test.go).
 type seedShape struct {
-	Source           string         `json:"source"`
-	Key              string         `json:"key,omitempty"`
-	SourcesProject   string         `json:"sources_project,omitempty"`
-	CreatedAt        *time.Time     `json:"created_at,omitempty"`
-	Artifacts        []seedArtifact `json:"artifacts,omitempty"`
-	Children         int            `json:"children,omitempty"`
-	Subtree          *seedSubtree   `json:"subtree,omitempty"`
-	BlockedIssues    int            `json:"blocked_issues,omitempty"`
-	OpenAsks         int            `json:"open_asks,omitempty"`
-	AnsweredAsks     int            `json:"answered_asks,omitempty"`
-	ResolvedAsks     int            `json:"resolved_asks,omitempty"`
-	OwnComments      int            `json:"own_comments,omitempty"`
-	Claim            *seedClaim     `json:"claim,omitempty"`
-	Route            string         `json:"route,omitempty"`
-	CitingDocuments  int            `json:"citing_documents,omitempty"`
-	BlockRelations   int            `json:"block_relations,omitempty"`
-	CurrentRelations int            `json:"current_relations,omitempty"`
-	TupleRows        int            `json:"tuple_rows,omitempty"`
-	DocumentMentions int            `json:"document_mentions,omitempty"`
-	Comments         seedItemLinks  `json:"comments,omitzero"`
-	Messages         seedItemLinks  `json:"messages,omitzero"`
-	Asks             seedItemLinks  `json:"asks,omitzero"`
+	Source         string         `json:"source"`
+	Key            string         `json:"key,omitempty"`
+	SourcesProject string         `json:"sources_project,omitempty"`
+	CreatedAt      *time.Time     `json:"created_at,omitempty"`
+	Artifacts      []seedArtifact `json:"artifacts,omitempty"`
+	Children       int            `json:"children,omitempty"`
+	Subtree        *seedSubtree   `json:"subtree,omitempty"`
+	BlockedIssues  int            `json:"blocked_issues,omitempty"`
+	OpenAsks       int            `json:"open_asks,omitempty"`
+	AnsweredAsks   int            `json:"answered_asks,omitempty"`
+	ResolvedAsks   int            `json:"resolved_asks,omitempty"`
+	OwnComments    int            `json:"own_comments,omitempty"`
+	// CensusOpenAsks is the census line's own count of open asks, which markTextTargets leaves as
+	// it is while it takes from OpenAsks the open ask blocks the writes' uploads make again: the
+	// read-back holds production's open asks to the census alone (movedCensus.issueMoved).
+	CensusOpenAsks   *int          `json:"census_open_asks,omitempty"`
+	Claim            *seedClaim    `json:"claim,omitempty"`
+	Route            string        `json:"route,omitempty"`
+	CitingDocuments  int           `json:"citing_documents,omitempty"`
+	BlockRelations   int           `json:"block_relations,omitempty"`
+	CurrentRelations int           `json:"current_relations,omitempty"`
+	TupleRows        int           `json:"tuple_rows,omitempty"`
+	DocumentMentions int           `json:"document_mentions,omitempty"`
+	Comments         seedItemLinks `json:"comments,omitzero"`
+	Messages         seedItemLinks `json:"messages,omitzero"`
+	Asks             seedItemLinks `json:"asks,omitzero"`
 	// Facts is the census's issue facts (the facts contract,
 	// dispatch://INFRA-7290/artifact/facts-contract-md, §4), where its line gives them.
 	Facts *seedIssueFacts `json:"facts,omitempty"`
@@ -590,7 +594,7 @@ func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShap
 	shape := seedShape{
 		Source: "census issue line", Key: key, SourcesProject: sourcesProject, CreatedAt: line.CreatedAt,
 		Children: line.Children, BlockedIssues: line.Blocks,
-		OpenAsks: line.Asks.Open, AnsweredAsks: line.Asks.Answered, ResolvedAsks: line.Asks.Resolved,
+		OpenAsks: line.Asks.Open, AnsweredAsks: line.Asks.Answered, ResolvedAsks: line.Asks.Resolved, CensusOpenAsks: new(line.Asks.Open),
 		OwnComments: line.Comments,
 	}
 	if line.Children > 0 || line.Subtree.Size > 0 {
