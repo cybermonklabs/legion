@@ -545,8 +545,8 @@ type rigDaemonPush struct {
 // installRigPushHook makes a push of the issue branch wait for the synchronize event.
 // An immediate PR read then sees the new head, not the watcher's previous answer.
 // In an own-work world the hook first records every ref update in pushes.log and pins its commits
-// (ownWorkPushRecord), and the origin refuses any push to refs/rig-evidence, so a pane cannot
-// remove a pin.
+// (ownWorkPushRecord), and the origin refuses any push to refs/rig-evidence, so no push can
+// create, move or delete a pin.
 func installRigPushHook(t *testing.T, git fixturegit.Runner, origin, branch string, ownWork bool) {
 	t.Helper()
 	var script strings.Builder

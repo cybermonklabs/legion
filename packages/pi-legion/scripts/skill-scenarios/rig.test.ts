@@ -7104,7 +7104,8 @@ describe("own-work arms", () => {
   // Catches: a case set run once on a family where each case needs five runs, runs of one case
   // whose numbers or slots another run or the other family's take, a retry outside its run's
   // block, and a restart that runs a complete case again. Its control: without
-  // SKILL_SCENARIOS_CASE_RUNS, each case runs once, with the slot it had before.
+  // SKILL_SCENARIOS_CASE_RUNS, each case runs once, as runs 1 and 2, on a slot of its family and
+  // bundle with no run number.
   test("an own-work case batch runs each case five times on its family, one pass over the cases at a time", () => {
     const cases = ownCases();
     const batch = (work: string, env: Record<string, string>) => {
@@ -7179,7 +7180,8 @@ describe("own-work arms", () => {
 
   // Catches: an own-work Job that runs a family it was not asked for, or not the one it was, takes
   // another family than claude by default, or runs each case once; and a --family that changes
-  // any other Job, which runs claude and then gpt, each case once, as before.
+  // any other Job. Its control: a retro-defect Job batches claude and then gpt with no
+  // SKILL_SCENARIOS_CASE_RUNS, ends on its forward-cell, and refuses --family.
   test("--family names the own-work Job's families, claude by default, each with five runs of every case; any other Job refuses it", () => {
     const job = plantedTextsJob();
     const cases = ownCases();
@@ -7254,5 +7256,32 @@ describe("own-work arms", () => {
     const walk = run(["owner-walk", "head", "--family", "gpt"]);
     expect({ code: walk.code, calls: walk.calls }).toEqual({ code: 2, calls: "" });
     expect(walk.stderr).toContain("--family is an own-work Job's option: an owner-walk Job");
+  });
+
+  // Catches: a Job of a world that is not own-work run with an inherited SKILL_SCENARIOS_CASE_RUNS
+  // or SKILL_SCENARIOS_LABEL_FILES, which rig.sh reads for every world: its batch would run each
+  // case that many times, and its label tree take its manifest's files from that directory. Its
+  // control: an own-work Job given both runs, each case five times.
+  test("a Job of a world that is not own-work refuses an inherited SKILL_SCENARIOS_CASE_RUNS or SKILL_SCENARIOS_LABEL_FILES", () => {
+    const job = plantedTextsJob();
+    const inherited = { SKILL_SCENARIOS_CASE_RUNS: "2", SKILL_SCENARIOS_LABEL_FILES: job.repo };
+    for (const [name, value] of Object.entries(inherited)) {
+      const refused = job.run(
+        ["forward-only", "head", "--world", "retro-defect", "--cases", job.cases],
+        { ...ownEnv(), [name]: value }
+      );
+      expect({ name, code: refused.code, calls: refused.calls }).toEqual({
+        name,
+        code: 2,
+        calls: "",
+      });
+      expect(refused.stderr).toContain(`'retro-defect' is no own-work world; unset ${name}`);
+    }
+    const own = job.run(["forward-only", "head", "--world", "own-work-2", "--cases", ownCases()], {
+      ...ownEnv(),
+      ...inherited,
+    });
+    expect({ code: own.code, stderr: own.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(own.env).toBe("world=own-work-2 family=claude runs=5 model=claude-opus-5-5 scorer=\n");
   });
 });

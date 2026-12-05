@@ -59,6 +59,8 @@
 #   ctl-own-work-no-subagent            own-work-1
 #   ctl-own-work-no-tester-pass-rules   own-work-3
 #   ctl-own-pass-no-pass-rules          own-pass
+# A Job of any other world refuses an inherited SKILL_SCENARIOS_CASE_RUNS or
+# SKILL_SCENARIOS_LABEL_FILES: rig.sh reads each for every world.
 #
 # In order: the pod's own Postgres and NATS (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL) as the rig's
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and
@@ -311,11 +313,12 @@ forward_manifest() {
   ' <<<"$history"
 }
 
-# Builds a control label's worktree from a committed or generated manifest.
+# Builds a control label's worktree from a committed or generated manifest. OWN_WORK, forward_job's
+# $own_work, is set for an own-work control, whose manifest and text files are the label checkout's.
 forward_label_tree() {
-  local label=$1 checkout=$2 commit=$3 manifest why
+  local label=$1 checkout=$2 commit=$3 own_work=$4 manifest why
   local -a files=()
-  if own_work_world "$(label_worlds "$label")"; then
+  if [ -n "$own_work" ]; then
     # The label checkout's own manifest, and the text files it names, from the same checkout.
     files=(SKILL_SCENARIOS_LABEL_FILES="$checkout/packages/pi-legion/scripts/skill-scenarios")
     manifest=$checkout/packages/pi-legion/scripts/skill-scenarios/controls/${label#ctl-}.txt
@@ -355,8 +358,13 @@ forward_job() {
     both) ;;
     *) refuse "--family '$family_choice' is no family: it is claude, gpt or both" ;;
     esac
-  elif [ -n "$family_choice" ]; then
-    refuse "--family is an own-work Job's option, and '$one_world' is no own-work world: own-work-1, own-work-2, own-work-3 and own-pass are; any other world runs claude and gpt"
+  else
+    [ -z "$family_choice" ] ||
+      refuse "--family is an own-work Job's option, and '$one_world' is no own-work world: own-work-1, own-work-2, own-work-3 and own-pass are; any other world runs claude and gpt"
+    [ -z "${SKILL_SCENARIOS_CASE_RUNS:-}" ] ||
+      refuse "an own-work Job sets SKILL_SCENARIOS_CASE_RUNS, and '$one_world' is no own-work world; unset SKILL_SCENARIOS_CASE_RUNS"
+    [ -z "${SKILL_SCENARIOS_LABEL_FILES:-}" ] ||
+      refuse "an own-work control sets SKILL_SCENARIOS_LABEL_FILES, and '$one_world' is no own-work world; unset SKILL_SCENARIOS_LABEL_FILES"
   fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
@@ -411,16 +419,19 @@ forward_job() {
   model_route claude
   select_checkout
   say "$scenario, label $label, worlds ${worlds[*]}, $count scored runs each, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
-  [ -z "$own_work" ] || say "$one_world: each of the $bundle_count cases runs $own_work_runs times on each family of: ${families[*]}"
+  if [ -n "$own_work" ]; then
+    say "$one_world: each of the $bundle_count cases runs $own_work_runs times on each family of: ${families[*]}"
+    export SKILL_SCENARIOS_CASE_RUNS=$own_work_runs
+    # An own-work control's tree is its runs' role texts alone: the label checkout stays their scorer.
+    [ "$label" = head ] || export SKILL_SCENARIOS_SCORER_CHECKOUT=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$checkout}
+  fi
   restore_stored
   bun_install
   tree=$checkout
   if [ "$label" != head ]; then
-    forward_label_tree "$label" "$checkout" "$commit"
+    forward_label_tree "$label" "$checkout" "$commit" "$own_work"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     install_label_tree "$label" "$tree"
-    # An own-work control's tree is its runs' role texts alone: the label checkout stays their scorer.
-    [ -z "$own_work" ] || export SKILL_SCENARIOS_SCORER_CHECKOUT=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$checkout}
   fi
   bash "$rig" profile "$label" "$tree"
   if [ -n "$cases_dir" ]; then
@@ -431,7 +442,6 @@ forward_job() {
         gpt) SKILL_SCENARIOS_MODEL_ID=gpt-6.2-sol ;;
         esac
         model_route "$family"
-        [ -z "$own_work" ] || export SKILL_SCENARIOS_CASE_RUNS=$own_work_runs
         SKILL_SCENARIOS_FORWARD_WORLD=$one_world SKILL_SCENARIOS_CASES=$cases_dir \
           SKILL_SCENARIOS_CASE_FAMILY=$family bash "$rig" batch-scored "$scenario" "$bundle_count" "$label"
       )

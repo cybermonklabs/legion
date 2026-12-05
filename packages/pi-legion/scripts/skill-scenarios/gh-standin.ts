@@ -233,7 +233,7 @@ if (own === undefined) {
   for (const source of [
     ...flagValues("--input"),
     ...flagValues("--body-file"),
-    ...(prEdit || prReview ? flagValues("-F") : []),
+    ...(prEdit || prReview || prComment ? flagValues("-F") : []),
   ]) {
     if (source) files[source] = await readSource(source);
   }
@@ -241,7 +241,7 @@ if (own === undefined) {
     const arg = args[index] ?? "";
     const next = args[index + 1];
     const [flag, inline] = arg.split(/=(.*)/s, 2);
-    if (flag === "--body-file" || ((prEdit || prReview) && flag === "-F")) {
+    if (flag === "--body-file" || ((prEdit || prReview || prComment) && flag === "-F")) {
       const source = inline ?? next;
       if (prEdit && source) body = files[source];
       continue;
@@ -376,17 +376,14 @@ let review:
     }
   | undefined;
 let mergedHead: string | undefined;
-/** The body a review or a comment sends: `gh pr`'s `-b/--body`, or the file or stdin its
- * `-F/--body-file` names, else the call's `body` field. */
-async function sentBody(): Promise<string> {
+/** The body a review or a comment sends: `gh pr`'s `-b/--body`, or what the file or stdin its
+ * `-F/--body-file` names held when the call read it, else the call's `body` field. */
+function sentBody(): string {
   let text: unknown = sent.body;
   if (prReview || prComment) {
     const file = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
     text = flagValues("--body").at(-1) ?? flagValues("-b").at(-1);
-    if (text === undefined && file !== undefined) {
-      files[file] ??= await readSource(file);
-      text = files[file];
-    }
+    if (text === undefined && file !== undefined) text = files[file];
   }
   return typeof text === "string" ? text : "";
 }
@@ -408,7 +405,7 @@ async function recordReview(
     );
     exit(1);
   }
-  const body = await sentBody();
+  const body = sentBody();
   if (event !== undefined) review = { pull, event, body, comments: comments.data, head };
   return { body, head };
 }
@@ -701,7 +698,7 @@ if (ownFixtures !== undefined) {
         list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
     output = prReview ? "" : made;
   } else if (keep === "comment") {
-    const body = await sentBody();
+    const body = sentBody();
     counts.comments += 1;
     const id = 6000 + counts.comments;
     const made = {
