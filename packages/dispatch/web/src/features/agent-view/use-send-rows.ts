@@ -227,22 +227,22 @@ function reconcile(
   const deferred = new Map<string, DeferredTurn>();
   const seen = new Set<string>();
 
-  // Only the in-flight Send can hold a tag that does not match its body. Once acknowledged,
-  // even a tag previously held for that attempt needs a match to wait for the stored read.
+  // Keep the original holder first; only a new tag can go to the first in-flight Send.
+  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read.
   function deferTurn(streamedId: string, turn: DispatchTurn): DeferredTurn | undefined {
     const prior = previous?.deferred.get(streamedId)?.slot;
     if (prior === undefined && previous?.seen.has(streamedId)) return undefined;
     const holder = prior ?? firstInFlight;
-    if (holder === undefined) {
-      const slot = awaitingRead.find((slot) => matchTurnBody(turn, slot.body) !== undefined);
-      return slot === undefined ? undefined : { matchesBody: true, slot };
+    const slot = holder === undefined ? undefined : slots.get(holder.rowKey);
+    const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
+    if (current !== undefined && holdsStreamTurns(current)) {
+      const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
+      if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
     }
-    const slot = slots.get(holder.rowKey);
-    if (slot === undefined || slot.attemptId !== holder.attemptId || !holdsStreamTurns(slot)) {
-      return undefined;
-    }
-    const matchesBody = matchTurnBody(turn, sendSlotBody(slot)) !== undefined;
-    return slot.kind === "acknowledged" && !matchesBody ? undefined : { matchesBody, slot };
+    const acknowledged = awaitingRead.find(
+      (candidate) => candidate !== current && matchTurnBody(turn, candidate.body) !== undefined
+    );
+    return acknowledged === undefined ? undefined : { matchesBody: true, slot: acknowledged };
   }
 
   for (const [streamedId, turn] of turns) {

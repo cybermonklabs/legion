@@ -2699,6 +2699,76 @@ test.each(["before", "after"] as const)(
   }
 );
 
+test.each(["posted", "acknowledged"] as const)(
+  "a lost-answer Send keeps its tagged turn in one row when a later Send is %s before GET",
+  async (laterAnswer) => {
+    const { createAgentMessage, held } = holdSends();
+    const read = Promise.withResolvers<AgentConversationRead[]>();
+    const committed = new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
+    const first = message("first-send", "First Send with a lost answer");
+    const second = message("second-send", "Second Send with a different body");
+    const unrelated = "A tagged turn that matches neither Send";
+    const view = renderLiveView({
+      agentState: {},
+      messages: read.promise,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const user = userEvent.setup();
+
+    try {
+      await modeSettled("steer");
+      await sendFromLiveView(user, first.body);
+      const original = await screen.findByTestId("agent-send-held");
+      const originalText = within(original).getByText(first.body);
+      const expectOneOriginal = () => {
+        expect(screen.getByText(first.body)).toBe(originalText);
+        expect(original).toContainElement(originalText);
+      };
+
+      await waitFor(() => expect(held).toHaveLength(1));
+      await act(async () => {
+        held[0]?.reject(committed);
+      });
+      await waitFor(() => expect(original).toHaveAttribute("data-testid", "agent-message-user"));
+
+      await sendFromLiveView(user, second.body);
+      const laterRow = await screen.findByTestId("agent-send-held");
+      expect(within(laterRow).getByText(second.body)).toBeVisible();
+      await waitFor(() => expect(held).toHaveLength(2));
+      const at = Date.now();
+      view.frame(userFrame(1, at, first.body, first.id));
+      view.frame(userFrame(2, at + 1, unrelated, "unrelated"));
+      expectOneOriginal();
+      expect(screen.queryByText(unrelated)).not.toBeInTheDocument();
+
+      await act(async () => {
+        if (laterAnswer === "posted") held[1]?.resolve(second);
+        else held[1]?.reject(committed);
+      });
+      await waitFor(() => expect(laterRow).toHaveAttribute("data-testid", "agent-message-user"));
+      expectOneOriginal();
+      expect(screen.getByText(unrelated)).toBeVisible();
+      expect(original).not.toHaveAttribute("data-dispatch-turn");
+      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+
+      const [key] = sentKeys(createAgentMessage);
+      if (key === undefined) throw new Error("First Send did not reach Dispatch");
+      await act(async () => {
+        read.resolve([{ message: { ...first, send_request_key: key }, replies: [] }]);
+      });
+      await waitFor(() =>
+        expect(original).toHaveAttribute("data-dispatch-turn", `dispatch:${first.id}`)
+      );
+      expectOneOriginal();
+    } finally {
+      await act(async () => {
+        read.resolve([]);
+      });
+    }
+  }
+);
+
 test.each(["before", "after"] as const)(
   "a Send with no POST answer shows a shell refusal while GET is held, with the refusal %s acknowledgement",
   async (frameOrder) => {
