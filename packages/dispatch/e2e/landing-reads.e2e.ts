@@ -102,6 +102,7 @@ import {
   inboxThreadSeed,
   type Landing,
   landingsOf,
+  openLanding,
   outlineSeed,
   outlineTabSeed,
   PAGES,
@@ -110,7 +111,6 @@ import {
   seedWorld,
 } from "./landing-reads-seed";
 import { type Browser, expect, type Page, type Request, test } from "./test";
-import { asUser } from "./users";
 
 /** The bound on every landing: at most this many waves. */
 const WAVE_BOUND = 2;
@@ -268,20 +268,15 @@ function waterfallOf({ landing, reads, routeChunk, waves }: Measurement): string
 /**
  * Drives one cold landing and measures it.
  *
- * The context is this landing's own: a context signed in afresh as the landing's reader holds no
- * query cache, no HTTP cache and no parsed chunk of a page an earlier landing opened, which is
- * what makes the landing cold. The window runs from the navigation until the page's own content
- * is visible; a read that started inside it is counted whether or not its answer had come back
- * by then.
+ * The context is this landing's own (`openLanding`), with the chunk the landing holds held: a
+ * context signed in afresh as the landing's reader holds no query cache, no HTTP cache and no
+ * parsed chunk of a page an earlier landing opened, which is what makes the landing cold. The
+ * window runs from the navigation until the page's own content is visible; a read that started
+ * inside it is counted whether or not its answer had come back by then.
  */
 async function land(browser: Browser, landing: Landing): Promise<Measurement> {
-  const context = await asUser(browser, landing.reader ?? "alice");
+  const { context, tab } = await openLanding(browser, landing, { withHold: true });
   try {
-    await landing.prepare?.(context);
-    const tab = await context.newPage();
-    if (landing.viewport !== undefined) {
-      await tab.setViewportSize(landing.viewport);
-    }
     const from = performance.now();
     const { ended, reads } = recordReads(tab, from);
     let routeChunk: Measurement["routeChunk"];

@@ -1,9 +1,10 @@
 /**
- * The reads a cold landing sends and the waves they fall in, for a landing row that measures one
- * page while it holds a chunk (`e2e/landing-reads-held-margin.e2e.ts`). What a READ and a WAVE
- * are is what `e2e/landing-reads.e2e.ts` says they are: a GET whose path begins `/api/` or
- * `/auth/`; a wave is a group of reads none of which starts after the first response of that
- * group arrives. `wavesOf` below is that row's rule, written once here for the rows that read it.
+ * The reads a cold landing sends and the waves they fall in, for the landing rows that measure a
+ * page while they hold its chunks (`e2e/landing-reads-held-margin.e2e.ts`,
+ * `e2e/landing-reads-held-chunks.e2e.ts`). What a READ and a WAVE are is what
+ * `e2e/landing-reads.e2e.ts` says they are: a GET whose path begins `/api/` or `/auth/`; a wave is
+ * a group of reads none of which starts after the first response of that group arrives. `wavesOf`
+ * below is that row's rule, written once here for the rows that read it.
  */
 import type { Page, Request } from "@playwright/test";
 

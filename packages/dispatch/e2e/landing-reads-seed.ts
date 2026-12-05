@@ -1,5 +1,11 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
-import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import type { GraphReferences, LandingResponse, Message } from "../web/src/api/types";
 import { rowLastActivityAt } from "../web/src/features/inbox/list-row";
@@ -48,12 +54,14 @@ import { referencesTo } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { LANDING_PATH } from "./landing";
 import { issueReferenceName } from "./reference-surfaces";
+import { asUser } from "./users";
 
 /**
- * What `e2e/landing-reads.e2e.ts` lands on: the world it seeds, the checks that read each part of
- * that world back before anything is measured, and the landings that open it. The row file holds
- * the measurement and the test; this file holds what they measure, so a landing and the seed it
- * opens are read side by side.
+ * What `e2e/landing-reads.e2e.ts` and `e2e/landing-reads-held-chunks.e2e.ts` land on: the world
+ * they seed, the checks that read each part of that world back before anything is measured, the
+ * landings that open it and the one way a landing's context is opened (`openLanding`). Each row
+ * file holds its measurement and its test; this file holds what they measure, so a landing and
+ * the seed it opens are read side by side.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -124,10 +132,14 @@ export interface Landing {
    *  (`web/src/app.tsx`, `preloadRouteChunk`). The Inbox has none: the entry itself draws it, so
    *  there is no chunk of its own to start. */
   readonly routeChunk?: RegExp;
-  /** Prepares the landing's own context before its navigation: the landing of a reader who
-   *  turned the new issue page on stores that choice here (`withIssuePage`), since each landing
-   *  is a context of its own, and a landing that holds a chunk holds it here. */
+  /** Sets up the reader's state in the landing's own context before its navigation: the landing
+   *  of a reader who turned the new issue page on stores that choice here (`withIssuePage`),
+   *  since each landing is a context of its own. It holds no chunk; `hold` does. */
   readonly prepare?: (context: BrowserContext) => Promise<void>;
+  /** Holds a chunk in the landing's own context before its navigation, where the landing is one
+   *  that holds a chunk. It stands apart from `prepare` so that a row which holds chunks of its
+   *  own (`e2e/landing-reads-held-chunks.e2e.ts`) can set up the reader's state without it. */
+  readonly hold?: (context: BrowserContext) => Promise<void>;
   /** Who the landing is signed in as, alice where it names nobody. Each Inbox opened on a thread
    *  has a reader of its own, since the Inbox opens on its reader's top row and each reader has
    *  one. */
@@ -1230,17 +1242,17 @@ export function landingsOf(world: World): Landing[] {
       // comes after the landing's answer on every run, and the landing measures whether the page
       // waits for Dashboard's chunk and sends Dashboard's reads beside its slots' own
       // (`web/src/features/issue-page/IssuePage.tsx`). Its content, its own data, its bound of
-      // reads and the rest of its preparation are the outline reader's landing's.
+      // reads and its reader's state (`prepare`) are the outline reader's landing's; the hold is
+      // its own.
       ...outlineIssue,
       name: "issue page of an outline reader with Dashboard's chunk held",
-      prepare: async (context) => {
+      hold: async (context) => {
         await context.route(DASHBOARD_CHUNK, async (route) => {
           const held = Promise.withResolvers<void>();
           setTimeout(held.resolve, DASHBOARD_HOLD_MS);
           await held.promise;
           await route.continue();
         });
-        await outlineIssue.prepare?.(context);
       },
     },
     inboxThread("inbox opened on a comment thread", world.inboxComment),
@@ -1371,4 +1383,32 @@ export function landingsOf(world: World): Landing[] {
       viewport: { height: 800, width: 1024 },
     },
   ];
+}
+
+/**
+ * Opens `landing`'s own context and its tab, as each row that lands on it does. The context is
+ * signed in afresh as the landing's reader, so it holds no query cache, no HTTP cache and no
+ * parsed chunk of a page an earlier landing opened, which is what makes the landing cold. It
+ * holds the reader's state `prepare` sets up, and the chunk `hold` holds where `withHold` asks for
+ * it; the tab opens at the landing's viewport. The caller closes the context, which is closed
+ * here only where opening it failed.
+ */
+export async function openLanding(
+  browser: Browser,
+  landing: Landing,
+  { withHold }: { readonly withHold: boolean }
+): Promise<{ readonly context: BrowserContext; readonly tab: Page }> {
+  const context = await asUser(browser, landing.reader ?? "alice");
+  try {
+    if (withHold) await landing.hold?.(context);
+    await landing.prepare?.(context);
+    const tab = await context.newPage();
+    if (landing.viewport !== undefined) {
+      await tab.setViewportSize(landing.viewport);
+    }
+    return { context, tab };
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
 }
