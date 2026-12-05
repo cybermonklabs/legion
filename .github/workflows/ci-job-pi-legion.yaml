@@ -130,6 +130,11 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader go-cpu-exec.py runs around each test binary label-texts.sh
+      # runs for the kept-notice row's batches (rig.sh's label_texts; go-cpu-exec.py's header).
+      - name: Build pg-counters for pi-legion
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - run: bun install --frozen-lockfile
       - name: Build contracts for pi-legion
         run: bun run build
@@ -154,6 +159,27 @@ jobs:
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      # The go test events of the label's test binaries, which label-texts.sh writes into
+      # $RUNNER_TEMP/go-test-events for each batch of rig.test.ts's kept-notice row (rig.sh's
+      # label_texts sets LABEL_TEXTS_EVENTS on a runner), beside their wrapper rows and spans. That
+      # row runs only where it finds the pinned Oh My Pi and Docker, and says UNKNOWN and runs no
+      # batch elsewhere, so the check and the upload run where that directory exists: a run that
+      # ran no batch keeps nothing, and one that ran a binary but kept no events fails the check.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: See whether a label-texts run kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then kept=true; else kept=false; fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Check the job kept go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-check
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run

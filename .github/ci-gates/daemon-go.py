@@ -38,6 +38,8 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # scratch-Dispatch tests start.
     ceiling_run(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
 ], exact=[
+    pg_counters_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE),
+    pg_counters_step(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
     # check-ci-filters.sh reduces only a one-line go test, so each legs step's whole script is
     # pinned, as the envoy-go unit step's is: its packages come from .github/scripts/go_legs.py
     # through xargs, and it carries a -skip besides, neither of which is a form that check
@@ -127,7 +129,9 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE)
   + install_gotestsum(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
-  + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE))
+  + go_test_events_check(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_cpu_exec(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON_FILE)
+  + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
+  + go_test_events_check(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_cpu_exec(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON_FILE))
 GATE = with_reads(GATE, [
     Read('packages/daemon/**', "filter daemon_go_tests held packages/daemon/** by hand before the filters were computed: it selected 171 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/cipher/policy/**', "filter daemon_go_tests held packages/envoy/internal/cipher/policy/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),

@@ -28,6 +28,11 @@ on:
 # check.
 env:
   GOPROXY: https://proxy.golang.org|direct
+  # Every go test of this file runs each test binary through the wrapper, which records its CPU
+  # time and each Postgres server's checkpoint counters around it; go vet, list and build ignore
+  # -exec.
+  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   envoy-go-claim-model:
@@ -85,6 +90,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-claim-model
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -103,8 +112,11 @@ jobs:
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/claim-model.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 40m -v -run '^(TestTheClaimModelsRulesAreTheSQLsRules|TestTheMentionSenderClaimModel)$' ./internal/dispatch/api
         working-directory: packages/envoy
 
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

@@ -19,6 +19,7 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
                          ENVOY_RACE_FILE)]
      + ENVOY_FORCED_ORDER_RUNS,
      exact=[
+         pg_counters_step(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE),
          # check-ci-filters.sh reduces only a one-line go test, so the legs' race step is pinned
          # whole: its packages come from .github/scripts/go_legs.py through xargs. The Run names
          # every package of every race leg, as go-legs.yaml lists them: each leg runs the step over
@@ -38,7 +39,8 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
      + forced_order_reads(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)
      + ENVOY_FORCED_ORDER_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
-     + install_gotestsum(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_test_events(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE))
+     + install_gotestsum(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_test_events(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)
+     + go_test_events_check(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_cpu_exec(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "envoy_go_race held packages/envoy/** by hand before the filters were computed. "
          "Leave out .md files: the job's tests read only the Markdown their //ci:reads lines name, "

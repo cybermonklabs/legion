@@ -26,6 +26,9 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     *[ceiling_run(job, ENVOY_GO_FILE)
       for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
 ], exact=[
+    # Each job's build of pg-counters, before its tests, for go-cpu-exec.py's checkpoint readings.
+    *[pg_counters_step(job, ENVOY_GO_FILE)
+      for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that measure no time here, and
     # those that do alone, in envoy-go-alone. A package's tests that run on the Postgres the step

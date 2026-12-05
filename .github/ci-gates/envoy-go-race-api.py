@@ -8,6 +8,7 @@ ENVOY_GO_RACE_API_FILE = job_file("envoy-go-race-api")
 # package once, so what this Run claims is the package.
 # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
 GATE = gate("envoy_go_race_api", "envoy-go-race-api", workflow=CI, runs=[ceiling_run(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)], exact=[
+    pg_counters_step(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE),
     pinned_step(RACE_API_LEGS_JOB, RACE_API.step, ENVOY, RACE_API_SCRIPT, [
         (ENVOY, race_pkgs(RACE_API),
          f"{DATABASE_SKIPS_SCRIPT}'s go test -json -race -timeout {RACE_API.timeout} of the package", {"race": True}),
@@ -19,4 +20,5 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", workflow=CI, runs=[ceiling
     (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from it"),
 ) + CI_SELF + job_self("envoy-go-race-api") + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
   + setup_go(RACE_API_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_API_FILE)
-  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))
+  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + go_test_events_check(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
+  + go_cpu_exec(RACE_API_LEGS_JOB, RACE_API.step, ENVOY_GO_RACE_API_FILE))

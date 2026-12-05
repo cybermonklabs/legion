@@ -36,7 +36,8 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
-  # wrapper, which records its CPU time; go vet, list and build ignore -exec.
+  # wrapper, which records its CPU time and each Postgres server's checkpoint counters around it,
+  # read with the pg-counters each job builds first; go vet, list and build ignore -exec.
   # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
@@ -101,6 +102,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs, built before the CPU sample starts.
+      - name: Build pg-counters for envoy-go-legs
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -263,6 +268,9 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build pg-counters for envoy-go-alone
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # No sampler: nothing but the rows that measure time may load this runner.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
@@ -401,6 +409,9 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build pg-counters for envoy-go-race-impossible
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -517,6 +528,9 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build pg-counters for envoy-go-skips
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -672,6 +686,9 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build pg-counters for envoy-go-natslive
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true

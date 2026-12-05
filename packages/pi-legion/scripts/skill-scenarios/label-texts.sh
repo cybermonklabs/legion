@@ -24,12 +24,26 @@
 # nothing new, and jj snapshots nothing). The rig gives each label a directory of its own under its
 # work directory (rig.sh load_label), as it builds every other output there.
 #
+# LABEL_TEXTS_EVENTS, which rig.sh's label_texts sets to $RUNNER_TEMP/go-test-events on a CI
+# runner and nowhere else, is the directory each run keeps its go test events in, for the job's
+# artifact (docs/testing.md, "Which tests a CI job ran"). With it set, each run goes through
+# `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/<package>` into
+# $LABEL_TEXTS_EVENTS/pi-legion-<batch>-<package>-<test>-<start ns>-<pid>.jsonl, one file per run,
+# and through the label's .github/scripts/go-cpu-exec.py, which writes the binary's CPU row and
+# reads the checkpoint counters of the Postgres it names around it; the binary runs with
+# -test.v=test2json in place of -test.v, and the script prints the events' output text, the lines
+# it prints without the variable. <batch> is LABEL_TEXTS_BATCH, the label rig.sh's label_texts runs
+# the batch for, so two batches' runs are told apart. That needs python3 and jq beside go. Without
+# the variable, or with it empty, the script runs as it did before it took the variable.
+#
 # Exit codes:
 #   0  the verb did what it says.
 #   1  a run failed: the compile, a test that failed, a binary that printed no `--- PASS: <test>`
 #      line, a run that wrote no answer file, or a binary that build has not made.
-#   2  a usage error, a label that lacks one of the three test files (each is named), or a
-#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout.
+#   2  a usage error, a label that lacks one of the three test files (each is named), a
+#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, or a
+#      LABEL_TEXTS_EVENTS that is not absolute or set with no LABEL_TEXTS_BATCH of letters,
+#      digits, `_` and `-`.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -87,6 +101,24 @@ require_bin() {
   bin_root=$real
 }
 
+# require_events exits 2 unless LABEL_TEXTS_EVENTS, where it is set, names an absolute path (each
+# run writes its file from its package's directory) and LABEL_TEXTS_BATCH names the batch in
+# letters, digits, `_` and `-`, as each file's name holds it.
+require_events() {
+  [ -n "${LABEL_TEXTS_EVENTS:-}" ] || return 0
+  case $LABEL_TEXTS_EVENTS in
+    /*) ;;
+    *)
+      echo "label-texts: LABEL_TEXTS_EVENTS $LABEL_TEXTS_EVENTS is not an absolute path" >&2
+      exit 2
+      ;;
+  esac
+  if ! [[ ${LABEL_TEXTS_BATCH:-} =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    echo "label-texts: LABEL_TEXTS_EVENTS is set, and LABEL_TEXTS_BATCH '${LABEL_TEXTS_BATCH:-}' names no batch in letters, digits, _ and -, which each events file's name holds" >&2
+    exit 2
+  fi
+}
+
 # tree_key prints the state of the label's tree that its binaries are built from: its commit, and
 # when the tree has changes (a control's label tree has), a digest of them, untracked files
 # included.
@@ -112,15 +144,39 @@ tree_key() {
 }
 
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
-# as go test runs a test binary, and exits 1 unless the test ran and passed.
+# as go test runs a test binary, and exits 1 unless the test ran and passed. With
+# LABEL_TEXTS_EVENTS set the run goes through test2json and go-cpu-exec.py (the header), and the
+# exit status is test2json's, which is 1 whenever the binary's is not 0.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
-  local binary="$out/$pkg.test" output status=0
+  local binary="$out/$pkg.test" output status=0 events printed
+  local ran=$binary
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1
   fi
-  if [ -n "$request" ]; then
+  if [ -n "${LABEL_TEXTS_EVENTS:-}" ]; then
+    [ -z "$request" ] || rm -f -- "$answer"
+    mkdir -p -- "$LABEL_TEXTS_EVENTS"
+    events="$LABEL_TEXTS_EVENTS/pi-legion-$LABEL_TEXTS_BATCH-$pkg-$name-$(date +%s%N)-$$.jsonl"
+    ran="go tool test2json, which ran $binary,"
+    # test2json's own complaint, if it has one, goes to the output; the binary's goes to the events.
+    output=$(
+      cd "$daemon/internal/$pkg" || exit 1
+      if [ -n "$request" ]; then
+        export RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer
+      else
+        unset RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
+      fi
+      go tool test2json -t -p "github.com/sjawhar/legion/daemon/internal/$pkg" \
+        "$label/.github/scripts/go-cpu-exec.py" "$binary" -test.run "^$name\$" -test.v=test2json 2>&1 >"$events"
+    ) || status=$?
+    if ! printed=$(jq -j 'select(.Output != null) | .Output' "$events"); then
+      echo "label-texts: jq could not read the go test events $events of $name" >&2
+      exit 1
+    fi
+    output+=$printed
+  elif [ -n "$request" ]; then
     rm -f -- "$answer"
     output=$(cd "$daemon/internal/$pkg" &&
       RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
@@ -130,7 +186,7 @@ run_test() {
   fi
   printf '%s\n' "$output" >&2
   if [ "$status" -ne 0 ]; then
-    echo "label-texts: $name failed: $binary exited $status" >&2
+    echo "label-texts: $name failed: $ran exited $status" >&2
     exit 1
   fi
   if ! grep -qE "^--- PASS: $name \(" <<<"$output"; then
@@ -186,12 +242,14 @@ case $verb in
     [ "$#" -eq 0 ] || usage
     require_tests
     require_bin
+    require_events
     build
     ;;
   world | launch | plan-check)
     [ "$#" -eq 2 ] || usage
     require_tests
     require_bin
+    require_events
     if [ ! -f "$1" ]; then
       echo "label-texts: no request file $1" >&2
       exit 2

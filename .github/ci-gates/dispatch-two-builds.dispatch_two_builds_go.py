@@ -6,7 +6,7 @@
 # step's go run is this gate's as well as dispatch_two_builds'.
 GATE = gate("dispatch_two_builds_go", TWO_BUILDS_JOB, step=TWO_BUILDS_STEP,
      runs=[ceiling_run(TWO_BUILDS_JOB), ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))],
-     exact=[two_builds_go_step(), two_builds_same_step()], reads=two_builds_go_reads())
+     exact=[two_builds_go_step(), two_builds_same_step(), *two_builds_pg_counters_steps()], reads=two_builds_go_reads())
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/**', "filter dispatch_two_builds_go held packages/envoy/internal/dispatch/** by hand before the filters were computed: it selected 687 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/contracts/**', "filter dispatch_two_builds_go held packages/envoy/internal/contracts/** by hand before the filters were computed: it selected 3 file(s) no other read of this gate declares", but=('**/*_test.go',)),

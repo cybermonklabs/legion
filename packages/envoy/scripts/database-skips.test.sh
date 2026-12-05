@@ -76,6 +76,9 @@
 # record directory, so the wrapper writes each run's rows there whatever RUNNER_TEMP a control
 # hands the counter.
 #
+# Where RUNNER_TEMP is set, each case's new go test event files are also copied into
+# $RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/ for the job's artifact.
+#
 # Every test this script plants, whether in a package through an overlay or as a --report
 # report's events, is named TestPlanted...; a report's other events name real tests of the
 # package, which it needs to show a run. A planted failure that a failed control prints so says it
@@ -83,6 +86,20 @@
 #
 # It prints a PASS: or FAIL: line per property and then `database-skips.test.sh: passed` or
 # `database-skips.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
+#
+# Before it runs each case, count prints `database-skips.test.sh: case <name> go <real|stand-in>
+# packages <dir>...`: `real` where the go the case's command runs is the harness's own go (the go
+# the PATH= among the command's env assignments finds, else the go of the harness's own PATH),
+# `stand-in` where it is another, and each ./<dir>/ argument of the command. So the job's log names
+# every case the harness ran, and which of them ran which packages on the real go.
+#
+# Where RUNNER_TEMP is set, each case's test binaries also write their database spans
+# (packages/envoy/testdbcost) into database-cost/ of that case's directory under controls/, as
+# count gives the case DATABASE_COST_DIR before it hands the case its own RUNNER_TEMP, and the
+# wrapper reads each Postgres server's checkpoint counters around each of them with the
+# pg-counters the job built, $RUNNER_TEMP/pg-counters, which the script exports as
+# GO_CPU_PG_COUNTERS where it is unset, as it exports GO_CPU_DIR. The wrapper's rows stay in the
+# job's GO_CPU_DIR.
 #
 # Usage: packages/envoy/scripts/database-skips.test.sh
 #
@@ -108,9 +125,32 @@ for flag in "${goflags[@]}"; do
     -exec=*) GOFLAGS_EXEC="$flag" ;;
   esac
 done
-if [ -n "${RUNNER_TEMP:-}" ] && [ -z "${GO_CPU_DIR:-}" ]; then
-  export GO_CPU_DIR="$RUNNER_TEMP/go-test-events/cpu"
+JOB_RUNNER_TEMP="${RUNNER_TEMP:-}"
+if [ -n "$JOB_RUNNER_TEMP" ] && [ -z "${GO_CPU_DIR:-}" ]; then
+  export GO_CPU_DIR="$JOB_RUNNER_TEMP/go-test-events/cpu"
 fi
+# The pg-counters the job built, which the wrapper would look for under the RUNNER_TEMP count
+# hands each case instead (the header says why).
+if [ -n "$JOB_RUNNER_TEMP" ] && [ -z "${GO_CPU_PG_COUNTERS:-}" ]; then
+  export GO_CPU_PG_COUNTERS="$JOB_RUNNER_TEMP/pg-counters"
+fi
+
+# go_of PATH: the go a command finds with PATH set to PATH, the first executable go of its
+# directories (an empty one is the current directory), its links resolved; nothing where it finds
+# none.
+go_of() {
+  local dir
+  local -a dirs=()
+  IFS=: read -r -a dirs <<<"$1"
+  for dir in "${dirs[@]}"; do
+    if [ -f "${dir:-.}/go" ] && [ -x "${dir:-.}/go" ]; then
+      realpath -e -- "${dir:-.}/go"
+      return 0
+    fi
+  done
+}
+# The harness's own go, which case_line holds each case's go to.
+OWN_GO="$(go_of "$PATH")"
 
 WORK="$(mktemp -d)"
 TREE=""
@@ -155,18 +195,104 @@ for name in BROKER_TEST_DATABASE_URL DISPATCH_TEST_DATABASE_URL; do
   fi
 done
 
-# count NAME COMMAND...: runs COMMAND, keeping its stdout, stderr and exit status as NAME. It also
-# adds both to runs.log, which keeps every run's output for control 8, though a later run of the
-# same NAME replaces NAME's own files; each ends with a line break there, so that a last line
-# without one does not run into the next file's first.
+cpu_file_count() {
+  if [ -d "$GO_CPU_DIR" ]; then
+    find "$GO_CPU_DIR" -type f -printf . | wc -c
+  else
+    echo 0
+  fi
+}
+
+event_files() {
+  local file
+  for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do
+    if [ -f "$file" ]; then
+      printf '%s\0' "$file"
+    fi
+  done
+}
+
+keep_events() {
+  local name="$1" before_cpu="$2"
+  shift 2
+  local -A existing=()
+  local file kept=0
+  for file; do
+    existing["$file"]=1
+  done
+  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check
+  # and go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
+  local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
+  while IFS= read -r -d '' file; do
+    if [ -z "${existing[$file]:-}" ]; then
+      mkdir -p "$dest"
+      cp "$file" "$dest/"
+      kept=1
+    fi
+  done < <(event_files)
+  if [ "$kept" = 0 ] && [ "$(cpu_file_count)" -gt "$before_cpu" ]; then
+    echo "database-skips.test.sh: $name ran a test binary but kept no go test events" >&2
+    echo "database-skips.test.sh: failed (UNKNOWN: $name kept no go test events)"
+    exit 1
+  fi
+}
+
+# case_line NAME COMMAND...: the line count prints before it runs the case NAME (the header): the
+# go the command runs, real or a stand-in, read off the PATH= among the assignments of a command
+# that starts with env, and each ./<dir>/ argument of the command.
+case_line() {
+  local name="$1" word go=real path="$PATH" i=2
+  shift
+  local -a packages=()
+  if [ "${1:-}" = env ]; then
+    while [ "$i" -le "$#" ]; do
+      word="${!i}"
+      case "$word" in
+        -u) i=$((i + 1)) ;;
+        -*) ;;
+        PATH=*) path="${word#PATH=}" ;;
+        *=*) ;;
+        *) break ;;
+      esac
+      i=$((i + 1))
+    done
+  fi
+  [ "$(go_of "$path")" = "$OWN_GO" ] || go=stand-in
+  for word in "$@"; do
+    case "$word" in
+      ./*/) packages+=("$word") ;;
+    esac
+  done
+  echo "database-skips.test.sh: case $name go $go packages${packages[*]:+ ${packages[*]}}"
+}
+
+# count NAME COMMAND...: runs COMMAND, saving its stdout, stderr and exit status by NAME.
+# It keeps both streams from every run in runs.log for control 8, ending each with a line break.
+# With a job's RUNNER_TEMP, it copies the command's new go test event files into the named
+# control's artifact and fails if a recorded test binary produced no new file.
 count() {
   local name="$1"
   shift
-  local code=0
+  local code=0 before_cpu
+  local -a before_events=()
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    before_cpu="$(cpu_file_count)"
+    mapfile -d '' -t before_events < <(event_files)
+  fi
+  case_line "$name" "$@"
+  # The case's spans, written straight into the directory keep_events copies its events into.
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    local -x DATABASE_COST_DIR="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name/database-cost"
+  fi
   RUNNER_TEMP="$WORK/runner" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err" || code=$?
   echo "$code" >"$WORK/$name.exit"
   { cat "$WORK/$name.out"; echo; cat "$WORK/$name.err"; echo; } >>"$WORK/runs.log"
+
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    keep_events "$name" "$before_cpu" "${before_events[@]}"
+  fi
 }
+
 out() { cat "$WORK/$1.out"; }
 code() { cat "$WORK/$1.exit"; }
 # seen NAME: the run's exit status and what it printed, on one line.

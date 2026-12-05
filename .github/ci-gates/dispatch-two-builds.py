@@ -14,6 +14,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),
+    *two_builds_pg_counters_steps(),
     pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
         (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
     ]),

@@ -28,6 +28,9 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
+], exact=[
+    # The checkpoint reader go-cpu-exec.py runs around each test binary label-texts.sh runs.
+    pg_counters_step("pi-legion"),
 ], reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),
@@ -76,10 +79,14 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
+    (".github/scripts/go-cpu-exec.py", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each test binary "
+                                       "through it where LABEL_TEXTS_EVENTS is set, as `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` "
+                                       f"sets it on a runner: the kept-notice row's two batches in {at('pi-legion', 'Test pi-legion')}"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
   + install_jj("pi-legion") + install_omp("pi-legion") + setup_go("pi-legion", f"{DAEMON}/go.mod")
-  + bun_job("pi-legion") + bun_test_run("pi-legion", "Test pi-legion"))
+  + bun_job("pi-legion") + bun_test_run("pi-legion", "Test pi-legion")
+  + go_test_events("pi-legion") + go_test_events_check("pi-legion"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter pi_legion held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 277 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

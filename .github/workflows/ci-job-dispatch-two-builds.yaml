@@ -56,6 +56,14 @@ on:
 # check.
 env:
   GOPROXY: https://proxy.golang.org|direct
+  # Every go test of this file runs each test binary through the wrapper, which records its CPU
+  # time and each Postgres server's checkpoint counters around it. go build ignores -exec, so the
+  # builds of the previous and first-rollout releases (build-dispatch-build.sh) and of this tree's
+  # server are as before, and the twobuild tests start those releases' binaries themselves, not
+  # through go; a go run (the ceiling check's, the connections step's) runs its program through
+  # the wrapper unchanged.
+  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   dispatch-two-builds:
@@ -189,6 +197,12 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs around the Go step's test binary
+      # (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for dispatch-two-builds
+        if: inputs.dispatch_two_builds_go == 'true'
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
@@ -367,8 +381,11 @@ jobs:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always() && (inputs.dispatch_two_builds_go == 'true')
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always() && (inputs.dispatch_two_builds_go == 'true')
         uses: ./.github/actions/go-test-events-upload
@@ -498,6 +515,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader, as the job above builds it.
+      - name: Build pg-counters for dispatch-two-builds-same
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
@@ -522,8 +543,11 @@ jobs:
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
 
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

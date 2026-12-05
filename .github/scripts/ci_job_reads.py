@@ -83,7 +83,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
+from ci_filter_coverage import CACHE_WORKFLOW, GO_CPU_WRAPPER, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
@@ -437,6 +437,10 @@ def install_model_tools(job, workflow=""):
 
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
+
+
+def go_test_events_check(job, workflow=""):
+    return reads((".github/actions/go-test-events-check/**", at(job, "Check the job kept go test events", workflow)))
 
 
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
@@ -983,15 +987,23 @@ def two_builds_same_step():
     ], workflow=job_file(TWO_BUILDS_JOB))
 
 
+def two_builds_pg_counters_steps():
+    """The two jobs' builds of pg-counters, before their Go steps (pg_counters_step). Both of the
+    job's gates carry them, as they carry the Go steps."""
+    return [pg_counters_step(TWO_BUILDS_JOB), pg_counters_step(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))]
+
+
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
-    test runs this tree's dispatch command with."""
+    runs against, the checks of the Postgres it runs on, the Go and the Bun install its CLI
+    test runs this tree's dispatch command with, and the wrapper its test binary runs through."""
+    same_file = job_file(TWO_BUILDS_JOB)
     event_reads = (
-        install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
-        + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
-        + go_test_events(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
+        install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB) + go_test_events_check(TWO_BUILDS_JOB)
+        + go_cpu_exec(TWO_BUILDS_JOB, TWO_BUILDS_STEP)
+        + install_gotestsum(TWO_BUILDS_SAME_JOB, same_file) + go_test_events(TWO_BUILDS_SAME_JOB, same_file)
+        + go_test_events_check(TWO_BUILDS_SAME_JOB, same_file) + go_cpu_exec(TWO_BUILDS_SAME_JOB, TWO_BUILDS_SAME_STEP, same_file)
     )
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
@@ -1440,14 +1452,15 @@ hold_plugin_pack_tests()
 # transcripts. TestTheStandInGivesEachResponseItsOwnID holds the stand-ins those counts rest on to
 # one id per response. They are a job of their own because nothing else of ci.yaml runs the
 # daemon's e2e tag. The step joins -tags with -run, so it runs those two alone. The package's
-# untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the job's gate file).
+# untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the job's gate file). The
+# step keeps its go test events, as every Go job does (docs/testing.md, "Which tests a CI job ran").
 STEP_MODELS_CHAIN_TESTS = ["TestStepModelsLive", "TestTheStandInGivesEachResponseItsOwnID"]
 STEP_MODELS_CHAIN_PACKAGE = "internal/daemon"
 STEP_MODELS_CHAIN_JOB = "step-models-chain"
 STEP_MODELS_CHAIN_STEP = "Run the step-models chain on the real harnesses"
 STEP_MODELS_CHAIN_PATTERN = names_pattern(STEP_MODELS_CHAIN_TESTS)
-STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {STEP_MODELS_CHAIN_PATTERN} "
-                            f"./{STEP_MODELS_CHAIN_PACKAGE}/")
+STEP_MODELS_CHAIN_SCRIPT = (f"{gotestsum_prefix('step-models', verbose=True)} -tags e2e -count=1 -timeout 40m -v "
+                            f"-run {STEP_MODELS_CHAIN_PATTERN} ./{STEP_MODELS_CHAIN_PACKAGE}/")
 
 
 # ---------------------------------------------------------------- the session client under left settings
@@ -2766,6 +2779,33 @@ def go_cpu_reads(job, workflow=""):
         (".github/actions/go-cpu-report/**", report),
         (".github/scripts/go-cpu-runner.py", f"{start} and {report} run it through their actions"),
     )
+
+
+def go_cpu_exec(job, step, workflow=""):
+    """The wrapper that GOFLAGS, in the env: of `job`'s workflow file or of the job, hands every go
+    test of the job as -exec: read so that a change to it selects the job, and so that the env:
+    may set it (ci_filter_coverage.py's exec_wrapped_jobs). `step` is a go test step of the job."""
+    return reads((GO_CPU_WRAPPER, f"GOFLAGS in {workflow or job_file(job)} hands it to every go test of {job} as "
+                                  f"-exec, so each test binary of {at(job, step, workflow)} runs through it"))
+
+
+# pg-counters (packages/envoy/testdbcost/pgcounters), which go-cpu-exec.py runs before and after
+# each test binary whose environment names a Postgres server, to read that server's checkpoint
+# counters (its header). Each job whose test binaries name one builds it once, before its tests,
+# into $RUNNER_TEMP/pg-counters, where the wrapper looks for it. The -o is outside the simple
+# form, so the step is pinned whole. An Exact entry names one run: step of its ci.yaml job, whose
+# called file can hold several jobs (envoy-go's five, daemon-go's two), so each step is named for
+# its own job.
+PG_COUNTERS_SCRIPT = 'go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters'
+
+
+def pg_counters_step(job, workflow=""):
+    """`job`'s build of pg-counters, in packages/envoy, as a step named `Build pg-counters for
+    <job>`."""
+    return pinned_step(job, f"Build pg-counters for {job}", ENVOY, PG_COUNTERS_SCRIPT, [
+        (ENVOY, ["./testdbcost/pgcounters"], "go build of pg-counters, which go-cpu-exec.py reads the checkpoint "
+                                             "counters with", {"mode": "build"}),
+    ], workflow)
 
 
 # The check that no migration a database may have run is edited without its replaces line: a
