@@ -19,17 +19,19 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, before the way back of 20261204000400_tree_run and every migration below it,
--- since the ways back of a rollback run newest first. A rollback to a release that holds
--- 20261201223437_done_by_checks (such as legion-v26.92.0) runs after this one the way back of
--- 20261204000400_tree_run, then, on a database that recorded them, the ways back of
--- 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
--- 20261204000100_task_held and 20261203110224_claim_session_agent, in that order, none of which
--- legion-v26.92.0 holds, and then only block A of 20261201223437_done_by_checks for each project,
--- and no block B and no other way back. It deletes only this migration's schema_version row, so
--- the roll forward applies this file again: a cleared snapshot is not restored, and that loses
--- nothing, because the release before reads a stacked merge as the issue's merge, and that read is
--- the fault this change removes. Each statement runs again with no error.
+-- database stopped, in a rollback to a release that does not hold this migration, before the way
+-- back of 20261204000400_tree_run and every migration below it, since the ways back of a rollback
+-- run newest first. Which ways back run depends on the release the rollback goes to:
+-- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- release's tag, lists the migrations it holds, to compare with the versions the store recorded
+-- (select version from schema_version order by version desc). A rollback runs the way back of
+-- each migration above 20261201223437_done_by_checks that the store recorded and that release does
+-- not hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
+-- block B only where that release does not hold 20261201223437 either. This way back deletes only
+-- this migration's schema_version row, so the roll forward applies this file again: a cleared
+-- snapshot is not restored, and that loses nothing, because the release before reads a stacked
+-- merge as the issue's merge, and that read is the fault this change removes. Each statement runs
+-- again with no error.
 --
 -- begin;
 -- delete from schema_version where version = 20261204000500;

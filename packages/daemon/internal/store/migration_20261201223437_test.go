@@ -357,19 +357,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. Fourteen migrations stand above
 // this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
-// them, and their ways back run first, newest first: 20261204000400_tree_run's, which gives each
-// pod row of the outbox its root's generation, 3, those of the four below it,
-// 20261204000300_delivery_branch's, 20261204000201_waited_starts', 20261204000200_step_wait's
-// and 20261204000100_task_held's, which take their keys off the queued supervise starts and drop
-// their columns of plan_tasks and pending_task_deliveries, 20261203110224_claim_session_agent's,
-// which drops claims.session_agent and its function, 20261203085337_phase_step_key's, which writes
-// the key (issue, role) of phases again, the outbox kinds' 20261203030347, which replaced
-// outbox_kind_check with a foreign key and writes the check again from its table,
-// 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
-// 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
-// check last (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), and
-// 20261201223438_merged_new_work's, which changes this migration's table of defects. The store
-// holds no migration above 20261204000400, so not the one above it,
+// them, and a rollback to a release before this one runs their ways back first, newest first:
+// those from the tree run's down to the task copies'
+// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
+// of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
+// this migration's table of defects. The store holds no migration above 20261204000400, so not
 // 20261204000500_stacked_merge_snapshots, whose own way back would run before theirs. Block B then
 // leaves the store exactly as the store of every migration below this one, which is the store the
 // release before boots on: each column, constraint, function, index and version recorded. That
@@ -446,17 +438,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds eight migrations above the outbox kinds, and seeded runs their ways back
-	// first, newest first, as a rollback past them runs them:
-	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
-	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation, those
-	// of the four below it, 20261204000300_delivery_branch's,
-	// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's,
-	// which take their keys off the queued supervise starts and drop their columns of plan_tasks and
-	// pending_task_deliveries, 20261203110224_claim_session_agent's, which drops
-	// claims.session_agent and its function, and 20261203085337_phase_step_key's, which writes the
-	// key (issue, role) of phases again. This test compares the store only with itself before block
-	// B.
+	// The store holds every migration, and seeded runs the ways back of those above this one first,
+	// newest first, as a rollback past them runs them. This test compares the store only with itself
+	// before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")

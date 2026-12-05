@@ -593,7 +593,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// merge of one merged row it deletes (record's clearPullRequests): clearedMerge prefers the row
 	// of the task that merges among several, and takes a lone merged row of any task. Both save the
 	// merge of the task that merges only because plan.Supported refuses a plan of more than one
-	// task, so every merged row of an issue is that task's row.
+	// task, so every merged row of an issue is that task's row. The boot's sweep (sweepMerged)
+	// writes the snapshot too, for an issue that awaits its merge and holds none, a merge a release
+	// before recorded on the pull request's row alone: it writes it from the merged row of the task
+	// that merges (record.Store.MergePullRequestRow), which is that task's merge by the read
+	// itself, and never from a row that merged into another issue's branch
+	// (record.PullRequest.MergedIntoIssueBase).
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)

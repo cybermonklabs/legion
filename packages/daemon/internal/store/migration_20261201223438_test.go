@@ -163,15 +163,10 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
 // migrated through 20261204000400_tree_run, and the ways back of the twelve of the thirteen
-// migrations above this one that it holds run first, newest first, as a rollback runs them: the
-// tree run's, those of the four below it, the delivery branch's
-// 20261204000300, the waited starts' 20261204000201, the step wait's 20261204000200 and the held
-// task's 20261204000100, the claim session agent's 20261203110224, the phase step key's
-// 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
-// 20261203030000_merged_into_issue_base, the branch refusals',
-// 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no migration
-// above 20261204000400, so not the one above it, 20261204000500_stacked_merge_snapshots, whose own
-// way back would run before theirs. So the release before done-by-checks is the database of every
+// migrations above this one that it holds run first, newest first, as a rollback past them runs
+// them (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). The store holds no migration above
+// 20261204000400, so not the one above it, 20261204000500_stacked_merge_snapshots, whose own way
+// back would run before theirs. So the release before done-by-checks is the database of every
 // migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped

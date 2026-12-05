@@ -17,11 +17,13 @@ var allWorkflowTriggers = []TriggerKind{
 }
 
 // testLines are the lines the table tests hold TableOf to: today's, which an issue with no plan
-// rows walks, and seven that a plan of this release walks (plan.Line): a task of an implementer
+// rows walks, and eight that a plan of this release walks (plan.Line): a task of an implementer
 // and a reviewer, one of a planner, an implementer and the owner's acceptance, one of an
 // implementer alone, three in another order than today's: a review before the test, the owner's
-// acceptance before the review, and a planner after the implementer, and one of an implementer
-// and a role of the deployment, which runs as step.
+// acceptance before the review, and a planner after the implementer, one of an implementer and a
+// role of the deployment, which runs as step, and one of an implementer and a reviewer that
+// another task needs, which does not merge: it ends at its review, with no retro, no merge and no
+// verifying.
 var testLines = [][]phase.Phase{
 	phase.Order,
 	{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging},
@@ -31,6 +33,7 @@ var testLines = [][]phase.Phase{
 	{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Planning, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Step, phase.Retro, phase.Merging},
+	{phase.Implementing, phase.Reviewing},
 }
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
@@ -88,7 +91,9 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 
 // The merge has one row for each answer of its guard, on every line that merges: into done where
 // the close waits for nothing, and into verifying where it waits. Verifying's own row closes the
-// issue once the checks of its goal pass, and nothing else moves an issue out of verifying.
+// issue once the checks of its goal pass, and nothing else moves an issue out of verifying. A line
+// with no merge holds none of those three rows (TableOf), so of it the test holds only the last
+// rule: no other row moves an issue out of verifying.
 func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -107,14 +112,16 @@ func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 			}
 			return to, rows
 		}
-		if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != phase.Done || rows != 2 {
-			t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want done over two", line, to, rows)
-		}
-		if to, _ := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging, CloseWaits: true}); to != phase.Verifying {
-			t.Fatalf("line %v: a merge whose close waits moves to %q, want verifying", line, to)
-		}
-		if to, rows := chosen(phase.Verifying, TriggerChecksPassed, Snapshot{Phase: phase.Verifying}); to != phase.Done || rows != 1 {
-			t.Fatalf("line %v: the checks' pass moves verifying to %q over %d rows, want done over one", line, to, rows)
+		if slices.Contains(line, phase.Merging) {
+			if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != phase.Done || rows != 2 {
+				t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want done over two", line, to, rows)
+			}
+			if to, _ := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging, CloseWaits: true}); to != phase.Verifying {
+				t.Fatalf("line %v: a merge whose close waits moves to %q, want verifying", line, to)
+			}
+			if to, rows := chosen(phase.Verifying, TriggerChecksPassed, Snapshot{Phase: phase.Verifying}); to != phase.Done || rows != 1 {
+				t.Fatalf("line %v: the checks' pass moves verifying to %q over %d rows, want done over one", line, to, rows)
+			}
 		}
 		for _, row := range table {
 			if row.From == phase.Verifying && row.Trigger != TriggerChecksPassed {
@@ -383,7 +390,7 @@ func validateTable(line []phase.Phase, rows []Row) error {
 		}
 	}
 	for _, merge := range []phase.Phase{phase.Done, phase.Verifying} {
-		if !slices.ContainsFunc(rows, func(row Row) bool {
+		if slices.Contains(line, phase.Merging) && !slices.ContainsFunc(rows, func(row Row) bool {
 			return row.From == phase.Merging && row.Trigger == TriggerPullRequestMerged && row.To == merge
 		}) {
 			return fmt.Errorf("merging/%s -> %s is missing a transition row", TriggerPullRequestMerged, merge)
@@ -426,7 +433,7 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 	case TriggerPullRequestMerged:
 		return in(phase.Merging)
 	case TriggerChecksPassed:
-		return from == phase.Verifying
+		return from == phase.Verifying && slices.Contains(line, phase.Merging)
 	case TriggerSignOff:
 		return in(phase.Accepting)
 	case TriggerBackward:

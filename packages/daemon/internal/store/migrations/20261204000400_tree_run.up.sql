@@ -28,21 +28,22 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, before the way back of every migration below it, since the ways back of a
--- rollback run newest first. A rollback to a release that holds 20261201223437_done_by_checks
--- (such as legion-v26.92.0) runs after this one, on a database that recorded them, the ways back
--- of 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
--- 20261204000100_task_held and 20261203110224_claim_session_agent, in that order, none of which
--- legion-v26.92.0 holds, then only block A of 20261201223437_done_by_checks for each project, and
--- no block B and no other way back. In a rollback to a release before
--- 20261201223437, 20261201223437_done_by_checks's block B drops tree_generation, which the
--- functions this migration writes read. It gives each issue_bundle, issue_release and
--- issue_suspend row the outbox still holds the tree generation the release before reads, its
--- root's generation: after the way back a member of a tree whose root ran a next change can be told
--- one item of design news again, since its credits name the old tree generation. It puts back
--- design_news_current with three arguments as 20261119203047_design_news wrote it,
--- design_news_credits and design_news_openings as 20261201070351_design_news_agents wrote them,
--- and step_run_witness as 20261117004117_step_starts wrote it, drops the four-argument
+-- database stopped, in a rollback to a release that does not hold this migration, before the way
+-- back of every migration below it, since the ways back of a rollback run newest first. Which ways
+-- back run depends on the release the rollback goes to:
+-- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- release's tag, lists the migrations it holds, to compare with the versions the store recorded
+-- (select version from schema_version order by version desc). A rollback runs the way back of each
+-- migration above 20261201223437_done_by_checks that the store recorded and that release does not
+-- hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
+-- block B only where that release does not hold 20261201223437 either. Block B drops
+-- tree_generation, which the functions this migration writes read. This way back gives each
+-- issue_bundle, issue_release and issue_suspend row the outbox still holds the tree generation the
+-- release before reads, its root's generation: after the way back a member of a tree whose root
+-- ran a next change can be told one item of design news again, since its credits name the old tree
+-- generation. It puts back design_news_current with three arguments as 20261119203047_design_news
+-- wrote it, design_news_credits and design_news_openings as 20261201070351_design_news_agents
+-- wrote them, and step_run_witness as 20261117004117_step_starts wrote it, drops the four-argument
 -- design_news_current, and deletes this migration's schema_version row, so the roll forward
 -- applies this file again. Each statement runs again with no error.
 --
