@@ -61,3 +61,11 @@ func Main(prefix string, run func() int) int {
 		return err
 	}, run)
 }
+
+// MainWithStock is Main with the template's stock on: from a prefix's second Clone on, a test takes
+// a clone made before it asked, of the k the template keeps ready for each prefix
+// (testdb.Template.KeepReady). A package whose tests run k at a time turns it on with that k.
+func MainWithStock(prefix string, k int, run func() int) int {
+	shared.KeepReady(k)
+	return Main(prefix, run)
+}
