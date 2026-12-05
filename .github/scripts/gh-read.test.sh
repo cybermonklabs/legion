@@ -1231,6 +1231,17 @@ drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh run list --repo o/r --workflow ci.yam
 check "exits 0 with the second attempt's list" "$(is "$status|$out|$(calls /repos/o/r/actions/workflows/ci.yaml)" '0|[]|2')"
 check "after gh's HTTP 502: line for the first" "$(contains "$err" '^HTTP 502: Bad Gateway ')"
 
+echo "case: a gh run list whose runs route refuses access makes one request"
+for code in 401 403 404; do
+  github never
+  touch "$work/state/workflow"
+  plan /repos/o/r/actions/workflows/7/runs "$code"
+  drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- \
+    'gh_read gh run list --repo o/r --workflow ci.yaml --event merge_group --limit 100 --json databaseId,headBranch,status,createdAt'
+  check "HTTP $code from the runs route is permanent, without a wait" \
+    "$(is "$status|$(calls /repos/o/r/actions/workflows/7/runs)|$(slept)" '1|1|')"
+done
+
 # The git cases run the real git against the stand-in's smart HTTP: a bare repository of one
 # commit at $work/git-root/o/r.git, served at $remote, and a clone of it whose origin is $remote.
 remote=http://github.localhost/o/r.git
