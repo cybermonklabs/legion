@@ -603,6 +603,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
