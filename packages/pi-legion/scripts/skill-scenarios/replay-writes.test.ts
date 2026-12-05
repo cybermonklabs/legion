@@ -13,9 +13,9 @@ import { z } from "zod";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { applyOps, openerId, splitBlocks } from "./markdown-blocks";
+import { type CapturedRead, ReplayWriteLine } from "./owner-cases-contracts";
 import { planTaskBlocks } from "./owner-walk";
 import { ReplayWrites } from "./replay-writes";
-import { type CapturedRead, ReplayWriteLine } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 

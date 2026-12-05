@@ -11,14 +11,10 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { parsedJson } from "./json-text";
+import type { CapturedRead, DispatchReadLine, ROUND_TRIP_PATHS } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import {
-  parsedJson,
-  type ReplayWrites,
-  recordedWriteRefusal,
-  type ServedRead,
-} from "./replay-writes";
-import type { CapturedRead, DispatchReadLine, ROUND_TRIP_PATHS } from "./scored-runs-contracts";
+import { type ReplayWrites, recordedWriteRefusal, type ServedRead } from "./replay-writes";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
 export async function append(file: string, row: object): Promise<void> {

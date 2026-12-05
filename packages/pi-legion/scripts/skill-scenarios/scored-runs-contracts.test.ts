@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { AnsweredWriteLine, DispatchReadLine, ReplayWriteLine } from "./owner-cases-contracts";
 import {
-  AnsweredWriteLine,
   CellLine,
   type ClausePass,
   ControllerP0Captured,
   ControllerP0Fixture,
   DispatchProxyLine,
-  DispatchReadLine,
   DispatchWriteLine,
   EnvoySentLine,
   Judgment,
@@ -19,7 +18,6 @@ import {
   PlansAnswerSource,
   PodCallLine,
   parseManifest,
-  ReplayWriteLine,
   RunRow,
   Score,
   type ScoreClause,

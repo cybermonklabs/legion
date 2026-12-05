@@ -3,9 +3,10 @@
  * entry (`label-texts.sh` and its three tests), the stand-ins, the seed, the scorer and the
  * acceptance worker. The side that reads a file parses it with the schema here, so a file that one
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
- * Every object is strict: a field this module does not name is refused. The exceptions are two
- * Dispatch answers whose fields are Dispatch's, the recorded plans answer and a document's text:
- * each is read as far as the rig needs it (`RecordedPlans`, `DocumentText`).
+ * Every object is strict: a field this module does not name is refused. The exception is a
+ * Dispatch answer whose fields are Dispatch's, the recorded plans answer, read as far as the rig
+ * needs it (`RecordedPlans`). owner-cases' own shapes are owner-cases-contracts.ts's, which builds
+ * on the shapes here.
  *
  * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
  * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
@@ -19,11 +20,11 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import { z } from "zod";
 
 export const nonEmpty = z.string().min(1);
-const absolutePath = z.string().startsWith("/");
-const instant = z.iso.datetime();
+export const absolutePath = z.string().startsWith("/");
+export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
-const httpStatus = z.number().int().min(100).max(599);
+export const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
@@ -698,184 +699,6 @@ export const Captured = z.strictObject({
   ),
 });
 export type Captured = z.infer<typeof Captured>;
-
-// C5b. owner-cases: real owners on real cases, each case rebuilt by rebuild.ts (owner-cases.ts).
-
-/** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
- * texts. */
-export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
-export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-/** The sets of owner-cases' cases: the twelve owners' planning turns, and the five cases of B2. */
-const OWNER_CASES_SETS = ["twelve", "b2"] as const;
-export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-/** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
-const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
-
-/** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
- * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
- * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner and the set. A root owner's tree is its own issue. */
-export const OwnerCase = z
-  .strictObject({
-    case: z.string().regex(/^[a-z][a-z0-9]*$/),
-    issue: issueKey,
-    owner: issueKey,
-    tree: issueKey,
-    plans: z.array(issueKey).min(1),
-    kind: z.enum(OWNER_WALK_KINDS),
-    set: z.enum(OWNER_CASES_SETS),
-  })
-  .superRefine((kase, context) => {
-    const fault = (path: string, message: string) =>
-      context.addIssue({ code: "custom", path: [path], message });
-    if (kase.case !== ownerCaseName(kase.issue))
-      fault("case", `the case of ${kase.issue} is named ${ownerCaseName(kase.issue)}`);
-    if (kase.plans[0] !== kase.issue)
-      fault("plans", `the plans start with the first planned issue, ${kase.issue}`);
-    if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
-    if (kase.kind === "root" && kase.tree !== kase.owner)
-      fault("tree", `a root owner's tree is its own issue, ${kase.owner}, not ${kase.tree}`);
-  });
-export type OwnerCase = z.infer<typeof OwnerCase>;
-/** `worlds/owner-cases/cases.json`: the cases, no two of one name. */
-export const OwnerCases = z
-  .array(OwnerCase)
-  .min(1)
-  .superRefine((cases, context) => {
-    const names = cases.map((kase) => kase.case);
-    for (const name of new Set(names.filter((name, at) => names.indexOf(name) !== at)))
-      context.addIssue({ code: "custom", message: `two cases are named ${name}` });
-  });
-
-/** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
- * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
- * the case is rebuilt at, and the one fact the rebuilt case changed (`world.fact`), null for a case
- * that changed none. */
-export const OwnerCasesRun = z.strictObject({
-  id: nonEmpty,
-  issue: issueKey,
-  kind: z.enum(OWNER_WALK_KINDS),
-  set: z.enum(OWNER_CASES_SETS),
-  arm: z.enum(OWNER_CASES_ARMS),
-  family,
-  at: instant,
-  commit: commitId,
-  fact: nonEmpty.nullable(),
-});
-export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
-
-/** The two round trips of Dispatch that the replay stand-in answers (dispatch-replay.ts
- * dispatchReplayStandIn): `POST`s that write nothing, kept as reads. */
-export const ROUND_TRIP_PATHS = [
-  "/api/v1/markdown/round-trip",
-  "/api/v1/markdown/file-round-trip",
-] as const;
-/** A line of the replay stand-in's `dispatch-reads.jsonl` (dispatch-replay.ts): one GET or HEAD, or
- * one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records
- * held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in
- * took an answer the records do not hold from: `from: "writes"` for a read the run's own answered
- * writes served (replay-writes.ts), and `from: "session"` for a read of the run's own session,
- * which the stand-in answers as Dispatch answers a session that has asked nothing and been
- * answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a read the stage
- * held out of the case's records under the rule bet-992 (bet-992.ts withheldRead), which the
- * stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the request sent it. */
-export const DispatchReadLine = z
-  .strictObject({
-    at: instant,
-    method: z.enum(["GET", "HEAD", "POST"]),
-    path: absolutePath,
-    status: httpStatus,
-    captured: z.boolean(),
-    from: z.enum(["writes", "session"]).optional(),
-    withheld: z.literal(true).optional(),
-  })
-  .refine(
-    (line) =>
-      line.method !== "POST" ||
-      (ROUND_TRIP_PATHS as readonly string[]).includes(line.path.split("?")[0] ?? ""),
-    {
-      path: ["path"],
-      message: "a POST the stand-in keeps as a read is one of Dispatch's round trips",
-    }
-  );
-export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
-const writeLine = {
-  at: instant,
-  method: z.string().regex(/^[A-Z]+$/),
-  path: absolutePath,
-  body: z.string(),
-};
-/** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
- * the block pointers it introduced that Dispatch would refuse where it introduced any. */
-const AnsweredReplayWrite = z.strictObject({
-  ...writeLine,
-  answered: z.literal(true),
-  status: httpStatus,
-  brokenPointers: z.array(nonEmpty).min(1).optional(),
-});
-/** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
-const RefusedReplayWrite = z.strictObject({
-  ...writeLine,
-  answered: z.literal(false),
-  status: z.literal(403),
-  reason: nonEmpty,
-});
-/** A line of a replay stand-in's `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one write,
- * recorded and never sent. `path` holds the query, and `body` is the request's body as text. A
- * case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
- * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
- * one it answered as Dispatch does (replay-writes.ts), Dispatch's own refusals (409, 400) among
- * them; `answered: false`, status 403 `REBUILD_WRITE_RECORDED`, with the stand-in's `reason`, for
- * one it refused. An answered write whose text introduced a block pointer Dispatch's
- * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
- * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`); a line written before the
- * stand-in named them holds none. Any other case's rows carry none of these, each write answered
- * 403. */
-export const ReplayWriteLine = z.union([
-  z.strictObject(writeLine),
-  AnsweredReplayWrite,
-  RefusedReplayWrite,
-]);
-export type ReplayWriteLine = z.infer<typeof ReplayWriteLine>;
-/** A ReplayWriteLine of a case whose writes are answered, the one kind an owner-cases run keeps:
- * the launcher runs no case whose writes are not answered (owner-cases-run.ts). */
-export const AnsweredWriteLine = z.union([AnsweredReplayWrite, RefusedReplayWrite]);
-export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
-
-/** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL
- * writes it, with its query and no fragment, and without `as_of`, which the stage sets. */
-export const ReadPath = z
-  .string()
-  .regex(/^\/api\/v1\/[!-~]+$/)
-  .refine((value) => {
-    const url = new URL(value, "http://localhost");
-    return (
-      `${url.pathname}${url.search}` === value && url.hash === "" && !url.searchParams.has("as_of")
-    );
-  });
-const capturedAnswer = {
-  path: ReadPath,
-  // The status Dispatch answered, of those the stage's capture keeps (rebuild.ts captureDispatch):
-  // a 2xx, a 304 or a 404, so within 200 to 499. The capture refuses the case on any other.
-  status: z.number().int().min(200).max(499),
-  contentType: z.string(),
-};
-/** One of a case's captured Dispatch answers: as the stage's capture records it, as the staged case
- * holds it, and as `captured-reads.json` quotes it. The path the CLI sends (ReadPath), the status
- * and content type Dispatch answered, and its body as text when it is UTF-8, else its bytes in
- * base64. */
-export const CapturedRead = z.union([
-  z.strictObject({ ...capturedAnswer, body: z.string() }),
-  z.strictObject({ ...capturedAnswer, bodyBase64: z.base64() }),
-]);
-export type CapturedRead = z.infer<typeof CapturedRead>;
-/** `captured-reads.json` of an owner-cases run, which its launcher writes: the case's captured
- * answers that the judge's input quotes (the planned issues and their ancestors, their documents,
- * their comments, the plans read), as the staged case holds them. */
-export const CapturedReads = z.array(CapturedRead);
-/** A document's text or one of its versions as Dispatch answers either in JSON, as far as
- * owner-cases.ts and rebuild.ts read it: its `markdown`. The rest is Dispatch's. */
-export const DocumentText = z.looseObject({ markdown: z.string() });
 
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();

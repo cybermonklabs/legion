@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// owner-cases-run.ts: the replay of one owner-cases run's case, which rig.sh's run_owner_cases
+// owner-cases-run.ts: the replay of one owner-cases run's case, which owner-cases.sh's run_owner_cases
 // starts, and what the rig reads of a run of the scenario after it.
 //
 //   bun owner-cases-run.ts run <bundle> <run dir> <case> <arm> <family> -- <session command...>
@@ -11,7 +11,7 @@
 //     the case list (run-names.ts OWNER_CASES) as JSON. It reads the bundle and removes it before anything
 //     else, and refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked)
 //     or that gives other facts than the entry (entryDifferences). Once the session ends it writes
-//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (rebuild.ts
+//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (planning-capture.ts
 //     capturedReads), which the run's agent so never sees.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
 //     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
@@ -25,12 +25,12 @@
 // A refusal of its own prints `skill-scenarios: owner-cases-run.ts: …`, the line rig.sh's
 // scored_attempt names a rig error by. A session that fails prints its own reason, and this tool
 // then prints `owner-cases-run.ts: the owner's session exited <n>`, which leaves that reason the
-// last line of the kind. `run` alone loads the replay (rebuild.ts): `gateway-429` reads a
-// transcript, once for each run of a cell.
+// last line of the kind. `run` alone loads the replay (rebuild.ts, planning-capture.ts):
+// `gateway-429` reads a transcript, once for each run of a cell.
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
 import type { Environment, StagedCase } from "./rebuild";
-import { OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
@@ -160,9 +160,14 @@ async function runCase(
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
-    { capturedReads, checkoutFrom, filedPlans, runStagedCase, StagedCase },
+    { checkoutFrom, runStagedCase, StagedCase },
+    { capturedReads, filedPlans },
     { gitEnvironment },
-  ] = await Promise.all([import("./rebuild"), import("./case-patch")]);
+  ] = await Promise.all([
+    import("./rebuild"),
+    import("./planning-capture"),
+    import("./case-patch"),
+  ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
   if (lacked.length > 0)

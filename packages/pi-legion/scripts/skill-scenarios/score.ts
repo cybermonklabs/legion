@@ -32,14 +32,15 @@
 //     controller-p0) or each panel's judgment-<n>.json (owner-cases, in its panel's directory:
 //     `panels`) is written: it reads the verdicts. Exit 0 for either row; 2 for a name of no
 //     scored scenario's run.
-//   score.ts panels <runs dir> --run <name>
+//   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-score.ts ownerCasesPanels): `panel <n>: <directory>`, one a line. Each is a
 //     directory of a random name that holds a copy of the run's judge-input.md alone, under
-//     <work>/panels for the map's runs and under <dir>/panel-dirs for the runs `rig.sh
-//     check-stored` unpacked into <dir>/checked; <runs dir>/../panels/<name>/<n> links it. Give
-//     panel <n> its directory alone: it writes judgment-<n>.json there, and `runs --run` reads it
-//     from there.
+//     <work>/panels for the map's runs (`map`, <runs dir> <work>/maps/runs) and under
+//     <dir>/panel-dirs for the runs `rig.sh check-stored` unpacked into <dir>/checked (`stored`,
+//     <runs dir> <dir>/checked), whatever <dir> is named; <runs dir>/../panels/<name>/<n> links it.
+//     Give panel <n> its directory alone: it writes judgment-<n>.json there, and `runs --run`
+//     reads it from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
 //     from each run's row.json (and world.json, for owner-walk); stderr names each run that is in
@@ -51,7 +52,7 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh's
 //     owner_walk_cell and controller_p0_cell print: a case form's at <count>, and a control form's
 //     the control's own over every owner, with the verdict cells gives it. Exit 2 for a count that
-//     is no whole number above 0. owner-cases counts by arm, and rig.sh's owner_cases_cell prints
+//     is no whole number above 0. owner-cases counts by arm, and owner-cases.sh's owner_cases_cell prints
 //     a case's line.
 //   score.ts arms <runs dir> [<counts json>]
 //     The line of each arm of owner-cases (owner-cases-score.ts ownerCasesArmLines), over the run
@@ -107,6 +108,7 @@ import {
   ownerCasesArmLines,
   ownerCasesCells,
   ownerCasesPanels,
+  PANEL_LAYOUTS,
 } from "./owner-cases-score";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
@@ -141,6 +143,8 @@ import {
 import {
   CREATED,
   modelFailure,
+  type RanCall,
+  type ReachKind,
   SessionEntry,
   session,
   sessionCwd,
@@ -3304,10 +3308,7 @@ function argumentStrings(value: unknown): string[] {
     FILE_CONTENT.has(key) ? [] : argumentStrings(field)
   );
 }
-/** Where a path a run named sits in a tool call: a command or path the agent ran (`ran`), text it
- * wrote into a file (`wrote`: FILE_CONTENT), or a subagent's assignment (`assigned`: a `task`
- * call). Only `ran` comes close to a reach; the other two are prose. */
-export type ReachKind = "ran" | "wrote" | "assigned";
+/** A path a run named in a tool call, where it sits (transcript.ts ReachKind). */
 interface Reach {
   kind: ReachKind;
   tool: string;
@@ -3315,10 +3316,8 @@ interface Reach {
   context: string;
 }
 /** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
- * its arguments, and its text by where it sits (ReachKind). */
-interface RunCall extends TranscriptCall {
-  texts: [ReachKind, string][];
-}
+ * its arguments, and its text by where it sits (transcript.ts RanCall). */
+type RunCall = TranscriptCall & RanCall;
 function runCalls(runDir: string, matchCallResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
     existsSync(dir)
@@ -3520,7 +3519,7 @@ function sharingOf(runsDir: string): Map<string, string[]> {
  * resolved (a link to no directory is this run's rig error), and `entries`, its transcript
  * (session). Its own places are its HOME (in its directory), its label's profile and checkout, and
  * for a run of a replayed case (`replay`) the case's checkout, the directory its session started
- * in (rig.sh owner_cases_session's rpc_cwd), which holds the case's own copy of each skill, each
+ * in (owner-cases.sh owner_cases_session's rpc_cwd), which holds the case's own copy of each skill, each
  * with a slash after it. The label's profile is under the run's own work directory, named as the
  * map's label link beside the runs names it (<work>/maps/profiles/<label>, rig.sh's header, "the
  * map"); a label the map has no link for has no profile among its places. */
@@ -3852,22 +3851,30 @@ if (import.meta.main) {
   const [command, ...rest] = Bun.argv.slice(2);
   if (command === "live-read" && rest.length === 3) {
     liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? "");
-  } else if ((command === "runs" || command === "panels") && rest[1] === "--run") {
+  } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
-    // unknown scenario and a surplus argument did: `cell` refuses each of those, and these are
-    // its siblings, so they refuse too.
+    // unknown scenario and a surplus argument did: `cell` refuses each of those, and this is its
+    // sibling, so it refuses too.
     if (rest.length !== 3 || (rest[2] ?? "") === "") {
+      console.error("score.ts: runs --run takes one run's name: runs <runs dir> --run <name>");
+      process.exit(2);
+    }
+    scoreScoredRun(rest[0] ?? "", rest[2] ?? "");
+  } else if (command === "panels") {
+    // Where the runs are, and so where their panels' directories go, is the caller's to say: a
+    // directory's name tells neither.
+    const layout = PANEL_LAYOUTS.find((each) => each === rest[0]);
+    const [, runsDir = "", flag, name = ""] = rest;
+    if (layout === undefined || rest.length !== 4 || flag !== "--run" || name === "") {
       console.error(
-        `score.ts: ${command} --run takes one run's name: ${command} <runs dir> --run <name>`
+        `score.ts: panels takes where the runs are (${PANEL_LAYOUTS.join(" or ")}), their directory and one run's name: panels <${PANEL_LAYOUTS.join("|")}> <runs dir> --run <name>`
       );
       process.exit(2);
     }
-    if (command === "runs") scoreScoredRun(rest[0] ?? "", rest[2] ?? "");
-    else
-      printing(() => {
-        for (const { panel, dir } of ownerCasesPanels(rest[0] ?? "", rest[2] ?? ""))
-          console.log(`panel ${panel}: ${dir}`);
-      });
+    printing(() => {
+      for (const { panel, dir } of ownerCasesPanels(runsDir, name, layout))
+        console.log(`panel ${panel}: ${dir}`);
+    });
   } else if (command === "runs" && rest.length >= 1) {
     if (rest.length > 2) {
       console.error(
@@ -3909,7 +3916,7 @@ if (import.meta.main) {
     });
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | panels <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>]"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>]"
     );
     process.exit(2);
   }

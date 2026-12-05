@@ -16,21 +16,19 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { capturedAnswer, plansPath } from "./dispatch-fixtures";
 import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
+import type { CapturedRead, OwnerCasesArm } from "./owner-cases-contracts";
 import {
   ownerCases,
   ownerCasesArmLines,
   ownerCasesCells,
   ownerCasesPanels,
-  type RanCall,
 } from "./owner-cases-score";
 import { OWNER_CASES } from "./run-names";
 import {
   type BrokenPointer,
-  type CapturedRead,
   type CellLine,
   type ClausePass,
   type Judgment,
-  type OwnerCasesArm,
   type RefusedWrite,
   RunRow,
   runPass,
@@ -38,6 +36,7 @@ import {
   type ScoreClause,
 } from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import type { RanCall } from "./transcript";
 
 // Each row plants an owner-cases run's directory as the launcher, rebuild.ts's stand-ins and Oh
 // My Pi leave one (the design's "run directory of one owner-cases run"), and scores it. The CLI
@@ -314,10 +313,10 @@ function writeJudgments(
       );
   }
 }
-/** The two panels' judgments of the planted run `run` in `runs`, as an operator has them made: the
- * run scored once, so it holds judge-input.md; each panel's directory made (ownerCasesPanels); and
- * each panel's verdicts of `judgments` written there (writeJudgments). Answers the panels'
- * directories. */
+/** The two panels' judgments of the planted run `run` in `runs`, the map's runs, as an operator has
+ * them made: the run scored once, so it holds judge-input.md; each panel's directory made
+ * (ownerCasesPanels); and each panel's verdicts of `judgments` written there (writeJudgments).
+ * Answers the panels' directories. */
 function judge(
   runs: string,
   run: { dir: string; name: string },
@@ -325,7 +324,7 @@ function judge(
   { label = "head", judgedRun }: { label?: string; judgedRun?: string } = {}
 ): { panel: 1 | 2; dir: string }[] {
   scored(run, label);
-  const panels = ownerCasesPanels(runs, run.name);
+  const panels = ownerCasesPanels(runs, run.name, "map");
   writeJudgments(panels, judgments, judgedRun);
   return panels;
 }
@@ -745,7 +744,7 @@ describe("the two panels", () => {
       expect(input).not.toMatch(/\b(?:ctl-e|head|claude|arm|label)\b/i);
     }
     // Made again, the panels keep their directories.
-    expect(ownerCasesPanels(runs, run.name)).toEqual(panels);
+    expect(ownerCasesPanels(runs, run.name, "map")).toEqual(panels);
     const choices = clauseOf(scored(run, "ctl-e").clauses, "choices");
     expect({ pass: choices.pass, counts: choices.counts }).toEqual({
       pass: false,
@@ -763,7 +762,9 @@ describe("the two panels", () => {
   test("a run that holds no judge-input.md has no panels made", () => {
     const runs = mapRuns();
     const run = plant(runs, { events: readThenPlan(plan) });
-    expect(() => ownerCasesPanels(runs, run.name)).toThrow(`${run.name} holds no judge-input.md`);
+    expect(() => ownerCasesPanels(runs, run.name, "map")).toThrow(
+      `${run.name} holds no judge-input.md`
+    );
   });
 
   // Catches: one panel's verdict taken alone, or an item both panels pass not counted as shown.
@@ -809,6 +810,7 @@ describe("the two panels", () => {
         process.execPath,
         path.join(import.meta.dir, "score.ts"),
         "panels",
+        "stored",
         checked,
         "--run",
         run.name,
@@ -859,6 +861,23 @@ describe("the two panels", () => {
       ["cites", false],
     ]);
     expect(clauseOf(row.clauses, "choices").evidence).toContain("as both panels judge it");
+  });
+
+  // Catches: where a download's panels' directories go picked by the name of its directory, so a
+  // check-stored DIR named maps, taken for the map's <work>/maps, put them in a `panels` beside
+  // DIR, outside the download.
+  test("a check-stored DIR named maps keeps its panels' directories in DIR/panel-dirs", () => {
+    const download = path.join(fresh(), "maps");
+    const checked = path.join(download, "checked");
+    const run = plant(checked, { checked: true, events: readThenPlan(plan), answer: answered });
+    scored(run);
+    const panels = ownerCasesPanels(checked, run.name, "stored");
+    expect(panels.map(({ dir }) => path.relative(download, dir))).toEqual([
+      expect.stringMatching(/^panel-dirs\/[0-9a-f]{16}$/),
+      expect.stringMatching(/^panel-dirs\/[0-9a-f]{16}$/),
+    ]);
+    for (const { panel, dir } of panels)
+      expect(realpathSync(path.join(download, "panels", run.name, String(panel)))).toBe(dir);
   });
 
   // Catches: an item both panels fail counted as shown, or as split.
@@ -1013,7 +1032,7 @@ describe("the judge's input", () => {
   });
 
   // Catches: a judge input that tells the panels a planned issue has no parent where the case's
-  // records hold no read of it, as for an issue the owner's turn filed (rebuild.ts filedPlans).
+  // records hold no read of it, as for an issue the owner's turn filed (planning-capture.ts filedPlans).
   test("judge-input.md says the records name nothing above a planned issue they hold no read of", () => {
     const runs = mapRuns();
     const plan = planOf("implementer reviewer", "Build it.");

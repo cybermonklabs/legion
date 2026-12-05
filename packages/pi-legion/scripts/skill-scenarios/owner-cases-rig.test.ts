@@ -32,9 +32,14 @@ setDefaultTimeout(fileRowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP));
 
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-const fn = scriptFunctions(path.join(scenarios, "rig.sh"));
-/** rig.sh's definitions of NAMES, one after another. */
-const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
+const rigFunctions = scriptFunctions(path.join(scenarios, "rig.sh"));
+const ownerCasesFunctions = scriptFunctions(path.join(scenarios, "owner-cases.sh"));
+/** The definitions of NAMES, one after another: owner-cases.sh's, which rig.sh sources, for a name
+ * that holds `owner_cases`, else rig.sh's. */
+const defs = (...names: string[]) =>
+  names
+    .map((name) => (name.includes("owner_cases") ? ownerCasesFunctions : rigFunctions)(name))
+    .join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
@@ -1084,8 +1089,8 @@ describe("an owner-cases run, scored", () => {
       })
     );
   /** The capture of infra6680 as the stage makes it for a case whose turn filed its planned issue
-   * (rebuild.ts filedPlans): none of INFRA-6680's reads, the owner's issue and its ancestor with
-   * their comments, the owner's documents list, the plans read and the cut's whoami. */
+   * (planning-capture.ts filedPlans): none of INFRA-6680's reads, the owner's issue and its
+   * ancestor with their comments, the owner's documents list, the plans read and the cut's whoami. */
   const capture = [
     issueAnswer(OWNER, "INFRA-4896"),
     capturedAnswer(`/api/v1/issues/${OWNER}/comments`, []),
@@ -1126,7 +1131,7 @@ describe("an owner-cases run, scored", () => {
     }),
   ];
   /** The owner's session, scripted where rig.sh owner-cases-session runs Oh My Pi and its model: in
-   * the case's checkout, on the replay's Dispatch as the pane gives it (rig.sh owner_cases_session),
+   * the case's checkout, on the replay's Dispatch as the pane gives it (owner-cases.sh owner_cases_session),
    * under the replay's session id, its plugins read the session's open asks and answers as they do
    * at start, and the same of another session; this repository's dispatch CLI reads the plans,
    * files the planned issue, uploads its plan and opens an ask, a write outside the set the replay

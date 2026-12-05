@@ -4,7 +4,8 @@
  * arm. score.ts runs it through its SCORED_SCORERS:
  *
  *   score.ts runs <runs dir> --run <name>   ownerCases: one run's score.json, judge-input.md, row
- *   score.ts panels <runs dir> --run <name> ownerCasesPanels: each panel's directory of the run
+ *   score.ts panels <map|stored> <runs dir> --run <name>
+ *                                           ownerCasesPanels: each panel's directory of the run
  *   score.ts cells <runs dir> owner-cases [<counts json>]
  *                                           ownerCasesCells: each arm's cells
  *   score.ts arms <runs dir> [<counts json>]
@@ -41,7 +42,6 @@ import {
   itemNeeds,
   itemsOf,
   judgedItemsOf,
-  listed,
   newestPlans,
   OWNER_CASES_ITEMS,
   OWNER_TEXTS,
@@ -57,8 +57,15 @@ import {
   shownRuns,
   unstoredPlansSay,
 } from "./owner-cases";
-import { OWNER_CASES } from "./run-names";
-import type { ReachKind } from "./score";
+import {
+  AnsweredWriteLine,
+  CapturedReads,
+  DispatchReadLine,
+  OWNER_CASES_ARMS,
+  type OwnerCase,
+  type OwnerCasesArm,
+  OwnerCasesRun,
+} from "./owner-cases-contracts";
 import {
   answerAfter,
   boundClause,
@@ -69,26 +76,21 @@ import {
   heldToBound,
   jsonLines,
   judgedOnce,
+  listed,
   reachOf,
   readJson,
-} from "./scored-runs";
+} from "./run-files";
+import { OWNER_CASES } from "./run-names";
 import {
-  AnsweredWriteLine,
-  CapturedReads,
   CellLine,
   type ClausePass,
-  DispatchReadLine,
   Judgment,
-  OWNER_CASES_ARMS,
-  type OwnerCase,
-  type OwnerCasesArm,
-  OwnerCasesRun,
   RunRow,
   Score,
   type ScoreClause,
   type ScoredRow,
 } from "./scored-runs-contracts";
-import { session, sessionCwd } from "./transcript";
+import { type RanCall, session, sessionCwd } from "./transcript";
 
 /** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
@@ -102,6 +104,13 @@ interface PanelVerdict {
   why: string;
 }
 
+/** Where a runs directory's panels' directories go, which the caller of ownerCasesPanels names:
+ * `map`, for the map's `<maps>/runs` (rig.sh's header, "the map"), in `<work>/panels` beside the
+ * runs' own directories in `<work>/runs`; `stored`, for the `DIR/checked` that `rig.sh
+ * check-stored` unpacked a Job's stored runs into, in DIR's own `DIR/panel-dirs`. */
+export const PANEL_LAYOUTS = ["map", "stored"] as const;
+export type PanelLayout = (typeof PANEL_LAYOUTS)[number];
+
 /** The link to panel `panel`'s directory of the run `run`, `<runs dir>/../panels/<run>/<panel>`,
  * for the run's directory under its name `dir`, `<runs dir>/<run>`: for the map's runs (rig.sh's
  * header, "the map"), `<maps>/panels/<run>/<panel>`; for the runs `rig.sh check-stored` unpacked
@@ -112,9 +121,10 @@ const panelLink = (dir: string, run: string, panel: number) =>
 /**
  * Each panel's directory of the owner-cases run `run` in `runsDir`, made where it has none.
  * `runsDir` is the map's `<maps>/runs`, or the `DIR/checked` that `rig.sh check-stored` unpacked a
- * Job's stored runs into, where they are judged after the Job. Each is a directory of 16 random
- * hex digits where no run's directory or name is, `<work>/panels` for the map's runs (beside their
- * own directories in `<work>/runs`) and DIR's own `DIR/panel-dirs` for a download's (never inside
+ * Job's stored runs into, where they are judged after the Job; `layout` names which
+ * (PANEL_LAYOUTS), whatever its directories are named. Each is a directory of 16 random hex digits
+ * where no run's directory or name is, `<work>/panels` for the map's runs (beside their own
+ * directories in `<work>/runs`) and DIR's own `DIR/panel-dirs` for a download's (never inside
  * DIR/checked), that holds a copy of the run's judge-input.md and nothing else, so its name and
  * its files tell nothing of the run; the link to it, `<runs dir>/../panels/<run>/<panel>`
  * (panelLink), is the one record of whose it is, and no panel reads it. A panel works in its
@@ -124,7 +134,8 @@ const panelLink = (dir: string, run: string, panel: number) =>
  */
 export function ownerCasesPanels(
   runsDir: string,
-  run: string
+  run: string,
+  layout: PanelLayout
 ): { panel: (typeof PANELS)[number]; dir: string }[] {
   if (ownerCasesRun(run) === undefined)
     throw new Error(
@@ -138,9 +149,7 @@ export function ownerCasesPanels(
   const judgeInput = readFileSync(input);
   const parent = path.dirname(path.resolve(runsDir));
   const home =
-    path.basename(parent) === "maps"
-      ? path.join(path.dirname(parent), "panels")
-      : path.join(parent, "panel-dirs");
+    layout === "map" ? path.join(path.dirname(parent), "panels") : path.join(parent, "panel-dirs");
   return PANELS.map((panel) => {
     const link = panelLink(path.join(runsDir, run), run, panel);
     if (!existsSync(link)) {
@@ -284,7 +293,7 @@ function ownerCasesJudgeInput(input: {
       above.push(`- ${parent}: ${issue?.title ?? "(the case's records hold no read of it)"}`);
       parent = issue?.parent;
     }
-  // A planned issue the owner's turn filed stood at no time the capture reads (rebuild.ts
+  // A planned issue the owner's turn filed stood at no time the capture reads (planning-capture.ts
   // filedPlans), so the records show nothing above it, which is no sign that it has no parent.
   const unread = roots.filter((key) => records.issue(key) === undefined);
   parts.push(
@@ -331,11 +340,6 @@ function ownerCasesJudgeInput(input: {
   return `${parts.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
-/** What a tool call ran, as score.ts reads each call of a run's transcripts: its texts by where
- * they sit, `ran` the commands and paths it ran (score.ts runCalls). */
-export interface RanCall {
-  texts: readonly (readonly [ReachKind, string])[];
-}
 /** The characters that end a path in what a call ran: space, quotes, and the shell's and a
  * `git show <rev>:<path>`'s separators. */
 const PATH_END = /[\s"'`=:;|&<>(),]+/;

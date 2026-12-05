@@ -11,9 +11,9 @@
  * bundle (`withheldRead`). Where the case's own turn made such a read, the case is not staged
  * (`bet992Refusal`), since the case would not be the turn without it.
  */
+import { parsedJson } from "./json-text";
 import { closesFence, fenceOpener } from "./markdown-blocks";
-import { parsedJson } from "./replay-writes";
-import { type CapturedRead, DocumentText } from "./scored-runs-contracts";
+import { type CapturedRead, DocumentText } from "./owner-cases-contracts";
 
 /** The rule's name, which the stage's record names a refusal by (rebuild.ts CaseEvent). */
 export const BET_992 = "bet-992";

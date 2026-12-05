@@ -36,12 +36,14 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { itemsOf } from "./owner-cases";
+import type { OwnerCasesArm } from "./owner-cases-contracts";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
+import { BOUND_CLAUSE } from "./run-files";
 import { SCORED_SCENARIOS } from "./run-names";
-import { BOUND_CLAUSE, modelProblem, transcriptModels } from "./scored-runs";
-import { type OwnerCasesArm, RunRow } from "./scored-runs-contracts";
+import { modelProblem, transcriptModels } from "./scored-runs";
+import { RunRow } from "./scored-runs-contracts";
 import {
   JUDGE_IMAGE,
   JUDGE_IMAGE_ENVIRONMENT,
@@ -74,7 +76,12 @@ const withoutDocker = skipWithout("docker");
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
-const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+const rigFunctions = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+const ownerCasesFunctions = scriptFunctions(path.join(import.meta.dir, "owner-cases.sh"));
+/** The definition of the function `name`: owner-cases.sh's, which rig.sh sources, where its name
+ * holds `owner_cases`, else rig.sh's. */
+const fn = (name: string) =>
+  (name.includes("owner_cases") ? ownerCasesFunctions : rigFunctions)(name);
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -1861,8 +1868,8 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
     const top = freshDir("judge-root");
     const scripts = path.join(top, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(scripts, { recursive: true });
-    // rig.sh reads rig-world.json and sources rpc.sh beside it.
-    for (const file of ["rig.sh", "rig-world.json", "rpc.sh"])
+    // rig.sh reads rig-world.json and sources rpc.sh and owner-cases.sh beside it.
+    for (const file of ["rig.sh", "rig-world.json", "rpc.sh", "owner-cases.sh"])
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
       ".omp-pin",

@@ -231,6 +231,17 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
  */
 export const PARENT_ATTRIBUTE = "parent";
 
+/** One pointer of a `block[]` attribute's value: the canonical block reference as written, and the
+ *  block it names as `parseCanonicalBlockReference` reads it. */
+export interface BlockPointerReference {
+  readonly pointer: string;
+  readonly reference: DispatchBlockReference;
+}
+
+/** What a `block[]` attribute's value, or its pointers, hold: each pointer read once
+ *  (BlockPointerReference), or why they are no such value. */
+type BlockPointersRead = { pointers: BlockPointerReference[] } | { problem: string };
+
 /**
  * The pointers a typed block's `block[]` attribute holds, as markdown writes it: the empty string
  * for none, else canonical block references (`parseCanonicalBlockReference`) joined by exactly one
@@ -241,10 +252,16 @@ export const PARENT_ATTRIBUTE = "parent";
  * `packages/envoy/internal/dispatch/pmdoc/testdata/block-pointer-values.json`.
  */
 export function parseBlockPointerValue(value: string): string[] | undefined {
-  if (blockPointerValueProblem(value) !== undefined) {
-    return undefined;
-  }
-  return value === "" ? [] : value.split(" ");
+  return parseBlockPointerReferences(value)?.map(({ pointer }) => pointer);
+}
+
+/**
+ * The pointers `parseBlockPointerValue` reads of `value`, each with the block it names
+ * (BlockPointerReference), each reference parsed once; undefined for a value it refuses.
+ */
+export function parseBlockPointerReferences(value: string): BlockPointerReference[] | undefined {
+  const read = readBlockPointerValue(value);
+  return "problem" in read ? undefined : read.pointers;
 }
 
 /**
@@ -254,13 +271,22 @@ export function parseBlockPointerValue(value: string): string[] | undefined {
  * differently), or undefined when it is one.
  */
 export function blockPointerValueProblem(value: string): string | undefined {
+  const read = readBlockPointerValue(value);
+  return "problem" in read ? read.problem : undefined;
+}
+
+/** `value`, a `block[]` attribute as markdown writes it, read: its pointers, or why it is no such
+ *  value (`blockPointerValueProblem`). */
+function readBlockPointerValue(value: string): BlockPointersRead {
   if (value === "") {
-    return undefined;
+    return { pointers: [] };
   }
   if (value.startsWith(" ") || value.endsWith(" ") || value.includes("  ")) {
-    return `${JSON.stringify(value)} must be block references separated by exactly one space, with none leading or trailing`;
+    return {
+      problem: `${JSON.stringify(value)} must be block references separated by exactly one space, with none leading or trailing`,
+    };
   }
-  return blockPointersProblem(value.split(" "));
+  return readBlockPointers(value.split(" "));
 }
 
 /**
@@ -272,23 +298,37 @@ export function blockPointerValueProblem(value: string): string | undefined {
  * when they are.
  */
 export function blockPointersProblem(values: readonly string[]): string | undefined {
+  const read = readBlockPointers(values);
+  return "problem" in read ? read.problem : undefined;
+}
+
+/** `values`, the pointers of a `block[]` attribute, read: each with the block it names, or why they
+ *  are no such pointers (`blockPointersProblem`). */
+function readBlockPointers(values: readonly string[]): BlockPointersRead {
   const seen = new Set<string>();
+  const pointers: BlockPointerReference[] = [];
   for (const value of values) {
     const item = itemBlockKind(value);
     if (item !== undefined) {
       // The kind takes the article its noun does: an ask, a comment, a message.
       const article = item === "ask" ? "an" : "a";
-      return `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`;
+      return {
+        problem: `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`,
+      };
     }
-    if (parseCanonicalBlockReference(value) === undefined) {
-      return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`;
+    const reference = parseCanonicalBlockReference(value);
+    if (reference === undefined) {
+      return {
+        problem: `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`,
+      };
     }
     if (seen.has(value)) {
-      return `names ${JSON.stringify(value)} twice`;
+      return { problem: `names ${JSON.stringify(value)} twice` };
     }
     seen.add(value);
+    pointers.push({ pointer: value, reference });
   }
-  return undefined;
+  return { pointers };
 }
 
 /**

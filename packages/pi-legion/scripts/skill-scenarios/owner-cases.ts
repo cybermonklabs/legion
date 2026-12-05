@@ -26,12 +26,22 @@
  *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
  *     read it, so the arms' facts are written here alone.
  *   owner-cases.ts texts
- *     Prints each path of OWNER_TEXTS, one a line, which rig.sh's owner_cases_texts replaces in the
+ *     Prints each path of OWNER_TEXTS, one a line, which owner-cases.sh's owner_cases_texts replaces in the
  *     case's checkout with the label's own copy.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
 import { issueProject } from "@legion/contracts";
 import { z } from "zod";
+import {
+  type AnsweredWriteLine,
+  type CapturedRead,
+  type DispatchReadLine,
+  DocumentText,
+  OWNER_CASES_ARMS,
+  type OwnerCase,
+  type OwnerCasesArm,
+  type OwnerCasesSet,
+} from "./owner-cases-contracts";
 import {
   type ClauseResult,
   FAMILY_WORDS,
@@ -41,19 +51,9 @@ import {
   roleOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
+import { listed } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
-import {
-  type AnsweredWriteLine,
-  type BrokenPointer,
-  type CapturedRead,
-  type DispatchReadLine,
-  DocumentText,
-  FAMILIES,
-  OWNER_CASES_ARMS,
-  type OwnerCase,
-  type OwnerCasesArm,
-  type OwnerCasesSet,
-} from "./scored-runs-contracts";
+import { type BrokenPointer, FAMILIES } from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
 
@@ -97,7 +97,7 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
  * owner's prompt is composed of (the shared role parts and the daemon's own parts of a root's and a
  * child's architect, packages/daemon/internal/prompts) and the architect's skill. The arms differ in
  * these texts alone, so the owner's working directory, a checkout of the case's commit, holds the
- * arm's own copy of each, its label's (rig.sh owner_cases_texts): a text the arm leaves out is not
+ * arm's own copy of each, its label's (owner-cases.sh owner_cases_texts): a text the arm leaves out is not
  * there either. A read of one of them is recorded on the run's row (owner-cases-score.ts). */
 export const OWNER_TEXTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
@@ -406,12 +406,6 @@ function timeOf(at: string): bigint {
   const time = parseInstant(at);
   if (time === undefined) throw new Error(`the replay's log names no time it can read: ${at}`);
   return time;
-}
-/** "a", "a and b", "a, b and c". */
-export function listed(items: readonly string[]): string {
-  return items.length <= 1
-    ? (items[0] ?? "")
-    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 const noPlan = (evidence: OwnerCasesEvidence) =>
   `case/dispatch-writes.jsonl holds no plan write of ${listed(evidence.case.plans)}${unstoredPlansSay(evidence)}`;

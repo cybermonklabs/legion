@@ -15,6 +15,7 @@ import {
   MAX_BLOCK_ID_BYTES,
   parentProblem,
   parseBlockFragment,
+  parseBlockPointerReferences,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
   typedBlockIdAttribute,
@@ -170,6 +171,19 @@ test.each([...DISPATCH_BLOCK_POINTER_VALUES])("decides block[] value %p", (row) 
     expect(blockPointerValueProblem(row.value)).toContain(row.problem);
   }
 });
+
+// Catches: a pointer whose reference is not the one parseCanonicalBlockReference reads of it, or a
+// value parseBlockPointerValue and parseBlockPointerReferences read two ways.
+test.each([...DISPATCH_BLOCK_POINTER_VALUES])(
+  "reads each pointer of block[] value %p once",
+  (row) => {
+    const read = parseBlockPointerReferences(row.value);
+    expect(read?.map(({ pointer }) => pointer)).toEqual(parseBlockPointerValue(row.value));
+    for (const { pointer, reference } of read ?? []) {
+      expect(parseCanonicalBlockReference(pointer)).toEqual(reference);
+    }
+  }
+);
 
 test("each reference of an accepted value is written back as it was", () => {
   for (const row of DISPATCH_BLOCK_POINTER_VALUES.filter((row) => row.ok && row.value !== "")) {

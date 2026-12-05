@@ -19,13 +19,13 @@ import {
   QUESTION,
   uploadOf,
 } from "./owner-cases";
-import { OWNER_CASES, runFields } from "./run-names";
 import {
   type AnsweredWriteLine,
   OwnerCase,
   OwnerCases,
   type ReplayWriteLine,
-} from "./scored-runs-contracts";
+} from "./owner-cases-contracts";
+import { OWNER_CASES, runFields } from "./run-names";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI rows run owner-cases.ts as a bun process of its own: each test gets the limit

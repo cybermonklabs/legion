@@ -63,9 +63,10 @@ function put(file: string, text: string, mode = 0o644) {
   });
 }
 
-// The checkout: this rig.sh, the world it reads (rig-world.json) and rpc.sh, which it sources
-// beside it, run-names.ts, which it reads each run's name with (run_name), the e2e helpers it
-// sources and packages/envoy's pg-url.sh, which it sources too, with the two Dispatch stand-ins.
+// The checkout: this rig.sh, the world it reads (rig-world.json) and rpc.sh and owner-cases.sh,
+// which it sources beside it, run-names.ts, which it reads each run's name with (run_name), the
+// e2e helpers it sources and packages/envoy's pg-url.sh, which it sources too, with the two
+// Dispatch stand-ins.
 const co = path.join(scratch, "checkout");
 const rig = path.join(co, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
 const stub = path.join(scratch, "stub");
@@ -77,8 +78,12 @@ stagings.push(() => {
     path.join(path.dirname(rig), "rig-world.json")
   );
   copyFileSync(path.join(import.meta.dir, "rpc.sh"), path.join(path.dirname(rig), "rpc.sh"));
+  copyFileSync(
+    path.join(import.meta.dir, "owner-cases.sh"),
+    path.join(path.dirname(rig), "owner-cases.sh")
+  );
   // Links, so bun resolves run-names.ts's imports, zod among them, from this repository.
-  for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
+  for (const file of ["run-names.ts", "owner-cases-contracts.ts", "scored-runs-contracts.ts"])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
     "rig.sh",

@@ -24,6 +24,7 @@ import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { DispatchReadLine } from "./owner-cases-contracts";
 import {
   captureDispatch,
   type Environment,
@@ -35,7 +36,6 @@ import {
   scanWithLeakGuard,
 } from "./rebuild";
 import { artifactSlug } from "./replay-writes";
-import { DispatchReadLine } from "./scored-runs-contracts";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };

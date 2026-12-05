@@ -113,6 +113,17 @@ export function toolResults(entries: SessionEntry[]): string[] {
   });
 }
 
+/** Where a path a run named sits in a tool call: a command or path the agent ran (`ran`), text it
+ * wrote into a file (`wrote`: score.ts FILE_CONTENT), or a subagent's assignment (`assigned`: a
+ * `task` call). Only `ran` comes close to a reach; the other two are prose. */
+export type ReachKind = "ran" | "wrote" | "assigned";
+
+/** What a tool call of a run's transcripts ran, as score.ts reads each one (runCalls): its texts by
+ * where they sit (ReachKind). */
+export interface RanCall {
+  readonly texts: readonly (readonly [ReachKind, string])[];
+}
+
 /** The error of the first turn whose model failed, or undefined: a turn is the messages from one
  * user message to the next, and it failed when its last assistant message stopped on an error
  * (`stopReason` "error"), so the agent got no answer it could act on. A failed request that a retry

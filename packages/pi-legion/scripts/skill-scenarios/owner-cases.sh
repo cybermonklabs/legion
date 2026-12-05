@@ -1,0 +1,209 @@
+# shellcheck shell=bash
+# owner-cases' functions of rig.sh (its header's "An owner-cases run"), which rig.sh sources as it
+# sources rpc.sh: a run's case and arm, its inputs, the run (run_owner_cases), the owner's session
+# in its case's replay (cmd_owner_cases_session, owner_cases_session), and the line of a case's
+# cell (owner_cases_cell). They run inside rig.sh alone, on its variables (here, work, maps, co, R)
+# and its functions (fail, load_label and the label's daemon, launch and session, scored_count,
+# gateway_429_count), and on rpc.sh's launch_rpc. Each function's name holds `owner_cases`, so a
+# test takes a function from this file or from rig.sh by its name (owner-cases-rig.test.ts).
+
+# The repository every owner-cases case is a turn on (rebuild.ts's REPOSITORY) and its default
+# branch, which the owner's claim and launch record (owner_cases_session).
+owner_cases_repo=cybermonklabs/legion
+owner_cases_branch=main
+
+# owner_cases_case prints the run case SKILL_SCENARIOS_OWNER_CASES_CASE names,
+# <case>-<arm>-<family>, and fails, naming every run case owner-cases.ts gives, when it is unset or
+# names none of them: an arm that takes no run of its case's set (d on a case of b2) is none.
+owner_cases_case() {
+  local cases value=${SKILL_SCENARIOS_OWNER_CASES_CASE:-}
+  cases=$(bun "$here/owner-cases.ts" cases | cut -d' ' -f1) || fail "owner-cases.ts cases failed"
+  [ -n "$value" ] ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_CASE is unset: an owner-cases run takes one run case, <case>-<arm>-<family>, of $(paste -sd' ' <<<"$cases")"
+  grep -qxF -- "$value" <<<"$cases" ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_CASE is '$value', none of owner-cases' run cases: $(paste -sd' ' <<<"$cases")"
+  printf '%s\n' "$value"
+}
+
+# owner_cases_entry CASE prints the case CASE's entry of the case list, the file
+# SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
+# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set},
+# and fails when the list holds none.
+owner_cases_entry() {
+  local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
+  jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||
+    fail "the case list $list holds no case $1"
+}
+
+# owner_cases_arm ARM sets arm_label, arm_guidance and arm_question to what owner-cases.ts ARMS gives
+# the arm ARM (`owner-cases.ts arm`): its label, and yes or no for the plan guidance file and for
+# the question after the plan.
+owner_cases_arm() {
+  local facts
+  facts=$(bun "$here/owner-cases.ts" arm "$1") || fail "owner-cases.ts arm $1 failed"
+  read -r arm_label arm_guidance arm_question <<<"$facts"
+}
+
+# owner_cases_inputs RUN_CASE fails, naming what is missing, unless a run of RUN_CASE
+# (<case>-<arm>-<family>) has what it takes from outside the rig: its case's staged bundle,
+# $SKILL_SCENARIOS_OWNER_CASES_BUNDLES/<case>.json, and, for an arm given the guidance
+# (owner_cases_arm), the plan guidance file SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names.
+# batch-scored reads it before any service starts, and each run again.
+owner_cases_inputs() {
+  local kase arm bundles=${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-} guidance=${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}
+  IFS=- read -r kase arm _ <<<"$1"
+  [ -n "$bundles" ] ||
+    fail "SKILL_SCENARIOS_OWNER_CASES_BUNDLES is unset: name the directory of the cases' staged bundles, <case>.json each, as rebuild.ts stage stages one"
+  [ -f "$bundles/$kase.json" ] ||
+    fail "the directory of staged bundles $bundles holds no $kase.json, the staged case of $kase"
+  owner_cases_arm "$arm"
+  if [ "$arm_guidance" = yes ]; then
+    [ -n "$guidance" ] && [ -f "$guidance" ] ||
+      fail "arm $arm runs with the deployment's plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '$guidance')"
+  fi
+}
+
+# run_owner_cases NAME RUN_CASE LABEL: an owner-cases run NAME of RUN_CASE (<case>-<arm>-<family>)
+# under LABEL (the header's "An owner-cases run"). It checks the run's inputs (owner_cases_inputs,
+# which sets the arm's facts, owner_cases_arm), records the sha256 of the guidance file of an arm
+# given it in the run's built-from as `plan-guidance <sha256>`, copies the case's staged bundle into
+# a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
+# the case into $R/case, starts the owner's session in it (`rig.sh owner-cases-session`), and
+# writes case.json and captured-reads.json once that session ends. A failure prints its own reason,
+# which this leaves the last line that names one (owner-cases-run.ts's header).
+run_owner_cases() {
+  local name=$1 run_case=$2 kase arm family entry guidance bundle status=0
+  require_label_texts "$co" "$3"
+  owner_cases_inputs "$run_case"
+  IFS=- read -r kase arm family <<<"$run_case"
+  entry=$(owner_cases_entry "$kase")
+  if [ "$arm_guidance" = yes ]; then
+    guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+    printf 'plan-guidance %s\n' "$(sha256sum <"$guidance" | cut -d' ' -f1)" >>"$maps/built-from/$name"
+  fi
+  bundle=$(mktemp "$work/.bundle.XXXXXX")
+  cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
+  bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+    bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
+  rm -f -- "$bundle"
+  [ "$status" = 0 ] || exit 1
+}
+
+# cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
+# which owner-cases-run.ts starts inside the case's replay, with the replay's values in
+# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT, _TASK_FILE and _SESSION_ID. Its run
+# directory is the one the map names NAME.
+cmd_owner_cases_session() {
+  [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
+  local variable
+  load_label "$2"
+  R=$(readlink -f -- "$maps/runs/$1") && [ -d "$R" ] && [ "${R%/*}" = "$work/runs" ] ||
+    fail "the map names no run directory $1"
+  for variable in SKILL_SCENARIOS_REPLAY_DISPATCH_URL SKILL_SCENARIOS_REPLAY_BIN SKILL_SCENARIOS_REPLAY_RUN SKILL_SCENARIOS_REPLAY_CHECKOUT SKILL_SCENARIOS_REPLAY_SESSION_ID; do
+    [ -n "${!variable:-}" ] ||
+      fail "$variable is unset: the owner's session runs inside its case's replay, which owner-cases-run.ts starts"
+  done
+  [ -f "${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}" ] ||
+    fail "the case's replay gives the owner no stored task (SKILL_SCENARIOS_REPLAY_TASK_FILE '${SKILL_SCENARIOS_REPLAY_TASK_FILE:-}')"
+  evidence=$R
+  on_exit stop_run
+  owner_cases_session "$1" "$3"
+}
+
+# owner_cases_texts CHECKOUT replaces each of the owner's texts in the case's checkout CHECKOUT, the
+# paths `owner-cases.ts texts` prints (OWNER_TEXTS: the owner's prompt parts and
+# skills/legion-architect), with the label's own copy, its checkout's ($co), and removes one the
+# label holds none of: the arms differ in those texts, so a text the arm leaves out is not in the
+# owner's working directory either. Every other file stays the case's commit.
+owner_cases_texts() {
+  local texts text
+  texts=$(bun "$here/owner-cases.ts" texts) || fail "owner-cases.ts texts failed"
+  while IFS= read -r text; do
+    [ -n "$text" ] || continue
+    rm -rf -- "${1:?}/$text"
+    [ -e "$co/$text" ] || continue
+    mkdir -p -- "$(dirname -- "$1/$text")"
+    cp -R -- "$co/$text" "$1/$text"
+  done <<<"$texts"
+}
+
+# owner_cases_session NAME RUN_CASE runs the owner of RUN_CASE's case, as scored_session runs
+# owner-walk's, in the case's replay (cmd_owner_cases_session's variables):
+#   - the daemon stand-in holds the architect's claim on the owner's issue in the case's tree, its
+#     project the Dispatch project's key in lower case, on owner_cases_repo and its default branch,
+#     with the owner's issue and each planned issue (texts/issues.json) at owner-walk's moment of
+#     its kind of owner (world_request, seed.ts owner-walk): a root's issue admitted and todo, a
+#     child's implementing and in_progress, each planned issue a backlog child in no phase; it
+#     reads the replay's Dispatch with no token file;
+#   - the launch, through the label's composer: the claim (texts/claim.json, as launch_request reads
+#     a world), no notice, the case's checkout as the workspace, its owner's texts the label's own
+#     (owner_cases_texts), the replay's gh, first on the pane's PATH, and for an arm given the
+#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
+#   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
+#     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
+#     directory, where the replay's gh stand-in keeps its record;
+#   - the session: Oh My Pi runs under the replay's session id (rpc_session), whose reads of
+#     itself the replay's Dispatch answers;
+#   - the turns, in the case's checkout: task.txt, the stored task, then for an arm asked the
+#     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
+owner_cases_session() {
+  local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=()
+  local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
+  IFS=- read -r kase arm _ <<<"$2"
+  owner_cases_arm "$arm"
+  entry=$(owner_cases_entry "$kase")
+  owner=$(jq -r .owner <<<"$entry")
+  tree=$(jq -r .tree <<<"$entry")
+  kind=$(jq -r .kind <<<"$entry")
+  project=${owner%-*}
+  mkdir -p "$texts" "$R/state"
+  if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
+  jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" '
+    [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
+    + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]' >"$texts/issues.json"
+  owner_daemon "${project,,}" "$owner" "$owner_cases_repo" "$owner_cases_branch" "$phase" \
+    --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
+  base_env
+  standins
+  pod_standins
+  jq -n --arg project "$project" --arg owner "$owner" --arg tree "$tree" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
+    '{project: $project, repository: $repository, defaultBranch: $branch, subject: $owner, role: "architect", issues: [{key: $owner, tree: $tree}]}' >"$texts/claim.json"
+  echo '{"notices": []}' >"$texts/notices.json"
+  [ "$arm_guidance" != yes ] || guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+  owner_cases_texts "$checkout"
+  owner_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
+  {
+    echo "DISPATCH_URL=$dispatch"
+    echo "DISPATCH_TOKEN=local"
+    echo "LEGION_ISSUE=$owner"
+    echo "SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN"
+  } >>"$R/pane.env"
+  cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
+  route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
+  cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
+  if [ "$arm_question" = yes ]; then
+    bun "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
+    thens=("$R/questions.txt")
+  fi
+  rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
+  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
+}
+
+# owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:
+# its launches (its runs that hold a row), how many of them ended on a gateway 429
+# (gateway_429_count), its scored runs (scored_count) and rig errors, and COUNT, the scored runs it
+# takes; UNKNOWN when it holds fewer, else that its runs are counted in its arm's cells.
+owner_cases_cell() {
+  local dir launches=0 counted limited arm verdict
+  IFS=- read -r _ arm _ <<<"$2"
+  for dir in "$maps/runs/owner-cases-$2-$1-"*; do
+    [[ ${dir##*/} =~ ^owner-cases-$2-$1-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
+    launches=$((launches + 1))
+  done
+  counted=$(scored_count owner-cases "$1" "$2")
+  limited=$(gateway_429_count "$1" "$2")
+  verdict="verdict counted, in arm $arm's cells (score.ts arms)"
+  [ "$counted" -ge "$3" ] || verdict="verdict UNKNOWN: $counted scored runs of $3"
+  printf 'cell owner-cases %s %s: %s launches, %s of them ended on a gateway 429; %s scored, %s rig errors, count %s; %s\n' \
+    "$1" "$2" "$launches" "$limited" "$counted" "$((launches - counted))" "$3" "$verdict"
+}

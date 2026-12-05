@@ -47,21 +47,14 @@
  * document the case never captured from a good one. Each answered 2xx write that leaves a
  * document's text (a filing's spec, an upload, an edit) names, beside its answer, each pointer it
  * introduced that Dispatch would refuse, as far as the run's memory and the capture tell
- * (`#brokenPointers`); the answer is the same whatever it names.
+ * (`#brokenPointers`, block-pointers.ts brokenPointers); the answer is the same whatever it names.
  */
 import { createHash, randomUUID } from "node:crypto";
-import {
-  type BlockAttributeScope,
-  type BlockSchema,
-  issueFields,
-  issueProject,
-  parseBlockPointerValue,
-  parseCanonicalBlockReference,
-} from "@legion/contracts";
+import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
-import { type TypedOpener, unescapedValue } from "@legion/envoy-client/typed-block-opener";
-import blocksManifest from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { brokenPointers } from "./block-pointers";
+import { parsedJson } from "./json-text";
 import {
   applyOps,
   blockType,
@@ -72,9 +65,8 @@ import {
   newBlocks,
   openerId,
   splitBlocks,
-  typedBlocks,
 } from "./markdown-blocks";
-import type { CapturedRead } from "./scored-runs-contracts";
+import type { CapturedRead } from "./owner-cases-contracts";
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -151,15 +143,6 @@ function actorOf(body: Json): Json {
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-/** The JSON value `raw` holds, or undefined for text that is no JSON. */
-export function parsedJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
 }
 
 /** The answer of a replay stand-in of `service` to a write it keeps and does not answer as its
@@ -257,98 +240,6 @@ type IssueState = {
   readonly asks: Json[];
   writes: number;
 };
-
-/** A `block[]` attribute that names its targets (blocks.json): its name, the block types it may
- *  point at, and where it may point (`document`: only at a block of its own document). */
-type PointerAttribute = {
-  readonly name: string;
-  readonly targets: readonly string[];
-  readonly scope?: BlockAttributeScope;
-};
-
-/** Each typed block Dispatch's schema declares (packages/envoy/internal/dispatch/pmdoc/schema/
- *  blocks.json), by name, with its `block[]` attributes that name targets, sorted by name as the
- *  manifest's `pointerAttributes` holds them: the attributes `pmdoc.CheckBlockPointers` checks,
- *  since one that names no targets points at any block. */
-const POINTER_ATTRIBUTES: ReadonlyMap<string, readonly PointerAttribute[]> = new Map(
-  (blocksManifest as unknown as BlockSchema).types.map((type) => [
-    type.name,
-    Object.entries(type.attributes)
-      .flatMap(([name, attribute]): PointerAttribute[] =>
-        attribute.kind === "block[]" && (attribute.targets?.length ?? 0) > 0
-          ? [{ name, targets: attribute.targets ?? [], scope: attribute.scope }]
-          : []
-      )
-      .sort((a, b) => (a.name < b.name ? -1 : 1)),
-  ])
-);
-
-/** One pointer a typed block holds (`pmdoc.BlockPointer`): the block's id ("" where its opener
- *  names none) and type, the attribute, and the canonical reference as written. */
-type BlockPointer = {
-  readonly block: string;
-  readonly type: string;
-  readonly attribute: PointerAttribute;
-  readonly pointer: string;
-};
-
-/** What `pmdoc.CheckBlockPointers` tells a pointer apart by from the prior text's: its block's id
- *  and type, its attribute and its reference as written. */
-function pointerKey({ block, type, attribute, pointer }: BlockPointer): string {
-  return JSON.stringify([block, type, attribute.name, pointer]);
-}
-
-/** The value of `block`'s attribute `name` as Dispatch reads it (pmdoc's
- *  parseDirectiveAttributes): empty where the opener writes the name alone or not at all, else the
- *  text between its quotes decoded by @legion/envoy-client's unescapedValue, the decoder of an
- *  `id="…"` too; undefined where that decoder cannot tell what Go decodes. */
-function attributeValue(block: TypedOpener, name: string): string | undefined {
-  const written = block.attributes.find((attribute) => attribute.name === name)?.text ?? name;
-  return written === name ? "" : unescapedValue(written.slice(`${name}="`.length, -1));
-}
-
-/**
- * Each pointer of an attribute POINTER_ATTRIBUTES names that `blocks`, a text's typed blocks
- * (markdown-blocks.ts typedBlocks), hold, in document order, as `pmdoc.BlockPointers` lists them: a
- * block of a type the schema does not declare holds none, nor does one that repeats the id of a
- * typed block before it. A value is read as Dispatch reads it (attributeValue), and a value whose
- * decoding that cannot tell holds none. It is then read with @legion/contracts'
- * parseBlockPointerValue, which takes canonical block references alone
- * (parseCanonicalBlockReference); a value it refuses holds none.
- */
-function blockPointers(blocks: readonly TypedOpener[]): BlockPointer[] {
-  const pointers: BlockPointer[] = [];
-  const held = new Set<string>();
-  for (const block of blocks) {
-    const attributes = POINTER_ATTRIBUTES.get(block.name);
-    if (attributes === undefined) continue;
-    const id = block.id ?? "";
-    if (id !== "") {
-      if (held.has(id)) continue;
-      held.add(id);
-    }
-    for (const attribute of attributes) {
-      const value = attributeValue(block, attribute.name);
-      if (value === undefined) continue;
-      for (const pointer of parseBlockPointerValue(value) ?? []) {
-        pointers.push({ block: id, type: block.name, attribute, pointer });
-      }
-    }
-  }
-  return pointers;
-}
-
-/** The type of the first typed block of each id among `blocks`, as the block index keeps the first
- *  holder of an id (`refs.uniqueBlocks`). */
-function typesById(blocks: readonly TypedOpener[]): ReadonlyMap<string, string> {
-  const types = new Map<string, string>();
-  for (const { id, name } of blocks) {
-    if (id !== undefined && id !== "" && POINTER_ATTRIBUTES.has(name) && !types.has(id)) {
-      types.set(id, name);
-    }
-  }
-  return types;
-}
 
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case. */
 export class ReplayWrites {
@@ -574,21 +465,22 @@ export class ReplayWrites {
   }
 
   /** The capture's read of document `id`'s live text: its plain read, else its `?blocks=true`
-   *  read; undefined where the capture holds neither. */
-  #capturedLive(id: string): unknown {
-    return (
-      this.#captured(`/api/v1/artifacts/${id}/text`) ??
-      this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`)
-    );
+   *  read, which `withBlocks` gives where the caller has read it (`#adopt`); undefined where the
+   *  capture holds neither. */
+  #capturedLive(
+    id: string,
+    withBlocks = () => this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`)
+  ): unknown {
+    return this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks();
   }
 
   /** The captured document `artifact` of issue `issueKey`, held from here on: its artifact as the
    *  capture lists it, its versions, and its live text and token as the capture's read of its text
-   *  holds them (with the block ids of a captured `?blocks=true` read). */
+   *  holds them (`#capturedLive`, with the block ids of a captured `?blocks=true` read). */
   #adopt(artifact: Json, issueKey: string): HeldDocument {
     const id = String(artifact.id);
     const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
-    const live = this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks;
+    const live = this.#capturedLive(id, () => withBlocks);
     const markdown = isJson(live) ? text(live.markdown) : undefined;
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
@@ -692,84 +584,19 @@ export class ReplayWrites {
     return undefined;
   }
 
-  /**
-   * Each block pointer that `doc`'s text after a 2xx write introduces over `prior`, its text
-   * before the write (undefined for a document the write made), that Dispatch's
-   * `pmdoc.CheckBlockPointers` (packages/envoy/internal/dispatch/pmdoc/pointers.go) would refuse,
-   * as far as the run's memory and the capture tell; each once, in document order. The pointers
-   * are blockPointers'; one is introduced when `prior` holds none with the same key (pointerKey).
-   * One counts:
-   * - when it names a block of a project's document, or of an issue that is neither `doc`'s nor
-   *   one above it (`#above`, read the first time a pointer names another issue), whether or not
-   *   the run or the capture holds that document's text;
-   * - when its attribute is scoped to its own document and it names another, since Dispatch
-   *   refuses it either way: that document holds no such block, or it is another document;
-   * - else, when the text of the document it names is held (`#pointedDocument`, `doc`'s own text
-   *   for `doc`), when that text holds no typed block of its id, or one of a type outside its
-   *   attribute's targets.
-   * A pointer into a document neither the run nor the capture holds the text of, inside `doc`'s
-   * issue chain, does not count: the stand-in cannot tell it from a good one. Nor does a pointer
-   * into another issue where the chain above `doc`'s is unknown, unless the text it names tells.
-   */
+  /** The block pointers `doc`'s text after a 2xx write introduces over `prior`, its text before the
+   *  write (undefined for a document the write made), that Dispatch's `pmdoc.CheckBlockPointers`
+   *  would refuse, as far as the run's memory and the capture tell (block-pointers.ts
+   *  brokenPointers): it looks a named document up with `#pointedDocument`, and the issues above
+   *  `doc`'s with `#above`. */
   #brokenPointers(doc: HeldDocument, prior: string | undefined): string[] {
-    if (doc.markdown === undefined) return [];
-    const blocks = typedBlocks(doc.markdown);
-    const pointers = blockPointers(blocks);
-    if (pointers.length === 0) return [];
-    const held = new Set(
-      prior === undefined ? [] : blockPointers(typedBlocks(prior)).map(pointerKey)
+    return brokenPointers(
+      { issueKey: doc.issueKey, id: doc.artifact.id, markdown: doc.markdown, prior },
+      {
+        pointedDocument: (key, document) => this.#pointedDocument(key, document),
+        above: (key) => this.#above(key),
+      }
     );
-    const introduced = pointers.filter((pointer) => !held.has(pointerKey(pointer)));
-    if (introduced.length === 0) return [];
-    let chain: { readonly above: string[] | undefined } | undefined;
-    const own = typesById(blocks);
-    const named = new Map<
-      string,
-      { writing: boolean; types: ReadonlyMap<string, string> | undefined }
-    >();
-    const broken = new Set<string>();
-    for (const { pointer, attribute } of introduced) {
-      // blockPointers takes canonical references alone; one that does not parse is skipped, as
-      // Go's BlockPointers skips it.
-      const target = parseCanonicalBlockReference(pointer);
-      if (target === undefined) continue;
-      const issue = target.issue;
-      if (issue === undefined) {
-        broken.add(pointer);
-        continue;
-      }
-      if (issue !== doc.issueKey) {
-        chain ??= { above: this.#above(doc.issueKey) };
-        if (chain.above !== undefined && !chain.above.includes(issue)) {
-          broken.add(pointer);
-          continue;
-        }
-      }
-      const where = `${issue}/${target.document}`;
-      let found = named.get(where);
-      if (found === undefined) {
-        const pointed = this.#pointedDocument(issue, target.document);
-        const writing = pointed !== undefined && pointed.id === doc.artifact.id;
-        found = {
-          writing,
-          types: writing
-            ? own
-            : pointed?.markdown === undefined
-              ? undefined
-              : typesById(typedBlocks(pointed.markdown)),
-        };
-        named.set(where, found);
-      }
-      if (attribute.scope === "document" && !found.writing) {
-        broken.add(pointer);
-        continue;
-      }
-      const type = found.types?.get(target.block);
-      if (found.types !== undefined && (type === undefined || !attribute.targets.includes(type))) {
-        broken.add(pointer);
-      }
-    }
-    return [...broken];
   }
 
   /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first). */

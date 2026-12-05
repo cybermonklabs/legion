@@ -11,7 +11,7 @@
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
 # again after it sources this file. rpc_cwd, empty unless the caller sets it, is the directory Oh My
-# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (rig.sh owner_cases_session).
+# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (owner-cases.sh owner_cases_session).
 # rpc_session, empty unless the caller sets it, is the id Oh My Pi starts its session under
 # (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
 # itself the replay's Dispatch answers.

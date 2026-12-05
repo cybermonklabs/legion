@@ -1,7 +1,7 @@
 // Dispatch's answers as the rebuild and owner-cases tests plant them (rebuild.test.ts,
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
 // each read one way.
-import type { CapturedRead } from "./scored-runs-contracts";
+import type { CapturedRead } from "./owner-cases-contracts";
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
 export const plansPath = (project: string) =>

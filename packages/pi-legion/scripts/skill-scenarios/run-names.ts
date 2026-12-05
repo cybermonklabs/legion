@@ -18,14 +18,8 @@
 //     scored_scenario and scored-job.sh read it.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import {
-  FAMILIES,
-  OWNER_CASES_ARMS,
-  OWNER_WALK_FORMS,
-  OWNER_WALK_KINDS,
-  type OwnerCase,
-  OwnerCases,
-} from "./scored-runs-contracts";
+import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
+import { FAMILIES, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./scored-runs-contracts";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
 export const BATCH_SCENARIOS = [
@@ -119,7 +113,7 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
 /** The path of owner-cases' case list: the file SKILL_SCENARIOS_OWNER_CASES_LIST names, else
- * `worlds/owner-cases/cases.json`, the scenario's own. rig.sh's owner_cases_entry reads the same
+ * `worlds/owner-cases/cases.json`, the scenario's own. owner-cases.sh's owner_cases_entry reads the same
  * variable, which the tests point at their own list (owner-cases-fixture.ts). */
 const OWNER_CASES_LIST =
   process.env.SKILL_SCENARIOS_OWNER_CASES_LIST ||

@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
-import { BOUND_CLAUSE, cells, ownerWalk, reachOf } from "./scored-runs";
+import { BOUND_CLAUSE, reachOf } from "./run-files";
+import { cells, ownerWalk } from "./scored-runs";
 import {
   type OwnerWalkWorld,
   RunRow,

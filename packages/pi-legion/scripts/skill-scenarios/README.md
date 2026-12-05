@@ -223,7 +223,7 @@ The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and
 Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
 
 Two blind panels judge the other items with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
-`score.ts panels <work>/maps/runs --run <name>` makes those directories, `<work>/panels/<16 hex digits>` each, and prints them, `panel <n>: <directory>`; the map's `<work>/maps/panels/<name>/<n>` links each, and nothing in it names the run.
+`score.ts panels map <work>/maps/runs --run <name>` makes those directories, `<work>/panels/<16 hex digits>` each, and prints them, `panel <n>: <directory>`; the map's `<work>/maps/panels/<name>/<n>` links each, and nothing in it names the run.
 Give each panel its own directory alone: it writes `judgment-<n>.json` there, naming that directory, and `score.ts runs --run` reads it from there.
 A panel's file in the run's own directory is a rig error.
 An item they judge takes the verdict both panels give it, and stays `pending` only while a panel's file is missing.
@@ -233,6 +233,6 @@ Where an arm's splits decide its verdict, the verdict stays the rule's, and its 
 
 A Job's runs are judged after the Job, from its store.
 `rig.sh check-stored <dir> <job log>...` checks a download of the store and unpacks each run into `<dir>/checked/<name>`, with the `judge-input.md` the Job wrote, and its built-from into `<dir>/built-from/<name>`.
-`score.ts panels <dir>/checked --run <name>` makes the panels' directories in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>`, and never inside `<dir>/checked`.
+`score.ts panels stored <dir>/checked --run <name>` makes the panels' directories in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>`, and never inside `<dir>/checked`.
 Once both panels have written their files, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
 `rig.sh check-stored` unpacks the runs again, with the rows the Job stored, each time it runs, and keeps `<dir>/panels` and `<dir>/panel-dirs`: score each run again after it to take the panels' verdicts.
