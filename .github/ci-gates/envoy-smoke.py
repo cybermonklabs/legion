@@ -5,6 +5,20 @@
 # of packages/envoy/internal and the RDS bundle are reads of the smoke and live tests
 # themselves. check-image-trigger-paths.sh holds the filter to the image's inputs from the
 # other side, proving the list complete; this gate proves no pattern of the filter is idle.
+TEST_COMPILE_STEP = "Compile the smoke and live test binaries beside the image build"
+TEST_COMPILE_SCRIPT = """\
+lock="$RUNNER_TEMP/test-compile.lock"
+log="$RUNNER_TEMP/test-compile.log"
+status_file="$RUNNER_TEMP/test-compile.status"
+exec 9>"$lock"
+flock 9
+# shellcheck disable=SC2016 # $1 is the inner bash's argument, expanded there
+nohup bash -c '
+  status=0
+  (cd packages/envoy && go test -c -o /dev/null -tags smoke ./internal/smoke/) || status=$?
+  (cd packages/envoy/infra && go test -c -o /dev/null -tags pulumilive ./host/) || status=$?
+  printf "%s\\n" "$status" > "$1"
+' _ "$status_file" </dev/null >"$log" 2>&1 9>&9 &"""
 GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     step_run("envoy-smoke", "Container smoke test (testcontainers)",
              "go test -tags smoke -v -timeout 5m ./internal/smoke/",
@@ -13,6 +27,12 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
              "go test -tags pulumilive -v -timeout 15m ./host/",
              INFRA, ["./host/"], tags="pulumilive"),
 ], exact=[
+    pinned_step("envoy-smoke", TEST_COMPILE_STEP, ".", TEST_COMPILE_SCRIPT, [
+        (ENVOY, ["./internal/smoke/"], "go test -c -o /dev/null -tags smoke ./internal/smoke/",
+         {"tags": "smoke", "mode": "test"}),
+        (INFRA, ["./host/"], "go test -c -o /dev/null -tags pulumilive ./host/",
+         {"tags": "pulumilive", "mode": "test"}),
+    ]),
     pinned_step("envoy-smoke", SCHEMA_STEP, INFRA, SCHEMA_SCRIPT, [
         (INFRA, ["./cmd/pulumi-resource-envoy-infra"], "go build ./cmd/pulumi-resource-envoy-infra", {"mode": "build"}),
     ]),

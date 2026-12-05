@@ -70,6 +70,26 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-smoke-{0}-{1}-', runner.os, runner.arch) }}
+      # Compile both test binaries into Go's build cache while the image pulls and builds run, so
+      # the smoke and live test steps find their packages already compiled. The two commands run
+      # one after another in one background shell under an exclusive flock taken before it starts
+      # and handed to it on fd 9, leaving no window for the wait step below to take the lock first.
+      # Standard streams go to /dev/null and $RUNNER_TEMP so this step returns at once while GitHub
+      # keeps the background compile running for the rest of the job.
+      - name: Compile the smoke and live test binaries beside the image build
+        run: |
+          lock="$RUNNER_TEMP/test-compile.lock"
+          log="$RUNNER_TEMP/test-compile.log"
+          status_file="$RUNNER_TEMP/test-compile.status"
+          exec 9>"$lock"
+          flock 9
+          # shellcheck disable=SC2016 # $1 is the inner bash's argument, expanded there
+          nohup bash -c '
+            status=0
+            (cd packages/envoy && go test -c -o /dev/null -tags smoke ./internal/smoke/) || status=$?
+            (cd packages/envoy/infra && go test -c -o /dev/null -tags pulumilive ./host/) || status=$?
+            printf "%s\n" "$status" > "$1"
+          ' _ "$status_file" </dev/null >"$log" 2>&1 9>&9 &
       # Every image the build or the test starts (testnats.HubImage and the smoke image's base
       # images) is pulled first, for the reason .github/actions/pull-test-images gives. A FROM of
       # docker/Dockerfile names a base image by digest or an earlier stage of the same file
@@ -152,6 +172,23 @@ jobs:
         run: >-
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
           /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+      # Wait for the background compile above to release its flock before the test steps read the
+      # Go build cache, then print its captured output and exit status. Always exit 0: on any
+      # failure here the test steps compile again and report their own error and test events.
+      # 8 minutes is well under the job's 20 and leaves headroom for a cold build beside the image
+      # builds without risking the live tests' budget.
+      - name: Wait for the test binaries' compile
+        timeout-minutes: 8
+        run: |
+          lock="$RUNNER_TEMP/test-compile.lock"
+          log="$RUNNER_TEMP/test-compile.log"
+          status_file="$RUNNER_TEMP/test-compile.status"
+          flock "$lock" true
+          if [ -f "$log" ]; then
+            cat "$log"
+          fi
+          status=$(cat "$status_file" 2>/dev/null || printf 'missing')
+          echo "Background test compile exited $status"
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert. This job has measured 1.82 s, 3.16 s and 1.88 s (the
       # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
