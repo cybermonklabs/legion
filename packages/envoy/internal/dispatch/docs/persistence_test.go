@@ -45,7 +45,8 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	// Make clones ahead after a key's second request, at -test.parallel and capped at four.
+	code := storetest.Main(m, storetest.KeepClonesReady())
 	if reportLeakedServices() && code == 0 {
 		code = 1
 	}
