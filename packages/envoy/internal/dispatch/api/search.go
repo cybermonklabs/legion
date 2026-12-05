@@ -247,13 +247,12 @@ func matchedOnce(function, key string, scope searchProjectScope) string {
 	return matchedOnceWith(function, scope.matchesProject(), key)
 }
 
-// matchedOnceWith is matchedOnce with the function's second argument written out and its key's
-// columns named: $2 for a statement whose $2 is the one project, as matchesProject writes it, and
-// the as-of document arm's; and the cut of the keyword table at a past time, whose versions
-// dispatch_text_version_matches answers by kind, id and event_seq (searchAsOfVersions).
-func matchedOnceWith(function, argument string, key ...string) string {
-	return `(with matched as materialized (select m.` + strings.Join(key, ", m.") + ` from q, ` + function + `(q.tsq, ` + argument + `) m)
-          select ` + strings.Join(key, ", ") + ` from matched) found`
+// matchedOnceWith is matchedOnce with the function's second argument written out, for its two
+// callers: matchedOnce, which writes the scope's project (matchesProject), and the document arm of
+// a search at a past time (searchAsOfDocumentLegs), which writes $2, the one project or none.
+func matchedOnceWith(function, argument, key string) string {
+	return `(with matched as materialized (select m.` + key + ` from q, ` + function + `(q.tsq, ` + argument + `) m)
+          select ` + key + ` from matched) found`
 }
 
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
@@ -2655,7 +2654,7 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // and the shape that names it on the search's request line (noteShape), filled being what
 // embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
 // project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose walks
-// read that project's windows alone by `x.project_key = $2`, as meaningStatementFor gives an
+// read that project's windows alone by `e.project_key = $2`, as meaningStatementFor gives an
 // unfiltered search of the present meaningScoped. A search naming no project, and one naming a
 // project while the fill runs, take searchAsOfMeaningQuery, whose walks read every project's
 // windows: until the fill is done, `null = $2` would leave out each window it has not labelled

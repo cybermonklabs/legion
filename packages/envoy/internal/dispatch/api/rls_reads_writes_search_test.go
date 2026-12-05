@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -112,6 +113,66 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
 					  and g.kind = 'anchored_to' and g.from_kind = 'comment' and c.issue_key = $2`, open.spec, hush.issue)
 			})
+	})
+	// Every read of an ask resolves each ask's opening event (events.OpenedEventIDs): the read
+	// takes the asks it is given under the caller's row security, and hands the lookup of their
+	// events (dispatch_ask_opened_event_ids) only the ids of those it read, so bob, who does not
+	// see HUSH, is answered no opening event of HUSH's ask, as for an ask nobody holds.
+	t.Run("the_opened_event_ids_lookup_answers_no_ask_of_a_hidden_project", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the opening event of HUSH's ask", nil,
+			func(ctx context.Context, tx pgx.Tx) int {
+				opened, err := events.OpenedEventIDs(ctx, tx, []string{hush.ask})
+				if err != nil {
+					t.Fatalf("read the opening event of HUSH's ask: %v", err)
+				}
+				return len(opened)
+			})
+	})
+	// An ask moved from a hidden project to a visible one answers the id of its first event, which
+	// the hidden project holds, as the owner's read (main's) and the read at a cut answer it: the
+	// read takes the ask's row under the caller's row security, and the lowest id of the ask's own
+	// events through the lookup, whichever project each event names.
+	t.Run("an_ask_moved_from_a_hidden_project_answers_its_first_events_id", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		ctx := context.Background()
+		tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, model.Viewer{Person: rlsMember, Open: true, AnyPrivate: true}))
+		if err != nil {
+			t.Fatalf("begin the moved ask's transaction under bob's viewer: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		setLocalRole(t, tx, "none")
+		var ask string
+		var now time.Time
+		if err := tx.QueryRow(ctx, `insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Moved here?')
+			returning id::text, now()`, open.issue).Scan(&ask, &now); err != nil {
+			t.Fatalf("write the moved ask in OPEN: %v", err)
+		}
+		const event = `insert into events (issue_key, seq, type, actor, payload, notify)
+			select i.key, i.last_seq + 1, $2, '{"kind":"user","id":"alice"}', jsonb_build_object('id', $3::text), false
+			from issues i where i.key = $1 returning id`
+		var first, edited int64
+		if err := tx.QueryRow(ctx, event, hush.issue, "ask.opened", ask).Scan(&first); err != nil {
+			t.Fatalf("write the moved ask's opening in HUSH: %v", err)
+		}
+		if err := tx.QueryRow(ctx, event, open.issue, "ask.edited", ask).Scan(&edited); err != nil {
+			t.Fatalf("write the moved ask's edit in OPEN: %v", err)
+		}
+		read := func(who string, ctx context.Context) {
+			t.Helper()
+			opened, err := events.OpenedEventIDs(ctx, tx, []string{ask})
+			if err != nil {
+				t.Fatalf("%s: read the moved ask's opening event: %v", who, err)
+			}
+			if got, ok := opened[ask]; !ok || got != first {
+				t.Errorf("%s answers the moved ask's opening event %d (found: %t), want %d, its first event, which HUSH holds; its edit in OPEN is %d",
+					who, got, ok, first, edited)
+			}
+		}
+		read("the owner at the present, as main reads it", ctx)
+		setLocalRole(t, tx, store.RequestRole)
+		read("bob at the present", ctx)
+		read("bob at a cut after both events", asof.WithCut(ctx, asof.CutAt(now)))
 	})
 	t.Run("the_owner_windows_lookup_answers_no_window_of_a_hidden_document", func(t *testing.T) {
 		hush := w.content[rlsHush]
@@ -2723,6 +2784,47 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		} {
 			if got := countAs(t, read.viewer, events, []string{read.ask}); (got > 0) != read.some {
 				t.Errorf("%s reads %d of its events at a cut of now, want some: %t", read.who, got, read.some)
+			}
+		}
+	})
+
+	// A keyword search at a cut keeps a version its words match only where that version held at
+	// the cut (store.TextVersions.Holds): it reads the version under the viewer's row security, and
+	// its item's later version at the cut through dispatch_text_version_later_at, keyed by the
+	// version's row. OPEN's and HUSH's remarks each take an edit before the cut, so each has a
+	// version at the cut and an earlier one that it replaced: bob, who does not see HUSH, reads
+	// neither of HUSH's, so no later version of HUSH's remark reaches him, as none of a remark
+	// nobody holds does; of OPEN's he reads the one that holds and one it replaced; alice reads
+	// HUSH's as bob reads OPEN's.
+	t.Run("a_keyword_versions_later_version_at_a_cut_stays_hidden_with_its_project", func(t *testing.T) {
+		alice := w.browser(rlsOwner)
+		for _, content := range []rlsContent{open, hush} {
+			target := "/api/v1/comments/" + content.comment
+			body := map[string]any{"body": fmt.Sprintf("A %s %s remark, edited.", content.word, rlsCommonWord)}
+			if response := alice(t, http.MethodPatch, target, body); response.Code != http.StatusOK {
+				t.Fatalf("alice's PATCH %s: status=%d body=%s", target, response.Code, cutBody(response.Body.String()))
+			}
+		}
+		at := databaseNow(t, w.database.Pool).UTC()
+		fillTextVersionsPast(t, w.database, asof.CutAt(at))
+		versions := store.TextVersions{Cut: at}
+		started := `select count(*) from public.search_text_versions v where v.kind = 'comment' and v.id = $1 and v.started_at <= $2`
+		held, replaced := started+` and `+versions.Holds("v"), started+` and not (`+versions.Holds("v")+`)`
+		for _, read := range []struct {
+			who     string
+			viewer  model.Viewer
+			comment string
+			sees    bool
+		}{
+			{"bob, of HUSH's remark,", bobSees, hush.comment, false},
+			{"bob, of a remark nobody holds,", bobSees, missingUUID(), false},
+			{"bob, of OPEN's remark,", bobSees, open.comment, true},
+			{"alice, of HUSH's remark,", aliceSees, hush.comment, true},
+		} {
+			holds, before := countAs(t, read.viewer, held, read.comment, at), countAs(t, read.viewer, replaced, read.comment, at)
+			if read.sees && (holds != 1 || before == 0) || !read.sees && (holds != 0 || before != 0) {
+				t.Errorf("%s reads %d of its versions that hold at the cut and %d that a later version replaced by it; want 1 and some where it sees the remark, none of either where it does not: %t",
+					read.who, holds, before, read.sees)
 			}
 		}
 	})

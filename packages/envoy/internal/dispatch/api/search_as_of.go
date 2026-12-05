@@ -58,8 +58,8 @@ import (
 // reads them whole:
 //
 //   - text_versions, the keyword table at the cut. It is NOT MATERIALIZED, so that each read of
-//     it reaches the table's indexes. The arm of the issues the query names by key, the meaning
-//     arms and the snippets read it.
+//     it reaches the table's indexes. The select of text_matched for a query whose querytree is T,
+//     the arm of the issues the query names by key, the meaning arms and the snippets read it.
 //   - text_matched, its versions that the query matches, which the keyword arms read. It is
 //     MATERIALIZED: it reads the table's GIN index once, by the words alone, unless the query's
 //     querytree is T. As one relation joined by each arm, the planner took the table's versions
@@ -72,8 +72,9 @@ import (
 //     function reads it as its owner, keeps the versions begun by the cut of the projects the
 //     viewer sees, and answers their primary keys. text_matched takes those keys once for the
 //     statement, in a materialized CTE of their own, as the present keyword arms take theirs
-//     (matchedOnceWith), and reads each version by its key through text_versions, under row
-//     security, keeping the version that held at the cut. It carries each match's rank
+//     (matchedOnceWith), and reads each version by its key under row security, keeping the
+//     version that held at the cut (store.TextVersions.Holds, whose test for a later version is an
+//     owner lookup keyed by the row it read). It carries each match's rank
 //     (searchKeywordRank) in place of its vector, so its rows are small, and not the relation's
 //     deleted_at, which the relation reads from the post's present row by its primary key:
 //     text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
@@ -92,11 +93,15 @@ import (
 // version that holds the words, whenever it started and whatever later version replaced it. The
 // words alone (searchAsOfQueryWords) are the query's querytree, which leaves out each negated
 // part, with each phrase operator made &: lexemes, & and | alone, which the index answers with no
-// vector read. The first select's subquery takes the versions the candidate function gives for
-// the words (searchAsOfWordsMatched) and keeps of them those at the cut (text_versions' started_at
-// test and its test for a later version) of the kinds the search asks for; OFFSET 0 keeps it a
-// subquery of its own, so no test of the select over it is pushed into it. That select tests the
-// whole query on those versions alone and ranks them.
+// vector read. The first select's innermost subquery joins the versions the candidate function
+// gives for the words (searchAsOfWordsMatched), of the kinds the search asks for, to their rows
+// under row security; the subquery over it keeps of those the versions that held at the cut
+// (store.TextVersions.Holds), whose owner lookup of a later version runs once for each joined row;
+// and the select over that tests the whole query on those versions alone and ranks them. OFFSET 0
+// keeps each a subquery of its own, so no test of a select over it is pushed into it: the lookup,
+// pushed into the read of the keyword table, would run for each version the read passes, so the
+// planner would read the table by key for each match in place of joining it once, and the match,
+// run before the lookup, would read the vector of each version a later one replaced.
 //
 // The answer is the whole query's over the versions at the cut, since the words alone match every
 // version the whole query matches. querytree reads a negated part as true, so it drops it from an
@@ -130,9 +135,13 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from q cross join " + searchAsOfWordsMatched(searchAsOfLiteral(versions)) + "\n" +
-		"            join text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T'" + onlyKinds + "\n" +
+		"    from (select " + columns + "v.search\n" +
+		"            from (select v.kind, v.id, v.event_seq, v.started_at, v.project_key, v.search\n" +
+		"                    from q cross join " + searchAsOfWordsMatched(searchAsOfLiteral(versions)) + "\n" +
+		"                    join public.search_text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq\n" +
+		"                   where " + searchAsOfQueryTree + " <> 'T'" + onlyKinds + "\n" +
+		"                  offset 0) v\n" +
+		"           where " + versions.Holds("v") + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +

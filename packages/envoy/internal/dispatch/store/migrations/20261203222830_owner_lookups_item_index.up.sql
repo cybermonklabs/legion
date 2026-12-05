@@ -1,8 +1,9 @@
 -- 20261203222830_owner_lookups_item_index.up.sql — the owner lookups that read one item's events
--- by its id read them through the item's own index at every cut, and four lookups more for the
--- reads at a past time: an ask's events at a cut and the tests that an ask, a comment or a message
--- did not change after a cut. Each lookup it makes or replaces runs one generic plan of its body
--- for every call in a session.
+-- by its id read them through the item's own index at every cut, four lookups more for the reads
+-- at a past time: an ask's events at a cut and the tests that an ask, a comment or a message did
+-- not change after a cut, a lookup of a keyword version's later version at a cut, and a lookup of
+-- the asks' opening events at the present. Each lookup it makes or replaces runs one generic plan
+-- of its body for every call in a session.
 --
 -- The owner lookups of 20261129182417 read one item's events by the item's id in their payload,
 -- as their owner, since under row security the payload's ->> is not leakproof and the request role
@@ -23,24 +24,22 @@
 --     each event for the post's id and expecting the limit to stop the scan early; for a post with
 --     no edit after the cut, that read walks the whole index.
 --
--- Each function a statement calls is planned for its arguments' values or, in its generic plan
--- (below), for none, so either plan can be the one it runs. So each read below names the item's id
--- and its types alone in a subquery of its own, which OFFSET 0 keeps from being pulled up, and
--- tests the cut, a type it reads of those types, the order and the limit outside it: the subquery
--- names nothing but what the item's own index serves, keyed by the id, whose predicate the types
--- imply (events_comment_state, events_message_state, events_ask_state, events_ask_follower). A
--- read of a post's edits names its state types in the subquery and tests the edit and delete types
--- outside. Where the index's predicate also holds created_at is not null (events_ask_state), the
--- subquery tests created_at > '-infinity', which every event passes: only a comparison of
--- created_at proves that predicate to the planner, and a range of the whole log is no cheaper read
--- through events_created_at than the item's own index. A read of an ask's state of one type names
--- every state type, and tests the type outside, so that it takes that index: a list of ask.opened
--- alone implies the predicate of events_ask_payload_id too. The item's own index holds created_at,
--- and a scan of it reads each event's row for its type or its payload anyway, so the tests outside
--- the subquery read the rows a test inside it would. An order and a limit outside it do not stop
--- that scan early: PostgreSQL pushes neither into a subquery it cannot flatten, so a read of the
--- newest event at the cut or the first after it fetches each of the item's state events, a few for
--- each item, and sorts them.
+-- Each read below names the item's id and its types alone in a subquery of its own, which OFFSET 0
+-- keeps from being pulled up, and tests the cut, a type it reads of those types, the order and the
+-- limit outside it: the subquery names nothing but what the item's own index serves, keyed by the
+-- id, whose predicate the types imply (events_comment_state, events_message_state,
+-- events_ask_state, events_ask_follower). A read of a post's edits names its state types in the
+-- subquery and tests the edit and delete types outside. Where the index's predicate also holds
+-- created_at is not null (events_ask_state), the subquery tests created_at > '-infinity', which
+-- every event passes: only a comparison of created_at proves that predicate to the planner, and a
+-- range of the whole log is no cheaper read through events_created_at than the item's own index. A
+-- read of an ask's state of one type names every state type, and tests the type outside, so that
+-- it takes that index: a list of ask.opened alone implies the predicate of events_ask_payload_id
+-- too. The item's own index holds created_at, and a scan of it reads each event's row for its type
+-- or its payload anyway, so the tests outside the subquery read the rows a test inside it would.
+-- An order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
+-- subquery it cannot flatten, so a read of the newest event at the cut or the first after it
+-- fetches each of the item's state events, a few for each item, and sorts them.
 --
 -- Each function below sets plan_cache_mode = force_generic_plan beside its search_path, so its
 -- body is planned once in a session, at its first call, for no argument's value, and that plan
@@ -53,14 +52,17 @@
 -- index's height only once it has one, and, for a cut past the newest value of the statistics of
 -- created_at, the newest entries of events_created_at, read for the true end of the range. A
 -- search at a cut calls the lookups for each issue, document and post it reads, where a search at
--- the present reads the same rows in one statement planned once. Each read below takes the item's
--- own index in its generic plan as in a plan for any values. For the same reason it replaces, with
--- their bodies unchanged, the three lookups of 20261129182417 that a keyword search at a cut calls
--- for each row it reads: dispatch_issue_state_at and dispatch_issue_changed_at (the issues shadow)
--- and dispatch_artifact_renamed_after (the artifacts shadow).
+-- the present reads the same rows in one statement planned once. For the same reason it replaces,
+-- with their bodies unchanged, the three lookups of 20261129182417 that a keyword search at a cut
+-- calls for each row it reads: dispatch_issue_state_at and dispatch_issue_changed_at (the issues
+-- shadow) and dispatch_artifact_renamed_after (the artifacts shadow). Each read below takes its
+-- index in its generic plan, the one plan it runs, which EXPLAIN (GENERIC_PLAN) of its body reads
+-- with no argument bound; an EXPLAIN of the body with its arguments bound reads the plan made for
+-- those values, which the function never runs.
 --
--- The four new functions are form F2 too, each given the id of a row its statement read under row
--- security and answering only what that row's own events say of the row:
+-- The six new functions are form F2 too, each given the id of a row its statement read under row
+-- security, or the ids of such rows, and answering only what those rows' own events, or their own
+-- item's versions, say of them:
 --
 --   dispatch_ask_events_at        the ask's state events at the cut, every column a read of them
 --                                 takes (asof.AskEventsAtCut): an ask's edits and answers at a cut
@@ -75,28 +77,56 @@
 --                                 (asof.CommentUnchangedAfter).
 --   dispatch_message_unchanged_after  whether every state event of the message began at or before
 --                                 the cut, null for a message with none (asof.MessageUnchangedAfter).
+--   dispatch_text_version_later_at  the event_seq of a later version of the keyword version's item
+--                                 that began at or before the cut, none where no such version did
+--                                 (store.TextVersions.Holds).
+--   dispatch_ask_opened_event_ids  the lowest id of each ask's events of the types that
+--                                 events_ask_payload_id holds, the ask's opening event, given the
+--                                 ids of the asks the statement read (events.OpenedEventIDs at the
+--                                 present).
 --
--- The meaning search at a cut reads the last three for each window its walk tests, keyed by the
--- window's item's present row, which the request role reads under row security. Each reads the
--- item's state events in one probe of its own index and tests their times with bool_and, never as
--- max(created_at) against the cut: PostgreSQL answers a max alone from events_created_at, read from
--- the newest event of the whole log down until one of the item's.
+-- The meaning search at a cut reads the three unchanged tests for each window its walk tests,
+-- keyed by the window's item's present row, which the request role reads under row security. Each
+-- reads the item's state events in one probe of its own index and tests their times with bool_and,
+-- never as max(created_at) against the cut: PostgreSQL answers a max alone from
+-- events_created_at, read from the newest event of the whole log down until one of the item's.
 --
--- It replaces dispatch_text_version_matches (20261129015910) too, with the same signature and the
--- same answers. A search at a cut passes it the query's words alone (api's searchAsOfWordsMatched),
--- lexemes, & and |, which the table's GIN index answers with no read of a vector. Planned with
--- those words' value, the function's read could take the table's statistics of each word, and
--- where the words are common in the table, read it whole and test each version's vector, every one
--- stored out of line, in place of the index. It compares the vector with (select $1), a value the
--- planner reads only at run time, so the read is planned as the statement's own read of the index
--- by the words was planned before the function took it, and reads no vector.
+-- A keyword search at a cut reads dispatch_text_version_later_at for each version of the keyword
+-- table that the query's words match (api's searchAsOfVersions), keyed by that version's row,
+-- which the request role reads under row security. The table's policy reads project_key, which
+-- search_text_versions_item_start does not hold, so the request role reads a later version's test
+-- through the primary key and each later version's row; the function reads that index alone, by
+-- the item's kind, id and the cut in a subquery of its own, as the reads of events above do, and
+-- tests event_seq, which the index includes, outside it. Every version of an item is of the
+-- item's one project, so the version it names is of the project of the row the viewer read.
 --
--- Each is stable, so it reads its caller's snapshot, calls no rule, and is parallel safe; each pins
--- search_path to pg_catalog, public and names every table by its schema, as 20261129182417's do,
--- and sets plan_cache_mode beside it (above).
--- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs,
--- asof.TestTheShadowsUseTheirIndexes, asof.TestAReadOfOneItemsEventsGoesThroughItsOwnIndex and
--- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole hold each to its index.
+-- Each read of an ask at the present reads the asks' opening events (events' OpenedEventIDs,
+-- through api's attachOpenedEventIDs and queueAskDetails, the Inbox and the issue read among them)
+-- by the asks' ids in their payload, which events_ask_payload_id (0030) keys. Under row security
+-- the request role keeps no index condition for that ->>, with every project public too, and walks
+-- the whole index, testing each event's payload after the policy. So the read reads the asks
+-- under row security and passes their ids to dispatch_ask_opened_event_ids, which reads that
+-- index alone, keyed by the ids, under the index's own type list: never events_ask_state, which
+-- only a read at a cut takes (20261120004316). An ask's events are the ask's own, so the function
+-- applies no rule of its own.
+--
+-- It replaces dispatch_text_version_matches (20261129015910) too, with its body unchanged. A search
+-- at a cut passes it the query's words alone (api's searchAsOfWordsMatched), lexemes, & and |,
+-- which the table's GIN index answers with no read of a vector, and its generic plan reads that
+-- index by the words. A plan made for the words' value can take the table's statistics of each
+-- word, and where the words are common in the table, read it whole and test each version's vector,
+-- every one stored out of line, in place of the index.
+--
+-- Each is stable, so it reads its caller's snapshot, and parallel safe. Each calls no rule but
+-- dispatch_text_version_matches, which applies the policy of search_text_versions itself, as
+-- 20261129015910's does, through dispatch_caller_reads_every_row, dispatch_viewer_sees and
+-- dispatch_sees_project, each parallel safe. Each pins search_path to pg_catalog, public and names
+-- every table by its schema, as 20261129182417's do, and sets plan_cache_mode beside it (above).
+-- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, and
+-- asof.TestTheShadowsUseTheirIndexes, asof.TestAReadOfOneItemsEventsGoesThroughItsOwnIndex,
+-- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole and
+-- api.TestAskEventQueriesAvoidSequentialEventsScan hold each to its index, each body explained as
+-- its generic plan.
 --
 -- CREATE FUNCTION and CREATE OR REPLACE FUNCTION write only pg_proc and take no table lock, so the
 -- census admits the migration at any table size. It neither reads, rewrites nor refuses any row,
@@ -396,14 +426,41 @@ as $$
 $$;
 
 -- The versions of the keyword table that the words match, begun by the cut (api's
--- searchAsOfWordsMatched).
+-- searchAsOfWordsMatched), the body as 20261129015910 has it.
 create or replace function public.dispatch_text_version_matches(query tsquery, cut timestamptz) returns table (kind text, id text, event_seq integer)
 language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
 set plan_cache_mode = force_generic_plan
 as $$
 	select v.kind, v.id, v.event_seq from public.search_text_versions v
-	where v.search @@ (select $1::tsquery) and v.started_at <= $2
+	where v.search @@ $1 and v.started_at <= $2
 		and ((select public.dispatch_caller_reads_every_row())
 			or v.project_key = any((select public.dispatch_viewer_sees())::text[])
 			or public.dispatch_sees_project(v.project_key))
+$$;
+
+-- A later version of the keyword version's item, in its owner's seq order, that began at or before
+-- the cut (search_text_versions_item_start; store.TextVersions.Holds).
+create function public.dispatch_text_version_later_at(kind text, id text, seq integer, cut timestamptz)
+returns table (event_seq integer)
+language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan
+as $$
+	select r.event_seq from (
+		select l.event_seq from public.search_text_versions l
+		where l.kind = $1 and l.id = $2 and l.started_at <= $4
+		offset 0) r
+	where r.event_seq > $3
+	limit 1
+$$;
+
+-- The asks' opening events at the present: the lowest id of each ask's events of the types that
+-- events_ask_payload_id holds, by the ask's id (events_ask_payload_id; events.OpenedEventIDs).
+create function public.dispatch_ask_opened_event_ids(asks text[])
+returns table (ask text, id bigint)
+language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan
+as $$
+	select e.payload->>'id', min(e.id) from public.events e
+	where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.payload->>'id' = any($1)
+	group by e.payload->>'id'
 $$;

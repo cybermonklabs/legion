@@ -481,14 +481,24 @@ func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement s
 	return explaintest.OnePlan(t, raw)
 }
 
-// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run candidate
-// function of plan D6's form F3, as the function runs it: as its owner, bound to arguments, with
-// sequential scans off. A statement's own plan shows the function as a Function Scan and nothing
-// of what it reads, so a test of the index a read keeps reads it here; the body is read from
-// pg_proc, so it is the text the function runs.
+// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of plan
+// D6's form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
+// (lookupBodyExplained), bound to arguments where that plan is made for them, with sequential
+// scans off. A statement's own plan shows the function as a Function Scan and nothing of what it
+// reads, so a test of the index a read keeps reads it here; the body is read from pg_proc, so it
+// is the text the function runs.
 func candidatePlanWithoutSeqScans(t *testing.T, database *store.Store, function string, arguments ...any) json.RawMessage {
 	t.Helper()
-	return planWithoutSeqScans(t, database, lookupBody(t, database, function), arguments...)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	return explaintest.OnePlan(t, lookupBodyExplained(t, tx, function, arguments))
 }
 
 // lookupBody is the body of the owner-run function, read from pg_proc: the statement the function

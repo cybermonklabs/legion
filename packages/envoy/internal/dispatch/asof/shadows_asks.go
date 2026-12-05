@@ -13,10 +13,11 @@ var askStateTypes = []string{
 // AskStateTypes are the event types the asks shadow reads an ask's state from. The predicate of
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, and so do the owner lookups that read it (dispatch_ask_state_at,
-// dispatch_ask_state_after, dispatch_ask_events_at, dispatch_ask_unchanged_after, migrations
-// 20261129182417 and 20261203222830), so that the planner can prove that the index serves those
-// reads: a change here needs a new index and new lookups. That predicate also holds created_at is
-// not null, so each read of the index compares created_at, as those lookups do.
+// dispatch_ask_state_after, dispatch_ask_handed_back_at, dispatch_ask_opened_by_session_at,
+// dispatch_ask_events_at, dispatch_ask_unchanged_after, migrations 20261129182417 and
+// 20261203222830), so that the planner can prove that the index serves those reads: a change here
+// needs a new index and new lookups. That predicate also holds created_at is not null, so each
+// read of the index compares created_at, as those lookups do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
 // AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]

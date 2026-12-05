@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,8 +84,9 @@ type indexReader struct {
 // the statement shows (a Function Scan names the function alone), and so does a read of F2 that
 // finds its rows through an owner-run lookup function: its plan under dispatch_app must call
 // candidates, and the plan of that function's body, read from pg_proc and explained as the
-// function runs it - as its owner, under viewer's settings, bound to candidateArguments - must
-// name the index.
+// function runs it (lookupBodyExplained) - as its owner, under viewer's settings and under the
+// function's own plan_cache_mode: its generic plan, which takes no argument, for a function that
+// sets force_generic_plan, and else bound to candidateArguments - must name the index.
 type indexExplain struct {
 	// fixture is the statements, run as the owner in the EXPLAIN's own transaction before the
 	// role is taken, that seed the rows the planner weighs; the indexed table is analyzed after.
@@ -105,6 +107,11 @@ type indexExplain struct {
 	// unset for every other read.
 	candidates         string
 	candidateArguments []any
+	// keyedBy, where set, is every index that candidates' body may read this read's rows
+	// through, each with the columns of the read's keys that its Index Cond must name: the read
+	// keeps whichever of them the plan takes (requireReadKeyedBy), in place of the index its row
+	// names.
+	keyedBy map[string][]string
 }
 
 // indexUse is what indexDisposition holds of one index: its group in plan D6's table and every
@@ -520,6 +527,7 @@ var indexDisposition = map[string]indexUse{
 			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
 				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
+		groupAFewWordsRead,
 	}},
 
 	// B: HNSW, whose order keeps the index under row security. A fixture of a few vectors is read
@@ -639,6 +647,15 @@ var indexDisposition = map[string]indexUse{
 	// (F3). The reads at a past time (asof's shadows) are the statements of asof's
 	// TestTheShadowsUseTheirIndexes, each named by the lookup it reads the index through.
 	"events_ask_payload_id": {group: "D", readers: []indexReader{
+		// Every read of an ask resolves each ask's opening event: the asks are read under row
+		// security, and the lowest id of each one's events through an owner-run lookup function.
+		{at: "events/identity.go const openedEventIDsStatement (OpenedEventIDs, QueueOpenedEventIDs)", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := events.OpenedEventIDs(ctx, q, []string{groupCAsk})
+					return err
+				},
+				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
 		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
@@ -725,14 +742,10 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/issue_queries.go var issueMovedJoin (?moved=true)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(listIssuesQuery, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
 	}},
-	// sessionanswers' destination arm over a window that holds few of a person's events, where its
-	// candidate function reads them through this index by time alone (groupAEvents says so).
-	"events_person_words_with_declines": {group: "D", readers: []indexReader{
-		{at: "sessionanswers/sessionanswers.go destinationPredicate, over a window of few of a person's events", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAPersonEventRows(groupAFewEvents)), statement: sessionAnswersDestinationArm,
-				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
-				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
-	}},
+	// sessionanswers' destination arm over a window that holds few of a person's events, which its
+	// candidate function reads through either index of a person's words under the read's keys
+	// (groupAFewWordsRead, personWordsKeyedBy).
+	"events_person_words_with_declines": {group: "D", readers: []indexReader{groupAFewWordsRead}},
 
 	// E: author and anchor expressions on content tables. The anchored_to arms of graph_edges and
 	// of the count read the asks and comments anchored to a document through an owner lookup keyed
@@ -997,7 +1010,7 @@ const (
 	// not, so the first is the cheaper at groupARows events and the second at groupAEvents.
 	groupAEvents = 10000
 	// groupAFewEvents is the events of a window that holds few of a person's events, which the
-	// planner reads through events_person_words_with_declines by time alone.
+	// planner reads through either index of personWordsKeyedBy under the read's keys.
 	groupAFewEvents = 200
 	// groupAAsk is the ask whose ask.answered event groupAAnsweredEventRows writes first.
 	groupAAsk = "00000000-0000-4000-8000-000000000001"
@@ -1022,6 +1035,26 @@ var (
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
+	// groupALaterVersionAtACut is groupASearchAtACut over groupALaterVersionRows, with the later
+	// version of each version its words match read through dispatch_text_version_later_at, bound
+	// to the first comment's first version at groupALaterVersionCut (store.TextVersions.Holds).
+	groupALaterVersionAtACut = &indexExplain{fixture: groupAFixture(groupALaterVersionRows), statement: groupASearchAtACut,
+		arguments: groupASearchArguments, viewer: groupAViewer, candidates: "dispatch_text_version_later_at",
+		candidateArguments: []any{"comment", "00000000-0000-4000-8000-000000000001", 1, groupALaterVersionCut}}
+	// groupALaterVersionRows writes groupARows comments of GINX-1 into the keyword table, the
+	// first holding groupAWord, each with groupALaterVersions versions a day apart, the newest a
+	// day before now, as production's table holds each edit of an item; groupALaterVersionCut is
+	// amid them. At a cut after every version of an item, the plan made for the arguments' values
+	// prices the primary key and search_text_versions_item_start alike; the lookup runs its
+	// generic plan, made for no cut, which reads the item's index.
+	groupALaterVersionRows = fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), '%[1]s-1', '%[1]s', n * 10 + s, s,
+		       now() - (%[4]d + 1 - s) * interval '1 day', v.body, 'event', to_tsvector('english', v.body)
+		from generate_series(1, %[3]d) n cross join generate_series(1, %[4]d) s
+		cross join lateral (select case when n = 1 then 'A %[2]s remark' else 'Routine remark ' || n end as body) v`,
+		groupAProject, groupAWord, groupARows, groupALaterVersions)
+	groupALaterVersions   = 5
+	groupALaterVersionCut = time.Now().Add(-84 * time.Hour)
 	// groupAProbeArguments bind relatedProbeSQL as probeRelatedCandidates binds it for GINX and
 	// groupAWord, excluding nothing.
 	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
@@ -1198,6 +1231,126 @@ func groupAPersonEventRows(count int) string {
 		select '%[1]s-1', n, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour', now(),
 		       array[case when n = 1 then '%[2]s' else 'agent.ginx-other-' || n end]
 		from generate_series(1, %[3]d) n`, groupAProject, groupATopic, count)
+}
+
+// groupAFewWordsRead is sessionanswers' destination arm over a window that holds few of a
+// person's events (groupAFewEvents), whose candidate function, dispatch_person_words_to, reads
+// them through either index of personWordsKeyedBy under the read's keys: the planner prices the
+// two near each other on so few events, and which one it takes moves with the statistics the
+// database holds. indexDisposition names it as a reader of both.
+var groupAFewWordsRead = indexReader{at: "sessionanswers/sessionanswers.go destinationPredicate, over a window of few of a person's events", form: indexFormOwnerCandidates,
+	explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAPersonEventRows(groupAFewEvents)), statement: sessionAnswersDestinationArm,
+		arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
+		candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}, keyedBy: personWordsKeyedBy}}
+
+// personWordsKeyedBy are the two indexes that serve dispatch_person_words_to's read of a person's
+// events in a window under the read's keys, each with the key columns its Index Cond must name:
+// events_person_words_with_declines, whose predicate is a person's events of the five types, by
+// the window's start (created_at); and events_person_words_destinations (20261125131000), of the
+// same events, by the containment of the session's topic (published_destinations) and the
+// window's start.
+var personWordsKeyedBy = map[string][]string{
+	"events_person_words_with_declines": {"created_at"},
+	"events_person_words_destinations":  {"published_destinations", "created_at"},
+}
+
+// requireReadKeyedBy fails t unless plan reads its rows only through the indexes of keyedBy, each
+// read with every key column keyedBy names for its index in its Index Cond: a Seq Scan, a read
+// through another index, and a read of one of them with a key left to a Filter each fail it,
+// naming subject and printing planJSON. It answers the first keyed read, and nil where it failed.
+func requireReadKeyedBy(t testing.TB, plan indexPlanNode, keyedBy map[string][]string, subject, planJSON string) *indexPlanNode {
+	t.Helper()
+	var keyed *indexPlanNode
+	failed := false
+	indexes := slices.Sorted(maps.Keys(keyedBy))
+	plan.find(func(node indexPlanNode) bool {
+		switch {
+		case node.NodeType == "Seq Scan":
+			t.Errorf("%s reads %s by a Seq Scan, through none of %v under its keys:\n%s", subject, node.RelationName, indexes, planJSON)
+			failed = true
+		case node.IndexName == "":
+		default:
+			columns, ok := keyedBy[node.IndexName]
+			if !ok {
+				t.Errorf("%s reads %s, none of %v:\n%s", subject, node, indexes, planJSON)
+				failed = true
+				return false
+			}
+			for _, column := range columns {
+				if !regexp.MustCompile(`\b` + regexp.QuoteMeta(column) + `\b`).MatchString(node.IndexCond) {
+					t.Errorf("%s reads %s with its key %s outside its Index Cond, as a Filter:\n%s", subject, node, column, planJSON)
+					failed = true
+				}
+			}
+			if keyed == nil {
+				keyed = &node
+			}
+		}
+		return false
+	})
+	if failed {
+		return nil
+	}
+	if keyed == nil {
+		t.Errorf("%s reads through none of %v:\n%s", subject, indexes, planJSON)
+	}
+	return keyed
+}
+
+// requirePersonWordsControlsFail holds requireReadKeyedBy to refusing two plans of
+// groupAFewWordsRead's corpus, each in the EXPLAIN's own transaction, which it rolls back: the
+// body of dispatch_person_words_to read as the request role, under events' row security, which
+// leaves the topic's containment to a Filter, with its window's start written as an expression no
+// index keys, so that key is a Filter too, and sequential scans off, so that the plan reads an
+// index of personWordsKeyedBy with its keys as Filters; and the body as the function runs it with
+// both indexes of personWordsKeyedBy dropped, which leaves the read no index under its keys.
+func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
+	t.Helper()
+	explain := groupAFewWordsRead.explain
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+	if err != nil {
+		t.Fatalf("begin the controls' transaction under their viewer: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, statement := range append(slices.Clone(explain.fixture), "analyze events") {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the controls' fixture (%s): %v", statement, err)
+		}
+	}
+	var body string
+	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+		explain.candidates).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", explain.candidates, err)
+	}
+	const windowStart = "e.created_at >= $2"
+	if !strings.Contains(body, windowStart) {
+		t.Fatalf("the body of %s holds no %q to move to a Filter:\n%s", explain.candidates, windowStart, body)
+	}
+	refused := func(subject string, plan indexPlanNode, planJSON string) {
+		t.Helper()
+		explaintest.RequireControlFails(t, subject, "the control", "a read under its keys from a read with a key as a Filter or through no index of the read",
+			json.RawMessage(planJSON), func(tb testing.TB) { requireReadKeyedBy(tb, plan, personWordsKeyedBy, subject, planJSON) })
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	plan, planJSON := explainedPlan(t, tx, strings.Replace(body, windowStart, "e.created_at + interval '0 seconds' >= $2", 1), explain.candidateArguments)
+	if plan.find(func(node indexPlanNode) bool { _, ok := personWordsKeyedBy[node.IndexName]; return ok }) == nil {
+		t.Fatalf("the read of a person's words with its keys as Filters reads no index of %v, so it shows no key as a Filter:\n%s", slices.Sorted(maps.Keys(personWordsKeyedBy)), planJSON)
+	}
+	refused("the read of a person's words under the request role with its keys as Filters", plan, planJSON)
+	setLocalRole(t, tx, "none")
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = default"); err != nil {
+		t.Fatalf("restore sequential scans: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "drop index events_person_words_with_declines, events_person_words_destinations"); err != nil {
+		t.Fatalf("drop the indexes of a person's words in the controls' transaction: %v", err)
+	}
+	plan, planJSON = decodedIndexPlan(t, lookupBodyExplained(t, tx, explain.candidates, explain.candidateArguments))
+	refused("the read of a person's words with both its indexes dropped", plan, planJSON)
 }
 
 // plainIndexCondition is what plainIndexConditions holds of one statement of group I: its form,
@@ -1411,9 +1564,13 @@ type sensitiveIndex struct {
 // Each is held to indexDisposition, one subtest an index: an index the map does not hold fails,
 // and so does an entry the catalog does not list; each request read that uses the index runs its
 // EXPLAIN under dispatch_app with a viewer set, on its fixture, and must use the index, and a
-// reader with no EXPLAIN fails naming itself; an index no request read uses says why. The last
-// subtest holds plan D6's second list, group I (plainIndexConditions), to a search of the request
-// packages' SQL.
+// reader with no EXPLAIN fails naming itself; an index no request read uses says why. A subtest
+// holds plan D6's second list, group I (plainIndexConditions), to a search of the request
+// packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
+// search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
+// policy takes from the request role, since it holds no project_key, and one holds the check of a
+// read of a person's words under its keys to refusing two plans that read them without their keys
+// (requirePersonWordsControlsFail).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1496,6 +1653,14 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_search_at_a_cut_keys_every_window_test", func(t *testing.T) {
 		requireSearchAtACutWindowTestsKeyed(t, database)
+	})
+	t.Run("a_search_at_a_cut_reads_each_later_version_through_its_item_index", func(t *testing.T) {
+		requireIndexKept(t, database, "search_text_versions_item_start", sensitiveIndex{table: "search_text_versions"},
+			"api/search_as_of.go searchAsOfVersions, through store.TextVersions.Holds and dispatch_text_version_later_at",
+			indexFormOwnerLookup, groupALaterVersionAtACut, "")
+	})
+	t.Run("a_read_of_a_persons_words_with_a_key_as_a_filter_or_its_indexes_dropped_fails_its_check", func(t *testing.T) {
+		requirePersonWordsControlsFail(t, database)
 	})
 }
 
@@ -1812,8 +1977,9 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 // typed index that serves it in place of the inventory's; a read with none fails naming itself.
 // A read of F3, and a read of F2 that finds its rows through an owner-run lookup function, names
 // the index in that function's body, and its own plan must call that
-// function (indexExplain). index is empty for a statement of group I, whose EXPLAIN must name an
-// index of its own table and runs in production's collation.
+// function (indexExplain); a read whose explain sets keyedBy may take any index of it in that
+// body, each under the read's keys (requireReadKeyedBy). index is empty for a statement of group
+// I, whose EXPLAIN must name an index of its own table and runs in production's collation.
 func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
@@ -1859,6 +2025,12 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		}
 		plan, planJSON = explained.candidates, explained.candidatesJSON
 		where = "the plan of " + explain.candidates + "'s body"
+	}
+	if explain.keyedBy != nil {
+		if used := requireReadKeyedBy(t, plan, explain.keyedBy, fmt.Sprintf("%s (%s): %s", at, form, where), planJSON); used != nil {
+			t.Logf("%s (%s): %s keeps the read's keys: %s", at, form, where, used)
+		}
+		return
 	}
 	want := name
 	if keptBy != "" {
@@ -1959,10 +2131,11 @@ type explainedRead struct {
 // explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
 // transaction the request store begins under explain's viewer (storetest.Request, which sends the
 // role and the viewer's settings), rolled back, the fixture written and the table analyzed as the
-// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3 it
-// explains first, in the same transaction, the body of its candidate function, read from pg_proc,
-// as the function runs it: as its owner, under the viewer's settings, bound to the read's
-// candidate arguments.
+// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3, and a
+// read of F2 through a lookup function, it explains first, in the same transaction, the body of
+// that function as the function runs it (lookupBodyExplained): as its owner, under the viewer's
+// settings and under its own plan_cache_mode, bound to the read's candidate arguments where that
+// plan is made for them.
 func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
 	t.Helper()
 	ctx := context.Background()
@@ -1984,12 +2157,7 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 	}
 	var read explainedRead
 	if explain.candidates != "" {
-		var body string
-		if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
-			explain.candidates).Scan(&body); err != nil {
-			t.Fatalf("read the body of %s: %v", explain.candidates, err)
-		}
-		read.candidates, read.candidatesJSON = explainedPlan(t, tx, body, explain.candidateArguments)
+		read.candidates, read.candidatesJSON = decodedIndexPlan(t, lookupBodyExplained(t, tx, explain.candidates, explain.candidateArguments))
 	}
 	setLocalRole(t, tx, store.RequestRole)
 	statement, arguments := explain.statement, explain.arguments
@@ -2012,6 +2180,12 @@ func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (
 	if err := tx.QueryRow(context.Background(), "explain (format json) "+statement, arguments...).Scan(&planJSON); err != nil {
 		t.Fatalf("explain %s: %v", statement, err)
 	}
+	return decodedIndexPlan(t, planJSON)
+}
+
+// decodedIndexPlan is the one plan of planJSON, the answer of EXPLAIN (format json), and its text.
+func decodedIndexPlan(t *testing.T, planJSON []byte) (indexPlanNode, string) {
+	t.Helper()
 	var plan []struct {
 		Plan indexPlanNode `json:"Plan"`
 	}
@@ -2019,6 +2193,39 @@ func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (
 		t.Fatalf("decode the EXPLAIN (%v): %s", err, planJSON)
 	}
 	return plan[0].Plan, string(planJSON)
+}
+
+// lookupBodyExplained is the answer of EXPLAIN (format json) of the body of the owner-run function
+// function, read from pg_proc, on tx as the function runs it: under tx's role and settings, and
+// under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
+// force_generic_plan, as each lookup of migration 20261203222830 does, runs its generic plan
+// alone, made for no argument's value, which EXPLAIN (GENERIC_PLAN) reads with no argument bound,
+// so arguments go unused. Any other runs a plan made for its call's values at its first calls in a
+// session, which is the body explained bound to arguments.
+func lookupBodyExplained(t *testing.T, tx pgx.Tx, function string, arguments []any) []byte {
+	t.Helper()
+	ctx := context.Background()
+	var body string
+	var generic bool
+	if err := tx.QueryRow(ctx, `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body, &generic); err != nil {
+		t.Fatalf("read the body of %s: %v", function, err)
+	}
+	if !generic {
+		var planJSON []byte
+		if err := tx.QueryRow(ctx, "explain (format json) "+body, arguments...).Scan(&planJSON); err != nil {
+			t.Fatalf("explain the body of %s: %v", function, err)
+		}
+		return planJSON
+	}
+	// The simple protocol, which binds no parameter, so that EXPLAIN (GENERIC_PLAN) takes the
+	// body's parameters for its own and infers their types.
+	results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+body).ReadAll()
+	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+		t.Fatalf("explain the generic plan of %s's body: %d results, %v", function, len(results), err)
+	}
+	return results[0].Rows[0][0]
 }
 
 // plainIndexColumns is the names of the columns a plain key of an index of a table with a policy

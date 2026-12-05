@@ -162,8 +162,7 @@ func anchorBlocksNotGiven(table, stateAt, stateAfter string) string {
 // count. The post's row is read under the viewer's row security, and its events through an
 // owner-run function given the row's id alone (dispatch_comment_rewrites_at,
 // dispatch_message_rewrites_at; plan D6, form F2), which reads events_comment_state or
-// events_message_state as the owner and tests the cut itself, so the binding at the cut reads no
-// events shadow in its place (Bind).
+// events_message_state as the owner.
 func CommentHistoryRowsAtCut(cut string) string {
 	return postRewritesAt("dispatch_comment_rewrites_at", "p", cut)
 }

@@ -70,6 +70,23 @@ func (v TextVersions) SQL() string {
                        and l.started_at <= ` + cut + `))`
 }
 
+// Holds is the test that the version aliased alias, a row of public.search_text_versions that the
+// statement read by its key, held at the cut, as SQL tests it: it started at or before the cut,
+// and no later version of the same item started at or before it. The later version is read by
+// dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
+// kind, id and event_seq (plan D6, form F2): the request role, whose policy on the table reads
+// project_key, reads that probe through the primary key and each later version's row, where the
+// owner reads search_text_versions_item_start alone. Every version of an item is of one project,
+// so the later version is of the project of the row the viewer read. SQL keeps its own test for a
+// later version: a reader of the relation whole tests every version, where one probe for each
+// would read the table again for each row.
+func (v TextVersions) Holds(alias string) string {
+	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
+	return alias + `.started_at <= ` + cut + `
+    and not exists (select from public.dispatch_text_version_later_at(` + alias + `.kind, ` + alias + `.id, ` +
+		alias + `.event_seq, ` + cut + `))`
+}
+
 type TextVersionsNotReachedError struct {
 	Cut, Reach time.Time
 	Reached    bool

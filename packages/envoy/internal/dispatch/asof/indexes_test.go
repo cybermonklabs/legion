@@ -41,9 +41,10 @@ import (
 // deployment that holds a private project, so no policy takes its fast path (plan D6). A shadow
 // reads its rows' events through an owner-run function given a row it read under row security
 // (form F2), whose body the statement's plan does not show: the plan under the request role must
-// call that function (lookup), and the plan of its body, as the function runs it as its owner and
-// bound to a row of the seed (lookupArguments), must search the index. The bound of an event log's
-// page reads events itself, by created_at and id, which row security leaves to it.
+// call that function (lookup), and the plan of its body, as the function runs it (lookupBodyPlan:
+// its generic plan, or a plan bound to a row of the seed, lookupArguments, for a function that
+// does not set plan_cache_mode = force_generic_plan), must search the index. The bound of an event
+// log's page reads events itself, by created_at and id, which row security leaves to it.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -248,9 +249,10 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 // deployment that holds a private project (plan D6), where it reads an item's events through an
 // owner-run function given the id of a row it read under row security (form F2), whose body the
 // statement's plan does not show. So the scans of events held here are the statement's own and
-// those of the body of each owner lookup its plan calls, as the function runs it as its owner,
-// bound to the read's item, its cut and, for the count of a post's rewrites, the time
-// post_body_history began (lookupBodyPlan).
+// those of the body of each owner lookup its plan calls, as the function runs it (lookupBodyPlan):
+// each lookup of migration 20261203222830 sets plan_cache_mode = force_generic_plan and runs its
+// generic plan, made for no argument's value, so one plan serves every cut, a cut past the newest
+// created_at of the statistics among them.
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -283,7 +285,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 		askEvents := asof.AskEventsAtCut("$1::text[]", cut.Literal())
 		askEdits := `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 			from ` + askEvents + `
-			where e.type = 'ask.edited' and true
+			where e.type = 'ask.edited'
 			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
@@ -795,17 +797,41 @@ func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
 	return explaintest.OnePlan(t, raw)
 }
 
-// lookupBodyPlan is the plan of the body of the owner-run function lookup, read from pg_proc and
-// bound to arguments, as the function runs it: as its owner, with sequential scans off
-// (planWithoutSequentialScans). The statement that calls it shows a Function Scan alone.
+// lookupBodyPlan is the plan of the body of the owner-run function lookup, read from pg_proc, as
+// the function runs it: as its owner, with sequential scans off (planWithoutSequentialScans), and
+// under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
+// force_generic_plan runs its generic plan alone, made for no argument's value, which EXPLAIN
+// (GENERIC_PLAN) reads with no argument bound, so arguments go unused and one plan serves every
+// cut. Any other runs a plan made for its call's values at its first calls in a session, which is
+// the body explained bound to arguments. The statement that calls it shows a Function Scan alone.
 func lookupBodyPlan(t *testing.T, w world, lookup string, arguments ...any) json.RawMessage {
 	t.Helper()
+	ctx := context.Background()
 	var body string
-	if err := w.database.Pool.QueryRow(context.Background(),
-		`select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body); err != nil {
+	var generic bool
+	if err := w.database.Pool.QueryRow(ctx, `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
 		t.Fatalf("read the body of %s: %v", lookup, err)
 	}
-	return planWithoutSequentialScans(t, context.Background(), w.database.Pool, body, arguments...)
+	if !generic {
+		return planWithoutSequentialScans(t, ctx, w.database.Pool, body, arguments...)
+	}
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	// The simple protocol, which binds no parameter, so that EXPLAIN (GENERIC_PLAN) takes the
+	// body's parameters for its own and infers their types.
+	results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+body).ReadAll()
+	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+		t.Fatalf("explain the generic plan of %s's body: %d results, %v", lookup, len(results), err)
+	}
+	return explaintest.OnePlan(t, results[0].Rows[0][0])
 }
 
 // md5UUID is md5(text)::uuid as PostgreSQL casts it, the ids seedIndexedReads gives its rows.
