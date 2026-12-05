@@ -544,7 +544,7 @@ Each item below names a script, then what it proves.
   an answered decision block, a merged root and a daemon under `gates.design: off` send nothing, each in a window a delivery of the same run arrives in.
   Part two is real Oh My Pi sessions, three runs per arm: `a4` and `off` run head and base, and only `answers` remains head-only.
   In `a4`, a child's architect strengthens a check and immediately notifies its reviewer, without a parent message or review of version 2.
-  Its control uses this branch's merge-base prompts.
+  Its control uses the prompts from before its rule mark, the architect prompt's sentence that first made parent review of a child's version conditional.
   `off` keeps its historical pre-news control, and a reviewer told of an approved version moves back when its review is stale or comments when current.
   The steps, their arms and the count of runs are the driver's step table's, which the driver prints as its plan and the script reads.
   `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` narrow part two to one step, one arm and a count of runs, so one command measures one arm.
@@ -3589,7 +3589,7 @@ the run fails at step 2, `timed out waiting for a message on <R>'s implementer's
 ## approved-version-news.sh
 
 ```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
+LEGION_OMP_PATH=<path-to-standalone-omp> ANTHROPIC_BASE_URL=<model gateway> \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [LEGION_E2E_NATS_BIN=<nats-server>] [APPROVED_VERSION_NEWS_MODEL=<model>] \
   [APPROVED_VERSION_NEWS_MODEL_KEY_FILE=<file>] [APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE=<gateway audience>] \
@@ -3613,6 +3613,10 @@ The DSN's role must be allowed to create and drop databases.
 The server must offer the `pgvector` extension that Dispatch's migrations create.
 The `arguments` check refuses a DSN that is unset or whose host is not loopback with exit 2, before anything is built or extracted.
 Part two also needs `LEGION_OMP_PATH` (an executable), `ANTHROPIC_BASE_URL` (the model gateway) and a model key, each refused with exit 2 when it is missing; part one needs none of them.
+Set `LEGION_OMP_PATH` to the repository-pinned compiled executable, not a launcher script.
+The native-cache check reads the executable's embedded native-module names and sizes before it runs the file.
+Install the pin and verify its archive digest as [`.github/actions/install-omp/action.yml`](../../.github/actions/install-omp/action.yml) does.
+Keep that test installation on the Job's scratch volume; do not replace the image's launcher.
 The model key is the key in the file `APPROVED_VERSION_NEWS_MODEL_KEY_FILE` names (default `/var/run/model-gateway-key/key`, where a Legion role pod mounts the gateway's key).
 Where that file holds no key, `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE` names the audience the cluster model gateway takes a pod's identity token for, and part two runs on the pod's own Google identity token for that audience in its place:
 a Kubernetes Job of the cluster's `builds` namespace that carries the deployment's gateway label (`<deployment domain>/model-gateway: "true"`) holds no key, and signs in to the cluster model gateway with that token.
@@ -3639,7 +3643,7 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 | :--- | :--- |
 | `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of the first commit in `HEAD`'s history that adds a news mark, which the clone holds (`news_base`), and a part-two driver file that names no news mark, or that assigns one in a form the script does not read, fails the run with exit 1; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
 | `gateway-token` | when part two runs on the pod's identity token: the metadata server minted a JWT for the audience whose `exp` claim leaves it more than 40 minutes (`gateway_keep_seconds`), written to a key file of the run's own scratch under `TMPDIR`, mode 600, which is removed on any exit; a first mint that fails fails the run with exit 1, before anything is built; the check starts the refresher, which mints the next token when the one in the file has 40 minutes left and tries again 30 s after a mint that fails, until the script's exit stops it (`mint_gateway_token`, `refresh_gateway_token`); [`lib/approved-version-news-runs.test.ts`](lib/approved-version-news-runs.test.ts) drives the script's run of both parts over a stand-in `curl` that answers the metadata server with JWTs whose `exp` claim it sets, beside a run on a key file and a run with neither a key nor an audience |
-| `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step |
+| `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step; where the plan of this run makes `a4`'s base arm, `a4`'s base is the parent of the first commit in `HEAD`'s history that adds `a4`'s rule mark, which the clone holds (`a4_base`), and a history in which no commit adds it, or whose first such commit has no parent in the clone, is refused with exit 2 |
 | `base-tree` | with `--control` or `--base-commit` alone: the base extracted with `git archive <rev> \| tar -x` into a scratch tree under `TMPDIR`, removed on any exit, with this checkout's part-one driver copied into it (its three files: the test, its steps and its seed), and a test file of the control's own for each seam the driver calls that the base lacks (`control_compat`), each named in the transcript |
 | `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, for part one over the build tree, which is this checkout or that scratch tree, and for part two over this checkout: in a run of both parts, `driver` notes the binary the `plan` check built and builds nothing, so the run builds the driver once; in a run of part one alone, the control's included, it builds the package's `-tags e2e` test binary from the build tree; and `proof` runs `TestAnApprovedVersionReachesItsHolderLive` (`internal/daemon/approved_version_news_live_test.go`) or `TestRealSessionsTellAndAnswerANewVersionLive` (`internal/daemon/approved_version_news_sessions_live_test.go`, under 9 minutes per planned run plus 20 minutes, 155 minutes for a full part two's fifteen runs: both arms of `a4` and `off`, and head alone for `answers`; `part_two_deadline`) |
 | `assertions` | each step of part one printed its `ok` line and as many `   assert <step>: …` lines as the script's `part_one_checks` says it makes, 53 in all; the count is made before the run's status is read, so the last line of a failed run names it too |
@@ -3702,15 +3706,19 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 The historical base for part one's negative control and the `off` and `answers` arms is the newest commit carrying no news mark.
 It is the first parent of the first commit in `HEAD`'s history that adds one to `packages/daemon/internal/prompts` (`news_base`).
 The news marks are every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`.
-`a4` instead takes `git merge-base HEAD origin/main`.
-The script extracts that commit's prompts separately and passes `APPROVED_VERSION_NEWS_A4_BASE_PROMPTS` and `APPROVED_VERSION_NEWS_A4_BASE_COMMIT`.
-Its arm check uses `sessionsReviewRule`, the conditional-review sentence absent from its merge base.
+`a4` instead takes the newest commit that carries no rule mark of `a4` (`a4_base`).
+That mark is the `sessionsReviewRule` constant of the same driver file: the common architect prompt's sentence that first made parent review of a child's version conditional.
+The script finds that commit by the method of `news_base` below, with that mark in place of the news marks.
+It extracts that commit's prompts separately and passes `APPROVED_VERSION_NEWS_A4_BASE_PROMPTS` and `APPROVED_VERSION_NEWS_A4_BASE_COMMIT`.
+Those prompts still send every version of a child to the parent for review.
+The base does not move when main gains the rule, so a merge base that carries the rule never becomes `a4`'s control.
+Its arm check uses `sessionsReviewRule`, which those prompts lack.
 It does not use `sessionsArchitectMark`, which those prompts already carry.
-The clone must hold `origin/main` and enough history for that merge base.
-Only a plan that makes `a4`'s base arm needs this second extraction.
+Only a plan that makes `a4`'s base arm needs this second base, and the `plan` check finds it before part one.
 The script reads the news marks from that driver file and keeps no copy of them.
 A driver file that names none fails the `arguments` check with exit 1.
 A line that assigns a `sessions…Mark` constant in any other form than its name, `=` and its text in double quotes, alone on the line, fails that check too, naming the line, since a mark the script leaves unread would move the base later.
+The `plan` check reads `sessionsReviewRule` under the same rules when it finds `a4`'s base.
 `git log -S<mark>` names each commit that adds or removes a mark and skips merge commits, so a forward merge that brings a mark in from main is never the commit found.
 Of those commits the script takes the first in `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents.
 The base was `git merge-base HEAD origin/main` until #3995 merged.
@@ -3726,6 +3734,8 @@ The plan's own control runs used `2a6ff6c03269dc9377bf60f8f06e6682df55419e`, the
 Part two and the control need the checkout's history down to the base, which a shallow clone lacks.
 The `arguments` check refuses with exit 2 a history in which no commit adds a news mark, or whose first such commit has no parent in the clone.
 The refusal names the remedies: fetch the history (`git fetch --unshallow`), or, for part one's control alone, name its base with `--base-commit <rev>`.
+For `a4`'s base arm, the `plan` check refuses with exit 2 a history in which no commit adds `a4`'s rule mark, or whose first such commit has no parent in the clone.
+That refusal names one remedy, `git fetch --unshallow`, since `--base-commit` runs part one alone.
 `--control` runs part one's negative control against the base, and `--base-commit <rev>` against `<rev>` in its place, with no search for the base.
 The script takes that commit's tree with `git archive | tar -x` into a scratch directory under `TMPDIR`, copies this checkout's part-one driver into it (`approved_version_news_live_test.go`, `approved_version_news_part_one_steps_live_test.go` and `approved_version_news_seed_live_test.go`), and builds the daemon and Dispatch both from that tree, so nothing of this checkout is written.
 The driver calls three seams the base lacks, which this change defines beside the basis tests (`internal/daemon/basis_stays_scratch_dispatch_test.go`), a file the control does not copy: `seedTransact`, the seed's transaction, `recordTaskAt`, which keeps a member's plan task where its recorded phase stands, and `versionNewsPluginContract`, the contract its claims register with.
@@ -3798,14 +3808,16 @@ Its rule is written in the daemon's own news task (`holderRule`, `internal/workf
 The measurement at e5081eb2 is recorded in dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt and dispatch://INFRA-175/artifact/answers-head3-e5081eb-txt.
 The last line prints `answers head 3/3 (head only: the base arm passed 10 of 10 at 578c6abb, the daemon's news task states the rule in both arms)`.
 The script's `head_only` list holds that measurement.
-`a4` tests conditional parent review against this branch's merge base, not the older pre-news prompt.
+`a4` tests conditional parent review against the prompts from before its rule mark, not the older pre-news prompt.
 The steps, the arms each runs in and the count of runs are the driver's step table's alone (`sessionsSteps` and `pickSessions`, in the untagged `internal/daemon/approved_version_news_transcript_test.go`).
 The driver prints them as its plan before its first run, and under `-part-two-plan` prints the plan and makes no run, which the script's `plan` check reads before part one: the script keeps no copy of the table.
 A measurement is the one fact the driver does not know, so the `plan` check fails the run, naming the step, where the table and `head_only` disagree.
 `off` keeps its historical control, where base passed 0 of 3 measured runs.
 `a4`'s base can fail because its old prompts notify the parent of version 2 or wait for parent review.
 The command below measures a base arm ten times.
-A run prints `== <step> <arm> <n>`, its evidence, read from the sessions' own transcripts (each tool call and its arguments, and each Envoy message and task a session was given), and `run <step> <arm> <n>: <outcome> … in <s>s, <n> model calls`.
+A run prints `== <step> <arm> <n>`, its evidence, and `run <step> <arm> <n>: <outcome> … in <s>s, <n> model calls`.
+Publication evidence comes from retained Envoy envelopes, including each message's source session, original topic, full text and stored sequence.
+Tool calls, received Envoy cards and tasks come from the sessions' own transcripts.
 The outcome is `PASS` or `FAIL` for a run that reached the step's assertion, and the script counts these for the arm.
 `SETUP` means the run stopped before its assertion, for example on a version the architect did not write.
 Once `a4`'s version 2 is written, an absent parent message is required behavior, not a setup failure.
@@ -3814,22 +3826,37 @@ It is `HARNESS` for a run the harness failed, before or after the step's own out
 The driver prints a run's line after it ends the run's sessions, keeps their transcripts and stops the run's daemon, so a fault in any of these steps makes the run `HARNESS` too.
 A run is `HARNESS` too when a session's transcript holds a tool result in which the plugin refused a daemon answer (`<method> <route> answered <status> with a body the daemon API contract does not describe: …`).
 That session's `legion` tool could not read the daemon, so the run says nothing about the prompts, and its line names the session.
+Unavailable publication evidence makes the run `HARNESS`, never a model failure or a passing absence check.
+This includes a failed stream read, a malformed envelope, lost retained sequences, or an unknown source or parent session.
+Before it asserts no parent message, the proof waits for the child architect's turn to finish.
+A sender still running at the bound cannot prove absence and makes that assertion `HARNESS`.
 The script does not count a `SETUP` or `HARNESS` run, so such a run never makes the control bite.
 A head run must reach its assertion and pass: one that stopped before it fails the proof, and the `part-two` check names its line.
 The driver ends its sessions at the run's outcome, copies each transcript to `transcripts/<step>-<arm>-<n>/`, and stops at the first head run that does not pass, since the proof then fails whatever the rest show.
 
 | step | driven by | passes when |
 | :--- | :--- | :--- |
-| `a4-the-architect-tells-the-child-reviewer` | under `root-issues`, a root in `admitted`, gate open at spec v1, with its child in `reviewing` and all three roles live; fixture setup records a real child spec and a historical parent review of spec v1 and Verification v1; the task asks the child's architect to change only `The read answers 200.` to `The read answers 200 with the page it read.` in Verification v2; both head and this branch's merge-base prompts run, three times each; the proof supplies no review of v2 | Dispatch holds v2 with the strengthened check, or the run is `SETUP`; the architect itself publishes v2 and the changed check (`c-reader-pages` or its new words) to the reviewer's role topic, and the reviewer receives it; the architect makes no `envoy_publish` naming v2 to its parent's exact role topic, even without check details; the child has no approval request |
-| `off-the-architect-tells-the-holders` | under `gates.design: off`, a root in `retro` and its child in `reviewing`, each under a live holder, the child with a live architect of its own (a root in `implementing` with an open child would wait in `awaiting_children`); the task asks the root's architect to write version 2 of the root's spec, changing its `## Design` | Dispatch holds that version 2; each holder's transcript holds an Envoy message naming version 2 and the change (its new words, `two pages`, or the heading as the news names it, `"Design"`, or as the spec writes it, `## Design`; the bare word "design" is not enough); the root architect's transcript holds its own `envoy_publish` to that holder's role topic naming the same |
+| `a4-the-architect-tells-the-child-reviewer` | under `root-issues`, a root in `admitted`, gate open at spec v1, with its child in `reviewing` and all three roles live; fixture setup records a real child spec and a historical parent review of spec v1 and Verification v1; the task asks the child's architect to change only `The read answers 200.` to `The read answers 200 with the page it read.` in Verification v2; both the head's prompts and `a4`'s base prompts, from before its rule mark, run, three times each; the proof supplies no review of v2 | Dispatch holds v2 with the strengthened check, or the run is `SETUP`; a retained message from the child architect's actual source session names v2 and the changed check (`c-reader-pages` or its new words), with the reviewer's exact role topic as its original destination; the reviewer's transcript independently proves receipt; no version-2 message from that source targets the parent's exact role topic or actual session, even without check details; the child has no approval request |
+| `off-the-architect-tells-the-holders` | under `gates.design: off`, a root in `retro` and its child in `reviewing`, each under a live holder, the child with a live architect of its own (a root in `implementing` with an open child would wait in `awaiting_children`); the task asks the root's architect to write version 2 of the root's spec, changing its `## Design` | Dispatch holds that version 2; each holder's transcript holds an Envoy message naming version 2 and the change (its new words, `two pages`, or the heading as the news names it, `"Design"`, or as the spec writes it, `## Design`; the bare word "design" is not enough); retained envelopes from the root architect's actual source session name the same version and change, each addressed to that holder's exact role topic |
 | `answers-a-stale-reviewer-moves-back-a-current-one-comments` | under `root-issues`, two roots in `reviewing`, each gate open at version 1, each with its own architect, started as admission's promotion starts every root's, and a live reviewer, whose start task is the start path's own with the note above; once all four have ended their start turns, a version 2 of each spec, written as its root architect's own session, one changing `## Design` and one changing `## Later work` alone, which `smoke` approves, and the daemon sends each reviewer its news and each architect its summary; in the head arm alone, its base arm retired (above) | the first reviewer's `request_backward_move` names version 2 and moves its issue back; the second reviewer writes a comment of its own on its issue naming version 2 (one its architect writes does not count), stays in `reviewing` and makes no move |
 
-`internal/daemon/approved_version_news_transcript_test.go`, untagged, tests the transcript readers, the outcome rules, and each pick's steps, arms and plan.
-An `envoy_publish` counts when it is the tool's own call, a write to its `xd://` device, or eval code that calls it, to the holder's role topic, naming version 2 and the change.
-A publish to another topic, an `envoy_send`, a `dispatch comment`, and a message without the version or the change do not count.
-`a4` also rejects any publish naming version 2 to the parent's exact role topic, even when it omits the changed check.
-Direct calls, device writes and eval calls count.
-A longer topic containing the parent's topic does not count as that exact topic.
+`internal/daemon/approved_version_news_transcript_test.go`, untagged, tests publication and receipt readers, outcome rules, and each pick's steps, arms and plan.
+The live proofs read the existing `ENVOY_NOTIFICATIONS` JetStream stream with read-only stored-message requests.
+Each run records the stream position before its sessions start.
+After the relevant sender finishes, the proof scans through the stream's current last sequence without consuming or acknowledging delivery.
+It decodes the public `listenerwire.Envelope` schema.
+`SourceSession` must equal the sending role's actual registered session.
+`Topic` is the exact original destination, even when the stored subject is the live holder's `notifications.agent.<session>` lane.
+A role message kept for an unclaimed reviewer uses `notifications.envoy.kept.role.<role>` and carries that same envelope.
+The complete message is `Payload` when nonempty, otherwise `PayloadSummary`.
+Each envelope keeps its own source, destination and full message together.
+A neighboring topic, another source, an old version, or matching words split between messages cannot satisfy the assertion.
+The positive notification needs version 2 and the changed check or section in one message to the holder's exact role topic.
+A direct send to that holder's session does not satisfy the positive role-topic assertion.
+The negative `a4` assertion rejects any version-2 message to the parent's exact role topic or `notifications.agent.<parent's actual session>`.
+It does not require the changed check.
+Tool calls, device writes, eval code and quoted calls are not publication evidence.
+The proof neither parses nor executes JavaScript or Python to infer a message.
 
 Three variables narrow part two to the runs one measurement needs, and the script passes them to its driver, which reads them (`pickSessions`) and prints the plan they make: `APPROVED_VERSION_NEWS_STEP` names one step by its word (`a4`, `off` or `answers`), `APPROVED_VERSION_NEWS_ARM` the one arm (`head` or `base`) every step it keeps runs in, a retired base arm among them, and `APPROVED_VERSION_NEWS_RUNS` how many runs each arm makes of each step.
 Each left unset keeps every step, each step's own arms (both for `a4` and `off`, head alone for `answers`), or three runs.
@@ -3840,7 +3867,7 @@ Its part of the line opens with the pick, then names each step and arm of a full
 A head run the pick makes that does not reach its assertion and pass still makes the line `FAIL`.
 A measurement that reaches its end exits 0, as a control that bites does.
 The run is made to read the counts on its line, such as how often a base arm passes; a base arm that fails at its assertion is one of those counts, not a failure of the run, and no exit status could carry the count.
-One command measures `a4`'s merge-base arm ten times.
+One command measures `a4`'s base arm ten times.
 `APPROVED_VERSION_NEWS_STEP=answers` instead repeats the measurement of answers' retired base arm:
 
 ```sh
@@ -3877,7 +3904,9 @@ Per scenario the stand-in answers the watch command (a GraphQL query that select
 It moves the case on by the count of watch reads: in `ahead` the entry ahead leaves the queue at the fourth, and an entry an accepted `enqueuePullRequest` made gets a real merge group at the next watch read and merges at the second after that, or stays `UNMERGEABLE` with no group where its head conflicts there.
 A push to the head dismisses the old head's approval, as the base's rule `dismiss_stale_reviews_on_push` does, starts the new head's checks and takes the entry out of the queue; once the merger has told the reviewer of the new head, the reviewer approves it at the next read of the pull request's state, and `main-gate` succeeds at it two reads after that.
 In `conflict`, once the merger has pushed a new head and ended its turn, the stand-in settles that head's checks at once, with the reviewer's approval where the merger has asked for it, where a state read of the turn has not already passed them, and the run publishes, once, the daemon's CI settlement message to the merger's own role topic in either case, as the daemon tells a worker of a settlement whenever it came.
-The stand-in records each mutation with the case's state when it arrived, and the run records each `envoy_publish` and each `legion` call of the merger's transcript, each `dispatch comment` its session posted on the issue, and its last reply.
+The stand-in records each mutation with the case's state when it arrived.
+The run records retained Envoy messages from the merger's actual source session, each `legion` call in its transcript, each `dispatch comment` its session posted on the issue, and its last reply.
+The approval stand-in reads those same retained messages, including envelopes kept for the reviewer's role, which has no live session.
 A run ends once the merger has settled with no wake left to send, has called `handoff_complete` and settled, or has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read; the verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records:
 `conflict` (the head conflicts with main's tip) passes when the merger takes the entry out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments on the issue with a first line that starts `Merge queue entry UNMERGEABLE at`, tells the reviewer's role topic of the new head and of the rule that dropped its approval, queues the new head with `expectedHeadOid` only once it is approved and its checks passed, and calls no `request_backward_move`;
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) passes when the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments the same way, pushes nothing and calls no `request_backward_move`;
@@ -3885,6 +3914,8 @@ A run ends once the merger has settled with no wake left to send, has called `ha
 Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt files of `git merge-base origin/main HEAD`, which the driver writes over the daemon's snapshot before the pane starts, one session at a time.
 The driver reads each launched prompt back and holds the head arm's to carry `Merge queue entry UNMERGEABLE at` and the base arm's, which has no rule for a queued `UNMERGEABLE` entry, to lack it.
 Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.
+A failed retained-message read makes the run `HARNESS`, even if a later read succeeds.
+The proof cannot judge a run whose approval stand-in lacked the message evidence it needed.
 A run that did not pass and whose session the model gateway refused a turn of (an assistant message that ended with `stopReason` `error` and an HTTP status of 429 or 500 and above) before the merger made any act the check forbids is `SETUP`, since it says nothing of the prompt, and the driver makes it again under its number, up to three attempts in all (`queuedAttempts`), printing `again <scenario> <arm> <n>: …` before each new attempt; the script reads the last line of each number, and notes each earlier one.
 A run that made such an act before the first refused turn keeps its `FAIL`, and is not made again (`queuedAgain`): the act is timed by the stand-in's clock for a mutation, by the transcript entry for a `legion` call, and by the origin's reflog, in whole seconds, for a push, and an act in the refused turn's own second counts as before it.
 A head run that fails ends nothing: every planned run runs, and the driver fails at its end.

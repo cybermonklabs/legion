@@ -57,7 +57,8 @@
 # table runs it in, the head's prompts and the step's base prompts: a4 and off run three times in
 # each arm, and answers three times in the head arm alone. a4 strengthens a child's check and
 # requires immediate reviewer notification with no parent message or approval request. Its base
-# is this branch's merge base. off keeps its older pre-news control, as described below.
+# is the newest commit without its rule mark (a4_base). off keeps its older pre-news control, as
+# described below.
 # The plan check builds the driver first, the one build both parts then run, and runs it with
 # -part-two-plan, which prints that plan (each step, its arms and the count of runs) and makes no
 # run, and this script counts each step's arms and the driver's deadline from it, keeping no copy
@@ -66,9 +67,10 @@
 # reached the step's assertion. SETUP is a run that stopped before it, such as a holder that did
 # not end its start turn in the run's bound, or an architect that did not write the version its
 # task asks for. The a4 and off steps assert the telling of that version. HARNESS is a run the
-# harness failed, before or after the step's own outcome, or one in which a session's `legion`
-# tool could not read the daemon: the plugin refused the daemon's answer as a body the daemon API
-# contract does not describe. The driver prints a run's line after it stops the run's daemon, so a
+# harness failed, before or after the step's own outcome, one in which a session's `legion` tool
+# could not read the daemon (the plugin refused the daemon's answer as a body the daemon API
+# contract does not describe), or one whose assertion needs retained Envoy messages that the
+# driver cannot read. The driver prints a run's line after it stops the run's daemon, so a
 # fault in that stop makes the run HARNESS too. The driver ends the proof at a
 # HARNESS run in either arm. This script counts PASS and FAIL alone for an arm, prints `<step>
 # <arm>: <p> of <n> runs that reached the assertion passed` for each step and arm it runs, and
@@ -124,7 +126,7 @@
 # its assertion and pass still makes the last line FAIL. A measurement that reaches its end exits
 # 0, as a control that bites does: what it is run for is the counts its last line prints, a base
 # arm that failed at its assertion among them, which no exit status says. The pick below measures
-# a4's conditional-review control at this branch's merge base. STEP=answers instead repeats
+# a4's conditional-review control at its base (a4_base). STEP=answers instead repeats
 # answers' retired-base measurement:
 #   APPROVED_VERSION_NEWS_STEP=a4 APPROVED_VERSION_NEWS_ARM=base APPROVED_VERSION_NEWS_RUNS=10 \
 #     bash scripts/e2e/approved-version-news.sh
@@ -171,11 +173,15 @@
 # so the driver sets no project default. The plan's own control runs used
 # 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
 # Those base arms take that commit's role prompts (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), written over the daemon's boot snapshot. a4 instead
-# takes `git merge-base HEAD origin/main`, extracted separately. Its arm check reads the new
-# conditional-review rule (sessionsReviewRule), not the older news mark the merge base carries.
-# The clone needs origin/main and its merge-base history for a4's base, and the older history for
-# news_base. A missing base is refused with exit 2.
+# packages/daemon/internal/prompts/{roles,go}`), written over the daemon's boot snapshot. a4's
+# base arm instead takes the prompts of a4_base: the first parent of the first commit in HEAD's
+# history that adds a4's rule mark, sessionsReviewRule of the same driver file, to
+# packages/daemon/internal/prompts, found as news_base finds its base (mark_base). The rule mark is
+# the common architect prompt's sentence that first made parent review of a child's version
+# conditional, so that base still sends every version to the parent, and it does not move when
+# main gains the rule. Its arm check reads that mark, not the older news marks those prompts carry.
+# The plan check finds that base before part one, and refuses with exit 2 a history in which no
+# commit adds the mark, or whose first such commit has no parent in the clone.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no search for the base (news_base): `git archive <rev> | tar -x` into a
@@ -208,7 +214,8 @@ driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
 # Part two's driver, whose sessions…Mark constants are the news marks news_base finds the base by,
-# and the prompts those marks are written in.
+# and whose sessionsReviewRule constant is a4's rule mark, which a4_base finds a4's base by, and the
+# prompts those marks are written in.
 sessions_file=packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go
 prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
@@ -291,6 +298,7 @@ gateway_mint_seconds=30
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
 base_tree=''
 prompts_tree=''
+a4_base_sha=''
 a4_prompts_tree=''
 plan_tree=''
 full_plan=''
@@ -375,10 +383,11 @@ control_verdict() {
   return 1
 }
 
-# news_base sets base_sha to the base where no --base-commit names one: the first parent of the
-# first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
-# that carries none. The news marks are the text between the quotes of every sessions…Mark
-# constant of sessions_file, part two's driver; a driver that names none, writes one with a
+# mark_base VAR LABEL NOUN NAMES CONSTANTS USE REMEDY sets VAR to the first parent of the first
+# commit, in HEAD's history, that adds a mark to prompts_dir, which is the newest commit that
+# carries none, and notes it as LABEL. The marks are the text between the quotes of every constant
+# of sessions_file, part two's driver, whose name matches the extended regular expression NAMES:
+# a NOUN each, named CONSTANTS where none is found. A driver that names none, writes one with a
 # backslash or a quote in its text, or assigns one in another form than its name, = and its text
 # in double quotes alone on the line, such as with a comment after it, fails the run, the last
 # naming the line, since a mark left unread would move the base later. `git log -S<mark>` names
@@ -387,38 +396,59 @@ control_verdict() {
 # `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents, has none
 # of the others before it in its history. A history in which no commit adds a mark, and a first
 # such commit whose parent the clone lacks, as at the edge of a shallow clone, are refused with
-# exit 2, naming the remedies.
-news_base() {
-  local line number=0 marks=() mark found sha adders=() order first remedy
-  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
-  [ -r "$root/$sessions_file" ] || fail "this checkout holds no $sessions_file to read the news marks from"
+# exit 2, naming USE, the run that needs the base, and REMEDY.
+mark_base() {
+  local var=$1 label=$2 noun=$3 names=$4 constants=$5 use=$6 remedy=$7
+  local line number=0 marks=() mark found sha adders=() order first base assigned other
+  assigned="^[[:space:]]*($names)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*\$"
+  other="(^|[^A-Za-z0-9_])($names)([[:space:]]+[A-Za-z_][A-Za-z0-9_.]*)?[[:space:]]*=([^=]|\$)"
+  [ -r "$root/$sessions_file" ] || fail "this checkout holds no $sessions_file to read the ${noun}s from"
   while IFS= read -r line; do
     number=$((number + 1))
-    if [[ "$line" =~ ^[[:space:]]*(sessions[A-Za-z0-9_]*Mark)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
+    if [[ "$line" =~ $assigned ]]; then
       [[ "${BASH_REMATCH[2]}" != *[\\\"]* ]] ||
-        fail "$sessions_file writes the news mark ${BASH_REMATCH[1]} with a backslash or a quote in its text, which this script does not read"
+        fail "$sessions_file writes the $noun ${BASH_REMATCH[1]} with a backslash or a quote in its text, which this script does not read"
       marks+=("${BASH_REMATCH[2]}")
-    elif [[ "$line" =~ (^|[^A-Za-z0-9_])(sessions[A-Za-z0-9_]*Mark)([[:space:]]+[A-Za-z_][A-Za-z0-9_.]*)?[[:space:]]*=([^=]|$) ]]; then
-      fail "$sessions_file line $number assigns the news mark ${BASH_REMATCH[2]} in a form this script does not read, so the run would find the base without that mark: write it as ${BASH_REMATCH[2]} = \"<text>\", alone on its line; the line reads: ${line#"${line%%[![:space:]]*}"}"
+    elif [[ "$line" =~ $other ]]; then
+      fail "$sessions_file line $number assigns the $noun ${BASH_REMATCH[2]} in a form this script does not read, so the run would find the base without that mark: write it as ${BASH_REMATCH[2]} = \"<text>\", alone on its line; the line reads: ${line#"${line%%[![:space:]]*}"}"
     fi
   done <"$root/$sessions_file"
   [ "${#marks[@]}" -gt 0 ] ||
-    fail "$sessions_file names no news mark (no sessions…Mark constant), so this run cannot find the base, the parent of the first commit that adds one"
+    fail "$sessions_file names no $noun (no $constants constant), so this run cannot find the base, the parent of the first commit that adds one"
   for mark in "${marks[@]}"; do
     found=$(git -C "$root" log --format=%H -S"$mark" HEAD -- "$prompts_dir") ||
-      fail "git log could not read the history of $root for the commits that add a news mark"
+      fail "git log could not read the history of $root for the commits that add a $noun"
     while IFS= read -r sha; do
       [ -z "$sha" ] || adders+=("$sha")
     done <<<"$found"
   done
   [ "${#adders[@]}" -gt 0 ] ||
-    refuse "no commit in HEAD's history adds a news mark to $prompts_dir, so this run finds no base for part one's control or part two's base arm: $remedy"
+    refuse "no commit in HEAD's history adds a $noun to $prompts_dir, so this run finds no base for $use: $remedy"
   order=$(git -C "$root" rev-list --topo-order --reverse HEAD) || fail "git rev-list could not read the history of $root"
   first=$(grep -m1 -Fx -f <(printf '%s\n' "${adders[@]}") <<<"$order") ||
-    fail "git rev-list HEAD lists none of the commits git log names as adding a news mark: ${adders[*]}"
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$first^1^{commit}") ||
-    refuse "$first, the first commit in HEAD's history that adds a news mark to $prompts_dir, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
-  note "the base: $base_sha, the parent of $first, the first commit that adds a news mark"
+    fail "git rev-list HEAD lists none of the commits git log names as adding a $noun: ${adders[*]}"
+  base=$(git -C "$root" rev-parse --verify --quiet "$first^1^{commit}") ||
+    refuse "$first, the first commit in HEAD's history that adds a $noun to $prompts_dir, has no parent in this clone, so this run finds no base for $use: $remedy"
+  printf -v "$var" '%s' "$base"
+  note "$label: $base, the parent of $first, the first commit that adds a $noun"
+}
+
+# news_base sets base_sha to the base where no --base-commit names one: the newest commit that
+# carries none of the news marks, every sessions…Mark constant of sessions_file (mark_base).
+news_base() {
+  mark_base base_sha "the base" "news mark" 'sessions[A-Za-z0-9_]*Mark' 'sessions…Mark' \
+    "part one's control or part two's base arm" \
+    "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+}
+
+# a4_base sets a4_base_sha to the base of a4's base arm: the newest commit that carries no rule
+# mark of a4, the sessionsReviewRule constant of sessions_file (mark_base). The mark is the common
+# architect prompt's sentence that first made parent review of a child's version conditional, so
+# the base's prompts still send every version to the parent for review. The base does not move
+# when main gains the rule, and --base-commit, which runs part one alone, does not name it.
+a4_base() {
+  mark_base a4_base_sha "a4's base" "rule mark" 'sessionsReviewRule' 'sessionsReviewRule' "a4's base arm" \
+    "a shallow clone lacks that history: fetch it (git fetch --unshallow)"
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
@@ -907,8 +937,10 @@ fi
 # (build_daemon_driver), the one build both parts run (plan_driver), and reads the driver's plan
 # of a full run and, for a run that picks, of its pick (driver_plan) before part one runs, so that
 # a pick the driver refuses costs no part one. It holds head_only to the plan of a full run
-# (check_plan), and counts the driver's deadline from this run's plan. A run of part one alone has
-# no plan check: the lib builds part one's driver from the build tree (plan_driver empty).
+# (check_plan), and counts the driver's deadline from this run's plan. Where this run's plan makes
+# a4's base arm, it finds a4's base (a4_base), so that a history that lacks it costs no part one
+# either. A run of part one alone has no plan check: the lib builds part one's driver from the
+# build tree (plan_driver empty).
 plan_driver=''
 picked=''
 if [ "$parts" = both ]; then
@@ -929,6 +961,7 @@ if [ "$parts" = both ]; then
     while IFS= read -r line; do note "  $line"; done <<<"$part_two_plan"
   fi
   check_plan
+  [[ " $(plan_step "$part_two_plan" a4) " != *" base "* ]] || a4_base
   part_two_timeout=$(part_two_deadline)
   note "part two runs under a deadline of $part_two_timeout"
   pass
@@ -1005,18 +1038,14 @@ if [ "$parts" = one ]; then
   exit 0
 fi
 
-# Extract the historical base for off and answers, and this branch's merge base for a4 alone.
+# Extract the historical base for off and answers, and a4's own base for a4 alone.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
 git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-a4_base_sha=''
-if [[ " $(plan_step "$part_two_plan" a4) " == *" base "* ]]; then
-  a4_base_sha=$(git -C "$root" merge-base HEAD origin/main) ||
-    refuse "a4's base needs git merge-base HEAD origin/main: fetch origin/main and its history"
-  note "a4's base: $a4_base_sha, the merge base of HEAD and origin/main"
+if [ -n "$a4_base_sha" ]; then
   a4_prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-a4-prompts.XXXXXXXX")
   git -C "$root" archive "$a4_base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
-    tar -x -C "$a4_prompts_tree" || fail "git archive of a4's merge-base prompts into $a4_prompts_tree failed"
+    tar -x -C "$a4_prompts_tree" || fail "git archive of a4's base prompts into $a4_prompts_tree failed"
 fi
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two

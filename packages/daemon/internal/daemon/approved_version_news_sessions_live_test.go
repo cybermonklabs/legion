@@ -82,14 +82,16 @@
 //     its child in reviewing, whose reviewer and own architect are live, with the root's architect
 //     live above them. The child's architect strengthens one check in version 2 of its
 //     Verification document. The reviewer must receive version 2 and the changed check from the
-//     child's architect's own envoy_publish to its role topic. The architect must make no publish
-//     naming version 2 to its parent's exact role topic, and the child must have no approval
-//     request. The proof supplies no review of that version. A version not written is SETUP.
+//     child's architect's own role message. The retained envelope must name that source session
+//     and the reviewer's exact role topic. Any version-2 message from that architect to its parent's
+//     exact role topic or actual session fails, and the child must have no approval request.
+//     The proof supplies no review of that version. A version not written is SETUP. Unavailable
+//     retained evidence or an unfinished sender that leaves absence unobservable is HARNESS.
 //   - off-the-architect-tells-the-holders: under gates.design off, a root in retro and its child
 //     in reviewing, both holders and the child's own architect live; the root's architect
 //     is asked to write version 2 of the root's spec. It passes when each holder's transcript
-//     holds an Envoy message naming version 2 and the change, and the root architect's transcript
-//     holds its envoy_publish to that holder's role topic naming the same;
+//     holds an Envoy message naming version 2 and the change, and retained envelopes prove the root
+//     architect sent that version and change to each holder's exact role topic;
 //   - answers-a-stale-reviewer-moves-back-a-current-one-comments: under root-issues, two roots in
 //     reviewing, each with its own architect live and a live reviewer whose start task is the one
 //     the daemon's start path stores, with a note of what its pull request changes and that its
@@ -104,10 +106,12 @@
 // and answers-head3-e5081eb-txt). Its rule is in the daemon's own news task (holderRule,
 // internal/workflow/design_news.go), which both arms run. The script's head_only list records
 // that measurement. off keeps its historical pre-news base, where its base arm passed 0 of 3.
-// a4 instead uses this branch's merge-base prompts, which still require parent review of every
-// version. Its arm check reads sessionsReviewRule, not the older sessionsArchitectMark that the
-// merge base already carries. The script extracts both bases and passes their directories and
-// commits separately, so off and answers keep their existing controls.
+// a4 instead runs the prompts from before its own rule mark, sessionsReviewRule, the common
+// architect prompt's sentence that first made parent review of a child's version conditional.
+// Those prompts still require parent review of every version. Its arm check reads that mark, not
+// the older sessionsArchitectMark, which they already carry. The script finds a4's base as it finds
+// the news base, with that mark in place of the news marks, extracts both bases, and passes their
+// directories and commits separately, so off and answers keep their existing controls.
 //
 // Three variables the script passes through narrow a run of part two (pickSessions):
 // APPROVED_VERSION_NEWS_STEP names one step by its word (a4, off or answers),
@@ -121,17 +125,18 @@
 // makes no run, so the script reads the steps, their arms and the count of runs from the driver's
 // own table before the real run, for its counts and the deadline it gives this driver.
 //
-// Each run prints `== <step> <arm> <n>`, its evidence (the tool calls and the messages, from the
-// sessions' own transcripts) and `run <step> <arm> <n>: <outcome> …` with its time and the model
-// calls it made, which the script counts. The outcome is a word of sessionsOutcome. PASS and FAIL
+// Each run prints `== <step> <arm> <n>`, its evidence (retained Envoy messages and the tool calls and
+// received messages from the sessions' transcripts) and `run <step> <arm> <n>: <outcome> …` with its
+// time and model calls. The outcome is a word of sessionsOutcome. PASS and FAIL
 // are runs that reached the step's assertion, and the script counts them for the arm. SETUP is a
 // run that stopped before its assertion, an architect that did not write the version its task asks
 // for among them. HARNESS is a run the harness failed: a fault of the harness before or after the
-// step's own outcome, or a session whose transcript holds the plugin's refusal of a daemon answer,
-// which ran with a `legion` tool that could not read the daemon. The line prints after the run's
-// daemon stops, so a daemon that does not stop cleanly makes the run HARNESS too. Neither SETUP
-// nor HARNESS says anything about the prompts the arms differ in, so the script does not count
-// them. A HARNESS run ends the proof in either arm, since no count of runs means anything past it.
+// step's own outcome, a session whose transcript holds the plugin's refusal of a daemon answer,
+// which ran with a `legion` tool that could not read the daemon, or unavailable retained-message
+// evidence (sessionsJudgedRead). The line prints after the run's daemon stops, so a daemon that
+// does not stop cleanly makes the run HARNESS too. Neither SETUP nor HARNESS says anything about the
+// prompts the arms differ in, so the script does not count them. A HARNESS run ends the proof in
+// either arm, since no count of runs means anything past it.
 // A head run that does not pass ends the proof there, whatever its outcome: the head must reach
 // its assertion and pass in every run, and every model call after a run that did not would be
 // spent for nothing. A base run that ends PASS, FAIL or SETUP is the control's to read, and fails
@@ -149,11 +154,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -227,9 +232,15 @@ const (
 	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
 )
 
-// sessionsReviewRule distinguishes a4's conditional-review prompts from its merge base, which
-// already carries sessionsArchitectMark. It is not a news mark used to find the older off control.
-const sessionsReviewRule = "Adding or strengthening a check does not itself require parent review."
+// sessionsReviewRule is a4's rule mark: the sentence of the common architect prompt
+// (prompts/go/architect-common.md) that first made parent review of a child's version conditional,
+// which the head's prompts carry and a4's base arm's do not. scripts/e2e/approved-version-news.sh
+// reads it from here and finds a4's base arm by it: the parent of the first commit that adds it to
+// the prompts, the newest commit whose prompts still send every version to the parent for review.
+// It is no news mark, so it does not move the older base of off and answers.
+const (
+	sessionsReviewRule = "A child's architect tells you of a version it writes only when parent review is required."
+)
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
@@ -240,6 +251,7 @@ type sessionsLive struct {
 	t        *testing.T
 	natsURL  string
 	listener string
+	messages jetstream.Stream
 	dispatch *scratchDispatch
 	client   *http.Client
 	omp      string
@@ -366,6 +378,11 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	}
 	s.natsURL = startSessionsNATS(t, logs)
 	s.listener = startSessionsListener(t, logs, s.natsURL)
+	messages, err := workflowJetStream(t, s.natsURL).Stream(t.Context(), sessionsNotificationStream)
+	if err != nil {
+		t.Fatalf("open retained Envoy notification stream: %v", err)
+	}
+	s.messages = messages
 	root := proofCheckoutRoot(t)
 	dispatchLog, err := os.OpenFile(filepath.Join(logs, "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -454,7 +471,7 @@ type sessionsRun struct {
 	s         *sessionsLive
 	name, arm string
 	// base and baseCommit are this run's base prompts and commit. a4 replaces the shared
-	// historical base with this branch's merge base before boot.
+	// historical base with the prompts from before its own rule mark before boot.
 	base, baseCommit string
 	// repo is the default repository of the run's project; launchable is every claim the run
 	// seeded, the only ones its runtime starts.
@@ -463,6 +480,8 @@ type sessionsRun struct {
 	members    []*sessionsMember
 	// deadline is the run's bound.
 	deadline time.Time
+	// busStart is the retained stream's position before this run starts any session.
+	busStart *jetstream.StreamInfo
 	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
 	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
 	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
@@ -511,13 +530,13 @@ func (m *sessionsMember) ownArchitect() bool {
 // prints the run's line as HARNESS and ends the proof, since no count of runs means anything past
 // it. These are such faults:
 //   - a fault before the step's own outcome;
+//   - a body that answers HARNESS itself, such as unavailable retained-message evidence
+//     (sessionsJudgedRead);
 //   - a fault in ending the sessions (localRuntime.killEverything) or in keeping their transcripts
 //     after it;
 //   - a fault in a cleanup of the subtest, such as the daemon's stop or the store's close, since
 //     the line prints after them (sessionsRunLine.printAtEnd);
 //   - a session whose transcript holds the plugin's refusal of a daemon answer (sessionsEnding).
-//
-// Otherwise the body's own outcome is the answer.
 func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n int, body func(*sessionsRun) (sessionsOutcome, string)) (ran bool, outcome sessionsOutcome) {
 	label := fmt.Sprintf("%s %s %d", name, arm, n)
 	line := newSessionsRunLine()
@@ -542,6 +561,9 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 		}()
 		r = s.newRun(t, label, arm, gates)
 		line.outcome, line.why = body(r)
+		if line.outcome == sessionsHarness {
+			t.Errorf("run %s: HARNESS: %s", label, line.why)
+		}
 	})
 	if !succeeded {
 		s.t.Fatalf("the harness failed in run %s; its log is above", label)
@@ -553,6 +575,10 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 // trees and boots the daemon itself (boot).
 func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.DesignGate) *sessionsRun {
 	t.Helper()
+	busStart, err := s.messages.Info(t.Context())
+	if err != nil {
+		t.Fatalf("read the notification stream before the run: %v", err)
+	}
 	cfg := workflowConfig(t, s.natsURL)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
@@ -588,6 +614,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 		base: s.base, baseCommit: s.baseCommit,
+		busStart: busStart,
 	}
 	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
@@ -816,6 +843,14 @@ func (r *sessionsRun) transcript(member *sessionsMember, role claim.Role) sessio
 	return sessionsReadTranscript(body)
 }
 
+// publications reads actual retained Envoy messages from this role's registered source session.
+// Callers that assert absence must first finish the sender's turn.
+func (r *sessionsRun) publications(member *sessionsMember, role claim.Role) sessionsPublications {
+	r.t.Helper()
+	source := r.claim(r.token(member, role)).Session
+	return sessionsReadPublications(r.t.Context(), r.s.messages, r.busStart, source)
+}
+
 // bash is every bash command whose text holds words.
 func (read sessionsTranscript) bash(words string) []sessionsCall {
 	var found []sessionsCall
@@ -825,15 +860,6 @@ func (read sessionsTranscript) bash(words string) []sessionsCall {
 		}
 	}
 	return found
-}
-
-// sessionsExcerpt is text as evidence prints it: on one line, cut at 600 bytes.
-func sessionsExcerpt(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 600 {
-		text = text[:600] + "…"
-	}
-	return strconv.Quote(text)
 }
 
 // evidence prints one piece of a run's evidence.

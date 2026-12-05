@@ -80,13 +80,13 @@ Under `Production check: off`, write none.
 A child issue's spec is never gated.
 Do not call `dispatch request-approval`, register a gate or wait for `design-approved`.
 
-The architect above you reviews your child's first spec and Verification before release.
+The architect above you reviews this issue's first spec and Verification before release.
 For later versions, compare with the newest child version that architect approved.
 Parent review is required when that comparison shows any of these changes:
 
 - A requirement is added, removed or changed in meaning.
 
-- Work outside the parent's spec is added, or parent-required work is dropped from your child's scope.
+- Work outside the parent's spec is added, or parent-required work is dropped from this issue's scope.
 
 - A check serving a requirement is removed or weakened.
 

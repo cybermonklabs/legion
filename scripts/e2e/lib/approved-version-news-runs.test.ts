@@ -176,12 +176,19 @@ const newsMarks = sessionsLines.flatMap((line) => {
   const mark = /^\s*sessions\w*Mark\s*=\s*"(.*)"\s*$/.exec(line);
   return mark === null ? [] : [mark[1]];
 });
+// a4's rule mark: the text of the sessionsReviewRule constant of the same driver, which the script
+// finds a4's base by, read in the form the script reads it ("" where the driver writes none).
+const reviewRuleForm = /^\s*sessionsReviewRule\s*=\s*"(.*)"\s*$/;
+const reviewRuleLine = sessionsLines.find((line) => reviewRuleForm.test(line)) ?? "";
+const reviewRule = reviewRuleForm.exec(reviewRuleLine)?.[1] ?? "";
 // The two prompt files part two's base arm takes in the scratch checkout, a prompt with no news
-// mark, and the same prompt with every news mark after it.
+// mark, the same prompt with every news mark after it, and that one with a4's rule mark after
+// them.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const workerPrompt = join(promptsDir, "go", "worker-common.md");
 const unmarked = "a base prompt\n";
 const marked = `${unmarked}${newsMarks.map((mark) => `${mark}\n`).join("")}`;
+const ruled = `${marked}${reviewRule}\n`;
 // What the script's refusal of a history with no base says to do.
 const remedy =
   "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>";
@@ -233,18 +240,19 @@ type Scratch = {
  * starts, and answers each commit a test names, by name. */
 type History = (scratch: Scratch, base: string) => Record<string, string>;
 
-/** The base, then the commit that adds the news marks to a prompt file, which is HEAD. */
+/** The base, then the commit that adds the news marks and a4's rule mark to a prompt file, which
+ * is HEAD, so a4's base is the base too. */
 const markAdded: History = ({ commit }, base) => ({
   base,
-  mark: commit("the change", { [workerPrompt]: marked }),
+  mark: commit("the change", { [workerPrompt]: ruled }),
 });
 
-/** The historical news base is available, but a4 cannot resolve its merge base. */
-const withoutMain: History = (scratch, base) => {
-  const commits = markAdded(scratch, base);
-  scratch.git("update-ref", "-d", "refs/remotes/origin/main");
-  return commits;
-};
+/** The base, then the commit that adds the news marks alone, which is HEAD: no commit adds a4's
+ * rule mark. */
+const noRule: History = ({ commit }, base) => ({
+  base,
+  mark: commit("the change adds the news marks alone", { [workerPrompt]: marked }),
+});
 
 /** The base alone: no commit adds a news mark. */
 const noMark: History = (_, base) => ({ base });
@@ -258,16 +266,33 @@ const shallowAtMark: History = (scratch, base) => {
   return commits;
 };
 
+/** A history whose news marks the clone holds the base of, and whose first commit that adds a4's
+ * rule mark has no parent in the clone. The change adds the news marks on the base (mark), a side
+ * commit on the base adds the rule mark to another prompt file (rule), HEAD merges the two, and
+ * .git/shallow names rule, as a clone cut at it would. The base stays in the clone through mark,
+ * so only a4's base is lost. */
+const shallowAtRule: History = ({ checkout, git, commit }, base) => {
+  const mark = commit("the change adds the news marks", { [workerPrompt]: marked });
+  git("checkout", "-q", "-b", "side", base);
+  const rule = commit("a side commit adds a4's rule mark", {
+    [reviewerPrompt]: `${unmarked}${reviewRule}\n`,
+  });
+  git("checkout", "-q", "-");
+  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", rule);
+  writeFileSync(join(checkout, ".git", "shallow"), `${rule}\n`);
+  return { base, mark, rule };
+};
+
 /** A history whose first commit that adds a news mark adds the second mark sessions_file names
- * alone (c1), and whose next commit adds the rest (c2), which is HEAD. The real history adds them
- * the other way round (b537812fb5 the architect's, then 843864d305 the worker's), so this one shows
- * that the base follows the first adder of any mark, not the first mark's adder, whose parent here
- * is c1. */
+ * alone (c1), and whose next commit adds the rest and a4's rule mark (c2), which is HEAD. The real
+ * history adds them the other way round (b537812fb5 the architect's, then 843864d305 the worker's),
+ * so this one shows that the base follows the first adder of any mark, not the first mark's adder,
+ * whose parent here is c1. */
 const secondMarkFirst: History = ({ commit }, c0) => {
   const c1 = commit("the change adds the second news mark", {
     [workerPrompt]: `${unmarked}${newsMarks[1]}\n`,
   });
-  const c2 = commit("the change adds the other news marks", { [workerPrompt]: marked });
+  const c2 = commit("the change adds the other news marks", { [workerPrompt]: ruled });
   return { c0, c1, c2 };
 };
 
@@ -295,19 +320,21 @@ const unreadMark: History = (scratch, base) => {
   };
 };
 
-/** A branch merged forward: main adds the news marks after c0 (c1) and moves on (c2), which
- * origin/main names; the branch forks at c0, makes a commit of its own, and merges c2 forward,
- * and HEAD is that merge. */
+/** A branch merged forward past main's change of a4's rule: main adds the news marks after c0
+ * (c1), then adds a4's rule mark (c2), as this change does once it merges, and moves on (c3), which
+ * origin/main names; the branch forks at c0, makes a commit of its own, and merges c3 forward, and
+ * HEAD is that merge. Its merge base with origin/main, c3, carries the rule mark. */
 const mergedForward: History = ({ git, commit }, c0) => {
   const c1 = commit("main adds the news marks", { [workerPrompt]: marked });
-  const c2 = commit("main moves on", {
+  const c2 = commit("main adds a4's rule mark", { [workerPrompt]: ruled });
+  const c3 = commit("main moves on", {
     [reviewerPrompt]: `${unmarked}a later sentence of main's\n`,
   });
-  git("update-ref", "refs/remotes/origin/main", c2);
+  git("update-ref", "refs/remotes/origin/main", c3);
   git("checkout", "-q", "-b", "branch", c0);
   commit("the branch's own change", { "branch-change": "the branch's own change\n" });
-  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c2);
-  return { c0, c1, c2 };
+  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c3);
+  return { c0, c1, c2, c3 };
 };
 
 /**
@@ -350,7 +377,6 @@ function scratchCheckout(dir: string, history: History) {
   };
   git(checkout, "init", "-q");
   const base = scratch.commit("the base");
-  git(checkout, "update-ref", "refs/remotes/origin/main", base);
   return { checkout, commits: history(scratch, base) };
 }
 
@@ -887,10 +913,11 @@ function controlRun(history: History) {
   return { code: result.exitCode, out, last: out.trimEnd().split("\n").at(-1) ?? "", commits };
 }
 
-// off and part one's control retain the historical pre-news base. a4 instead takes the merge base
-// of HEAD and origin/main, whose prompts already carry the old news marks. Both prompt snapshots
-// and commits are checked below, so using the ancient control for a4 cannot pass this fixture.
-// Missing old history and unreadable news-mark declarations retain their existing refusals.
+// off and part one's control retain the historical pre-news base. a4 instead takes the parent of
+// the first commit that adds its rule mark, found as the news base is found, so its base neither
+// moves with origin/main nor carries the rule once main holds it. Both prompt snapshots and commits
+// are checked below, so using the ancient control or the merge base for a4 cannot pass this
+// fixture. Missing history and unreadable mark declarations are refused for either base.
 gitHost.describe("the base", () => {
   /** Each prompt file part two's stand-in driver was given as the base's, by its path in the copy
    * it kept, with its text. */
@@ -903,50 +930,56 @@ gitHost.describe("the base", () => {
     );
   };
 
-  test("is the parent of the first commit that adds a news mark, in a branch merged forward past it", () => {
+  test("is the parent of the first commit that adds a news mark, and a4's the parent of the first that adds its rule mark, in a branch merged forward past both", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, mergedForward);
-    const { c0, c1, c2 } = run.commits;
-    // The controls use distinct commits: c0 lacks the old news marks, while c2, the current
-    // merge base used by a4, carries them.
-    expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c2);
-    const mainPrompt = git(run.checkout, "show", `${c2}:${workerPrompt}`);
-    expect(newsMarks.length).toBeGreaterThan(0);
-    for (const mark of newsMarks) expect(mainPrompt).toContain(mark);
+    const { c0, c1, c2, c3 } = run.commits;
+    // The test's own control: the merge base with origin/main, c3, already carries a4's rule mark,
+    // so a4's base read from it would fail the head's arm check in its base arm; c2 alone adds it.
+    expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c3);
+    expect(git(run.checkout, "show", `${c3}:${workerPrompt}`)).toContain(reviewRule);
+    expect(
+      git(run.checkout, "log", "--format=%H", `-S${reviewRule}`, "HEAD", "--", promptsDir)
+    ).toBe(c2);
     expect(run.code).toBe(0);
-    expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
     expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
-    expect(run.out).toContain(`\n   a4's base: ${c2}, the merge base of HEAD and origin/main\n`);
-    expect(seen(run.dir, "a4-base-commit")).toBe(`${c2}\n`);
+    expect(seen(run.dir, "a4-base-commit")).toBe(`${c1}\n`);
     const a4Prompts = basePrompts(run.dir, "a4-base-prompts");
-    expect(a4Prompts[workerPrompt]).toBe(`${mainPrompt}\n`);
-    expect(a4Prompts[reviewerPrompt]).toBe(`${unmarked}a later sentence of main's\n`);
+    expect(a4Prompts[workerPrompt]).toBe(marked);
+    expect(a4Prompts[reviewerPrompt]).toBe(unmarked);
     const prompts = basePrompts(run.dir);
     expect(Object.keys(prompts).sort()).toEqual([reviewerPrompt, workerPrompt].sort());
     for (const text of Object.values(prompts)) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
+      for (const mark of [...newsMarks, reviewRule]) expect(text).not.toContain(mark);
     }
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
   }, 60_000);
 
-  test("refuses a4's base when origin/main is absent instead of using the historical news base", () => {
+  test("is refused with exit 2 for a4's base arm, before part one, where no commit in HEAD's history adds a4's rule mark", () => {
     const run = bothPartsRun(
       { APPROVED_VERSION_NEWS_STEP: "a4", APPROVED_VERSION_NEWS_ARM: "base" },
       { full: fullPlan, pick: plan([["a4", a4, "base"]], 3) },
       runsOf(a4, "base", failed, failed, failed),
       "PASS",
       {},
-      withoutMain
+      noRule
     );
     expect(run.code).toBe(2);
-    expect(run.out).toContain(
-      "a4's base needs git merge-base HEAD origin/main: fetch origin/main and its history"
-    );
+    expect(run.out).toContain("git fetch --unshallow");
+    expect(run.out).not.toContain("== assertions");
     expect(existsSync(join(run.dir, "seen", "a4-base-commit"))).toBe(false);
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at plan after \d+s \(/);
   }, 60_000);
 
-  test("keeps off's historical base without requiring origin/main for an off-only pick", () => {
+  test("is refused with exit 2 for a4's base arm where the clone lacks the parent of the first commit that adds a4's rule mark", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtRule);
+    expect(git(run.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(run.code).toBe(2);
+    expect(run.out).toContain("git fetch --unshallow");
+    expect(run.out).not.toContain("== assertions");
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at plan after \d+s \(/);
+  }, 60_000);
+
+  test("keeps off's historical base without requiring a4's rule mark for an off-only pick", () => {
     const run = bothPartsRun(
       { APPROVED_VERSION_NEWS_STEP: "off" },
       { full: fullPlan, pick: plan([["off", off, "head base"]], 3) },
@@ -956,7 +989,7 @@ gitHost.describe("the base", () => {
       ],
       "PASS",
       {},
-      withoutMain
+      noRule
     );
     expect(run.code).toBe(0);
     expect(seen(run.dir, "base-commit")).toBe(`${run.commits.base}\n`);
