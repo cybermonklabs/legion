@@ -142,18 +142,14 @@ func (i *Invitations) signIn(ctx context.Context, tx pgx.Tx, write *BucketWrite,
 // Confirm is the hourly check's write for a sign-in an invitation admitted, in one transaction of
 // the pool. It locks email's row and changes nothing, answering false, when the row no longer
 // records the sign-in checked names, the membership the check read (its subject, signed_in_at and
-// invited_sign_in: store.PgPeopleStore.LockCheckedSignIn), or when subject, the account Google's
-// refresh named, is not checked's. Else it reads the invitation in that transaction. A read that
-// fails changes nothing and answers an error that wraps identity.ErrInvitationsUnreadable and the
-// read's own. With none standing it ends the sign-in there (store.PgPeopleStore.EndSubjectIn: the
-// session generation rises and the refresh token goes) and answers identity.ErrNotInvited. With one
-// standing it records refreshToken confirmed at the transaction's now(), its start, which comes
-// before the read, and answers true: the hour of the confirmation runs from no later than the read
-// that found the invitation.
-func (i *Invitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
-	if subject != checked.Subject {
-		return false, nil
-	}
+// invited_sign_in: store.PgPeopleStore.LockCheckedSignIn). Else it reads the invitation in that
+// transaction. A read that fails changes nothing and answers an error that wraps
+// identity.ErrInvitationsUnreadable and the read's own. With none standing it ends the sign-in
+// there (store.PgPeopleStore.EndSubjectIn: the session generation rises and the refresh token
+// goes) and answers identity.ErrNotInvited. With one standing it records refreshToken confirmed at
+// the transaction's now(), its start, which comes before the read, and answers true: the hour of
+// the confirmation runs from no later than the read that found the invitation.
+func (i *Invitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	login := model.CanonicalLogin(email)
 	var confirmed, ended bool
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {

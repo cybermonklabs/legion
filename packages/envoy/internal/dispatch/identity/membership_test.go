@@ -153,7 +153,7 @@ func newInvitedMembershipRig(t *testing.T) (*membershipRig, *stubInvitations) {
 }
 
 // The hourly check judges a sign-in by the rule the row records admitted it, never by the hd the
-// refreshed token carries. A sign-in the Workspace's hd admitted is checked as on main: it is kept
+// refreshed token carries. A sign-in the Workspace's hd admitted is checked: it is kept
 // while the refresh carries the hd, and ended once it carries none, though an invitation stands,
 // and the check reads no invitation either way. A sign-in an invitation admitted is kept while an
 // invitation stands, whatever hd the refresh carries (none, the Workspace's, another's) and

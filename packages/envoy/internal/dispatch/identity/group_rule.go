@@ -63,9 +63,10 @@ func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
 
-// ConfirmSubject always records no subject under a group.
-func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
-	return "", nil
+// ConfirmSubject refuses no refresh under a group: Dispatch records no account for a pool sign-in
+// to hold the refresh to.
+func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) error {
+	return nil
 }
 
 // End ends email's sessions and forgets their refresh token (auth.SessionStore.RevokeSessions,
@@ -96,8 +97,8 @@ func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, adm
 
 // WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm), and
 // always confirms: a pool sign-in records no account another sign-in could replace, so checked is
-// unused, and subject, always empty under a group, too.
-func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
+// unused.
+func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	return true, people.Confirm(ctx, email, refreshToken)
 }
 

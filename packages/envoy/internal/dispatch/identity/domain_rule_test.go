@@ -69,10 +69,7 @@ func (s *stubInvitations) SignIn(ctx context.Context, email, subject, refreshTok
 	return s.people.signInSubject(ctx, email, subject, refreshToken, true)
 }
 
-func (s *stubInvitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
-	if subject != checked.Subject {
-		return false, nil
-	}
+func (s *stubInvitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	return s.people.confirmInvited(ctx, email, checked, refreshToken, s.read)
 }
 

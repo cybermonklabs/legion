@@ -84,11 +84,11 @@ func (r WorkspaceRule) CanRefresh(stored string) bool {
 // ConfirmSubject requires the refreshed token to still name the account stored records; a
 // refreshed token naming another account is an error whose text names both, for the caller to end
 // the sign-in with.
-func (r WorkspaceRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
+func (r WorkspaceRule) ConfirmSubject(claims oidc.Claims, stored string) error {
 	if claims.Subject != stored {
-		return "", fmt.Errorf("the refreshed sign-in is Google account %q, and the address's sign-in recorded %q", claims.Subject, stored)
+		return fmt.Errorf("the refreshed sign-in is Google account %q, and the address's sign-in recorded %q", claims.Subject, stored)
 	}
-	return stored, nil
+	return nil
 }
 
 // End ends email's sign-in only while the address's row still records the sign-in checked names,
@@ -129,8 +129,7 @@ func (r WorkspaceRule) WriteSignIn(ctx context.Context, people auth.PeopleStore,
 }
 
 // WriteConfirm records a refresh that confirmed email's domain-mode membership while the row still
-// records the sign-in checked names (auth.PeopleStore.ConfirmSubject); subject, which ConfirmSubject
-// held to checked's, adds nothing to that.
-func (r WorkspaceRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
+// records the sign-in checked names (auth.PeopleStore.ConfirmSubject).
+func (r WorkspaceRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	return people.ConfirmSubject(ctx, email, checked, refreshToken)
 }

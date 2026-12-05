@@ -127,11 +127,10 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 	if person != email {
 		return m.end(ctx, email, membership, "the refreshed sign-in names "+person)
 	}
-	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
-	if err != nil {
+	if err := m.Rule.ConfirmSubject(session.Claims, membership.Subject); err != nil {
 		return m.end(ctx, email, membership, err.Error())
 	}
-	confirmed, err := m.Rule.WriteConfirm(ctx, m.People, email, membership, subject, session.RefreshToken)
+	confirmed, err := m.Rule.WriteConfirm(ctx, m.People, email, membership, session.RefreshToken)
 	if errors.Is(err, ErrNotInvited) {
 		// The write found no invitation standing and ended the sign-in in its own transaction.
 		return ErrNoIdentity

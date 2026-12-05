@@ -85,9 +85,10 @@ type SignInRule interface {
 	// (auth.PersonMembership.Subject, empty when it records none), lets this rule confirm it
 	// without asking the issuer first.
 	CanRefresh(stored string) bool
-	// ConfirmSubject is the subject Membership.Confirm should record for a refresh whose verified
-	// claims, and whose membership's stored subject, are given.
-	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
+	// ConfirmSubject refuses a refresh whose verified claims name another account than stored, the
+	// subject the membership's row records, with an error whose text Membership.Confirm ends the
+	// sign-in with. A rule that records no subject refuses none.
+	ConfirmSubject(claims oidc.Claims, stored string) error
 	// End ends email's sign-in under this rule, returning ErrNoIdentity once it no longer stands.
 	// checked is the membership the check read, whose sign-in alone it may end.
 	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email string, checked auth.PersonMembership, reason string) error
@@ -99,11 +100,11 @@ type SignInRule interface {
 	WriteSignIn(ctx context.Context, people auth.PeopleStore, admission Admission, subject, refreshToken string) error
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
 	// (auth.PeopleStore.Confirm or .ConfirmSubject, or Invitations.Confirm for an invited sign-in),
-	// given checked, the membership the check read, and the subject this rule's own ConfirmSubject
-	// method already resolved; the store dates it by the database's clock. confirmed false means
+	// given checked, the membership the check read, once the refresh's account has passed this
+	// rule's own ConfirmSubject; the store dates it by the database's clock. confirmed false means
 	// the row no longer records the sign-in checked names, so nothing was written. ErrNotInvited
 	// means the write found no invitation standing and has ended the sign-in itself.
-	WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (confirmed bool, err error)
+	WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, refreshToken string) (confirmed bool, err error)
 	// ConfirmCookie confirms, after a sign-in has read the session generation it will put in a
 	// cookie, that email's row still names subject as the account that just signed in
 	// (auth.PeopleStore.Membership): a sign-in by another account that committed since has

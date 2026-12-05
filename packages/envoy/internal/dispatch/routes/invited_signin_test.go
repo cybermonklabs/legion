@@ -114,13 +114,13 @@ func (s *standInInvitations) Invited(ctx context.Context, email string) (bool, e
 	return s.Invitations.Invited(ctx, email)
 }
 
-func (s *standInInvitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
+func (s *standInInvitations) Confirm(ctx context.Context, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	if read := s.standIn(); read != nil {
 		if _, err := read(); err != nil {
 			return false, err
 		}
 	}
-	return s.Invitations.Confirm(ctx, email, checked, subject, refreshToken)
+	return s.Invitations.Confirm(ctx, email, checked, refreshToken)
 }
 
 // unreadable is a read of the invitations that fails, as a database that does not answer fails it.

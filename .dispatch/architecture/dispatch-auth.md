@@ -13,7 +13,7 @@ Google sign-in uses `identity.DomainRule`, built by `identity.NewDomainRule` ove
 `identity.DomainRule.Person` admits an address on `DISPATCH_SIGNIN_DOMAIN`, on a domain of `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, or on a subdomain of either only by the Workspace rule (`oidc.OnWorkspaceDomain`), invited or not.
 `access.Invitations.SignIn` makes an invited person limited unless an admin registered them as full, and records the Google account's `sub` and the admitting rule through `store.PgPeopleStore.SignInSubjectIn`.
 `identity.Membership` confirms browser sign-ins at least hourly, by the rule the latest sign-in records in `people.invited_sign_in` (`identity.DomainRule.Confirm`).
-`access.Invitations.Confirm` confirms an invited sign-in only while Google's refresh names the same account and an invitation stands, and ends every browser session once no invitation stands.
+`identity.Membership.refresh` ends a sign-in whose refreshed token names another Google account (`identity.SignInRule.ConfirmSubject`); `access.Invitations.Confirm` then confirms an invited sign-in only while an invitation stands, and ends every browser session once none does.
 `access.Invitations.Confirm` reads the invitation and writes the confirmation or ends the sign-in in one transaction, so the hour starts no later than the invitation read.
 A failed invitation read returns `identity.ErrInvitationsUnreadable` and ends nothing; `identity.Membership.refresh` does not serve that request as the person.
 `identity.IAPIdentity` uses `identity.WorkspaceRule` alone, and `identity.GroupRule` admits only the Cognito pool's group, with no invitation read.

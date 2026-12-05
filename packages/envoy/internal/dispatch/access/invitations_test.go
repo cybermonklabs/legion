@@ -108,7 +108,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 		const email = "stands@outside.example"
 		checked := signedIn(t, email)
 		invitations := newReading(nil)
-		confirmed, err := invitations.Confirm(ctx, email, checked, checked.Subject, "refresh-2")
+		confirmed, err := invitations.Confirm(ctx, email, checked, "refresh-2")
 		if err != nil || !confirmed {
 			t.Fatalf("Confirm with an invitation standing = %t, %v; want true", confirmed, err)
 		}
@@ -131,7 +131,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		exec(t, `delete from project_access where principal = $1`, email)
-		confirmed, err := newReading(nil).Confirm(ctx, email, checked, checked.Subject, "refresh-2")
+		confirmed, err := newReading(nil).Confirm(ctx, email, checked, "refresh-2")
 		if confirmed || !errors.Is(err, identity.ErrNotInvited) {
 			t.Fatalf("Confirm with no invitation = %t, %v; want false and ErrNotInvited", confirmed, err)
 		}
@@ -150,7 +150,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 		const email = "unread@outside.example"
 		checked := signedIn(t, email)
 		before := signInRow(t, database.Pool, email)
-		confirmed, err := newReading(errInvitationsRead).Confirm(ctx, email, checked, checked.Subject, "refresh-2")
+		confirmed, err := newReading(errInvitationsRead).Confirm(ctx, email, checked, "refresh-2")
 		if confirmed || !errors.Is(err, identity.ErrInvitationsUnreadable) || !errors.Is(err, errInvitationsRead) {
 			t.Fatalf("Confirm with a failing read = %t, %v; want false and an error wrapping ErrInvitationsUnreadable and the read's", confirmed, err)
 		}
@@ -169,7 +169,7 @@ func TestInvitationsConfirmReadsAndWritesInOneTransaction(t *testing.T) {
 			exec(t, row.change, email)
 			before := signInRow(t, database.Pool, email)
 			invitations := newReading(nil)
-			confirmed, err := invitations.Confirm(ctx, email, checked, checked.Subject, "refresh-2")
+			confirmed, err := invitations.Confirm(ctx, email, checked, "refresh-2")
 			if err != nil || confirmed {
 				t.Fatalf("Confirm of a sign-in the row no longer records = %t, %v; want false", confirmed, err)
 			}

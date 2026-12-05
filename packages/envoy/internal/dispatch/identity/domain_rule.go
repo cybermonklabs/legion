@@ -26,12 +26,11 @@ type Invitations interface {
 	// Invited read it refuses the sign-in with ErrNotInvited and writes nothing.
 	SignIn(ctx context.Context, email, subject, refreshToken string) error
 	// Confirm is the hourly check's write for email's invited sign-in, given checked, the
-	// membership the check read, and subject, the account Google's refresh named: false, writing
-	// nothing, when the row no longer records the sign-in checked names; else it reads the
-	// invitation, and a read that fails writes nothing and answers an error matching
-	// ErrInvitationsUnreadable, none standing ends the sign-in and answers ErrNotInvited, and one
-	// standing records refreshToken, confirmed, and answers true.
-	Confirm(ctx context.Context, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error)
+	// membership the check read: false, writing nothing, when the row no longer records the
+	// sign-in checked names; else it reads the invitation, and a read that fails writes nothing and
+	// answers an error matching ErrInvitationsUnreadable, none standing ends the sign-in and
+	// answers ErrNotInvited, and one standing records refreshToken, confirmed, and answers true.
+	Confirm(ctx context.Context, email string, checked auth.PersonMembership, refreshToken string) (bool, error)
 }
 
 // DomainRule is Google sign-in's rule: it signs in the people of a Google Workspace by the ID
@@ -98,7 +97,7 @@ func (r DomainRule) onWorkspace(login string) bool {
 }
 
 // Confirm judges a refreshed token by the rule that admitted the sign-in. A sign-in hd admitted is
-// judged by the Workspace rule, as on main, so an account that lost hd is refused, invited or not.
+// judged by the Workspace rule, so an account that lost hd is refused, invited or not.
 // A sign-in an invitation admitted needs the same Google account and a standing invitation alone:
 // whatever hd the token carries it judges no address of the Workspace and no email_verified again,
 // since the sign-in judged both, and answers the token's email, lowercased as Person names it, for
@@ -149,9 +148,9 @@ func (r DomainRule) CanRefresh(stored string) bool {
 	return r.workspace.CanRefresh(stored)
 }
 
-// ConfirmSubject is the Workspace rule's: the refreshed token must name the Google account the
-// sign-in recorded, whichever way it was admitted.
-func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
+// ConfirmSubject is the Workspace rule's: it refuses a refreshed token that names another Google
+// account than the sign-in recorded, whichever way it was admitted.
+func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) error {
 	return r.workspace.ConfirmSubject(claims, stored)
 }
 
@@ -180,9 +179,9 @@ func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, ad
 // invitation and writes what it found in one transaction, and of any other as the Workspace rule
 // records it (auth.PeopleStore.ConfirmSubject); each writes only while the row still records the
 // sign-in checked names.
-func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, subject, refreshToken string) (bool, error) {
+func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email string, checked auth.PersonMembership, refreshToken string) (bool, error) {
 	if checked.InvitedSignIn {
-		return r.invitations.Confirm(ctx, email, checked, subject, refreshToken)
+		return r.invitations.Confirm(ctx, email, checked, refreshToken)
 	}
-	return r.workspace.WriteConfirm(ctx, people, email, checked, subject, refreshToken)
+	return r.workspace.WriteConfirm(ctx, people, email, checked, refreshToken)
 }
