@@ -110,6 +110,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/catch_up.go", fn: "Engine.readyStepOf"}: {calls: 1, tests: []string{
 		"TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim", "TestASilentAgentOfATasksStepIsRepairedOnItsOwnClaim"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	// The task a start of a phase worker that names no plan task is of: the running step of its
+	// claim's agent, whose round a reviewer's start names (ReviewerTask).
+	{file: "internal/workflow/effects.go", fn: "startTaskScope"}: {calls: 1, tests: []string{
+		"TestAReviewersStartNamesTheRoundOfItsOwnTask"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps
 	// again so its copy holds that step: every running step of the issue, read from the store.
 	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{

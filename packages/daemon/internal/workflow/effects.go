@@ -239,10 +239,11 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 // without them.
 //
 // Only a start of the reviewer that carries a task and does not hold the sentences already is
-// named, so no other row reads the record for them. Such a start reads the phase its issue stands
-// in and the reviewer's row as tx holds them, which is the row's commit and entry at the moment
-// the task is queued, and it then carries the typed fact that its task ends with the daemon's
-// sentences (record.SuperviseRequest.RoundNamed), which the claim's send reads, so it adds none.
+// named, so no other row reads the record for them. Such a start reads the phase and the
+// reviewer's row of its own task as tx holds them (ReviewerTask: of the issue, for a plan of one
+// task and a run with no plan rows), which is the row's commit and entry at the moment the task is
+// queued, and it then carries the typed fact that its task ends with the daemon's sentences
+// (record.SuperviseRequest.RoundNamed), which the claim's send reads, so it adds none.
 // A start whose task holds the sentences already comes with that fact, and is queued as it is
 // before any read. Two kinds do: the stored task of its entry - the start of the transition that
 // raised the entry, whose task enter stored through namingTheReviewRound in the same
@@ -275,7 +276,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 	}
 	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
-		named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
+		named, err := ReviewerTask(ctx, tx, store, issue, &start, stored)
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -284,13 +285,20 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 	return record.NewOutboxRow(issue, start, at)
 }
 
-// ReviewerTask is task as the reviewer of issue is given it now: task followed by the daemon's two
-// sentences of its review round (namingTheReviewRound), read from the phase the issue stands in and
-// the reviewer's phases row as tx holds them. The queue names each reviewer's start it queues
-// through it (queuedRow), and the daemon's start executor names a start of the reviewer queued for
-// news alone through it, which carries no task for the queue to name and is composed only when it
-// runs (the daemon's newsForStart).
-func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, task string) (string, error) {
+// ReviewerTask is the task of start, a start of the reviewer of issue, as the reviewer is given it
+// now: its task followed by the daemon's two sentences of its review round (namingTheReviewRound),
+// read from a phase and the reviewer's phases row as tx holds them, on stored, the plan of issue's
+// run where the caller read it, nil to read it here. Where claims go by task (record.ClaimsByTask:
+// a plan of several tasks) they are the phase the copy of the start's own task stands in and the
+// reviewer's row where that task stands (startTaskScope, taskReviewer): the reviewer's row now is
+// the row of whichever task's reviewer entered last, and the issue stands at the phase of whichever
+// running task comes first in today's order. Otherwise, and for a start that reaches no task, they
+// are the phase the issue stands in and the reviewer's row now (record.PhaseRowOf), as for a plan of
+// one task and a run with no plan rows. The queue names each reviewer's start it queues through it
+// (queuedRow), and the daemon's start executor names a start of the reviewer queued for news alone
+// through it, which carries no task for the queue to name and is composed only when it runs (the
+// daemon's newsForStart).
+func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start *record.SuperviseRequest, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
 		return "", err
@@ -304,9 +312,52 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 		if err != nil {
 			return "", err
 		}
-		standsIn, row = standing.Phase, record.PhaseRowOf(rows, claim.RoleReviewer)
+		if stored == nil {
+			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
+				return "", err
+			}
+		}
+		var s TaskScope
+		var own bool
+		if record.ClaimsByTask(stored) {
+			if s, own, err = startTaskScope(*standing, stored, start); err != nil {
+				return "", err
+			}
+		}
+		if own {
+			standsIn, row = taskReviewer(s, rows)
+		} else {
+			standsIn, row = standing.Phase, record.PhaseRowOf(rows, claim.RoleReviewer)
+		}
 	}
-	return namingTheReviewRound(task, claim.RoleReviewer, standsIn, row), nil
+	return namingTheReviewRound(start.Task, claim.RoleReviewer, standsIn, row), nil
+}
+
+// startTaskScope is the scope of the task whose step start, a start of a phase worker of issue, is
+// of, on stored, the plan of issue's run, which is not nil: the plan task the start names
+// (record.SuperviseRequest.PlanTask); else, for a start that names none (a wake), the task of the
+// running step of the agent of its claim (record.Issue.StepOfAgent, the agent read as factAgent
+// reads it) where that step is of the start's role, and of its phase where it names one, as
+// nameStartBranch reads it; else the first task, in task id order, whose step of the role the plan
+// names that claim for (taskOfClaim, on the claim factClaim reads), a step its agent has left. ok
+// is false where no task is, and where the plan holds no task the start names.
+func startTaskScope(issue record.Issue, stored *record.StoredPlan, start *record.SuperviseRequest) (TaskScope, bool, error) {
+	if start.PlanTask != "" {
+		return scopeOn(issue, stored, start.PlanTask)
+	}
+	step, ok := issue.StepOfAgent(factAgent(start.Role, start.Claim))
+	if ok && step.Role == start.Role && (start.Phase == "" || step.Phase == start.Phase) {
+		return scopeOn(issue, stored, step.Task)
+	}
+	want := factClaim(issue, start.Role, start.Claim)
+	if want == "" {
+		return TaskScope{}, false, nil
+	}
+	at, err := taskOfClaim(issue, stored, start.Role, want, nil)
+	if err != nil || at < 0 {
+		return TaskScope{}, false, err
+	}
+	return scopeOn(issue, stored, stored.Tasks[at].Task)
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
