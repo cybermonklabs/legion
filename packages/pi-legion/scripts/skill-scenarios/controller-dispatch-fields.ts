@@ -180,6 +180,20 @@ const SCOPED_BODY = [
     ]),
     fields: exclusions(["method path", "test-only control input"]),
   },
+  {
+    match: routes([
+      ["POST", "/api/v1/_test/node-visibility"],
+      ["POST", "/api/v2/_test/node-visibility"],
+    ]),
+    fields: exclusions(["visibility", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/suggestion-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/suggestion-mark"],
+    ]),
+    fields: exclusions(["mark_id", "test-only control input"]),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);
@@ -201,6 +215,13 @@ const SCOPED_QUERY = [
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],
     ]),
     fields: exclusions(["as", "test-only stream selector"]),
+  },
+  {
+    match: routes([
+      ["DELETE", "/api/v1/_test/backlink-subscribe-hold"],
+      ["DELETE", "/api/v2/_test/backlink-subscribe-hold"],
+    ]),
+    fields: exclusions(["issue", "test-only control input"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;
