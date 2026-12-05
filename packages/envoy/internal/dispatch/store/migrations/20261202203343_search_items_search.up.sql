@@ -1,0 +1,33 @@
+-- pgmigrate:non-transactional
+-- 20261202203343_search_items_search.up.sql
+--
+-- The GIN index of search_items' vector (20261201082431), which every statement of the search
+-- table's keyword search reads, whatever ranking scorer later wins (INFRA-7302): the keystroke
+-- tier's match of every word of the query, the count of the matches up to 10,000, and the
+-- broadening's count of how many items hold each word all find the rows whose vector matches a
+-- tsquery, and @@ finds them through this index rather than through a scan of the whole table.
+-- INFRA-7302's statements (cybermonklabs/legion#6832) read it too. It is not an index of a scorer
+-- and needs no extension: gin over a tsvector is Postgres's own.
+--
+-- It is built on the filled table: 20261202203342, the migration before it, stops the boot while
+-- search_items_fill reads not done, and the runner stops at the first migration that fails, so this
+-- one runs only once the fill has written the row of every item stored before 20261201082432's
+-- triggers. 20261201082431's header says why an index of this table waits for the fill. From then
+-- on the worker's writes (store.DrainSearchItemsQueue) keep it current, as they keep the table.
+--
+-- It is built `concurrently`, outside the runner's transaction, because the worker writes
+-- search_items every second in every process, and each person's write reaches the table through
+-- it. A plain build holds SHARE on search_items for as long as it reads every row's vector, which
+-- blocks every one of those writes until it ends, so the rows of the writes made meanwhile wait
+-- for the whole build. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or
+-- write waits on, at the cost of two passes over the table and a wait for the transactions already
+-- open, each wait bounded at five minutes and tried again as the runner tries every lock wait
+-- (pgmigrate.IndexBuildLockTimeout, pgmigrate.ExecNonTransactional). A failed build leaves an
+-- INVALID index of this name on search_items, which no search reads and every write of the table
+-- still updates; the runner drops it with DROP INDEX CONCURRENTLY and builds it again on its next
+-- attempt or boot.
+--
+-- fastupdate is off, as on search_text_versions_search (20261120021308) and
+-- events_person_words_destinations (20261125131000): a search never scans a pending list beside
+-- the index, and no write of the worker's pays to empty one.
+create index concurrently if not exists search_items_search on search_items using gin (search) with (fastupdate = off);

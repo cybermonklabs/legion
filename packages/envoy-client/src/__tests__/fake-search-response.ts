@@ -12,8 +12,9 @@ import type {
  * compiles): without project-wide `exactOptionalPropertyTypes`, TypeScript always widens an
  * optional property to admit an explicit `undefined` regardless of its declared type, so `never`
  * closes out a concrete value but not that one. `fakeSearchResponse` below catches that residual
- * gap at runtime instead. */
-type SearchResponseOverrides = { readonly took_ms?: number } & (
+ * gap at runtime instead. `total_capped` rides beside them: false, an exact count, unless a test
+ * about a capped count names it. */
+type SearchResponseOverrides = { readonly took_ms?: number; readonly total_capped?: boolean } & (
   | SearchResultsPageAbsentAs<never>
   | SearchResultsPage
 );
@@ -49,6 +50,8 @@ export function fakeSearchResponse(
     // out would be a shape Dispatch never answers.
     filters: {},
     query: { operators: [], broadened: false },
+    // A count under the cap: Dispatch counted every match, as a page of the hits in hand says.
+    total_capped: false,
   };
   const merged = {
     ...body,
@@ -71,3 +74,38 @@ export function fakeSearchResponse(
   // is `body`'s to check, and `body` refuses one that is missing rather than hiding it here.
   return merged as SearchResponse;
 }
+
+/** The owner both rows of `placedIssueHits` belong to: the issue itself. */
+const placedIssueOwner = {
+  key: "LEGION-4",
+  kind: "issue",
+  status: "todo",
+  title: "Harbour crane maintenance",
+} as const;
+
+/** An issue hit that Dispatch's placement stood directly above one of the issue's own documents
+ * (Go's `searchPlacement`, RB5 of dispatch://INFRA-5537/spec), then that document's own hit, as a
+ * search of the present answers them. The issue's row keeps the shape of every issue hit - kind
+ * `issue`, the issue's own `href`, no `block_id` and no `artifact` - and carries the document's
+ * rank; its snippet is the passage the document matched. */
+export const placedIssueHits: readonly SearchResult[] = [
+  {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "issue",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+  {
+    artifact: { name: "plan.md", slug: "plan" },
+    href: "/issues/LEGION-4/artifacts/plan?q=capstan",
+    id: "document-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "document",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+];

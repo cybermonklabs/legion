@@ -7,7 +7,7 @@ import {
   type SearchResult,
 } from "@legion/contracts";
 import { type SearchAnswerRead, searchAnswer } from "../search-answer";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchResponse, placedIssueHits } from "./fake-search-response";
 
 const hit: SearchResult = {
   kind: "comment",
@@ -132,6 +132,59 @@ describe("searchAnswer: degraded wording", () => {
 
     expect(text).not.toContain("keyword only");
     expect(details).not.toHaveProperty("degraded");
+  });
+});
+
+describe("searchAnswer: the count", () => {
+  const hitLine =
+    "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2";
+
+  // Dispatch counts the matches up to 10,000 and says in total_capped that more match, so the
+  // count it answers is the cap and the text says there are more: 10,000+ wherever it prints the
+  // count, and the details say the count stopped there.
+  test("a total of 10,000 that total_capped marks prints as 10,000+", () => {
+    const capped = { total: 10_000, reachable: 100, limit: 20, total_capped: true, took_ms: 9 };
+    const page = searchAnswer(
+      fakeSearchResponse([hit], { ...capped, offset: 0 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+    const cut =
+      "Each kind lists only its best 100 matches, so 100 of the 10,000+ can be paged to; narrow the query or name a project to reach the rest.";
+    expect(page.text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 10,000+, 9 ms)',
+      cut,
+      hitLine,
+      "Next page: offset 1.",
+    ]);
+    expect(page.details).toMatchObject({ total: 10_000, reachable: 100, total_capped: true });
+
+    const past = searchAnswer(
+      fakeSearchResponse([], { ...capped, offset: 100 }),
+      "astrolabe",
+      100,
+      "http://dispatch.test"
+    );
+    expect(past.text.split("\n")).toEqual([
+      'No results for "astrolabe" at offset 100: it matches 10,000+, and the pages reach the first 100.',
+      cut,
+    ]);
+  });
+
+  test("a total of 50 that total_capped does not mark prints as 50", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], { total: 50, reachable: 50, limit: 20, offset: 0, took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 50, 9 ms)',
+      hitLine,
+      "Next page: offset 1.",
+    ]);
+    expect(details).not.toHaveProperty("total_capped");
   });
 });
 
@@ -409,6 +462,26 @@ describe("searchAnswer: an edited post's hit", () => {
     expect(searchText(hit)).toEqual([
       askHeader,
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+  });
+});
+
+describe("searchAnswer: an issue placed above its own document", () => {
+  // Dispatch stands an issue directly above one of its own documents, with that document's rank
+  // and matched passage as its snippet (`placedIssueHits`). Its line is an issue hit's - the
+  // issue's key, status and title, its kind with no document's name, and the issue's own link -
+  // with the passage, and the document's own line follows it.
+  test("prints the issue's line with the document's passage, then the document's line", () => {
+    const { text } = searchAnswer(
+      fakeSearchResponse(placedIssueHits),
+      "capstan",
+      undefined,
+      "http://dispatch.test"
+    );
+    expect(text.split("\n")).toEqual([
+      '2 results for "capstan" (0 ms)',
+      "LEGION-4 [todo] Harbour crane maintenance - issue: Grease the **capstan** before the season. -> http://dispatch.test/issues/LEGION-4",
+      "LEGION-4 [todo] Harbour crane maintenance - document plan.md: Grease the **capstan** before the season. -> http://dispatch.test/issues/LEGION-4/artifacts/plan?q=capstan",
     ]);
   });
 });

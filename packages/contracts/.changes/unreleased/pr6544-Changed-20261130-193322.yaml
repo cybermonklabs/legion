@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The `dispatch_search` tool description, and the search routes' descriptions in the OpenAPI
+  documents, say how search reads a query now. An issue key such as `CORE-12` anywhere in the
+  query lists that issue first, several keys list their issues in the order the query names them,
+  a key inside an excluded term lists nothing, and with `as_of` only a query that is one key lists
+  its issue first. The route descriptions also say that meaning search embeds the query's words
+  without its operators, and that a search of excluded words alone, such as `-beta`, answers no
+  results unless it is a `keywords_only` search or a search at a past time. No field is added,
+  removed or retyped.
+time: 2026-11-30T19:33:22Z
+custom:
+    Issue: pr6544

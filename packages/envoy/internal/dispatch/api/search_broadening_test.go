@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/url"
 	"testing"
 
@@ -57,8 +56,6 @@ func TestSearchBroadensOnlyTheQueryNoItemAnswers(t *testing.T) {
 	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
 	// search's own statements and not the sign-in lookup every request makes.
 	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
-	ctx := context.Background()
-
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	// Each decoy holds some of the answer's words and no decoy holds them all: rows the AND of
@@ -69,7 +66,7 @@ func TestSearchBroadensOnlyTheQueryNoItemAnswers(t *testing.T) {
 		"tide":       searchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
 		"dawn":       searchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
-	RefreshEverySearchTermStats(ctx, database.Pool)
+	drainSearchItems(t, database)
 
 	// Seven words, every one of them the answer comment's: the AND of them matches that comment
 	// and nothing else.

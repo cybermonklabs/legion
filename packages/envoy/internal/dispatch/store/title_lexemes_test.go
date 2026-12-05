@@ -34,6 +34,7 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	searchBefore := issueSearchVectors(t, ctx, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply 0088-0089: %v", err)
 	}
@@ -139,7 +140,10 @@ func TestMigrate0089WaitsForAReparentWithoutDeadlockingIt(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	// Through the migration before the search table's guard (20261202203342), which stops a store
+	// whose fill is not done, as this one's is: 0089 waiting for the reparent is the point here.
+	through := migrationBefore(t, searchItemsFillGuardVersion)
+	go func() { migrated <- store.MigrateThrough(ctx, through) }()
 	waitForQueuedLock(t, store, "issues", "ExclusiveLock")
 	if err := lock("CORE-9"); err != nil {
 		t.Fatalf("lock CORE-9 while 0089 waited for the reparent: %v", err)

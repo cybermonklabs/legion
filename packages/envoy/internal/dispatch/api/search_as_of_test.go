@@ -288,7 +288,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 			t.Fatalf("the present search for %q misses the %s %s that holds it now", word, item[0], item[1])
 		}
 	}
-	if presentFerry := w.searchNow(t, keywords("ferry")).Total; presentFerry != 0 {
+	if presentFerry := counted(w.searchNow(t, keywords("ferry")).Total); presentFerry != 0 {
 		t.Errorf("the comment's old word answers %d hits at the present; the present must answer none", presentFerry)
 	}
 
@@ -326,7 +326,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 	for word := range present {
 		at := w.searchAt(t, keywords(word), cut)
-		if len(at.Results) != 0 || at.Total != 0 {
+		if len(at.Results) != 0 || counted(at.Total) != 0 {
 			t.Errorf("the search at the cut for %q, which only text written after the cut holds, answers %+v", word, at.Results)
 		}
 	}
@@ -355,8 +355,8 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 			requireNoWord(t, at, later, "the search at the cut for "+row.word)
 		}
 	}
-	if gone := w.searchAt(t, keywords("ferry"), cut); gone.Total == 0 {
-		t.Errorf("the comment's old word answers %d hits at the cut; the cut must answer one", gone.Total)
+	if gone := w.searchAt(t, keywords("ferry"), cut); counted(gone.Total) == 0 {
+		t.Errorf("the comment's old word answers %d hits at the cut; the cut must answer one", counted(gone.Total))
 	}
 	for _, row := range wholeReads {
 		if found := w.searchAt(t, row.query, cut).hit(row.kind, row.id) != nil; found != row.atCut {
@@ -482,8 +482,8 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 		}
 	}
 	// The refusal is the fill's: a cut it has reached is answered.
-	if at := w.searchAt(t, keywords("lighthouse"), before); at.Total != 1 {
-		t.Errorf("the search at a cut the fill reached answers %d results, want the comment written before it", at.Total)
+	if at := w.searchAt(t, keywords("lighthouse"), before); counted(at.Total) != 1 {
+		t.Errorf("the search at a cut the fill reached answers %d results, want the comment written before it", counted(at.Total))
 	}
 }
 
@@ -647,8 +647,8 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 
 	for _, q := range []url.Values{keywords("lighthouse marmalade"), meaning("lighthouse marmalade")} {
 		at := w.searchAt(t, q, cut)
-		if len(at.Results) != 0 || at.Total != 0 || at.Reachable != 0 {
-			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
+		if len(at.Results) != 0 || counted(at.Total) != 0 || counted(at.Reachable) != 0 {
+			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, counted(at.Total))
 		}
 		query, _ := at.raw["query"].(map[string]any)
 		if broadened, given := query["broadened"]; given {
@@ -657,5 +657,79 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 		if !slices.Contains(at.absent, "/query/broadened") {
 			t.Errorf("the search at the cut for %q names %v absent, want /query/broadened among them", q.Encode(), at.absent)
 		}
+	}
+}
+
+// TestASearchAtACutKeepsMainsMatchAndOrder holds spec v23's non-goal (dispatch://INFRA-5537/spec):
+// a search at a cut keeps main's statements (searchAsOfQuery, searchAsOfMeaningQuery), which share
+// the opener, the fusion's place and the page with the statements this change rewrites, where a
+// search of the present fuses by rank and places issues (searchPlacement). Each row reads a cut
+// taken after its fixture was written, in the full search and with keywords_only=true, beside the
+// same search of the present, which answers otherwise:
+//
+//  1. A three-word query matches no item that holds only one of its words, and a search at a cut
+//     does not broaden (asof/absent.go), so the answer holds no rows, where the present broadens
+//     the query to its rarest words and finds each of them. The stand-in embedder answers each
+//     query as queryVector() and every item as defaultVector(), at cosine 0 with it, below
+//     searchMeaningFloor, so the meaning arms find nothing either.
+//  2. An issue whose own document outscores its own row stays below that document, in the order
+//     main's statement gives - the document, the issue, its spec - where the present stands the
+//     issue directly above it.
+//  3. A query that matches an issue's document and not the issue adds no issue row, where the
+//     present adds one directly above it.
+//
+// The document of rows 2 and 3 is a plan.md, not the spec: with keywords alone an issue's own
+// vector holds its spec at weight C, above the spec's own D, at a cut as in the present
+// (issue_search_vector, which the keyword table's version of an issue reads), so no spec
+// outscores its issue there.
+func TestASearchAtACutKeepsMainsMatchAndOrder(t *testing.T) {
+	t.Parallel()
+	const project, words = "ASPL", "quahog geoduck periwinkle"
+	w := newSearchAtCutWorld(t, project, "Harbour crane upkeep", "The gantry needs oil.")
+	w.comment(t, "The quahog bed.")
+	w.comment(t, "A geoduck dig.")
+	w.message(t, "Periwinkle shells on the slip.")
+	spec := readTestIssue(t, w.handler, w.issue).PrimaryArtifactID
+	plan := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "plan.md",
+		"# Plan\n\nThe gantry rail, the gantry cab, the gantry hoist, the gantry brake and the gantry motor.\n").ID
+	clock := createSearchIssue(t, w.handler, project, "Tide clock repairs", "")
+	clockPlan := asOfUpload(t, w.handler, "/api/v1/issues/"+clock, "plan.md", "# Plan\n\nGrease the capstan before the season.\n").ID
+	for _, query := range []string{words, "gantry", "capstan"} {
+		w.embedder.vectors[query] = queryVector()
+	}
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	for _, tier := range []struct {
+		name  string
+		query func(string) url.Values
+	}{{"full search", meaning}, {"keywords_only", keywords}} {
+		t.Run(tier.name, func(t *testing.T) {
+			t.Run("1. a query of three words matches no item holding one, and is not broadened", func(t *testing.T) {
+				if at := w.searchAt(t, tier.query(words), cut); len(at.Results) != 0 || counted(at.Total) != 0 {
+					t.Fatalf("the search at the cut answered %v (total %d), want no rows", searchRowsOf(at.SearchResponse), counted(at.Total))
+				}
+				if now := w.searchNow(t, tier.query(words)); !now.Query.Broadened || len(now.Results) != 3 {
+					t.Fatalf("the present answered %v (broadened %t), want the three items its rarest words match", searchRowsOf(now), now.Query.Broadened)
+				}
+			})
+			t.Run("2. an issue its own document outscores stays below that document", func(t *testing.T) {
+				at := w.searchAt(t, tier.query("gantry"), cut)
+				requireRows(t, at.SearchResponse, "document "+plan, "issue "+w.issue, "document "+spec)
+				if own, above := at.Results[1], at.Results[0]; own.Rank == above.Rank || own.Snippet == above.Snippet {
+					t.Fatalf("the issue scored %v and shows %q, want its own score and snippet, not its plan's %v and %q", own.Rank, own.Snippet, above.Rank, above.Snippet)
+				}
+				now := w.searchNow(t, tier.query("gantry"))
+				requireRows(t, now, "issue "+w.issue, "document "+plan, "document "+spec)
+				requireLiftedAbove(t, now, w.issue, plan)
+			})
+			t.Run("3. a query that matches an issue's document and not the issue adds no issue row", func(t *testing.T) {
+				requireRows(t, w.searchAt(t, tier.query("capstan"), cut).SearchResponse, "document "+clockPlan)
+				now := w.searchNow(t, tier.query("capstan"))
+				requireRows(t, now, "issue "+clock, "document "+clockPlan)
+				requireLiftedAbove(t, now, clock, clockPlan)
+			})
+		})
 	}
 }

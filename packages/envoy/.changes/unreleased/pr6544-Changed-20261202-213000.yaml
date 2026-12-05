@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Search's broadening word choice (`searchRarestWords`) no longer reads `search_term_stats`, whose
+  per-project document frequencies include rows reserved for another author. When a query that
+  matched nothing holds more distinct lexemes than the broadening limit (5), Dispatch now counts
+  each word at search time over the rows of `search_items` that the search's project scope and
+  `refs.VisibleEnd` allow the reader to see, served by the GIN index `search_items_search`, capped
+  at 100 readable matches per word and bounded by `searchStatementBound`. With 5 or fewer distinct
+  lexemes, broadening keeps every word in query order without reading `search_items`.
+time: 2026-12-02T21:30:00Z
+custom:
+    Issue: pr6544

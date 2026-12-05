@@ -93,6 +93,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		returning id::text`, file)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -192,6 +193,7 @@ func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 		t.Fatalf("before the seed: %+v (found %v), want the trigger's unread row", row, ok)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -249,6 +251,7 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -278,6 +281,7 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 			jsonb_build_object('user', 'bob', 'selected', '["eu-west-1"]'::jsonb, 'at', now() - interval '1 hour'))
 		returning id::text`)
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -335,6 +339,7 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
 	nameADefaultAssigneeOnEveryProject(t, store)
+	fillTheSearchTable(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

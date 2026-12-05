@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch search now merges its keyword list and its meaning list by rank, where it used to add
+  their scores. Each list ranks every kind together, and a hit scores 1/(60 + its place) on each
+  list that holds it, 1 being the list's best match; the sum is the hit's `rank`. Before, a hit
+  scored its keyword rank plus 0.4 times its meaning cosine, divided by 61. So the order of a full
+  search can change. A keyword-only search (`keywords_only=true`, and a search with no embedder)
+  keeps its order, and only its `rank` numbers change. A search at a past time (`as_of`) still
+  scores a hit by the old sum.
+time: 2026-12-01T15:12:06Z
+custom:
+    Issue: pr6544

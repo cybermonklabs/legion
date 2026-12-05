@@ -125,7 +125,11 @@ function positiveWholeNumber(text: string): number | undefined {
  *  its run can use. What each costs if the database were real is on its own line. Measured in an
  *  issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves the reset's
  *  own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that this
- *  pod's two cores were not short of, and the runner's four are. */
+ *  pod's two cores were not short of, and the runner's four are.
+ *
+ *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
+ *  postgresql.conf.sample. A shared_preload_libraries override must include it; without an
+ *  override, Postgres without pg_textsearch (older workers or laptops) still starts. */
 const settings = [
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the

@@ -532,15 +532,18 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	}
 }
 
-// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the two-leg score
+// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the two-list score
 // search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
 // flagged a second per-kind list must preserve): an issue the query both keyword-matches and
-// whose embedding cosine-matches at 0.9 is on both lists, and scores its own weighted
-// ts_rank_cd plus its own weighted cosine; an issue the query shares no word with (so it never
-// enters the keyword list at all) and whose embedding cosine-matches at a weaker 0.4 (above
-// searchMeaningFloor, so it still reaches legs) is on the meaning list alone and scores that leg
-// alone. Summing the legs, rather than taking the better one, is what puts an item both legs
-// found above the same item one leg found - asserted here against each of its own two terms.
+// whose embedding cosine-matches at 0.9 is on both lists, and scores its place on each; an issue
+// the query shares no word with (so it never enters the keyword list at all) and whose embedding
+// cosine-matches at a weaker 0.4 (above searchMeaningFloor, so it still reaches legs) is on the
+// meaning list alone and scores that place alone. Summing the lists, rather than taking the
+// better one, is what puts an item both lists found above the same item one list found -
+// asserted here against each of its own two terms. The terms are rank fusion's (RB4 of
+// dispatch://INFRA-5537/spec, searchRankFusedSQL): the issue on both lists is the query's one
+// keyword match and its nearest vector, first on each, and the other issue second on the
+// meaning list.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
 	t.Parallel()
 	const bothTitle, bothSpec = "Harbor lantern inspection report", "Body text one."
@@ -572,14 +575,13 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if !sawBoth || !sawMeaningOnly {
 		t.Fatalf("expected both issues in the results; got %+v", response.Results)
 	}
-	// The keyword term is the issue's own rank, read from the same vector the keyword leg ranks,
-	// rather than a number guessed from the title's shape.
-	keywordAlone := searchKeywordWeight * issueKeywordRank(t, database, "lantern inspection", both.Key) / (searchFusionK + 1)
-	meaningAlone := searchMeaningWeight * 0.9 / (searchFusionK + 1)
+	// Each term is the list's weight over searchRankFusionK plus the item's place on that list.
+	keywordAlone := searchRankFusionKeywordWeight / (searchRankFusionK + 1)
+	meaningAlone := searchRankFusionMeaningWeight / (searchRankFusionK + 1)
 	wantBoth := keywordAlone + meaningAlone
-	wantMeaningOnly := searchMeaningWeight * 0.4 / (searchFusionK + 1)
+	wantMeaningOnly := searchRankFusionMeaningWeight / (searchRankFusionK + 2)
 	if math.Abs(scoreBoth-wantBoth) > 1e-6 {
-		t.Errorf("score for the both-lists issue = %v, want %v (its own rank and its own cosine, weighted and summed)", scoreBoth, wantBoth)
+		t.Errorf("score for the both-lists issue = %v, want %v (its place on each list, fused and summed)", scoreBoth, wantBoth)
 	}
 	if math.Abs(scoreMeaningOnly-wantMeaningOnly) > 1e-6 {
 		t.Errorf("score for the meaning-only issue = %v, want %v (the meaning leg alone)", scoreMeaningOnly, wantMeaningOnly)
@@ -591,19 +593,6 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if scoreBoth <= scoreMeaningOnly {
 		t.Errorf("fused score for the both-lists issue = %v, want it greater than the meaning-only issue's %v", scoreBoth, scoreMeaningOnly)
 	}
-}
-
-// issueKeywordRank is what search's keyword leg ranks issue key at for query: ts_rank_cd over the
-// issue's own search vector with the length normalisation searchKeywordLegsSQL passes.
-func issueKeywordRank(t *testing.T, database *store.Store, query, key string) float64 {
-	t.Helper()
-	var rank float32
-	if err := database.Pool.QueryRow(context.Background(),
-		"select ts_rank_cd(search, websearch_to_tsquery('english', $1), 32) from issues where key = $2",
-		query, key).Scan(&rank); err != nil {
-		t.Fatalf("read issue %s's keyword rank: %v", key, err)
-	}
-	return float64(rank)
 }
 
 // TestSearchNeverRanksAVectorOfAnotherIdentity is INFRA-393's "search never compares a query with
@@ -765,6 +754,125 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 			t.Errorf("the %d characters of %s from %d reached no window the embedder was given", len(want), owner, start)
 			return
 		}
+	}
+}
+
+// TestSearchEmbedsItsQueryWithoutOperators (INFRA-5537 RB3): the text a search embeds is the
+// query's plain words joined by single spaces, every operator left out and every word an operator
+// negates with it, at the present and at a cut. A full search of the present whose query holds no
+// plain word embeds nothing and answers nothing, where the keystroke request still finds the
+// issue that lacks the word, as the full search did before; at a cut such a query embeds nothing
+// and answers what the keyword statement at the cut answers for it. The related-item check of a
+// new issue embeds its text as it always has, its -beta and all.
+//
+// What a request sent the embedder is what the recording embedder was given from the request's
+// start to the end of every read worker it left running, with every earlier request's read
+// workers ended first: a create's related-item check embeds on a read worker that may outlive
+// the create's answer. The write-time queue never runs here, so no stored text is embedded.
+func TestSearchEmbedsItsQueryWithoutOperators(t *testing.T) {
+	t.Parallel()
+	embedder := &recordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	served.readWorkers = &backgroundWork{}
+	readWorkersEnded := func() {
+		t.Helper()
+		idle := make(chan struct{})
+		go func() {
+			served.readWorkers.wait()
+			close(idle)
+		}()
+		testwait.Receive(t, "the read workers of the requests so far to end", idle)
+	}
+	embeddedBy := func(request func()) []string {
+		t.Helper()
+		readWorkersEnded()
+		embedder.mu.Lock()
+		before := len(embedder.texts)
+		embedder.mu.Unlock()
+		request()
+		readWorkersEnded()
+		embedder.mu.Lock()
+		defer embedder.mu.Unlock()
+		return slices.Clone(embedder.texts[before:])
+	}
+	lacking := createInteractionIssue(t, handler, "QTXT", "Alpha survey of the lagoon", "Soundings of the reef.")
+	holding := createSearchIssue(t, handler, "QTXT", "Beta survey of the lagoon", "Soundings of the shoal.")
+	w := &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder.fakeEmbedder, issue: lacking.Key}
+
+	// (5) The related-item check embeds the new issue's title, a newline and its spec as the
+	// primary document stores it (issue_create.go), which is serialized markdown ending in a
+	// newline (issueEmbeddingText): the title's -beta stays in it, as main embeds it.
+	const checkedTitle, checkedSpec = "Gamma -beta lagoon chart", "Tides of the channel."
+	if got, want := embeddedBy(func() { createSearchIssue(t, handler, "QTXT", checkedTitle, checkedSpec) }),
+		checkedTitle+"\n"+checkedSpec+"\n"; !slices.Equal(got, []string{want}) {
+		t.Errorf("the related-item check of the new issue embedded %q, want %q alone", got, want)
+	}
+
+	// (1) to (3) Each full search of the present embeds its plain words alone. Inside a phrase
+	// a dash is no operator, so `"alpha -beta" gamma` asks for beta as websearch_to_tsquery
+	// reads it ('alpha' <-> 'beta' & 'gamma'), and beta is embedded.
+	for _, row := range []struct{ query, embeds string }{
+		{`alpha -beta "gamma delta" OR epsilon`, "alpha gamma delta epsilon"},
+		{`alpha -"gamma delta"`, "alpha"},
+		{`"gamma delta"`, "gamma delta"},
+		{`alpha OR beta`, "alpha beta"},
+		{`"alpha -beta" gamma`, "alpha beta gamma"},
+	} {
+		var response model.SearchResponse
+		got := embeddedBy(func() { response = searchResponse(t, handler, url.Values{"q": {row.query}}.Encode()) })
+		if !slices.Equal(got, []string{row.embeds}) {
+			t.Errorf("the search for %s embedded %q, want %q alone", row.query, got, row.embeds)
+		}
+		if response.Degraded != "" {
+			t.Errorf("the search for %s answered degraded %q, want its meaning search", row.query, response.Degraded)
+		}
+	}
+
+	// (4) -beta holds no plain word, so the full search embeds nothing and answers nothing. The
+	// keystroke request still reads it as the full search read it before, and finds the issue
+	// that lacks beta: a full search that still matched every item lacking beta fails here.
+	if keystroke := (searchAnswer{SearchResponse: w.searchNow(t, keywords("-beta"))}); keystroke.hit("issue", lacking.Key) == nil ||
+		keystroke.hit("issue", holding) != nil {
+		t.Fatalf("the keystroke search for -beta answers %v, want the issue %s that lacks beta and not %s",
+			searchRowsOf(keystroke.SearchResponse), lacking.Key, holding)
+	}
+	var excluding model.SearchResponse
+	if got := embeddedBy(func() { excluding = searchResponse(t, handler, url.Values{"q": {"-beta"}}.Encode()) }); len(got) != 0 {
+		t.Errorf("the full search for -beta embedded %q, want nothing", got)
+	}
+	if len(excluding.Results) != 0 || counted(excluding.Total) != 0 || excluding.Degraded != "" || excluding.Query.Broadened {
+		t.Errorf("the full search for -beta answered %v (total %d, degraded %q, broadened %t), want no result, neither degraded nor broadened",
+			searchRowsOf(excluding), counted(excluding.Total), excluding.Degraded, excluding.Query.Broadened)
+	}
+
+	// (6) At a cut after the issues were written, the search embeds the same words.
+	cut := w.cut(t)
+	w.fill(t, cut)
+	var phrased searchAnswer
+	if got := embeddedBy(func() { phrased = w.searchAt(t, meaning(`alpha -beta "gamma delta" OR epsilon`), cut) }); !slices.Equal(got, []string{"alpha gamma delta epsilon"}) {
+		t.Errorf("the search at the cut embedded %q, want %q alone", got, "alpha gamma delta epsilon")
+	}
+	if phrased.Degraded != "" {
+		t.Errorf("the search at the cut answered degraded %q, want its meaning search", phrased.Degraded)
+	}
+
+	// (7) At the cut, -beta embeds nothing and answers what the keyword statement at the cut
+	// answers for it, the issue that lacks beta among them.
+	var atCut searchAnswer
+	if got := embeddedBy(func() { atCut = w.searchAt(t, meaning("-beta"), cut) }); len(got) != 0 {
+		t.Errorf("the search at the cut for -beta embedded %q, want nothing", got)
+	}
+	keyword := w.searchAt(t, keywords("-beta"), cut)
+	if atCut.hit("issue", lacking.Key) == nil || atCut.hit("issue", holding) != nil {
+		t.Errorf("the search at the cut for -beta answers %v, want the issue %s that lacks beta and not %s",
+			searchRowsOf(atCut.SearchResponse), lacking.Key, holding)
+	}
+	if rows, want := searchRowsOf(atCut.SearchResponse), searchRowsOf(keyword.SearchResponse); !slices.Equal(rows, want) || counted(atCut.Total) != counted(keyword.Total) {
+		t.Errorf("the search at the cut for -beta answers %v (total %d), want the keyword statement's %v (total %d)",
+			rows, counted(atCut.Total), want, counted(keyword.Total))
+	}
+	if atCut.Degraded != "" {
+		t.Errorf("the search at the cut for -beta answered degraded %q, want none: nothing was asked of the embedder", atCut.Degraded)
 	}
 }
 

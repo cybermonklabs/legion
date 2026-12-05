@@ -233,18 +233,27 @@ func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
 
 // searchResultsV2Description is GET /api/v2/search-results's description.
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
-	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
-	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
+	"messages: every match ranked on one list across the kinds by one score, with total, the matches counted up to %s, "+
+	"total_capped, true when more match than that, and reachable, how many the pages can reach (each leg's best "+
+	"%d). %scount is capped, the default, or none, which answers total and reachable null and total_capped false, "+
+	"and which the command bar sends on every keystroke. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+
-	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
+	"INFRA-1042, infra-1042, INFRA 1042, INFRA1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
-	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
+	"number_project, the project of the page the search was made from, which narrows nothing. A key written "+
+	"INFRA-1042, in any case, also puts its issue first wherever it stands among the q's words, a link such as "+
+	"dispatch://INFRA-1042/spec included, and the issues a q names this way head the list in the order the q names "+
+	"them; INFRA 1042, INFRA1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
+	"\"phrase\" names nothing. A key lifts no filter: an issue that project=, kind=, status=, author=, from or to "+
+	"leaves out is not listed. A q is searched as "+
 	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
 	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
-	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"that second search answered. The meaning leg embeds the q's words without its operators: the quotes and OR are "+
+	"dropped, and each -word and each negated \"phrase\" is left out with its words. A q whose every word is "+
+	"excluded, such as -beta alone, answers no results and embeds nothing; keywords_only=true still answers it with "+
+	"the items that lack those words. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
@@ -252,11 +261,12 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
-	"recency, then id. limit 1 to %d (default %d) and offset. "+
+	"recency, then id, but for the issues a q names by key and the issues that stand above their own documents, as "+
+	"above. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
+	searchCountCapText, contracts.SearchKindDepth, searchRankDescription(), searchBroadenWords, searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
@@ -274,6 +284,9 @@ type searchResultsV2Query struct {
 	KeywordsOnly  bool       `query:"keywords_only"`
 	// Kind keeps the rows of the kinds named alone; none is every kind (searchKinds).
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
+	// Count is what the answer counts: capped counts the matches up to contracts.SearchCountCap,
+	// and none counts nothing (searchParameters.countAnswer).
+	Count string `query:"count" enum:"capped,none" default:"capped"`
 }
 
 // searchFiltersV2 is what a /api/v2 search narrowed the legs by: the projects, [] for every
@@ -288,15 +301,17 @@ type searchFiltersV2 struct {
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
 // results the envelope's items, and what describes the page beside them, the id of the search's
-// record among it (search_id, optional, as on /api/v1's answer).
+// record among it (search_id, optional, as on /api/v1's answer). Its total is null, as a log's is
+// (logPage), and so is reachable, for a request that asked for no count (count=none).
 type searchResultsV2 struct {
-	page[model.SearchResult]
-	Reachable int                      `json:"reachable"`
-	TookMS    int64                    `json:"took_ms"`
-	Degraded  string                   `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading `json:"query"`
-	Filters   searchFiltersV2          `json:"filters"`
-	SearchID  string                   `json:"search_id,omitempty"`
+	logPage[model.SearchResult]
+	Reachable   *int                     `json:"reachable"`
+	TotalCapped bool                     `json:"total_capped"`
+	TookMS      int64                    `json:"took_ms"`
+	Degraded    string                   `json:"degraded,omitempty"`
+	Query       model.SearchQueryReading `json:"query"`
+	Filters     searchFiltersV2          `json:"filters"`
+	SearchID    string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
@@ -340,9 +355,10 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		filters.To = parameters.until.Format(time.RFC3339Nano)
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
-		page:      newPage(response.Results, response.Total, query.pageQuery),
-		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters, SearchID: response.SearchID,
+		logPage: logPage[model.SearchResult]{Items: response.Results, Total: response.Total,
+			Limit: query.Limit, Offset: query.Offset},
+		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS,
+		Degraded: response.Degraded, Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 
@@ -370,7 +386,8 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	// The decoder holds each kind to searchIndexedKinds, the enum above, so every value is known.
 	kinds, _ := parseSearchKinds(query.Kind)
 	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
-		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: wantsDisplayTrees(r)}
+		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly,
+		countNone: query.Count == searchCountNone, trees: wantsDisplayTrees(r)}
 	if query.Status != nil {
 		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
 			return searchParameters{}, searchStatusRefusal()

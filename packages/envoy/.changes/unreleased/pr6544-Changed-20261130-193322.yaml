@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Dispatch search reads an issue key such as `CORE-12` anywhere in the query, not only as the
+  whole query: `CORE-12 retry`, or a pasted link such as `dispatch://CORE-12/spec`, lists CORE-12
+  first, and a query that names several keys lists those issues first, in the order it names them.
+  A key inside an excluded term, such as `-CORE-12`, lists nothing, and a key does not override a
+  filter. `CORE 12` with a space, and a number alone, still count as a key only when they are the
+  whole query, and a search at a past time (`as_of`) still reads a key only when it is the whole
+  query.
+
+  Meaning search embeds the query's words without its operators: the quotes and `OR` are dropped,
+  and each excluded word or phrase is left out, so `alpha -beta` is embedded as `alpha`. A search
+  of excluded words alone, such as `-beta`, answers no results. The command bar's type-ahead
+  (`keywords_only=true`) and a search at a past time still answer it with the items that lack
+  those words.
+time: 2026-11-30T19:33:22Z
+custom:
+    Issue: pr6544

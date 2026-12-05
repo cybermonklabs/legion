@@ -32,7 +32,14 @@ export function readSearchQueries(
 }
 
 export function p95(samples: number[]): number {
-  const measured = samples.sort((a, b) => a - b)[Math.ceil(0.95 * samples.length) - 1];
+  return nearestRank(samples, 95);
+}
+
+/** The `percent`th percentile of `samples` by nearest rank: the sample at rank
+ *  ceil(percent × n / 100) of the n sorted, so always a time that was measured. The rank is
+ *  computed in whole numbers, where 0.95 × n would be a float. It sorts `samples` in place. */
+export function nearestRank(samples: number[], percent: number): number {
+  const measured = samples.sort((a, b) => a - b)[Math.ceil((percent * samples.length) / 100) - 1];
   if (measured === undefined) throw new Error("No measurements.");
   return measured;
 }

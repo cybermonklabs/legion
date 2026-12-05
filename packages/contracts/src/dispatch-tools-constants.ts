@@ -81,7 +81,7 @@ type SearchKindParameter = NonNullable<
 
 /**
  * The kinds `GET /api/v1/search` ranks, which its repeated `kind` parameter names: the five the
- * search index holds, in the order the answer's fusion lists them. A party, a component or any
+ * search index holds, in the order every keyword statement unions their arms. A party, a component or any
  * other node is read from its own route, so the search refuses a kind outside these rather than
  * answering an empty page.
  *

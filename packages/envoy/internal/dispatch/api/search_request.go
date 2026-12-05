@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +30,9 @@ import (
 // and the statements then take their several-project form (searchProjectScope).
 // numberProject is the project the page a person searched from names, which narrows nothing at
 // all (numberScope). since and until are the window the date filter keeps, [since, until), each
-// nil for no bound: /api/v1 names since alone. ownKeys is what runSearch resolves the words to
-// when they name an issue (searchOwnIssueKeys) and empty otherwise. stopWordsOnly is whether
+// nil for no bound: /api/v1 names since alone. ownKeys is the issues the query names by key, in
+// the order the page lists them, which runSearch reads before any statement runs
+// (searchOwnIssueKeys), and empty when the query names none. stopWordsOnly is whether
 // runSearch found that no plain word of the query gives PostgreSQL a lexeme, every one of them a
 // stop word (ranksFirstAtACut); runSearch reads it only for a search at a cut, and it is false
 // wherever runSearch did not read it (a search of the present, a query that names an issue by
@@ -38,14 +40,18 @@ import (
 // broaden is empty for the query as typed, which is what every search runs first and what nearly
 // every search runs alone; it holds the rarest words of a query that matched nothing
 // (searchRarestWords) on the one second run such a query is given, and the statement then
-// searches for those words alone (searchQOpener). excluded is the -word terms the statement ANDs
-// onto that OR (readSearchQuery, excludedWords), set with broaden and empty whenever broaden is:
-// the query as typed needs none of it, because websearch_to_tsquery is already reading each
-// -word in $1 itself. keywordsOnly is the request's own ?keywords_only=true: the search runs the
-// keyword statement and makes no embedding call, whatever embedder the deployment configured
-// (runSearch). trees is whether the caller reads display trees (wantsDisplayTrees), which each
-// hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
-// search reads a hit's title and href alone and asks for none.
+// searches for those words alone (searchQOpener). excluded is the terms the query negates, each a
+// -word or a -"quoted phrase" (readSearchQuery, excludedWords), which a search of the present
+// binds on every run (runSearch) and a search at a cut binds on none: the broadened run ANDs them
+// onto that OR, the query as typed reads each such term in $1 itself, and the placement holds each
+// issue it adds to them (searchPlacement). keywordsOnly is the request's own ?keywords_only=true:
+// the search runs the keyword statement and makes no embedding call, whatever embedder the
+// deployment configured (runSearch). trees is whether the
+// caller reads display trees (wantsDisplayTrees), which each hit's snippet is cut and marked into
+// beside its text (scanSearchRows); the answerer's own search reads a hit's title and href alone
+// and asks for none. countNone is the request's own ?count=none: its answer carries no count
+// (searchParameters.countAnswer), which the bar's keystroke request asks for; false, the zero
+// value, is ?count=capped, which a request that names no count reads.
 //
 // who is the credential the search acts for, which every statement binds last
 // (searchQueryArguments) so that no read answers a node that credential may not see
@@ -82,6 +88,7 @@ type searchParameters struct {
 	// Only the asynchronous answerer may wait within its existing deadline.
 	waitForMeaning bool
 	trees          bool
+	countNone      bool
 	ownKeys        []string
 	stopWordsOnly  bool
 	broaden        []string
@@ -154,8 +161,9 @@ func (p searchParameters) ranksFirstAtACut() bool {
 
 // queryReading is this search's text read as words and operators, which the search route reads
 // once for the whole request (the search handler sets reading from the text it has just
-// validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments), the fallback's choice of words (searchRarestWords), the -word terms
+// validated) and every later reader of it takes from here: the text the search embeds and the
+// check that the query has a word at all (runSearch), the snippet window's first term
+// (searchQueryArguments), the fallback's choice of words (searchRarestWords), the excluded terms
 // that fallback ANDs onto its OR (runSearch) and the operators the answer reports. A
 // searchParameters built without one - the answerer's own search (goingSearch), and the
 // package's tests - is read here instead, so the one reading is a saving rather than something
@@ -168,11 +176,14 @@ func (p searchParameters) queryReading() searchReading {
 }
 
 // searchReading is a query read as the words a person wrote and the operators they wrote around
-// them: words are the plain words websearch_to_tsquery ANDs, excluded the -word terms it negates,
-// phrase whether the text quotes a phrase and or whether it holds the OR operator. A quoted
-// phrase's words are words of their own here, since the fallback searches for the rarest of them;
-// the phrase itself stays in the query text, which the statement reads with websearch_to_tsquery
-// whatever this reading says.
+// them: words are the plain words websearch_to_tsquery ANDs, excluded the terms it negates, each
+// a -word or a -"quoted phrase", phrase whether the text quotes a phrase and or whether it holds
+// the OR operator. A quoted phrase's words are words of their own here, since the fallback
+// searches for the rarest of them; the phrase itself stays in the query text, which the statement
+// reads with websearch_to_tsquery whatever this reading says. A negated phrase is one element of
+// excluded, its words joined by single spaces, and none of its words is in words: words, joined
+// by single spaces, is the text the search embeds (runSearch), which must hold no word the person
+// asked to leave out.
 type searchReading struct {
 	words    []string
 	excluded []string
@@ -180,25 +191,84 @@ type searchReading struct {
 	or       bool
 }
 
-// readSearchQuery reads q as searchReading describes: one pass over its whitespace-separated
-// tokens, and the only pass this package makes over a query's text - the snippet window's own
-// first term reads the words this pass leaves (firstTerm). A token holding no letter or digit
-// is no word of anyone's and is left out of both lists, so a stray dash or ampersand never
-// becomes a word of the fallback's own.
+// readSearchQuery reads q as searchReading describes, in one pass over its characters: the only
+// pass this package makes over a query's text (firstTerm reads the words it leaves). It follows
+// websearch_to_tsquery's operators and quotes, not every rule of its punctuation.
+//
+// Outside a phrase, whitespace and a quote end a term. A dash is a negation of the next term
+// that holds a word, or of the next phrase: every dash of a term holding no letter or digit, and
+// each leading dash of a term that holds one, flips it, so an odd count negates and an even one
+// does not (`- beta` and `-beta` exclude beta, `-- beta` reads it as a word). A term holding no
+// letter or digit is no word, so a stray dash or ampersand never becomes a word of the fallback's
+// own or of the text the search embeds; a term's trailing dashes are no part of its word. `or` in
+// any case is the OR operator, unless a dash waits for it, which `or` then cancels; a negation
+// nothing follows is dropped.
+//
+// A quote opens a phrase, which runs to the next quote or to the end of the query; the text
+// before the quote is a term of its own and the text after the closing quote starts a new one, so
+// `alpha"beta gamma"` is the word alpha and a phrase. Inside a phrase - and or are no operators:
+// each piece between whitespace, its dashes at either end dropped, is a word of the phrase. A
+// negated phrase is one excluded term, its words joined by single spaces, so `-"two words" x`
+// reads words [x] and excluded ["two words"], and the search never embeds a word the person
+// excluded.
 func readSearchQuery(q string) searchReading {
 	reading := searchReading{phrase: strings.Count(q, `"`) >= 2}
-	for _, token := range strings.Fields(q) {
+	// dashes is how many dashes wait for the next term that holds a word, or the next phrase.
+	dashes := 0
+	readTerm := func(term string) {
 		switch {
-		case strings.EqualFold(token, "or"):
-			reading.or = true
-		case strings.HasPrefix(token, "-"):
-			if word := strings.Trim(token[1:], `"`); searchHasWordRune(word) {
-				reading.excluded = append(reading.excluded, word)
-			}
+		case strings.EqualFold(term, "or"):
+			reading.or = reading.or || dashes == 0
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
 		default:
-			if word := strings.Trim(token, `"`); searchHasWordRune(word) {
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			word = strings.TrimRight(word, "-")
+			if dashes%2 == 1 {
+				reading.excluded = append(reading.excluded, word)
+			} else {
 				reading.words = append(reading.words, word)
 			}
+			dashes = 0
+		}
+	}
+	readPhrase := func(body string) {
+		negated := dashes%2 == 1
+		dashes = 0
+		var excluded strings.Builder
+		for piece := range strings.FieldsSeq(body) {
+			piece = strings.Trim(piece, "-")
+			switch {
+			case !searchHasWordRune(piece):
+			case !negated:
+				reading.words = append(reading.words, piece)
+			default:
+				if excluded.Len() > 0 {
+					excluded.WriteByte(' ')
+				}
+				excluded.WriteString(piece)
+			}
+		}
+		if excluded.Len() > 0 {
+			reading.excluded = append(reading.excluded, excluded.String())
+		}
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], unicode.IsSpace)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			readPhrase(body)
 		}
 	}
 	return reading
@@ -219,15 +289,29 @@ func (r searchReading) firstTerm() string {
 	return r.words[0]
 }
 
-// excludedWords is the -word terms as the text searchQOpener ANDs onto the fallback's OR of the
-// query's rarest words, since ORing those words back in without them would return the rows a
-// -word left out. Empty when the query excludes nothing. The query as typed needs none of it:
-// websearch_to_tsquery is reading the person's own -word there.
+// excludedWords is the excluded terms as the text searchQOpener ANDs onto the fallback's OR of the
+// query's rarest words, since ORing those words back in without them would return the rows an
+// excluded term left out. Each is written as websearch_to_tsquery reads the person's own: a phrase
+// of several words, the one term that holds a space, as -"two words", so the fallback still
+// leaves out the rows that hold those words as a phrase rather than every row holding either
+// word, and a word as -word. Empty when the query excludes nothing. The query as typed needs none
+// of it: websearch_to_tsquery is reading the person's own terms there.
 func (r searchReading) excludedWords() string {
-	if len(r.excluded) == 0 {
-		return ""
+	var text strings.Builder
+	for _, term := range r.excluded {
+		if text.Len() > 0 {
+			text.WriteByte(' ')
+		}
+		text.WriteByte('-')
+		if strings.Contains(term, " ") {
+			text.WriteByte('"')
+			text.WriteString(term)
+			text.WriteByte('"')
+			continue
+		}
+		text.WriteString(term)
 	}
-	return "-" + strings.Join(r.excluded, " -")
+	return text.String()
 }
 
 // operators names the operator forms this query was read as using, in the order the bar shows
@@ -248,21 +332,34 @@ func (r searchReading) operators() []string {
 }
 
 var (
-	// searchIssueKeyPattern is an issue key as a person writes it in the bar: the key itself
-	// (INFRA-1042), the same in any case (infra-1042), or the key with a space where the hyphen
-	// is (INFRA 1042), which is what a person typing fast writes.
+	// searchIssueKeyPattern is a query that is wholly one issue key as a person writes it in the
+	// bar (searchKeyForms): the key itself (INFRA-1042), the same in any case (infra-1042), or the
+	// key with a space where the hyphen is (INFRA 1042), which is what a person typing fast writes.
+	// searchCompactIssueKeyPattern is a query that is wholly one word that may be a key written
+	// without its hyphen (acme1), whose candidate keys searchKeyForms reads.
 	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
 	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
-	// searchIssueNumberPattern is an issue number alone (1042), which names the issue of that
-	// number in the project the request reads it in (numberScope), or in every project at once.
+	// searchIssueNumberPattern is a query that is wholly an issue number (1042), which names the
+	// issue of that number in the project the request reads it in (numberScope), or in every
+	// project at once.
 	searchIssueNumberPattern = regexp.MustCompile(`^([0-9]{1,9})$`)
+	// searchIssueKeyInWordPattern is an issue key wherever it stands in a plain word of a longer
+	// query (searchKeysIn): alone (INFRA-1042), in any case (infra-1042), inside punctuation
+	// (INFRA-1042's, "(INFRA-1042)") or inside a link (dispatch://INFRA-1042/spec). Only the
+	// hyphen form is a key there. Beside other words, a word and a number with a space between
+	// them, or a number alone, is far more often a version, a count or a date than an issue -
+	// `linux 5 kernel`, `deploy 3 now` - and reading it as one would put an issue of that number
+	// above every row the words match. The word boundaries keep a key from starting or ending
+	// inside a longer run of letters, digits and underscores, so `infra-12abc` names nothing.
+	searchIssueKeyInWordPattern = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})\b`)
 	// searchAuthorPattern is the shape of the author filter's value: one actor id, which holds no
 	// whitespace and is never blank.
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
 // searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
-// number. The keyword issue arm resolves the candidates by primary key.
+// number. The keyword issue arm resolves the candidates by primary key, and the keys a longer
+// query holds are searchKeysIn's to read.
 func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
@@ -287,35 +384,82 @@ func searchKeyForms(q string) (keys []string, number int) {
 	return keys, 0
 }
 
-// searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit
-// and compact key candidates directly, so neither form needs a separate database read.
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
-	keys, number := searchKeyForms(q)
-	if len(keys) != 0 {
-		return keys, nil
+// searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
+// (searchIssueKeyInWordPattern) and spelled as searchKeyForms spells a key - the project upper
+// case, the number without its leading zeros, so infra-012 is INFRA-12 - in the order the words
+// name them, each once: that order is the order the page lists them in (searchPlacement),
+// and a key written twice is still one issue. It reads no table, for the reason searchKeyForms
+// reads none: the issue arm matches the keys against issues' primary key, so a word that only
+// looks like a key, such as gpt-4 or utf-8, matches no issue and leads nothing.
+//
+// Atoi cannot fail, as in searchKeyForms: the pattern matches at most nine digits.
+func searchKeysIn(words []string) []string {
+	keys := []string{}
+	for _, word := range words {
+		for _, match := range searchIssueKeyInWordPattern.FindAllStringSubmatch(word, -1) {
+			number, _ := strconv.Atoi(match[2])
+			if key := fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), number); !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
 	}
-	if number == 0 {
+	return keys
+}
+
+// searchOwnIssueKeys is the issues the query names by key, in the order they lead the page
+// (searchPlacement, and at a cut searchOwnKeyLead). A query that is wholly one key, one word that
+// may be a key without its hyphen, or one number is read as that first (searchKeyForms). A key
+// form names its candidate keys and needs no read of its own: the issue arm matches the keys it is
+// given, and matches nothing when no issue holds one. A number alone names the issue of that
+// number in each project, which only this one read can answer, and only a query that is a bare
+// number ever pays for it; numberScope is the project it is read in, which names that project's
+// issue alone, and without one every matching issue, in project order.
+//
+// Any other query of the present names each key its plain words hold (searchKeysIn), wherever it
+// stands among them, so `SRCH-12 follow-up`, or a link a person pasted, answers the issue it
+// names first and the rows its words match after it. The words are the query's reading
+// (searchReading.words) and not its text, so a key inside an excluded term, `-SRCH-12 retry` or
+// a negated phrase, names nothing: the person asked to leave it out. A search at a cut reads the
+// whole query alone and names nothing else, since its statements keep main's text and with it the
+// issues main's search at a cut put first (searchAsOfQuery).
+func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
+	keys, number := searchKeyForms(parameters.text)
+	switch {
+	case len(keys) != 0:
+		return keys, nil
+	case number != 0:
+		rows, err := s.deps.Store.Pool.Query(ctx,
+			`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, parameters.numberScope())
+		if err != nil {
+			return nil, err
+		}
+		// CollectRows answers a non-nil slice when there are no rows, which is what the
+		// statement's $11::text[] needs: '{}' rather than NULL.
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	case parameters.versions != nil:
 		return []string{}, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
-		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
-	if err != nil {
-		return nil, err
-	}
-	// CollectRows answers a non-nil slice when there are no rows, which is what the statement's
-	// $11::text[] needs: '{}' rather than NULL.
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return searchKeysIn(parameters.queryReading().words), nil
 }
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
 // searchQuery's own comment names them: the query, the project (projectArgument), the page and
-// the two constants. The statements differ in what follows them - the meaning leg's three, then
-// the opener's own (searchQOpenerArguments) - and each caller appends what it binds, so no
-// caller counts this list's length to splice around it.
+// the two constants, the depth each kind's list is read to and the k of the statement's fusion.
+// The statements differ in what follows them - the meaning leg's three, then the opener's own
+// (searchQOpenerArguments) - and each caller appends what it binds, so no caller counts this
+// list's length to splice around it.
+//
+// k is the fused CTE's own: searchRankFusionK for a search of the present, which fuses by rank
+// (searchRankFusedSQL), and searchFusionK at a cut, whose statements keep main's weighted sum
+// (searchFusedSQL) and with it main's k.
 func searchQueryBase(parameters searchParameters) []any {
+	k := searchRankFusionK
+	if parameters.versions != nil {
+		k = searchFusionK
+	}
 	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
 		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,
-		contracts.SearchKindDepth, searchFusionK}
+		contracts.SearchKindDepth, k}
 }
 
 // searchQOpenerArguments is searchQOpener's own six, which both statements end with: the
@@ -327,8 +471,9 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 	if keys == nil {
 		keys = []string{}
 	}
-	// Both of the fallback's own values are empty for the query as typed, which is what has the
-	// statement read $1 as the whole of the query (searchQOpener).
+	// broaden is empty for the query as typed, which is what has the statement read $1 as the
+	// whole of the query (searchQOpener); excluded is read beside it on the broadened run alone, and
+	// by the placement on every run that binds it (searchPlacement).
 	broaden := ""
 	if len(parameters.broaden) > 0 {
 		broaden = strings.Join(parameters.broaden, " or ")
@@ -361,38 +506,40 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 	return append(arguments, refs.VisibilityArg(parameters.who))
 }
 
-// searchRarestWordsSQL is the fallback's choice of words: the words of $1 ordered rarest first,
-// the $3 rarest of them answered. Each word is stemmed to its lexeme by the
-// configuration every search column is built with ('english'), so the word a person wrote and
-// the lexeme the statistics count are the same thing; the lexemes of one query are matched once
-// each (distinct on), and the df is summed over the projects in scope - one when the search names
-// a project ($2), every project when it names none, and the several of
-// searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2).
+// searchRarestWordsSQL is the fallback's choice of words: the distinct lexemes of $1 ordered
+// rarest first, the $3 rarest of them answered. Each word is stemmed to its lexeme by the
+// configuration every search column is built with ('english'); stop words are dropped, and each
+// distinct lexeme keeps its first word in query order (distinct on).
 //
-// The statistics are search_term_stats, the per-project document frequencies the related-terms
-// refresh keeps up to date through search_term_queue and the snapshot beside its totals
-// (api/related_terms.go, migrations 0139, 20261101182508, 20261101182515). df is the one rarity
-// measure this database already has, and the one relatedCoordinationRank's idf is computed from
-// (pickRelatedTerms): idf falls as df rises, so ordering by df ascending is ordering by idf
-// descending, and no logarithm is taken here that would not change the order. Ties go to the
-// word's place in the query, which makes the pick total and the fallback repeatable.
+// Each word is counted at search time over the rows of search_items (migration 20261201082431)
+// that this search may give the reader, reading no table of precomputed counts:
+//   - project scope: $2 in its one-project (empty for every project) or several-projects form
+//     (searchRarestWordsSeveralSQL), matching the keyword list's searchProjectScope;
+//   - visibility: refs.VisibleEnd over (si.node_kind, si.node_id) bound to the acting credential
+//     ($4, refs.VisibilityArg), matching the keyword arms' visibility predicate for every kind;
+//   - lexeme match: si.search @@ <quoted lexeme>::tsquery, served by the GIN index
+//     search_items_search (migration 20261202203343).
 //
-// A word the statistics hold no row for is ordered behind every word they do know: it is a word
-// written since the last pass counted the project, or a word no item holds at all, and the
-// fallback has few enough words that it should spend none of them on a leg matching nothing
-// while a word known to match something is left over. Such a word is still kept once the known
-// ones run out, which is what broadens a query on a database whose statistics have never been
-// built: every word unknown, the order is the query's own and the bound is all that is left of
-// the pick.
+// Counts run only when the query holds more distinct lexemes than $3: with $3 or fewer distinct
+// lexemes every word is kept in query order and no row of search_items is read. Each word's count
+// stops at searchBroadenCountCap (a limit inside its subquery), so below the cap the order is
+// exact and at the cap ties go to the word's place in the query, which makes the pick total and
+// repeatable. A word with no readable match (count 0) is ordered behind every word that matches at
+// least one readable row, so the fallback spends none of its slots on a word matching nothing
+// while words matching readable items remain, and still keeps zero-match words once matched ones
+// run out.
+//
+// The statement is parametric on $3 so the same choice can take searchBroadenWords (5) for
+// broadening or a larger limit (such as 64) when another caller needs one.
 var (
 	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject)
 	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects)
 )
 
-// searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects.
+// searchRarestWordsIn is searchRarestWordsSQL narrowed by projects.
 func searchRarestWordsIn(projects searchProjectScope) string {
 	return `
-with words as (
+with words as materialized (
   select distinct on (w.lexeme) w.word, w.at, w.lexeme
     from (select t.word, t.at,
                  (select l.lexeme from unnest(to_tsvector('english', t.word)) l limit 1) as lexeme
@@ -400,37 +547,66 @@ with words as (
    where w.lexeme is not null
    order by w.lexeme, w.at
 ),
-df as (
-  select s.lexeme, sum(s.ndoc) as ndoc
-    from search_term_stats s
-   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + `
-   group by s.lexeme
+needs_count as (
+  select (select count(*) from words) > $3 as yes
 )
-select w.word from words w left join df on df.lexeme = w.lexeme
- order by df.ndoc nulls last, w.at
+select w.word
+  from words w
+ cross join needs_count n
+ order by nullif(
+   case when n.yes then (
+     select count(*) from (
+       select 1
+         from search_items si
+        where si.search @@ ('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || '''')::tsquery
+          and ` + projects.of("si.project_key") + `
+          and ` + refs.VisibleEnd("si.node_kind", "si.node_id", true, "$4") + `
+        limit ` + strconv.Itoa(searchBroadenCountCap) + `
+     ) hits
+   ) end, 0) nulls last,
+   w.at
  limit $3`
 }
 
-// searchRarestWords is the fallback's own words: the searchBroadenWords rarest words of the
-// query (searchRarestWordsSQL). It is the one extra statement the fallback costs, and it runs for
-// no search whose query as typed matched anything (runSearch).
+// searchRarestWords is the fallback's own words: the limit rarest words of the query
+// (searchRarestWordsSQL), counted over the rows of search_items this search may give the reader
+// inside a transaction bounded by searchStatementBound (beginKeywordScan). It is the one extra
+// statement the fallback costs, and it runs for no search whose query as typed matched anything
+// (runSearch).
 //
 // A query of one word is its own rarest word, and the OR of one word is the AND of it, so such a
 // query is not broadened at all and pays for no statement here.
-func (s *server) searchRarestWords(ctx context.Context, parameters searchParameters) ([]string, error) {
+func (s *server) searchRarestWords(ctx context.Context, parameters searchParameters, limit int) ([]string, error) {
 	words := parameters.queryReading().words
 	if len(words) < 2 {
 		return nil, nil
+	}
+	bound := searchStatementBound
+	tx, err := s.beginKeywordScan(ctx, bound)
+	if err != nil {
+		return nil, searchEndedAt(err, bound)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if s.rarestWordsQuery != nil {
+		selected, err := s.rarestWordsQuery(ctx, tx, parameters, limit)
+		if err != nil {
+			return nil, searchEndedAt(err, bound)
+		}
+		return selected, nil
 	}
 	statement := searchRarestWordsSQL
 	if parameters.projectScope() == searchSeveralProjects {
 		statement = searchRarestWordsSeveralSQL
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, words, parameters.projectArgument(), searchBroadenWords)
+	rows, err := tx.Query(ctx, statement, words, parameters.projectArgument(), limit, refs.VisibilityArg(parameters.who))
 	if err != nil {
-		return nil, err
+		return nil, searchEndedAt(err, bound)
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	selected, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, searchEndedAt(err, bound)
+	}
+	return selected, nil
 }
 
 // searchAppliedFilters is the filters this search narrowed every leg by, which a bar shows as its

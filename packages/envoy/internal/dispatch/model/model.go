@@ -1212,8 +1212,15 @@ type SearchResult struct {
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
 	// (pmdoc.DisplaySnippetJSON): present only for a caller that sent `Dispatch-Trees: 1`.
 	SnippetTree DisplayTree `json:"snippet_tree,omitempty"`
-	Rank        float64     `json:"rank"`
-	Href        string      `json:"href"`
+	// Rank is the hit's fused score. In a search of the present it is reciprocal rank fusion of
+	// the hit's places on the keyword list and the meaning list, each one list across every kind
+	// (api's searchRankFusedSQL), and the page is that list placed (api's searchPlacement): an
+	// issue the query names by key leads with its own score, and an issue placed directly above
+	// one of its own documents carries that document's rank. At a past time (as_of) it is the
+	// weighted sum of its keyword rank and its cosine (searchFusedSQL), the page is ordered by it,
+	// and an issue the query names by key scores 1 more.
+	Rank float64 `json:"rank"`
+	Href string  `json:"href"`
 	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
 	// another kind and on a post never edited.
 	EditedAt *time.Time `json:"edited_at,omitempty"`
@@ -1262,14 +1269,19 @@ type SearchFilters struct {
 // SearchResponse is one page of the fused search result list.
 type SearchResponse struct {
 	Results []SearchResult `json:"results"`
-	// Total counts every match of every kind. Reachable is how many of them the pages can return,
-	// since each kind lists only its best contracts.SearchKindDepth; an offset at or past it
-	// returns no results.
-	Total     int   `json:"total"`
-	Reachable int   `json:"reachable"`
-	Limit     int   `json:"limit"`
-	Offset    int   `json:"offset"`
-	TookMS    int64 `json:"took_ms"`
+	// Total counts the matches of every kind up to contracts.SearchCountCap, and TotalCapped is
+	// true when more than that many match, so Total stops there. Reachable is how many of the
+	// counted matches the pages can return, since each kind lists only its best
+	// contracts.SearchKindDepth; an offset at or past it returns no results. A search at a past
+	// time counts every match, with TotalCapped false. Both are null, and TotalCapped false, for
+	// a request that asked for no count (?count=none), which the search bar's keystroke sends; a
+	// request that sends no count reads both as numbers.
+	Total       *int  `json:"total"`
+	Reachable   *int  `json:"reachable"`
+	TotalCapped bool  `json:"total_capped"`
+	Limit       int   `json:"limit"`
+	Offset      int   `json:"offset"`
+	TookMS      int64 `json:"took_ms"`
 	// Degraded names why search returned keyword-only results: "embedder_unavailable"
 	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
 	// statement timed out. Empty for a normal answer, including an explicit keyword search.
