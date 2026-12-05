@@ -5,11 +5,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
-	"slices"
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -69,7 +68,8 @@ const RenderStampValues = `(select version from head),
 // build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
 // the empty stamp, which stores neither and reads as an unstamped version does; the warning of
 // such a tree goes to logger, the writing service's (logTo).
-func renderStampOf(logger *slog.Logger, artifactID, markdown string, tree *pmdoc.Node) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, rendered renderedTree) RenderStamp {
+	tree, markdown := rendered.tree, rendered.markdown
 	if tree == nil {
 		return RenderStamp{}
 	}
@@ -81,6 +81,10 @@ func renderStampOf(logger *slog.Logger, artifactID, markdown string, tree *pmdoc
 	}
 	renderer := pmdoc.RendererVersion
 	stamp := RenderStamp{Token: &token, Renderer: &renderer}
+	if rendered.sources != nil {
+		stamp.sources = encodeVersionSources(*rendered.sources)
+		return stamp
+	}
 	written, _, sources, err := renderTextSources(tree)
 	if err != nil {
 		logTo(logger).Warn("dispatch: render document version sources failed", "artifact", artifactID, "error", err)
@@ -102,7 +106,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, markdown, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered)
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
@@ -271,6 +275,22 @@ func renderTextSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSourc
 	return markdown, blocks, TextSources{TopLevel: top, Anchors: segments}, nil
 }
 
+// renderValidTextSources records sources beside a validated fork's rendering and, for a warm
+// fork, the layout its replica takes. Both come from the same render of tree.
+func renderValidTextSources(tree pmdoc.ValidDocument, warm bool) (renderedTree, error) {
+	wants, segments := liveAnchorSegments(tree.Node())
+	markdown, offsets, layout, top, ranges, err := tree.RenderWithSources(wants, warm)
+	countDocumentRender(markdown)
+	if err != nil {
+		return renderedTree{}, documentSchemaError(err)
+	}
+	for i := range segments {
+		segments[i].Range = ranges[i]
+	}
+	sources := TextSources{TopLevel: top, Anchors: segments}
+	return renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout, sources: &sources}, nil
+}
+
 type anchorMarkKey struct{ markType, id, by, kind string }
 
 func anchorKey(mark pmdoc.Mark) anchorMarkKey {
@@ -297,9 +317,7 @@ func liveAnchorSegments(tree *pmdoc.Node) ([]pmdoc.RenderSourceSegment, []TextAn
 	var last map[anchorMarkKey]int
 	textblock := 0
 	pmdoc.Walk(tree, func(block *pmdoc.Node) bool {
-		switch block.Type {
-		case "paragraph", "heading", "code_block":
-		default:
+		if !pmdoc.IsTextblock(block.Type) {
 			return true
 		}
 		clear(last)
@@ -310,7 +328,7 @@ func liveAnchorSegments(tree *pmdoc.Node) ([]pmdoc.RenderSourceSegment, []TextAn
 			}
 			to := 0
 			for _, mark := range node.Marks {
-				if !slices.Contains(contracts.AnchorMarkTypes[:], mark.Type) {
+				if !pmdoc.IsAnchorMark(mark.Type) {
 					continue
 				}
 				if to == 0 {
@@ -349,14 +367,7 @@ func anchorTextUnits(node *pmdoc.Node) int {
 	if node.Type != "text" {
 		return 0
 	}
-	units := 0
-	for _, r := range node.Text {
-		units++
-		if r > 0xffff {
-			units++
-		}
-	}
-	return units
+	return itemblocks.Units16(node.Text)
 }
 
 type anchorTimes map[string]*string
@@ -379,7 +390,7 @@ func readAnchorTimes(doc *crdt.Doc, tree *pmdoc.Node) anchorTimes {
 	var margin *crdt.YMap
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, mark := range node.Marks {
-			if !slices.Contains(contracts.AnchorMarkTypes[:], mark.Type) {
+			if !pmdoc.IsAnchorMark(mark.Type) {
 				continue
 			}
 			id, _ := mark.Attrs["id"].(string)
@@ -427,10 +438,12 @@ func (s TextSources) takeMarginTimes(doc *crdt.Doc) {
 	}
 }
 
+const versionSourcesEncoding = 1
+
 // Version source records keep whole strings and byte ranges, never the tree or its margin map.
 // A leading version byte lets a later reader decline an encoding it does not know.
 func encodeVersionSources(sources TextSources) []byte {
-	out := binary.AppendUvarint([]byte{1}, uint64(len(sources.TopLevel)))
+	out := binary.AppendUvarint([]byte{versionSourcesEncoding}, uint64(len(sources.TopLevel)))
 	appendString := func(s string) {
 		out = binary.AppendUvarint(out, uint64(len(s)))
 		out = append(out, s...)
@@ -457,7 +470,7 @@ func encodeVersionSources(sources TextSources) []byte {
 }
 
 func decodeVersionSources(encoded []byte, size int) (TextSources, bool) {
-	if len(encoded) == 0 || encoded[0] != 1 {
+	if len(encoded) == 0 || encoded[0] != versionSourcesEncoding {
 		return TextSources{}, false
 	}
 	b, valid := encoded[1:], true

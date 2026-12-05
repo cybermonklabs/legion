@@ -1114,7 +1114,7 @@ func TestRegisterStatesThatItReportsItsEditors(t *testing.T) {
 	if inserted == nil {
 		t.Fatal("the registration insert has no room_editors value, want 1")
 	}
-	if *inserted != 1 {
+	if *inserted != RoomEditors {
 		t.Errorf("the registration insert has room_editors = %d, want 1", *inserted)
 	}
 }

@@ -155,7 +155,7 @@ func (r *displaySourceReader) finish(doc *Node) DisplaySources {
 	}
 	var collect func(*Node, *DisplaySourceRange)
 	collect = func(node *Node, span *DisplaySourceRange) {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			var runs []DisplaySourceRun
 			if len(pending) != 0 && pending[0].node == node {
 				runs = pending[0].runs

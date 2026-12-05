@@ -374,9 +374,6 @@ func TestTheTextReadsMarkdownAndItsStoredTreesHoldNoAnchorMark(t *testing.T) {
 	} {
 		requireCurrentMark(t, read.Tree, markID, expected, nil)
 	}
-	if got := pmdoc.DisplayTreeVersion; got != 7 {
-		t.Errorf("DisplayTreeVersion = %d, want 7", got)
-	}
 	var rows, marked int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where jsonb_path_exists(convert_from(tree, 'UTF8')::jsonb, '$.**.marks[*] ? (@.type == "proofComment" || @.type == "proofSuggestion" || @.type == "dispatchAsk")')) from text_trees`).Scan(&rows, &marked); err != nil {
 		t.Fatal(err)

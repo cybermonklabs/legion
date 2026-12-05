@@ -1240,13 +1240,9 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := textDocument(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
@@ -1259,6 +1255,21 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// textDocument is the access the text read of a document and the document view share
+// (startDocumentView): the artifact a load answered, which must be a document. A load that found
+// no artifact, or read an id that is none, answers 404 ARTIFACT_NOT_FOUND as it is; an artifact of
+// another kind is 400 NOT_DOCUMENT. getArtifactText loads the artifact its path names, and the
+// view loads one by its id (loadArtifactRowByID), each time a watch reads the document too.
+func textDocument(artifact model.Artifact, err error) (model.Artifact, error) {
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	return artifact, nil
 }
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'

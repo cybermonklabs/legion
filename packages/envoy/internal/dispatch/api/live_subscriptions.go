@@ -20,10 +20,10 @@ import (
 // A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
 // page's own and dispatches on its view's kind: a delivery view (timeline, measures, pipeline)
 // goes to the delivery hub, which holds the subscription and sends its frames through the socket's
-// queue; any other kind the server serves (liveKinds: the events view, an agent view) starts a
-// liveSubscription, which runs on a goroutine of its own and waits for room in the socket's stream
-// queue. The read loop never waits on a subscription: it starts one and returns, and stops one
-// beside itself.
+// queue; any other kind the server serves (liveKinds: the events view, an agent view, a document
+// view) starts a liveSubscription, which runs on a goroutine of its own and waits for room in the
+// socket's stream queue. The read loop never waits on a subscription: it starts one and returns,
+// and stops one beside itself.
 //
 // The socket holds at most contracts.LiveSocketMaxSubscriptions, of every kind; one more is
 // refused TOO_MANY_SUBSCRIPTIONS and starts nothing. A subscribe for a sub the socket holds
@@ -146,18 +146,43 @@ type liveSubscriptionStream struct {
 	stopped atomic.Bool
 }
 
-// liveStreamFrame is one frame on a socket's stream queue, with the subscription that queued it.
+// liveStreamFrame is one entry on a socket's stream queue, with the subscription that queued it:
+// a value frame (frame), which every events and agent subscription queues (SendWait), or a deferred
+// entry (take), which a document view queues (SendDeferred). The writer calls take at the moment
+// it writes the entry, and writes what take answers then, or nothing when it answers nil: the
+// subscription's newest state, never a state queued while the socket was behind.
 type liveStreamFrame struct {
 	from  *liveSubscriptionStream
 	frame any
+	take  func() any
+}
+
+// now is what the writer writes for the entry at this moment: its frame, or what its take answers
+// now; nil for nothing.
+func (queued liveStreamFrame) now() any {
+	if queued.take != nil {
+		return queued.take()
+	}
+	return queued.frame
 }
 
 func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) error {
+	return stream.queue(ctx, liveStreamFrame{from: stream, frame: frame})
+}
+
+// SendDeferred queues a deferred entry, whose take the writer calls when it writes it, waiting for
+// room as SendWait does (deferredStreamer).
+func (stream *liveSubscriptionStream) SendDeferred(ctx context.Context, take func() any) error {
+	return stream.queue(ctx, liveStreamFrame{from: stream, take: take})
+}
+
+// queue puts entry on the socket's stream queue, waiting for room, with SendWait's answers.
+func (stream *liveSubscriptionStream) queue(ctx context.Context, entry liveStreamFrame) error {
 	if err := stream.ended(ctx); err != nil {
 		return err
 	}
 	select {
-	case stream.socket.stream <- liveStreamFrame{from: stream, frame: frame}:
+	case stream.socket.stream <- entry:
 		return nil
 	case <-ctx.Done():
 	case <-stream.socket.closed:

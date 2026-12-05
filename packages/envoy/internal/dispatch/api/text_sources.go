@@ -3,11 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"log/slog"
 	"maps"
-	"sort"
 
 	"golang.org/x/sync/singleflight"
 
@@ -156,50 +153,10 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 	}
 }
 
-// These wire types match pmdoc's node and mark layouts. Streaming conversion keeps the display
-// shape (including omitted defaults) without copying each node into a second tree or applying
-// live-document validation to a display fallback. Only the stamped answer uses this codec.
-type currentDisplayNode struct {
-	Type     string        `json:"type"`
-	Attrs    pmdoc.Attrs   `json:"attrs,omitempty"`
-	Text     string        `json:"text,omitempty"`
-	Marks    []pmdoc.Mark  `json:"marks,omitempty"`
-	Children []*pmdoc.Node `json:"content,omitempty"`
-}
-
-type currentDisplayMark struct {
-	Type  string      `json:"type"`
-	Attrs pmdoc.Attrs `json:"attrs,omitempty"`
-}
-
-var currentDisplayMarshalers = jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
-	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, node *pmdoc.Node) error {
-		return jsonv2.MarshalEncode(out, (*currentDisplayNode)(node))
-	}),
-	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, mark *pmdoc.Mark) error {
-		return jsonv2.MarshalEncode(out, (*currentDisplayMark)(mark))
-	}),
-))
-
-var currentDisplayUnmarshalers = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
-	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, node *pmdoc.Node) error {
-		return jsonv2.UnmarshalDecode(in, (*currentDisplayNode)(node))
-	}),
-	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, mark *pmdoc.Mark) error {
-		return jsonv2.UnmarshalDecode(in, (*currentDisplayMark)(mark))
-	}),
-))
-
 func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySources, marks map[textAnchorKey]textAnchorRecord) model.CurrentTextTree {
-	var served pmdoc.Node
-	if err := jsonv2.Unmarshal(tree, &served, currentDisplayUnmarshalers); err != nil {
-		slog.Warn("dispatch: decode current display tree failed", "artifact", c.artifactID, "error", err)
-		return model.CurrentTextTree(tree)
-	}
 	warn := func(message string, args ...any) {
 		slog.Warn("dispatch: "+message, append(args, "artifact", c.artifactID)...)
 	}
-	pmdoc.StampTopLevelBlockIDs(&served, sources, c.live.TopLevel, warn)
 	var anchors []pmdoc.AnchorMarkSegment
 	for _, segment := range c.live.Anchors {
 		id, _ := segment.Mark.Attrs["id"].(string)
@@ -217,35 +174,30 @@ func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySourc
 		case docs.MarkComment:
 			anchor.Mark.Attrs["resolved"] = state.resolved
 		case docs.MarkSuggestion:
-			status := "pending"
-			if state.suggestion.Accepted != nil {
-				status = "rejected"
-				if *state.suggestion.Accepted {
-					status = "accepted"
+			if state.suggestion.Accepted == nil {
+				if suggestionKind := anchor.Mark.Attrs["kind"]; suggestionKind == "insert" || suggestionKind == "replace" {
+					anchor.Mark.Attrs["content"] = state.suggestion.ReplaceWith
 				}
-			} else if kind := anchor.Mark.Attrs["kind"]; kind == "insert" || kind == "replace" {
-				anchor.Mark.Attrs["content"] = state.suggestion.ReplaceWith
 			}
-			anchor.Mark.Attrs["status"] = status
+			anchor.Mark.Attrs["status"] = suggestionStatus(state.suggestion)
 		}
 		anchors = append(anchors, anchor)
 	}
-	pmdoc.StampAnchorMarks(&served, sources, anchors, func(message string, args ...any) {
-		for i := 0; i < len(args); i += 2 {
-			if args[i] != "offset" {
-				continue
-			}
-			offset, _ := args[i+1].(int)
-			blocks := c.live.TopLevel
-			at := sort.Search(len(blocks), func(i int) bool { return blocks[i].To > offset })
-			if at < len(blocks) && blocks[at].From <= offset && blocks[at].ID != "" {
-				args = append(args, "block_id", blocks[at].ID)
-			}
-			break
+	if len(anchors) == 0 {
+		// With no mark to draw, only top-level IDs change, and the JSON stamp writes them into
+		// the tree's bytes without decoding the tree. It declines a tree it cannot copy exactly.
+		if stamped, ok := pmdoc.StampTopLevelBlockIDsJSON(tree, sources, c.live.TopLevel, warn); ok {
+			return model.CurrentTextTree(stamped)
 		}
-		warn(message, args...)
-	})
-	encoded, err := jsonv2.Marshal(&served, currentDisplayMarshalers, jsonv2.Deterministic(true))
+	}
+	var served pmdoc.Node
+	if err := pmdoc.UnmarshalServedTree(tree, &served); err != nil {
+		slog.Warn("dispatch: decode current display tree failed", "artifact", c.artifactID, "error", err)
+		return model.CurrentTextTree(tree)
+	}
+	pmdoc.StampTopLevelBlockIDs(&served, sources, c.live.TopLevel, warn)
+	pmdoc.StampAnchorMarks(&served, sources, c.live.TopLevel, anchors, warn)
+	encoded, err := pmdoc.MarshalServedTree(&served)
 	if err != nil {
 		slog.Warn("dispatch: encode current display tree failed", "artifact", c.artifactID, "error", err)
 		return model.CurrentTextTree(tree)
@@ -279,13 +231,11 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 				if id == "" {
 					continue
 				}
+				// The two comment kinds use the same row lookup. A split mark needs only one.
+				key := textAnchorKey{artifactID: current.artifactID, id: id}
 				batch := &comments
 				if segment.Mark.Type == string(docs.MarkAsk) {
 					batch = &asks
-				}
-				// The two comment kinds use the same row lookup. A split mark needs only one.
-				key := textAnchorKey{artifactID: current.artifactID, id: id}
-				if batch == &asks {
 					key.kind = docs.MarkAsk
 				}
 				if seen[key] {
@@ -320,13 +270,11 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 
 const currentAnchorColumns = `anchor->>'artifact_id', anchor->>'mark_id'`
 
-const currentAnchorPairs = `, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`
-
 var currentCommentMarksQuery = readableCommentRows(currentAnchorColumns+`, resolved, suggestion`,
-	`anchor is not null and ((anchor->>'artifact_id')::uuid`+currentAnchorPairs) + ` order by created_at, id`
+	`anchor is not null and ((anchor->>'artifact_id')::uuid, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`) + ` order by created_at, id`
 
 var currentAskMarksQuery = `select ` + currentAnchorColumns + ` from asks where anchor is not null and (` +
-	store.CanonicalUUID(`anchor->>'artifact_id'`) + currentAnchorPairs
+	store.CanonicalUUID(`anchor->>'artifact_id'`) + `, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`
 
 func readCurrentCommentMarks(ctx context.Context, q queryer, keys textAnchorRows, result map[textAnchorKey]textAnchorRecord) error {
 	rows, err := q.Query(ctx, currentCommentMarksQuery, keys.artifacts, keys.marks)

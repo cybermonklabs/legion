@@ -78,6 +78,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
+	copyRead("/_test/artifacts/{id}/document-notices", "/artifacts/{id}/_test/document-notices", "/_test/artifacts/$spec/document-notices")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 
 	read := func(pattern, target, sql string) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -32,6 +33,17 @@ func RenderWithSources(doc *Node, wants []RenderSourceSegment) (string, []BlockO
 		return "", nil, nil, nil, err
 	}
 	return r.b.String(), r.blockOffsets, sources.topLevel, sources.results, nil
+}
+
+// RenderWithSources is RenderWithSources without validating d's tree again. When recordLayout
+// is true, it records the same layout as RenderWithLayout in that render too.
+func (d ValidDocument) RenderWithSources(wants []RenderSourceSegment, recordLayout bool) (string, []BlockOffset, *Layout, []BlockOffset, []RenderSourceRange, error) {
+	sources := newRenderSources(wants)
+	r, err := renderDocumentWithSources(d.doc, maxSpanCells, false, recordLayout, sources)
+	if err != nil {
+		return "", nil, nil, nil, nil, err
+	}
+	return r.b.String(), r.blockOffsets, r.layout, sources.topLevel, sources.results, nil
 }
 
 type sourceBlock struct {
@@ -110,7 +122,7 @@ func (s *renderSources) bindOrigins(written *Node) {
 		if next == len(s.blocks) {
 			return false
 		}
-		if !isTextblock(n.Type) {
+		if !IsTextblock(n.Type) {
 			return true
 		}
 		nonempty := len(n.Children) != 0
@@ -227,10 +239,7 @@ func (s *renderSources) closeThrough(unit int) {
 }
 
 func runeUnits(char rune) int {
-	if char > 0xffff {
-		return 2
-	}
-	return 1
+	return utf16.RuneLen(char)
 }
 
 type sourceTextKind uint8
@@ -260,15 +269,22 @@ func (s *renderSources) literal(value string, from int, kind sourceTextKind) {
 	}
 }
 
+func (r *renderer) activeSources() *renderSources {
+	if r.sources != nil && r.sources.active != nil {
+		return r.sources
+	}
+	return nil
+}
+
 func (r *renderer) writeSourceText(value string, kind sourceTextKind) {
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		s.literal(value, r.b.Len(), kind)
 	}
 	r.writeText(value)
 }
 
 func (r *renderer) writeSourceSpelling(value string, char rune) {
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		from := r.b.Len()
 		s.character(runeUnits(char), from, from+len(value))
 	}
@@ -277,7 +293,7 @@ func (r *renderer) writeSourceSpelling(value string, char rune) {
 
 func (r *renderer) truncateInline(from int) {
 	r.b.Truncate(from)
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		s.restartRun()
 	}
 }

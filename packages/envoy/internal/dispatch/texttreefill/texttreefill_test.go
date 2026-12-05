@@ -425,7 +425,7 @@ func TestTheRetentionDeletesSourcesBelowTheTwoNewestVersions(t *testing.T) {
 	database, fill := openFill(t)
 	version := pmdoc.DisplayTreeVersionNow()
 	sum := pmdoc.TextSum(versionMarkdown)
-	tree, sources := pmdoc.DisplayTreeWithSourcesToStore(versionMarkdown, pmdoc.DisplayLatest)
+	tree, sources := pmdoc.DisplayTreeWithSourcesToStore(sum, versionMarkdown, pmdoc.DisplayLatest)
 	if _, err := database.Pool.Exec(ctx, `
 		with trees as (
 			insert into text_trees (sum, mode, version, tree)

@@ -167,6 +167,21 @@ type testHooks struct {
 	pauses        map[livePauseKey]*livePause
 	unloadable    string
 	fallbackReads int
+	// loadHolds is, per document, the hold HoldRoomLoad armed on the next load of its room.
+	loadHolds map[string]*loadHold
+	// droppingNotices is the documents whose notices this process drops (DropDocumentNotices),
+	// and droppedNotices how many of each document's notices it has dropped.
+	droppingNotices map[string]bool
+	droppedNotices  map[string]int
+}
+
+// loadHold is one armed hold of a room's load: the first load to reach it waits there (held
+// closes) until the test releases it (released closes).
+type loadHold struct {
+	taken    bool
+	held     chan struct{}
+	released chan struct{}
+	release  sync.Once
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -191,12 +206,63 @@ type livePause struct {
 
 func newTestHooks() *testHooks {
 	return &testHooks{
-		counters:      make(map[string]*RoomCounters),
-		catchUpCauses: make(map[string]catchUpCause),
-		forLoads:      make(map[string]keptForLoad),
-		holds:         make(map[string]time.Time),
-		pauses:        make(map[livePauseKey]*livePause),
+		counters:        make(map[string]*RoomCounters),
+		catchUpCauses:   make(map[string]catchUpCause),
+		forLoads:        make(map[string]keptForLoad),
+		holds:           make(map[string]time.Time),
+		pauses:          make(map[livePauseKey]*livePause),
+		loadHolds:       make(map[string]*loadHold),
+		droppingNotices: make(map[string]bool),
+		droppedNotices:  make(map[string]int),
 	}
+}
+
+// DropDocumentNotices makes this process drop every notice of artifactID it hears while drop is
+// set, as a notice lost between processes is: the head of the document's stored history
+// (documentHeadChannel), its changed twin (documentChangedChannel), its removal
+// (documentRemovedChannel) and a change of its editor rows (documentEditorsChannel). A dropped
+// notice reaches neither the room's catch-up or close nor the document's watches (WatchDocument).
+// Setting drop false lets the next notices through.
+func (s *Service) DropDocumentNotices(artifactID string, drop bool) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if drop {
+		h.droppingNotices[artifactID] = true
+	} else {
+		delete(h.droppingNotices, artifactID)
+	}
+	return nil
+}
+
+// DroppedDocumentNotices is how many notices of artifactID this process has dropped
+// (DropDocumentNotices).
+func (s *Service) DroppedDocumentNotices(artifactID string) (int, error) {
+	h := s.hooks
+	if h == nil {
+		return 0, ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.droppedNotices[artifactID], nil
+}
+
+// dropDocumentNotice reports whether a notice of artifactID is to be dropped
+// (DropDocumentNotices), and counts it when it is.
+func (h *testHooks) dropDocumentNotice(artifactID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.droppingNotices[artifactID] {
+		return false
+	}
+	h.droppedNotices[artifactID]++
+	return true
 }
 
 // ResidentRooms lists the documents this process holds a room of now, sorted.
@@ -293,6 +359,33 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
 	return nil
+}
+
+// HoldRoomLoad makes the next load of artifactID's room on this process wait in its load hook
+// (onLoadDocument), before it reads anything, until release is called. held closes once a load
+// waits there: a document socket that started that load has been admitted and registered
+// (authorize), and has not joined the room. release may be called more than once, and a test
+// that arms a hold releases it before it ends, since a load held past the test holds its
+// socket and the service's Shutdown with it.
+func (s *Service) HoldRoomLoad(artifactID string) (held <-chan struct{}, release func(), err error) {
+	h := s.hooks
+	if h == nil {
+		return nil, nil, ErrTestHooksOff
+	}
+	hold := &loadHold{held: make(chan struct{}), released: make(chan struct{})}
+	h.mu.Lock()
+	h.loadHolds[artifactID] = hold
+	h.mu.Unlock()
+	return hold.held, func() {
+		hold.release.Do(func() {
+			h.mu.Lock()
+			if h.loadHolds[artifactID] == hold {
+				delete(h.loadHolds, artifactID)
+			}
+			h.mu.Unlock()
+			close(hold.released)
+		})
+	}, nil
 }
 
 // UnloadDocumentReadsForTest makes reads of one artifact fail to load and reports how many
@@ -607,6 +700,24 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+}
+
+// awaitLoadHold holds the calling load of room while HoldRoomLoad armed a hold on it that no
+// load has taken yet, until the test releases it.
+func (h *testHooks) awaitLoadHold(room string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	hold := h.loadHolds[room]
+	if hold == nil || hold.taken {
+		h.mu.Unlock()
+		return
+	}
+	hold.taken = true
+	h.mu.Unlock()
+	close(hold.held)
+	<-hold.released
 }
 
 // parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and

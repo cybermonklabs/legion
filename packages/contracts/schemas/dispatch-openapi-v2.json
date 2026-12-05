@@ -304,6 +304,144 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/document-notices": {
+      "get": {
+        "description": "Test hook: count the notices of the document this process has dropped. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNoticesState"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      },
+      "put": {
+        "description": "Test hook: drop every notice of the document this process hears from now on (its head, its change, its removal and its editors), as a notice lost between processes is.",
+        "operationId": "putApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      },
+      "delete": {
+        "description": "Test hook: let the document's next notices through on this process again, and answer how many it dropped.",
+        "operationId": "deleteApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNoticesState"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
       "post": {
         "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
@@ -3519,6 +3657,138 @@
           "SIGN_IN_REQUIRED": 403,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/artifacts/{id}/quoted-comments": {
+      "post": {
+        "description": "Comment on a quote of a project document, placed by the text it was read from: the comment POST /api/v2/artifacts/{id}/comments writes, its anchor replaced by quoted, which starts a thread, so reply_to, reply_to_block and ask_id are 400 INVALID_COMMENT; quoted.artifact names this document by its id or its slug, and any other is 400 INVALID_ANCHOR. quoted names the document (artifact, its id or slug), the quote, and the text it was read from: exactly one of token, the token (sha256: and 64 hex digits) of the text read the reader quoted, which needs place, and version, the number of a stored version, which needs exactly one of place and occurrence. place is first_block and last_block, the ids of the top-level blocks holding the quote's first and last characters, as the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space between two blocks and each run of white space one space. The token's form is checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of the current text where the quote stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps its id from version to version); a place it holds twice is 409 QUOTE_PLACE_AMBIGUOUS. An occurrence takes the place from that version: each endpoint block's whole text around the quote, and a typed block's id, so an untyped block is found by its whole text, and two current blocks holding it are 409 QUOTE_PLACE_AMBIGUOUS. A refusal writes no comment, no mark and no version. A malformed quoted is 400 INVALID_ANCHOR naming its member. Answers 201 the comment with ask_waiting_on beside it, as the comments route does; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "postApiV2ArtifactsByIdQuotedComments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotedCommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_LINKED": 400,
+          "ARTIFACT_NOT_FOUND": 404,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_ANCHOR": 400,
+          "INVALID_COMMENT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "MENTION_INPUT": 400,
+          "NOT_DOCUMENT": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "QUOTE_NOT_IN_VERSION": 409,
+          "QUOTE_PLACE_AMBIGUOUS": 409,
+          "QUOTE_PLACE_NOT_FOUND": 409,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROUTE_CHANGED": 409,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "TURN_REQUIRES_ASK": 400,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
         },
         "x-write-scope": "project"
       }
@@ -12833,6 +13103,137 @@
           "STEP_WRITER": 403,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/issues/{key}/quoted-comments": {
+      "post": {
+        "description": "Comment on a quote of one of the issue's documents, placed by the text it was read from: the comment POST /api/v2/issues/{key}/comments writes, its anchor replaced by quoted, which starts a thread, so reply_to, reply_to_block and ask_id are 400 INVALID_COMMENT. quoted names the document (artifact, its id or slug), the quote, and the text it was read from: exactly one of token, the token (sha256: and 64 hex digits) of the text read the reader quoted, which needs place, and version, the number of a stored version, which needs exactly one of place and occurrence. place is first_block and last_block, the ids of the top-level blocks holding the quote's first and last characters, as the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space between two blocks and each run of white space one space. The token's form is checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of the current text where the quote stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps its id from version to version); a place it holds twice is 409 QUOTE_PLACE_AMBIGUOUS. An occurrence takes the place from that version: each endpoint block's whole text around the quote, and a typed block's id, so an untyped block is found by its whole text, and two current blocks holding it are 409 QUOTE_PLACE_AMBIGUOUS. A refusal writes no comment, no mark and no version. A malformed quoted is 400 INVALID_ANCHOR naming its member. A closed issue takes a quoted comment but refuses a suggestion, 409 ISSUE_CLOSED. Answers 201 the comment with ask_waiting_on and advice beside it, as the comments route does; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 404 ISSUE_NOT_FOUND, and 404 NOT_FOUND for an artifact that names no document of the issue.",
+        "operationId": "postApiV2IssuesByKeyQuotedComments",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotedCommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_ANCHOR": 400,
+          "INVALID_COMMENT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_CLOSED": 409,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "MENTION_INPUT": 400,
+          "NOT_DOCUMENT": 400,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "QUOTE_NOT_IN_VERSION": 409,
+          "QUOTE_PLACE_AMBIGUOUS": 409,
+          "QUOTE_PLACE_NOT_FOUND": 409,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROUTE_CHANGED": 409,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "TURN_REQUIRES_ASK": 400,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
         },
         "x-write-scope": "project"
       }
@@ -32386,6 +32787,18 @@
         },
         "type": "object"
       },
+      "DocumentNoticesState": {
+        "additionalProperties": false,
+        "properties": {
+          "dropped": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dropped"
+        ],
+        "type": "object"
+      },
       "DocumentWriteAdvice": {
         "additionalProperties": false,
         "properties": {
@@ -41097,6 +41510,148 @@
         ],
         "type": "object"
       },
+      "QuotedAnchorInput": {
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "place": {
+            "$ref": "#/components/schemas/QuotedPlaceInput"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "QuotedCommentInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ask_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "mentions": {
+            "items": {
+              "properties": {
+                "target": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "target"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "occurrence": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "quote": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "quoted": {
+            "$ref": "#/components/schemas/QuotedAnchorInput"
+          },
+          "reply_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reply_to_block": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "suggestion": {
+            "properties": {
+              "replace_with": {
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "turn": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "quoted"
+        ],
+        "type": "object"
+      },
+      "QuotedPlaceInput": {
+        "properties": {
+          "first_block": {
+            "type": "string"
+          },
+          "last_block": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "suffix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_block",
+          "last_block"
+        ],
+        "type": "object"
+      },
       "RebuildArtifactInput": {
         "properties": {
           "markdown": {
@@ -45095,6 +45650,9 @@
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
       "QUEUED_ON_BUS": 404,
+      "QUOTE_NOT_IN_VERSION": 409,
+      "QUOTE_PLACE_AMBIGUOUS": 409,
+      "QUOTE_PLACE_NOT_FOUND": 409,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
       "READ_ONLY_TOKEN": 403,

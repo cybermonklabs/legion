@@ -99,6 +99,12 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseStamped(markdown, readBackBudget())
 }
 
+// ParseRenderingWithStoredIDs reads a stored rendering without minting block IDs.
+// Only IDs written into its Markdown are evidence of a block's identity in that version.
+func ParseRenderingWithStoredIDs(markdown string) (*Node, error) {
+	return parseUnstamped(markdown, fromStart, true, readBackBudget())
+}
+
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
 // (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
 // reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back

@@ -87,7 +87,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	written := string(r.b.Bytes()[from:])
 	var firstSources sourceRun
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		firstSources = s.saveRun()
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
@@ -133,7 +133,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		s.run = firstSources
 	}
 }

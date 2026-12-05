@@ -242,7 +242,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// snapshots this tree rather than walking and rendering the document again
 	// (captureLiveTextAndAuthors), and a later margin write records it again (applyMargin). Only
 	// the transaction's next operation moves the fork, and it records its own.
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.sources = rendered.tree, rendered.markdown, rendered.offsets, rendered.sources
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -388,16 +388,15 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return websocket.ErrNoChanges
 	}
 	tree, err := s.readForkTree(fork)
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	var layout *pmdoc.Layout
+	var written renderedTree
 	// Only a warm operation's layout is ever taken (publishedRendering below).
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(upload, op.read.warm, tree)
+		written, err = writtenRendering(upload, op.read.warm, tree)
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
 	}
+	markdown, offsets, layout := written.markdown, written.offsets, written.layout
 	// A write over a tree outside the Proof schema that leaves it readable is a repair, so it
 	// necessarily changes the content a version stores, and what it leaves is weighed as a new
 	// document's rendering is (SeedText): against nothing, with no anchor marks before it and no
@@ -460,7 +459,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			rendering.askBlocks = askBlockIDs(tree.Node())
 		}
 	}
-	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering, weak.Pointer[crdt.Doc]{}); err != nil {
+	written.markdown = markdown
+	if err := s.recordLiveOperation(ctx, &op, actor, written, contentChanged, rendering, weak.Pointer[crdt.Doc]{}); err != nil {
 		return err
 	}
 	// A server lifecycle write (withLifecycleWrite) is no edit of the document: it credits no
@@ -489,16 +489,14 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 // so a warm fork takes the write's rendering only with the layout that render recorded
 // (renderTreeWithLayout) and renders the fork for one otherwise. A cold fork needs none: no
 // replica is offered its rendering.
-func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
+func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (renderedTree, error) {
 	if written != nil && written.tree != nil && (written.layout != nil || !warm) &&
 		written.tree.EqualWithBlockIDs(tree.Node()) {
-		return written.markdown, written.offsets, written.layout, nil
+		// An upload's target can differ in anchor segments from the tree the write stores.
+		// Keep only its markdown, offsets and layout; the version renders its own sources.
+		return renderedTree{tree: tree.Node(), markdown: written.markdown, offsets: written.offsets, layout: written.layout}, nil
 	}
-	if warm {
-		return documentRenderingValidWithLayout(tree)
-	}
-	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, offsets, nil, err
+	return renderValidTextSources(tree, warm)
 }
 
 // applyMargin writes record as markID's margin record - a comment's or suggestion's, which a
@@ -563,8 +561,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	if !reused {
 		valid, readErr := s.readForkTree(op.fork)
 		if readErr == nil {
-			rendered.tree = valid.Node()
-			rendered.markdown, rendered.offsets, readErr = documentMarkdownValidWithOffsets(valid)
+			rendered, readErr = renderValidTextSources(valid, false)
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, ErrDocOutsideSchema) {
@@ -708,9 +705,9 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := validateWrittenAskBlocks(tree); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	canonical, offsets, sources, err := renderTextSources(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, renderTreeError(err)
 	}
 	if err := weighRendering("", canonical); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
@@ -718,7 +715,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets, sources: &sources}, read, nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -1342,10 +1339,6 @@ func (s *Service) heldTree(ctx context.Context, artifactID string, times *anchor
 			return nil, true, err
 		}
 		tree, err := readTreeAndTimes(doc, times)
-		return tree, true, err
-	}
-	if times == nil {
-		tree, err := s.liveTree(artifactID, live)
 		return tree, true, err
 	}
 	var tree *pmdoc.Node
@@ -2554,11 +2547,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, sources, err := renderTextSources(tree)
 	if err != nil {
-		return renderedTree{}, authorCapture{}, err
+		return renderedTree{}, authorCapture{}, documentSchemaError(err)
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources, head: &stored}, capture, nil
 }
 
 // storableVersionTree is tree, the document artifactID a version write takes without settling it
@@ -2690,11 +2683,11 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 		if err != nil || tree == rendering.tree {
 			return rendering, capture, err
 		}
-		markdown, offsets, err := documentMarkdownWithOffsets(tree)
+		markdown, offsets, sources, err := renderTextSources(tree)
 		if err != nil {
-			return renderedTree{}, authorCapture{}, err
+			return renderedTree{}, authorCapture{}, documentSchemaError(err)
 		}
-		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+		return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources}, capture, nil
 	}
 	valid, err := s.readForkTree(fork)
 	if err != nil {
@@ -2704,11 +2697,11 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, sources, err := renderTextSources(tree)
 	if err != nil {
-		return renderedTree{}, authorCapture{}, err
+		return renderedTree{}, authorCapture{}, documentSchemaError(err)
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, sources: &sources}, capture, nil
 }
 
 // storedTree is the tree of artifactID's stored document at its head, for a version whose room
@@ -2846,7 +2839,7 @@ type versionWriteResult struct {
 }
 
 // renderedTree is a document tree with its canonical markdown and each identified block's byte
-// range in that markdown, all from one render (pmdoc.RenderWithBlockOffsets), so a version write
+// range in that markdown, all from one render, so a version write
 // stores the markdown and indexes its blocks and cuts its mentions' excerpts from that render
 // rather than rendering the tree again for them. An upload that changes the document renders it
 // twice: ReplaceText renders the document as it stands, to tell whether the upload changes it,
@@ -2864,6 +2857,8 @@ type renderedTree struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	// sources is set only by a render of tree itself, never an upload's target tree.
+	sources *TextSources
 	// head is the head of the document's stored history the capture read the tree at under the
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the
 	// version records as its update cursor; nil when the capture read none.
@@ -2895,7 +2890,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, markdown, tree))
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, rendered))
 	if err != nil {
 		return versionWriteResult{}, err
 	}

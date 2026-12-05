@@ -92,7 +92,7 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 				before, beforeNumber, beforeRecord := f.versionCount(t)
 				sourceComment(t, f.handler, f.issueKey, f.id, sourceReadQuote)
 				after, afterNumber, afterRecord := f.versionCount(t)
-				changed := !bytes.Equal(beforeRecord, afterRecord) || !equalSourceRecordNumber(beforeNumber, afterNumber)
+				changed := !bytes.Equal(beforeRecord, afterRecord) || !intPointersEqual(beforeNumber, afterNumber)
 				if before != 1 || after != before || changed {
 					t.Errorf("anchor operation left %d versions from %d and changed its live record: %t; want one unchanged version and record", after, before, changed)
 				}
@@ -205,12 +205,8 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 	}
 }
 
-func equalSourceRecordNumber(a, b *int) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
-}
-
 // sourceVersionWriters reads the production sources instead of a Git index so the inventory
-// also runs from an archive. Each call, not just each distinct function name, needs a row.
+// also runs from an archive. Each distinct calling function needs a live-record fixture.
 func sourceVersionWriters(t *testing.T) []string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)

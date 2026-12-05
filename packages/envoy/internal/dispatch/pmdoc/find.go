@@ -396,7 +396,7 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 func TargetSpansBlocks(doc *Node, r Range) bool {
 	withinTextblock := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) && pos+1 <= r.From && r.To <= end-1 {
+		if IsTextblock(node.Type) && pos+1 <= r.From && r.To <= end-1 {
 			withinTextblock = true
 			return false
 		}
@@ -792,7 +792,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	}
 	var candidates []ranked
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			candidate := TextContent(node)
 			candidates = append(candidates, ranked{text: candidate, prefix: commonPrefixLength(quote, candidate)})
 		}
@@ -1186,6 +1186,11 @@ var anchorMarkTypes = func() map[string]bool {
 	}
 	return types
 }()
+
+// IsAnchorMark reports whether markType identifies an ask or comment anchor.
+func IsAnchorMark(markType string) bool {
+	return anchorMarkTypes[markType]
+}
 
 // AnchorMarksCovering returns each anchor mark that every text run inside r carries, which is
 // every anchor the range lies wholly inside. Text written over r belongs inside those anchors: a

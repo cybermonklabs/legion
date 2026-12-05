@@ -114,7 +114,7 @@ func assertDisplaySourceBlocks(t *testing.T, markdown string, doc *Node, sources
 		}
 		before := len(textblocks)
 		Walk(block, func(n *Node) bool {
-			if isTextblock(n.Type) {
+			if IsTextblock(n.Type) {
 				textblocks = append(textblocks, n)
 			}
 			return true
@@ -265,7 +265,7 @@ func TestReadForDisplayWithSourcesKeepsTheTreesBytes(t *testing.T) {
 			}
 		}
 		check("DisplayTreeWithSourcesToStore", 0, func() (json.RawMessage, DisplaySources) {
-			return DisplayTreeWithSourcesToStore(markdown, mode)
+			return DisplayTreeWithSourcesToStore(sum, markdown, mode)
 		})
 		if _, held := HeldDisplayTree(sum, mode); held {
 			t.Error("DisplayTreeWithSourcesToStore filled the display tree cache")

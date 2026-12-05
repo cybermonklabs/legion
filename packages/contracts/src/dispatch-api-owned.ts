@@ -11,9 +11,9 @@ import {
   ActorOriginSchema,
   AnchorSchema,
   BlockPathEntrySchema,
+  type CurrentTextTree,
   ExternalLinkSchema,
 } from "./dispatch-api-core";
-import type { CurrentTextTree } from "./dispatch-api-core";
 import { AskApprovalDocumentSchema } from "./dispatch-api-documents";
 import { IssueRoleHolderRecordSchema } from "./dispatch-api-issues";
 import { ReplyBlockSchema } from "./dispatch-api-refs";
@@ -28,10 +28,10 @@ import { ReplyBlockSchema } from "./dispatch-api-refs";
  * split would then read a shape the route table no longer answers with, with nothing to say so.
  *
  * This file is what says so. `scripts/gen-api.ts` renders the same list it filters the aliases by
- * into the generated module as `SplitOwnedSchemaName`, the mapping below answers that union with
- * the schema reading each name, and `Mutual` compares the two readings in both directions. The
- * assertion is compiled, not run, so `bunx tsc --noEmit` and every package that builds against
- * `@legion/contracts` reds on a regeneration that moves one of these shapes, naming it.
+ * into the generated module as `SplitOwnedSchemaName`. The mapping below answers that union with
+ * each schema's reading or the handwritten `CurrentTextTree` type, which has no schema.
+ * `Mutual` compares the readings in both directions at compile time, so `bunx tsc --noEmit` and
+ * every package that builds against `@legion/contracts` fails on a regeneration that moves a shape.
  *
  * What the union cannot miss: a name the generator's table holds and the document declares is in
  * it by construction, since one list renders both the filtered aliases and the union. What it
