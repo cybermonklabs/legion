@@ -1485,6 +1485,41 @@ type Deps struct {
 	// held by an untaken task would wait for the next tick. Nil tells no one. It is called inside
 	// the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
+	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
+	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon
+	// tells the owning architect (`next-change-workspace`), and a person or the architect resolves
+	// the branch by the refusal's ways out. The task waits, charged nothing. It answers nil only once
+	// its notice is durable, and the machine marks the task told on that answer alone (StartAt.Told,
+	// tellStartRefused), so a telling that failed is made again at the task's next refusal. The
+	// hook tells each task once (the daemon's startAtRefused), since the mark reaches the store only
+	// with the delivery's next write: a machine built again over the stored row after the store
+	// refused that write asks for the telling again. It is called inside the machine's decision
+	// under the claim-write deadline (Machine.write), which PauseStopped reaches through writeClaim
+	// and this hook, which writes no claim row, directly. Nil tells no one.
+	StartAtRefused func(ctx context.Context, c Claim, d Delivery, reason string) error
+	// BranchStarted reads whether the issue's mark that its start of the working copy at its branch
+	// ran stands at d's generation (Delivery.StartAt, the daemon's issues.branch_started_generation),
+	// and MarkBranchStarted raises that mark to d's generation, answering nil only once the mark is
+	// durable. Every phase worker's task of a next change written before the mark stands names the
+	// branch, so more than one task of a generation can carry a start, and every role of the issue
+	// works the one working copy: the send that runs the generation's start moves it, and the turn
+	// of that send's worker then works in it.
+	//
+	// So a send that still owes its start reads the mark before the start, and starts nothing
+	// where the mark stands at its task's generation: another task of the generation started the
+	// working copy, and a worker may have worked in it since, which a second start would move. A
+	// send whose task's start ran, at this send or an earlier one, writes the mark after the start
+	// and before the adoption and the prompt, so the mark stands before any worker of the
+	// generation begins the turn of its task
+	// (dispatch://INFRA-5580/comment/44680798-8ac2-48b6-bef3-bc1da6807a5d). Each such send writes
+	// it, so the write only raises the mark: one made again of a mark that stands changes nothing.
+	// A read or a write that fails is the send's failure (runtime.ErrBranchStartMarkUnavailable):
+	// no prompt goes, a start the send ran is kept all the same (keepStarted), and the task's next
+	// send reads or writes again before its prompt. Both run on the send's own goroutine, each under
+	// the claim-write bound (Machine.bounded), and write no claim row. Nil reads no mark and writes
+	// none: every start a task owes is made, as before the mark.
+	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// SessionLost is told of each claim whose recorded session the launch forgot, once, by the
 	// launch's next claim write, whatever the fresh agent's spawn answered (startFresh,
 	// afterRecord.lost), so a spawn that fails leaves the issue and its architect told all the
@@ -3795,9 +3830,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started)
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -3874,13 +3909,17 @@ func timesADelivery(kind TimerKind) bool {
 // (promptResulted), so an acknowledgement after it would wait on a result that has come already,
 // and with the task held, nothing would retire it; an answer that ran none took the task back
 // under a new id, which may go from here.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string) (bool, error) {
+//
+// An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
+// whatever outcome: the working copy moved whether or not the prompt went.
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt) (bool, error) {
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
 		m.send = nil
 	}
 	if !resulted && generation == m.claim.Generation && pendingID(m.claim.Pending) == deliveryID {
+		m.keepStarted(started)
 		return true, nil
 	}
 	if own {
@@ -3893,6 +3932,21 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "delivery", deliveryID, pendingID(m.claim.Pending))
 	}
 	return false, nil
+}
+
+// keepStarted keeps on the pending delivery what the runtime answered when the send whose outcome
+// passed the fence started the working copy at the issue's branch (Delivery.StartAt), so a later
+// send of the task moves nothing again and still says what moved (Delivery.message). It reaches the
+// store with the outcome's own write of the delivery, or with settle's (unsaved). An answer is kept
+// once: a start already answered keeps its first answer, which is the one that moved.
+func (m *Machine) keepStarted(started *runtime.StartedAt) {
+	p := m.claim.Pending
+	if started == nil || p == nil || !p.StartAt.owed() {
+		return
+	}
+	answer := *started
+	p.StartAt.Started = &answer
+	m.unsaved = true
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current
@@ -6472,8 +6526,9 @@ func (m *Machine) forgetSend() {
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
 // (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; HoldSessions inserts on conflict do nothing. A new
-// caller of write must have such a reason too. The one bounded write that has none is the
+// landed first try as the retirement made; HoldSessions inserts on conflict do nothing;
+// StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must have such
+// a reason too. The one bounded write that has none is the
 // exception to the retry and does not come here: ReleaseHolds answers the names it freed, so
 // ReleaseNames makes it once under bounded. A second cut is owed as every write the database did
 // not take is (claimWriteFailed, repair). Any other failure is answered at once and is not made
@@ -6485,7 +6540,7 @@ func (m *Machine) forgetSend() {
 // stands (Machine.refusal) each call answers it and reaches no store, and the decision ends by
 // building the machine again over the claim's row (settleRefusal). A claim write comes here through
 // writeClaim, which also holds it back in the window after that row's read (withheld);
-// HoldSessions, which writes no claim row, comes here directly.
+// HoldSessions and StartAtRefused, which write no claim row, come here directly.
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
 	if err := m.refused(); err != nil {
 		return err

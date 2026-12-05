@@ -38,7 +38,9 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // holder record, so its standing credit and then its fold raise LEGION-3's own record. The way back,
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
-// shape the release before reads; the roll-forward keys the rows again.
+// shape the release before reads; the roll-forward keys the rows again. Because st.Migrate applies
+// every migration above this one, the way back of 20261204000400_tree_run runs first, newest first,
+// so the three-argument design_news_current that this way back's functions call stands again.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
@@ -141,6 +143,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the rows of LEGION-1 and LEGION-3 after the turns ended = %q, want %q: the tester's raised to 5, the reviewer's left at 4, and LEGION-3's own raised to 5", got, want)
 	}
 
+	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
 	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
 	// three columns, without which its key (issue, audience, agent) cannot stand; the table
