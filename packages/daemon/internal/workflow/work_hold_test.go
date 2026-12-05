@@ -1439,12 +1439,13 @@ func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
 
 // H29 in verifying (cybermonklabs/legion#5975): a member that waits in verifying for the checks of
 // its goal is in the workflow, and its production check's looks run there, so the hold holds none
-// of its work (record.RunsAgain). The close reads such a member for its architect alone
-// (treeClaims): its implementer at work on the look is told nothing and stopped by nothing, the
-// look's start stands as it was, and the opening starts nothing of the implementer. A root in
-// verifying keeps its architect, which is told the close as every architect is, and the other
-// members' workers are held as ever. Over a treeClaims that reads a member in verifying as any
-// member in the workflow, the close tells the implementer to end its turn and carries its stop,
+// of its work (record.RunsAgain). The close reads such a member for its architect, and of its
+// workers only those the hold stopped (treeClaims): its implementer at work on the look is told
+// nothing and stopped by nothing, the look's start stands as it was, and the opening starts
+// nothing of the implementer. A root in verifying keeps its architect, which is told the close as
+// every architect is, and the other members' workers are held as ever. Over a treeClaims that
+// reads a member in verifying as any member in the workflow and a close that tells and stops its
+// workers as any member's, the close tells the implementer to end its turn and carries its stop,
 // and each row fails.
 func TestWorkHoldLeavesAVerifyingMembersCheckLookAlone(t *testing.T) {
 	t.Parallel()
@@ -1514,11 +1515,13 @@ func verifyingCheck() record.ProductionCheck {
 // (intake.WorkHoldStopAfterLeave). Where the stop cut the look's claim, the look's start is queued
 // again (reissueLookAfterHoldStop): the look's own start, its number, its check instance and its
 // look id, marked as the start of a look that is open already, which ends the hold of the claim
-// without waiting for the gate's opening. Nothing is queued where a start of the look that holds
-// waits already, where the look ended or its check closed, where the claim is not stopped by the
-// hold or is not the look's, or where the issue runs again. Over a handler that returns for every
-// issue in the workflow, the first row fails: the look waits for its bound under a stop the hold
-// does not hold.
+// without waiting for the gate's opening. No start of the look is queued again where a start of
+// the look that holds waits already, where the look ended or its check closed, where the claim is
+// not stopped by the hold or is not the look's, or where the issue runs again; a claim the hold
+// stopped that no look's start ends is started as the opening starts it, which
+// TestWorkHoldOpeningStartsTheClaimsItStoppedOfAMemberInVerifying holds. Over a handler that
+// returns for every issue in the workflow, the first row fails: the look waits for its bound under
+// a stop the hold does not hold.
 func TestWorkHoldStopWrittenAsItsIssueEnteredVerifyingStartsItsLookAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1596,6 +1599,226 @@ func TestWorkHoldStopWrittenAsItsIssueEnteredVerifyingStartsItsLookAgain(t *test
 			}
 		})
 	}
+}
+
+// The claims the close stopped of a member that then entered verifying are started at the
+// opening, whatever phase the member stands in then. The close stops LEGION-213's idle
+// implementer, tester and reviewer while it is in merging, telling each to end its turn with its
+// stop; the member merges into verifying, which starts nobody; and the gate opens. A member in
+// verifying stands at no step, so each claim the hold stopped is given the start of a claim that
+// holds no phase, whose task says the issue's other roles may ask it questions. Once the outbox has
+// run those starts no claim of the member stands suspended: hold, and a next change of the member
+// (StartNextChange) finds none held and writes no start again. The cases:
+//
+//   - the gate's opening;
+//   - the boot's opening of a tree that holds neither (openStoppedClaims), where the opening left no
+//     start of the claims;
+//   - a look of the member's production check holds on the tester: the opening gives the tester no
+//     start, since the look's queued start ends that hold with the look's task alone, and a start
+//     of the opening beside it would be a second task;
+//   - the reviewer's stop, held for its turn, is written only after the member entered verifying
+//     and the opening read the claims, and supervise reports it as a stop after the member's leave
+//     (intake.WorkHoldStopAfterLeave): the reviewer is started then, as the opening starts it;
+//   - the next change comes before the outbox runs the opening's starts: those starts serve the
+//     generation the change leaves, which the outbox's generation fence finishes without ending the
+//     hold, and the change starts no role before its phase, so the change writes each start again
+//     at its new generation, and once those run no claim is held.
+//
+// Over a treeClaims that reads a member in verifying for its architect alone, nothing starts those
+// claims, they stay suspended: hold, and every case fails. Over a workHoldStopAfterLeave that only
+// queues a look's start again for an issue in verifying, the reviewer of the late stop stays
+// suspended: hold, and that case fails; over a StartNextChange that writes no start again, the
+// claims stay suspended: hold after the next change, and its case fails.
+func TestWorkHoldOpeningStartsTheClaimsItStoppedOfAMemberInVerifying(t *testing.T) {
+	t.Parallel()
+	stopped := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+	for _, tc := range []struct {
+		name        string
+		boot        bool
+		look        bool
+		late        bool
+		changeFirst bool
+	}{
+		{name: "the gate's opening"},
+		{name: "the boot's opening", boot: true},
+		{name: "a look of the member's production check holds on the tester", look: true},
+		{name: "the reviewer's stop is written after the member entered verifying and the opening read the claims", late: true},
+		{name: "the next change comes before the outbox runs the opening's starts", changeFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHoldRig(t)
+			engine := rig.engine(config.HoldWork)
+			merging := record.Issue{Key: "LEGION-213", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-208", Parent: new("LEGION-208"), Project: "LEGION", Title: "LEGION-213", Phase: phase.Merging, Generation: 4,
+				Status: PhaseStatus(phase.Merging), Rank: "VLEGION-213"}
+			seedIssue(t, rig.pool, merging)
+			for _, role := range stopped {
+				rig.claim(merging.Key, role, supervise.StateIdle, "")
+			}
+			// openingOf is the start of the opening of issue's role: the no-phase opening task, and for
+			// the reviewer its review round named, `none` for both outside reviewing, as every task
+			// queued for the reviewer ends (namingTheReviewRound).
+			openingOf := func(issue record.Issue, role claim.Role) record.SuperviseRequest {
+				start := otherOpening(issue, role, legionHold.opening(4, 4))
+				if role == claim.RoleReviewer {
+					start.Task, start.RoundNamed = start.Task+" Last reviewed commit: none. Review entry: none.", true
+				}
+				return start
+			}
+
+			// 1. The close stops the member's workers while it is in merging.
+			rig.close(engine, 4)
+			var closed []record.RoleMessage
+			for _, role := range stopped {
+				closed = append(closed, record.RoleMessage{Role: treeRoleToken(t, merging.Key, role), Body: legionHold.workerClose(4), Close: true,
+					Stop: legionHold.messageStop(role, 4, 4)})
+				if !tc.late || role != claim.RoleReviewer {
+					rig.stopsMade(heldClaim{merging.Key, role})
+				}
+			}
+			wantMessages(t, rig.pool, merging.Key, closed)
+
+			// 2. The member merges and enters verifying.
+			verifying := merging
+			verifying.Phase, verifying.Status = phase.Verifying, PhaseStatus(phase.Verifying)
+			seedIssue(t, rig.pool, verifying)
+			var look []record.SuperviseRequest
+			if tc.look {
+				check := verifyingCheck()
+				check.Issue, check.Number, check.MergeSHA, check.Role = verifying.Key, 213, "merge-213", claim.RoleTester
+				putProductionCheck(t, rig.pool, check)
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return engine.enqueue(t.Context(), tx, verifying.Key, record.SuperviseRequest{Op: "start", Tree: verifying.Tree, Role: claim.RoleTester,
+						Generation: 4, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: verifyingLookID, Task: "Production check of LEGION-213: look 1."})
+				})
+				look = superviseRowsOf(t, rig.pool, verifying.Key, "start")
+			}
+
+			// 3. The gate opens.
+			rig.open(engine, 4)
+			if tc.boot {
+				// The opening left no start of the member's claims, as an opening that reads a member
+				// in verifying for its architect alone does; the gate stands open, and the boot finds
+				// the tree holding neither.
+				if _, err := rig.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'supervise'`, verifying.Key); err != nil {
+					t.Fatalf("take the opening's starts of %s out: %v", verifying.Key, err)
+				}
+				rig.boot(engine)
+			}
+			if tc.late {
+				// The opening read the reviewer idle and started nothing of it; its stop is written now,
+				// and supervise reports it as a stop after the member's leave, whatever the tree's record
+				// shows (supervise's holdReadAfterStop).
+				rig.stopsMade(heldClaim{verifying.Key, claim.RoleReviewer})
+				applyMirrored(t, rig.pool, engine, "work-hold-stop-after-leave", intake.WorkHoldStopAfterLeave{Issue: verifying.Key,
+					Claim: claim.Token(treeRoleToken(t, verifying.Key, claim.RoleReviewer)), Version: 4})
+			}
+			// One start for each claim the hold stopped, in token order, the order treeClaims reads the
+			// stored claims of a member in verifying in, and the late stop's start after the opening's.
+			order := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
+			if tc.late {
+				order = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+			}
+			var want []record.SuperviseRequest
+			for _, role := range order {
+				if !tc.look || role != claim.RoleTester {
+					want = append(want, openingOf(verifying, role))
+				}
+			}
+			starts := holdStartsOf(t, rig.pool, verifying.Key)
+			if tc.look {
+				var looks []record.SuperviseRequest
+				for _, start := range superviseRowsOf(t, rig.pool, verifying.Key, "start") {
+					if start.CheckLook != 0 {
+						looks = append(looks, start)
+					}
+				}
+				if !reflect.DeepEqual(looks, look) {
+					t.Errorf("the look's starts of %s after the opening are %s, want %s as it was: its start ends the tester's hold", verifying.Key, asJSON(looks), asJSON(look))
+				}
+			}
+			if !tc.changeFirst {
+				holdEndingStartsRun(t, rig.pool, verifying.Key)
+				if held := heldClaimsOf(t, rig.pool, verifying.Key); len(held) != 0 {
+					t.Errorf("after the opening and the outbox's run of its starts the claims of %s in verifying that stand suspended: hold are %v, want none: the opening starts each claim the hold stopped",
+						verifying.Key, held)
+				}
+			}
+			if !reflect.DeepEqual(starts, want) {
+				t.Errorf("the opening's starts of %s in verifying are\n %s\nwant each claim the hold stopped started with the no-phase opening task\n %s",
+					verifying.Key, asJSON(starts), asJSON(want))
+			}
+
+			// 4. A next change of the member finds no claim of it held.
+			waiting := storedIssue(t, rig.pool, verifying.Key)
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartNextChange(ctx, tx, waiting, nil, ChangeInPlace(waiting))
+			}); err != nil {
+				t.Fatalf("StartNextChange of %s: %v", verifying.Key, err)
+			}
+			changed := storedIssue(t, rig.pool, verifying.Key)
+			if changed.Generation != 5 || changed.Phase != phase.Admitted {
+				t.Fatalf("%s after its next change stands in %s at generation %d, want admitted at generation 5: the case's own premise",
+					verifying.Key, changed.Phase, changed.Generation)
+			}
+			var again []record.SuperviseRequest
+			for _, start := range holdStartsOf(t, rig.pool, verifying.Key) {
+				if start.Generation == changed.Generation {
+					again = append(again, start)
+				}
+			}
+			// Each start the change writes again, in claim.Roles order, the order treeClaims reads the
+			// roles of a member that runs again in; none where the outbox has run the opening's.
+			var wantAgain []record.SuperviseRequest
+			if tc.changeFirst {
+				for _, role := range stopped {
+					wantAgain = append(wantAgain, openingOf(changed, role))
+				}
+			}
+			if !reflect.DeepEqual(again, wantAgain) {
+				t.Errorf("the next change of %s writes the starts\n %s\nat its new generation, want\n %s", verifying.Key, asJSON(again), asJSON(wantAgain))
+			}
+			holdEndingStartsRun(t, rig.pool, verifying.Key)
+			if held := heldClaimsOf(t, rig.pool, verifying.Key); len(held) != 0 {
+				t.Errorf("the next change of %s finds its claims %v suspended: hold once the outbox has run its starts, want none: no hold stands", verifying.Key, held)
+			}
+		})
+	}
+}
+
+// holdEndingStartsRun is the outbox having run each start of issue that ends the hold of a claim
+// the hold stopped: a start of the work hold's opening (record.SuperviseRequest.Opening) at the
+// generation the issue's record stands at, since the outbox's generation fence finishes one of an
+// earlier generation without acting, or a production check's look (CheckLook), which that fence
+// does not read. The claim of the start's role no longer stands suspended by the hold
+// (internal/daemon's startOfAHeldClaim, supervise.Machine.EndHold).
+func holdEndingStartsRun(t *testing.T, pool *pgxpool.Pool, issue string) {
+	t.Helper()
+	stands := storedIssue(t, pool, issue)
+	for _, start := range superviseRowsOf(t, pool, issue, "start") {
+		if start.CheckLook == 0 && (start.Opening == "" || start.Generation != stands.GenerationOf("start", start.Role)) {
+			continue
+		}
+		if _, err := pool.Exec(t.Context(), `update claims set state = 'idle', suspended_by = '' where token = $1 and state = 'suspended' and suspended_by = 'hold'`,
+			treeRoleToken(t, issue, start.Role)); err != nil {
+			t.Fatalf("end the hold of the %s of %s: %v", start.Role, issue, err)
+		}
+	}
+}
+
+// heldClaimsOf is the role of each claim of issue stored suspended by the work hold, by role.
+func heldClaimsOf(t *testing.T, pool *pgxpool.Pool, issue string) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select role from claims where issue = $1 and state = 'suspended' and suspended_by = 'hold' order by role`, issue)
+	if err != nil {
+		t.Fatalf("read the claims of %s the work hold holds: %v", issue, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the claims of %s the work hold holds: %v", issue, err)
+	}
+	return held
 }
 
 // H28: a held tree that is admitted again is not held by its last generation's hold. The

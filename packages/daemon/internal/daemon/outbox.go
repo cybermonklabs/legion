@@ -6987,15 +6987,17 @@ func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, i
 // ends the hold for the claim (supervise.Machine.EndHold) with its own task alone, and goes on as
 // an ordinary start: no opening's sentences, and not the task the claim kept before the stop,
 // which is work of a phase the issue has left. It gives way to no start of the opening and waits
-// for none. A start of the opening queued for the claim finishes at the outbox's fences before it
-// reaches the claim, not at openingStartFindsNoHold: at the phase fence where it carries a phase
-// the issue has left, else at the fence of an issue out of the workflow (record.OutOfWorkflow),
-// both in the outbox's supervise. An operator's task the claim kept goes first, and this start's
-// delivery waits behind it (EndHold). A close that spared the claim of the retro's agent or of the
-// look's role, where the hold had stopped it, leaves its hold to this start. So does a hold's stop
-// of the retro's agent written after a close that read the agent working, and of a look's role
-// written as its issue entered verifying: the workflow queues the retro's start, or the look's
-// start again, then (workflow's workHoldStopAfterLeave).
+// for none. A start of the opening queued for the claim finishes before it reaches the claim: at
+// the phase fence where it carries a phase the issue has left, at the fence of an issue out of the
+// workflow (record.OutOfWorkflow), both in the outbox's supervise, and for a start that carries no
+// phase of an issue waiting in verifying at openingStartFindsNoHold, since this start ended the
+// hold. The opening writes no start of the opening for the claim of the check's role while a look
+// of the check holds (workflow's openHeldClaims). An operator's task the claim kept goes first,
+// and this start's delivery waits behind it (EndHold). A close that spared the claim of the
+// retro's agent or of the look's role, where the hold had stopped it, leaves its hold to this
+// start. So does a hold's stop of the retro's agent written after a close that read the agent
+// working, and of a look's role written as its issue entered verifying: the workflow queues the
+// retro's start, or the look's start again, then (workflow's workHoldStopAfterLeave).
 //
 // Any other start reads the role's queued rows, the tree root and the tree's record of its hold in
 // one transaction (heldStartRead), and then:

@@ -206,7 +206,11 @@ func retroStartQueued(queued record.RoleRun, run uint64) bool {
 // into verifying, committed while the process stopped. The hold holds no work of such an issue, so
 // no stop of the hold stands for that claim. An issue that runs again, or that the record does
 // not hold, is left as it is. An issue waiting in verifying gets the start of its production
-// check's current look where the stop cut that look (reissueLookAfterHoldStop). For an issue out
+// check's current look where the stop cut that look (reissueLookAfterHoldStop), and each other
+// claim of it the hold stopped is started as the opening starts it, where the tree's hold no
+// longer stands (openStoppedClaimsIn): supervise reports the stop of a claim of such an issue here
+// whatever the tree's record shows, never as a stop after the opening (workHoldOpened), and so
+// nothing else starts a claim whose stop was written after the opening read it. For an issue out
 // of the workflow: a close that read the claim working found the retro of the issue's run running
 // (retroAtClose) and queued no start of it, and the hold's opening starts no claim of an issue out
 // of the workflow (treeClaims), so the retro, its turn cut, would wait for its bound and lose its
@@ -227,19 +231,31 @@ func retroStartQueued(queued record.RoleRun, run uint64) bool {
 //   - the checking role of the issue's production check, whether the issue waits in verifying or
 //     a child's close spared that role where its pull request merged (the roles leave spares): its
 //     look's start ends it, as for the retro, the start the look queued, or for a stop written as
-//     the issue entered verifying over the look's turn the start this handler queues again;
-//   - every other claim: the leave's own row takes the stop over or retires the claim, a child's
-//     issue_close, a park's plain suspend, or a root's linger suspend (beginLinger), and for an
-//     issue waiting in verifying the leave that ends that wait. A root's close spares only retro
-//     agents, so its linger suspend takes over its checking role's stop too, and it runs before
-//     the look's start on the issue's one lane.
+//     the issue entered verifying over the look's turn the start this handler queues again. In
+//     verifying that holds while a look of the check holds, and the hold's opening gives the claim
+//     no start then (openHeldClaims, lookEndsHold); with no look that holds, the claim is as every
+//     other claim of an issue waiting in verifying;
+//   - every other claim of an issue waiting in verifying: the hold's opening starts it with the
+//     start of a claim that holds no phase (openHeldClaims), the gate's or the boot's, and for a
+//     stop written after the gate's opening read the claims this handler starts it so, unless a
+//     hold stands, when the next opening does. A next change of the issue before that start
+//     runs leaves the start at the generation it ends, so the change writes it again
+//     (StartNextChange);
+//   - every other claim of an issue out of the workflow: the leave's own row takes the stop over
+//     or retires the claim, a child's issue_close, a park's plain suspend, or a root's linger
+//     suspend (beginLinger). A root's close spares only retro agents, so its linger suspend takes
+//     over its checking role's stop too, and it runs before the look's start on the issue's one
+//     lane.
 func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact intake.WorkHoldStopAfterLeave) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || record.RunsAgain(*issue) {
 		return intake.Result{}, err
 	}
 	if record.InWorkflow(*issue) {
-		return intake.Result{}, e.reissueLookAfterHoldStop(ctx, tx, *issue, fact)
+		if err := e.reissueLookAfterHoldStop(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStoppedClaimsIn(ctx, tx, issue.Tree, fact.Version, issue.Key)
 	}
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil || open.Agent != fact.Claim {
@@ -271,14 +287,14 @@ func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact int
 // workflow with work that does not run again (record.RunsAgain): its production check's looks run
 // there, and the hold holds none of its work. The stop of fact.Claim was decided while the issue
 // ran, and the issue entered verifying before the read after the stop's write, so the stop can
-// stand over the claim the check's current look started, its turn cut. The opening starts no
-// worker of such a member (treeClaims), so that look would wait for its bound. Its start is
-// queued again where:
+// stand over the claim the check's current look started, its turn cut. The hold's opening gives
+// that claim no start while the look holds (openHeldClaims, lookEndsHold), so that look would wait
+// for its bound. Its start is queued again where:
 //
 //   - the check's current look holds (record.LookHolds over the check's own look and look id): an
 //     open check, its look open, with an id of its own. A check that is closed, a look that ended
-//     or a look with no id of its own leaves nothing to start, and the next look's start or the
-//     issue's leave ends the stop;
+//     or a look with no id of its own leaves nothing to start, and the claim is started as every
+//     other claim the hold stopped (workHoldStopAfterLeave, openHeldClaims);
 //   - fact.Claim is the claim the look's start acts on: the check role's own token, since the
 //     start names no claim (lookStart, record.SuperviseRequest.ClaimOf);
 //   - the stored claim stands stopped by the hold (supervise.HoldStopped);
@@ -306,7 +322,7 @@ func (e *Engine) reissueLookAfterHoldStop(ctx context.Context, tx pgx.Tx, issue 
 		look, id = supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, check.CurrentLookID()
 	}
 	if why := record.WhyLookDoesNotHold(&issue, check, look, id); why != "" {
-		e.logOnCommit(ctx, "workflow: the work hold's stop was written as its issue entered verifying, and no look of the issue's production check is open to start again; the next look's start or the issue's leave ends that stop",
+		e.logOnCommit(ctx, "workflow: the work hold's stop was written as its issue entered verifying, and no look of the issue's production check is open to start again; the claim is started as the hold's opening starts it",
 			"issue", issue.Key, "claim", fact.Claim, "version", fact.Version, "why", why)
 		return nil
 	}
