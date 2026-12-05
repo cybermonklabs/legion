@@ -145,7 +145,11 @@ export function writtenUserTurnAttempts(
     if (!("role" in message) || (message.role !== "user" && message.role !== "custom")) continue;
     if ("tag" in message && typeof message.tag === "string") written.add(message.tag);
   }
-  return handledRecords(entries).filter(({ messageId }) => written.has(messageId));
+  const attempts: { readonly messageId: string; readonly attempt: number }[] = [];
+  for (const { messageId, attempt } of handledRecords(entries)) {
+    if (written.has(messageId)) attempts.push({ messageId, attempt });
+  }
+  return attempts;
 }
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it
