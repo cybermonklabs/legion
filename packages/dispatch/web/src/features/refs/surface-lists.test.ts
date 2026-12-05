@@ -2186,8 +2186,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "selectionSummary(selection)",
   },
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "the page's own word for why a selected session gets no broadcast",
+    file: `${FEATURES}/agents/BroadcastComposer.tsx`,
+    holds: "the composer's own word for why a selected session gets no broadcast",
     written: "note.reason",
   },
   {
@@ -2200,6 +2200,17 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the issue page's box's words for a refusal (`OutlineRefusal`): the composer's words for a refused send or upload, the host's own line for a mark it could not write again, the server's error message, or the wording around it",
     written: "message",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the address the composer put in the draft, written into the outgoing comment on its own line",
+    written: "seed.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds: "the composer's own reason Send is unavailable, not the text of the draft",
+    written: "submitReason",
   },
   {
     file: `${FEATURES}/conversation/held-sends.ts`,
@@ -2230,6 +2241,16 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
+    written: "outcome.reason",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,

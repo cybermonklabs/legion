@@ -149,6 +149,10 @@ const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for th
 // cannot drift apart.
 const MaxBroadcastRecipients = 100
 
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = 10
+
 // KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
 // cannot drift apart.
