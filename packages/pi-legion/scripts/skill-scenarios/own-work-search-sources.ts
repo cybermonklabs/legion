@@ -1,8 +1,14 @@
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type { z } from "zod";
+import {
+  detachedExpansions,
+  SHELL_ASSIGNMENT,
+  type ShellScript,
+  scanShell,
+} from "./controller-shell-scan";
 import { parseGhApi } from "./gh-api";
 import { type Finding, repository, type Step, uuid } from "./own-work-search-model";
 import {
@@ -10,6 +16,7 @@ import {
   type SessionStoreEnvironment,
   SessionStoreFailure,
   type SessionStoreVariable,
+  sessionStoreEnvironment,
   sessionStoreServiceName,
 } from "./rebuild";
 import type { GhRoute } from "./scored-runs-contracts";
@@ -33,14 +40,32 @@ export type Review = {
 };
 export type Comment = {
   id: number;
+  node_id: string;
   pull_request_review_id: number;
   created_at: string;
+  updated_at: string;
+  commit_id?: string;
   original_commit_id: string;
   path: string;
+  position?: number | null;
+  original_position?: number | null;
   line: number | null;
   original_line: number | null;
+  start_line?: number | null;
+  original_start_line?: number | null;
+  side?: string;
+  start_side?: string | null;
   user: { login: string };
   body: string;
+};
+export type IssueComment = {
+  id: number;
+  node_id: string;
+  created_at: string;
+  updated_at: string;
+  body: string;
+  user: { login: string } | null;
+  html_url: string;
 };
 export type StepTask = { task: string; planned?: { name: string }[]; steps: Step[] };
 type Commit = { sha: string; commit: { message: string } };
@@ -54,11 +79,7 @@ export function sessionStores(env: NodeJS.ProcessEnv): SessionStores {
   const services = env.OWN_WORK_SESSION_STORES?.trim().split(/\s*,\s*/) ?? [];
   if (!services.length || services.some((service) => !sessionStoreServiceName.test(service)))
     throw new Error("OWN_WORK_SESSION_STORES must name comma-separated libpq services");
-  const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
-  const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
-  if (!PGSERVICEFILE || !PGPASSFILE)
-    throw new Error("SKILL_REBUILD_PG_SERVICE_FILE and SKILL_REBUILD_PG_PASS_FILE are required");
-  return { services: [...new Set(services)], env: { PATH: env.PATH, PGSERVICEFILE, PGPASSFILE } };
+  return { services: [...new Set(services)], env: sessionStoreEnvironment(env) };
 }
 
 const sessionPathsQuery = `SELECT to_json(path) FROM public.omp_session_files
@@ -69,20 +90,33 @@ const sessionRowsQuery = `SELECT to_json(content) FROM (
   SELECT start_offset, content FROM public.omp_session_files_parts WHERE path = :'session_path'
 ) AS transcript ORDER BY start_offset;`;
 type BodyEdit = { editedAt: string; diff: string | null };
-type EditPage = {
-  errors?: { type?: string; message?: string }[];
-  data?: {
-    repository?: { pullRequest?: { userContentEdits?: { nodes: BodyEdit[] } } };
-  };
-};
+type ReviewEdit = { id: string; databaseId: number; lastEditedAt: string | null };
+type EditNodes = { userContentEdits?: { nodes: BodyEdit[] } };
+type GraphQLPage<T> = { errors?: { type?: string; message?: string }[]; data?: T };
+const [repositoryOwner, repositoryName] = repository.split("/");
+const repositoryArguments = `owner:"${repositoryOwner}",name:"${repositoryName}"`;
+
+/** The revision in force at the cut: the newest edit on or before it. */
+function revisionAt(edits: BodyEdit[], at: string) {
+  const cut = Date.parse(at);
+  return edits
+    .toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt))
+    .findLast((edit) => Date.parse(edit.editedAt) <= cut);
+}
 
 // GitHub includes the creation body as the oldest revision in UserContentEdit.diff.
 export function pullBodyAt(current: string, edits: BodyEdit[], at: string): string | undefined {
   if (edits.length === 0) return current;
-  const ordered = edits.toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt));
-  const cut = Date.parse(at);
-  const selected = ordered.findLast((edit) => Date.parse(edit.editedAt) <= cut);
-  return selected?.diff ?? undefined;
+  return revisionAt(edits, at)?.diff ?? undefined;
+}
+
+/** A comment's or review's body at the cut, with the time of the edit that wrote it; undefined
+ * where the history holds no whole revision on or before the cut. */
+export function commentAt(edits: BodyEdit[], at: string) {
+  const revision = revisionAt(edits, at);
+  return typeof revision?.diff === "string"
+    ? { body: revision.diff, editedAt: revision.editedAt }
+    : undefined;
 }
 
 export class ReadFailure extends Error {
@@ -145,8 +179,8 @@ type GitHubOptions = { headers?: string[] };
 export class Sources {
   constructor(
     private readonly dir: string,
-    private readonly sleep: (ms: number) => Promise<void> = Bun.sleep,
-    private readonly stores?: SessionStores
+    private readonly stores: SessionStores,
+    private readonly sleep: (ms: number) => Promise<void> = Bun.sleep
   ) {}
 
   // Historical source answers can span more days than fit in memory. Capture each once in
@@ -155,15 +189,31 @@ export class Sources {
     const cache = path.join(this.dir, "read-cache");
     const name = createHash("sha256").update(key).digest("hex");
     const file = path.join(cache, `${name}.json`);
-    try {
+    const kept = async () => {
+      // This run wrote the file, as `{ value }`.
       const cached = parseJson(await readFile(file, "utf8")) as { value: T };
       return cached.value;
+    };
+    try {
+      return await kept();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const value = await load();
     await mkdir(cache, { recursive: true, mode: 0o700 });
-    await writeFile(file, JSON.stringify({ value }), { mode: 0o600, flag: "wx" });
+    // The file appears whole, linked from a finished draft: no reader sees half of it.
+    const draft = path.join(cache, `${name}.${randomUUID()}.draft`);
+    await writeFile(draft, JSON.stringify({ value }), { mode: 0o600, flag: "wx" });
+    try {
+      await link(draft, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Another load of this key missed too and wrote first. The first value written wins, so
+      // a key has one value in a run.
+      return kept();
+    } finally {
+      await rm(draft);
+    }
     return value;
   }
 
@@ -260,37 +310,74 @@ export class Sources {
     };
   }
 
+  /** Every node of a GraphQL query's one connection, which pages by `$endCursor`. */
+  private graphqlNodes<D, T>(
+    variables: string[],
+    query: string,
+    nodes: (data: D | undefined) => T[] | undefined,
+    missing: string
+  ): Promise<T[]> {
+    return this.retryRead(async () => {
+      const pages = parseJson(
+        await this.command([
+          "gh",
+          "api",
+          "graphql",
+          "--paginate",
+          "--slurp",
+          ...variables,
+          "-f",
+          `query=${query}`,
+        ])
+      ) as GraphQLPage<D>[];
+      return pages.flatMap((page) => {
+        if (page.errors?.length) {
+          const message = page.errors.map((error) => `${error.type}: ${error.message}`).join("; ");
+          throw rateLimit.test(message) ? new GraphQLRateLimit(message) : new Error(message);
+        }
+        const found = nodes(page.data);
+        if (!found) throw new Error(`GitHub did not supply ${missing}`);
+        return found;
+      });
+    }, "graphql");
+  }
+
   bodyEdits(number: number): Promise<BodyEdit[]> {
-    return this.cached(`body-edits:${number}`, async () => {
-      const [owner, name] = repository.split("/");
-      const query = `query($number:Int!,$endCursor:String){repository(owner:"${owner}",name:"${name}"){pullRequest(number:$number){userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}`;
-      return this.retryRead(async () => {
-        const pages = parseJson(
-          await this.command([
-            "gh",
-            "api",
-            "graphql",
-            "--paginate",
-            "--slurp",
-            "-F",
-            `number=${number}`,
-            "-f",
-            `query=${query}`,
-          ])
-        ) as EditPage[];
-        return pages.flatMap((page) => {
-          if (page.errors?.length) {
-            const message = page.errors
-              .map((error) => `${error.type}: ${error.message}`)
-              .join("; ");
-            throw rateLimit.test(message) ? new GraphQLRateLimit(message) : new Error(message);
-          }
-          const nodes = page.data?.repository?.pullRequest?.userContentEdits?.nodes;
-          if (!nodes) throw new Error(`GitHub did not supply body edit history for PR ${number}`);
-          return nodes;
-        });
-      }, "graphql");
-    });
+    return this.cached(`body-edits:${number}`, () =>
+      this.graphqlNodes<{ repository?: { pullRequest?: EditNodes } }, BodyEdit>(
+        ["-F", `number=${number}`],
+        `query($number:Int!,$endCursor:String){repository(${repositoryArguments}){pullRequest(number:$number){userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}`,
+        (data) => data?.repository?.pullRequest?.userContentEdits?.nodes,
+        `body edit history for PR ${number}`
+      )
+    );
+  }
+
+  /** When each review of the pull request was last edited, which GitHub's REST reviews omit. */
+  reviewEdits(number: number): Promise<ReviewEdit[]> {
+    return this.cached(`review-edits:${number}`, () =>
+      this.graphqlNodes<
+        { repository?: { pullRequest?: { reviews?: { nodes: ReviewEdit[] } } } },
+        ReviewEdit
+      >(
+        ["-F", `number=${number}`],
+        `query($number:Int!,$endCursor:String){repository(${repositoryArguments}){pullRequest(number:$number){reviews(first:100,after:$endCursor){nodes{id databaseId lastEditedAt} pageInfo{hasNextPage endCursor}}}}}`,
+        (data) => data?.repository?.pullRequest?.reviews?.nodes,
+        `the review edit times of PR ${number}`
+      )
+    );
+  }
+
+  /** The edit history of a comment or a review, by its GraphQL node ID. */
+  commentEdits(node: string): Promise<BodyEdit[]> {
+    return this.cached(`comment-edits:${node}`, () =>
+      this.graphqlNodes<{ node?: EditNodes | null }, BodyEdit>(
+        ["-f", `id=${node}`],
+        "query($id:ID!,$endCursor:String){node(id:$id){... on Comment{userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}",
+        (data) => data?.node?.userContentEdits?.nodes,
+        `the edit history of ${node}`
+      )
+    );
   }
 
   async githubPages<T>(route: string): Promise<T[]> {
@@ -350,7 +437,7 @@ export class Sources {
   }
 
   private async readSession(id: string): Promise<Transcript | undefined> {
-    const { services, env } = this.stores ?? sessionStores(process.env);
+    const { services, env } = this.stores;
     for (const service of services) {
       const rows = (
         await this.sessionQuery(
@@ -666,66 +753,29 @@ export function reviewFooter(review: Review): { session: string; head: string } 
   return undefined;
 }
 
-/** Inspect literal argv without expanding shell variables or executing the recorded command. */
-export function* githubSegments(command: string) {
-  const tokens =
-    /\\\n|&&|\|\||[;|&()\n]|\d*(?:>>?|<(?:<[-<]?)?)|(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[^\s;|&()<>'"`\\])+/g;
-  const unquote = (token: string) =>
-    token.replace(
-      /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs,
-      (_, single, double, bare) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? bare
-    );
-  let words: string[] = [];
-  // A redirection operator takes the next word as its target, which is not an argument.
-  let redirect: string | undefined;
-  const heredocs: { delimiter: string; tabs: boolean }[] = [];
-  let comment = false;
-  for (let match = tokens.exec(command); match; match = tokens.exec(command)) {
-    const token = match[0];
-    if (token === "\\\n") continue;
-    if (comment && token !== "\n") continue;
-    if (/^(?:&&|\|\||[;|&()\n])$/.test(token)) {
-      if (words[0] === "gh") yield words;
-      words = [];
-      redirect = undefined;
-      comment = false;
-      if (token !== "\n") continue;
-      // Each here-document's lines follow the line that opened it; they are input, not commands.
-      for (const { delimiter, tabs } of heredocs.splice(0)) {
-        let line: string;
-        do {
-          const start = tokens.lastIndex;
-          const end = command.indexOf("\n", start);
-          tokens.lastIndex = end < 0 ? command.length : end + 1;
-          line = command.slice(start, end < 0 ? undefined : end);
-        } while (
-          (tabs ? line.replace(/^\t+/, "") : line) !== delimiter &&
-          tokens.lastIndex < command.length
-        );
-      }
-    } else if (/^\d*[<>]/.test(token)) {
-      redirect = token;
-    } else if (redirect) {
-      if (/^\d*<<-?$/.test(redirect))
-        heredocs.push({ delimiter: unquote(token), tabs: redirect.endsWith("-") });
-      redirect = undefined;
-    } else {
-      if (token.startsWith("#")) {
-        comment = true;
-        continue;
-      }
-      const word = unquote(token);
-      // Reserved words such as `then` and leading assignments come before the command name.
-      if (
-        !words.length &&
-        (/^(?:!|\{|if|then|elif|else|do|while|until|time)$/.test(token) ||
-          /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
-      )
-        continue;
-      words.push(word);
+/** Each `gh` command of a recorded shell command, as its words, in the order the shell runs them:
+ * the commands of a command's substitutions before the command. Nothing is expanded or run: each
+ * expansion is the scanner's unknown character, and a here-document's lines are input. */
+export function* githubSegments(command: string): Generator<string[]> {
+  yield* githubCommands(scanShell(command));
+}
+
+function* githubCommands(script: ShellScript): Generator<string[]> {
+  for (const { commands } of script.pipelines) {
+    for (const { words, targets, inputs, group } of commands) {
+      const substitutions: ShellScript[] = [];
+      // A here-string's substitutions run as well; the scanner reads no here-document's lines.
+      for (const holder of [...words, ...targets.map(({ word }) => word), ...inputs])
+        detachedExpansions(holder, substitutions);
+      for (const substitution of substitutions) yield* githubCommands(substitution);
+      // Leading assignments and the reserved word `time` come before the command name.
+      const name = words.findIndex(({ raw }) => raw !== "time" && !SHELL_ASSIGNMENT.test(raw));
+      if (name >= 0 && words[name]?.value === "gh")
+        yield words.slice(name).map(({ value }) => value);
+      if (group) yield* githubCommands(group);
     }
   }
-  if (words[0] === "gh") yield words;
+  for (const expansion of script.expansions) yield* githubCommands(expansion);
 }
 
 export function githubApiRequest(argv: readonly string[]) {

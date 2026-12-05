@@ -186,8 +186,9 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included.
 // The creatable_since that blocks.json declares is later than this build's version, so the first
-// upload is refused with 400 INVALID_MARKDOWN. The same server then takes the upload when the
-// test lets it create staged blocks (pmdoc.CreateStagedForTest), and the read uses that version.
+// upload is refused as this release refuses it: 400 INVALID_MARKDOWN, saying this build reads the
+// block but cannot write it yet. The same server then takes the upload when the test lets it
+// create staged blocks (pmdoc.CreateStagedForTest), and the read uses that version.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"

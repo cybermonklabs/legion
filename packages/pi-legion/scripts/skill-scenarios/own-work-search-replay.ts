@@ -6,6 +6,7 @@ import {
   historicalCheckPath,
   pullIssue,
   type SearchIndex,
+  type Timeline,
   verificationBlocksPath,
   verificationTextPath,
 } from "./own-work-search-index";
@@ -30,8 +31,11 @@ import {
   validateCase,
 } from "./own-work-search-model";
 import {
+  type Comment,
   type Compare,
+  commentAt,
   findings,
+  type IssueComment,
   type Pull,
   type PullSnapshot,
   pullBodyAt,
@@ -62,6 +66,120 @@ function inReviewWindow(step: Step, submitted: number) {
 function testerCandidate(facts: CaseFacts): Candidate {
   const evidence = testerEvidence(ownCheck(facts), facts.head);
   return { facts, role: "tester", evidence: evidence ? [evidence] : [] };
+}
+
+type Editable = {
+  id: number;
+  node_id: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** What `Promise.all` gives for `reads`, once every one has settled, so that a drop leaves none of
+ * them running. The first rejection in their order is thrown. */
+async function settledAll<T extends readonly unknown[] | []>(
+  reads: T
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  const values: unknown[] = [];
+  for (const read of await Promise.allSettled<unknown>(reads)) {
+    if (read.status === "rejected") throw read.reason;
+    values.push(read.value);
+  }
+  // The values are in the order of the reads, as Promise.all gives them.
+  return values as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
+/** A comment as it read at the cut. A body edited after the cut comes from GitHub's edit history,
+ * with the time of the edit that wrote it as its update time. */
+async function commentAtCut<T extends Editable>(
+  index: SearchIndex,
+  row: T,
+  at: string
+): Promise<T> {
+  if (Date.parse(row.updated_at) <= Date.parse(at)) return row;
+  const edits = await index.commentEdits(row.node_id);
+  // A comment never edited keeps its creation body, whatever else moved its update time.
+  if (!edits.length) return { ...row, updated_at: row.created_at };
+  const revision = commentAt(edits, at);
+  if (!revision)
+    throw new Error(`GitHub's edit history gives no body of comment ${row.id} at the cut`);
+  return { ...row, body: revision.body, updated_at: revision.editedAt };
+}
+/** A review comment as it read at the cut. Its body comes from GitHub's edit history where edited
+ * after the cut, and its commit and diff placement stay at the original values from when it was
+ * posted, since GitHub moves or nulls `commit_id`, `position`, `line` and `start_line` as later
+ * pushes move the pull request. */
+async function reviewCommentAtCut(index: SearchIndex, row: Comment, at: string): Promise<Comment> {
+  const edited = await commentAtCut(index, row, at);
+  return {
+    ...edited,
+    commit_id: edited.original_commit_id,
+    ...(("original_position" in edited || "position" in edited) && {
+      position: edited.original_position ?? null,
+    }),
+    line: edited.original_line,
+    ...(("original_start_line" in edited || "start_line" in edited) && {
+      start_line: edited.original_start_line ?? null,
+    }),
+  };
+}
+
+/** Each review's state as it stood at the cut. GitHub replaces a dismissed review's state with
+ * `DISMISSED` in place; its `review_dismissed` timeline event records when it was dismissed and
+ * the state it had before. */
+function reviewStatesAtCut(
+  number: number,
+  rows: readonly Review[],
+  events: readonly Timeline[],
+  cut: number
+): Review[] {
+  const dismissals = new Map<number, { time: number; state?: string }[]>();
+  for (const event of events) {
+    if (event.event !== "review_dismissed") continue;
+    const reviewId = event.dismissed_review?.review_id;
+    const time = Date.parse(event.created_at ?? "");
+    if (typeof reviewId !== "number" || !Number.isFinite(time)) continue;
+    const list = dismissals.get(reviewId) ?? [];
+    list.push({ time, state: event.dismissed_review?.state?.toUpperCase() });
+    dismissals.set(reviewId, list);
+  }
+  return rows.map((row) => {
+    if (row.state !== "DISMISSED") return row;
+    const matched = dismissals.get(row.id);
+    if (!matched?.length)
+      throw new Error(
+        `GitHub's timeline of PR ${number} gives no dismissal record for review ${row.id}`
+      );
+    // Dismissed at or before the cut: it was already DISMISSED at the cut.
+    if (matched.some(({ time }) => time <= cut)) return row;
+    // Dismissed after the cut: restore the state recorded on the earliest dismissal after the cut.
+    const earliest = matched.reduce((first, next) => (next.time < first.time ? next : first));
+    if (!earliest.state)
+      throw new Error(
+        `GitHub's timeline of PR ${number} gives no prior state for dismissed review ${row.id}`
+      );
+    return { ...row, state: earliest.state };
+  });
+}
+
+/** The reviews as they read at the cut. GitHub's REST reviews hold no edit time, so GraphQL gives
+ * each review's last edit, and a body edited after the cut comes from its edit history. */
+async function reviewsAtCut(index: SearchIndex, number: number, rows: Review[], at: string) {
+  if (!rows.length) return rows;
+  const cut = Date.parse(at);
+  const edited = new Map((await index.reviewEdits(number)).map((node) => [node.databaseId, node]));
+  return settledAll(
+    rows.map(async (row) => {
+      const node = edited.get(row.id);
+      if (!node) throw new Error(`GitHub's GraphQL reviews of PR ${number} omit review ${row.id}`);
+      if (!node.lastEditedAt || Date.parse(node.lastEditedAt) <= cut) return row;
+      const revision = commentAt(await index.commentEdits(node.id), at);
+      if (!revision)
+        throw new Error(`GitHub's edit history gives no body of review ${row.id} at the cut`);
+      return { ...row, body: revision.body };
+    })
+  );
 }
 
 export class Replay {
@@ -146,7 +264,7 @@ export class Replay {
       baseCommit =
         typeof recordedBaseCommit === "string" && RECORD_HEAD.test(recordedBaseCommit)
           ? recordedBaseCommit
-          : await baseAt(`${base}\0${turn.at}`);
+          : (await baseAt(`${base}\0${turn.at}`))?.sha;
       if (baseCommit && RECORD_HEAD.test(baseCommit))
         compare = await readCompare(`${baseCommit}...${head}`);
     } catch (error) {
@@ -297,14 +415,15 @@ export class Replay {
       );
       return false;
     }
-    const baseCommit = facts.baseCommit;
-    if (!RECORD_HEAD.test(baseCommit)) {
+    const baseMissing = () => {
       note(
         "base-commit-at-cut",
         `${issue} #${pull.number} ${turn.at}: no commit of ${pull.base.ref} could be read at the cut.`
       );
       return false;
-    }
+    };
+    const baseCommit = facts.baseCommit;
+    if (!RECORD_HEAD.test(baseCommit)) return baseMissing();
     const [allReviews, allComments, allIssueRows, handoffReads, github] = await Promise.all([
       reviews(pull.number),
       comments(pull.number),
@@ -312,11 +431,44 @@ export class Replay {
       this.handoffsAt(issue, turn.at),
       githubReads(this.index, facts, facts.changedFiles ?? facts.anchors),
     ]);
-    const reviewRows = allReviews.filter(
+    if (!github) return baseMissing();
+    let visibleReviews = allReviews.filter(
       (row) => row.submitted_at && Date.parse(row.submitted_at) <= cut
     );
-    const commentRows = allComments.filter((row) => Date.parse(row.created_at) <= cut);
-    const issueRows = allIssueRows.filter((row) => Date.parse(row.created_at) <= cut);
+    if (visibleReviews.some((row) => row.state === "DISMISSED")) {
+      try {
+        visibleReviews = reviewStatesAtCut(
+          pull.number,
+          visibleReviews,
+          await this.index.timeline(pull.number),
+          cut
+        );
+      } catch (error) {
+        note("review-timeline-at-cut", `${issue} #${pull.number} ${turn.at}: ${String(error)}`);
+        return false;
+      }
+    }
+    let reviewRows: Review[];
+    let commentRows: Comment[];
+    let issueRows: IssueComment[];
+    try {
+      [reviewRows, commentRows, issueRows] = await settledAll([
+        reviewsAtCut(this.index, pull.number, visibleReviews, turn.at),
+        settledAll(
+          allComments
+            .filter((row) => Date.parse(row.created_at) <= cut)
+            .map((row) => reviewCommentAtCut(this.index, row, turn.at))
+        ),
+        settledAll(
+          allIssueRows
+            .filter((row) => Date.parse(row.created_at) <= cut)
+            .map((row) => commentAtCut(this.index, row, turn.at))
+        ),
+      ]);
+    } catch (error) {
+      note("comment-at-cut", `${issue} #${pull.number} ${turn.at}: ${String(error)}`);
+      return false;
+    }
     facts.handoffReads = handoffReads;
     facts.policy = github.policy;
     const routes: PullSnapshot["routes"] = [
@@ -596,7 +748,7 @@ export function caseFor(
     commit: head,
     at: turn.at,
     session: { path: facts.sessionPath, entry: turn.entry },
-    // The stage reads these at the case's cut; C4 seeds the raw documents, not the block view.
+    // The stage reads these at the case's cut; the rig seeds the raw documents, not the block view.
     dispatchReads: [
       ...caseIssueReads(issue),
       `/api/v1/issues/${issue}/artifacts`,

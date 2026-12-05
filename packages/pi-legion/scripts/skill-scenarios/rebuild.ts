@@ -587,6 +587,16 @@ export type SessionStoreEnvironment = { PATH?: string; PGSERVICEFILE: string; PG
 export type SessionStoreVariable = "session_path" | "session_suffix";
 export const sessionStoreServiceName = /^[a-zA-Z0-9_.-]+$/;
 
+/** psql's whole environment for a session-store read: PATH and the libpq service and password
+ * files the deployment names, so that no other PG setting reaches psql. */
+export function sessionStoreEnvironment(env: Environment): SessionStoreEnvironment {
+  const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
+  const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
+  if (!PGSERVICEFILE || !PGPASSFILE)
+    throw new Error("SKILL_REBUILD_PG_SERVICE_FILE and SKILL_REBUILD_PG_PASS_FILE are required");
+  return { PATH: env.PATH, PGSERVICEFILE, PGPASSFILE };
+}
+
 export class SessionStoreFailure extends Error {
   constructor(
     readonly status: number,
@@ -917,11 +927,7 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
-  const sessionEnv = {
-    PATH: process.env.PATH,
-    PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),
-    PGPASSFILE: required(process.env, "SKILL_REBUILD_PG_PASS_FILE"),
-  };
+  const sessionEnv = sessionStoreEnvironment(process.env);
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
     dispatch: captureDispatch,

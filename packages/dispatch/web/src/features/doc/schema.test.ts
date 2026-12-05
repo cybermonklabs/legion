@@ -57,11 +57,12 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. Version 15 creates `check.branches`, read from 14, so R is 14. Without it,
+// computes it. Version 16 creates `check.branches`, read from 15, so R is 15. Without it,
 // R is 11, from `plan_task.merges`. Removing the newest created attribute drops R to the next
-// one's `since`. Version 16 can also create `plan_role`, read from 13, and `decision`, `reading`,
-// and `ask.shaped`, read from 12. At 16, removing `branches` makes R 13. Removing `plan_role` too
-// makes R 12.
+// one's `since`. Version 17 can also create `check.ci_repo`, read from 14, `plan_role`, read from
+// 13, and `decision`, `reading`, every attribute of `decision` and `ask.shaped`, read from 12. At
+// 17, removing `branches` makes R 14. Removing `ci_repo` too makes R 13, and removing `plan_role`
+// as well makes R 12.
 test("the compiled manifest creates plan and check attributes and stages new blocks and attributes", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -75,7 +76,7 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(15);
+  expect(version).toBe(16);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -88,8 +89,16 @@ test("the compiled manifest creates plan and check attributes and stages new blo
   const check = compiledBlockSchema.types.find(({ name }) => name === "check");
   const subject = check?.attributes.subject;
   const program = check?.attributes.program;
-  if (check === undefined || subject === undefined || program === undefined) {
-    throw new Error("the compiled manifest declares the check block's subject and program");
+  const ciRepo = check?.attributes.ci_repo;
+  if (
+    check === undefined ||
+    subject === undefined ||
+    program === undefined ||
+    ciRepo === undefined
+  ) {
+    throw new Error(
+      "the compiled manifest declares the check block's subject, program and ci_repo"
+    );
   }
   expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
   expect(owner.kind).toBe("string");
@@ -97,6 +106,7 @@ test("the compiled manifest creates plan and check attributes and stages new blo
   expect(merges).toMatchObject({ creatable_since: 12, since: 11 });
   expect(owner).toMatchObject({ creatable_since: 9, since: 8 });
   expect(parent).toMatchObject({ creatable_since: 8, since: 7 });
+  expect(ciRepo.kind).toBe("string");
   for (const attribute of [merges, owner, parent, subject, program]) {
     const { creatable, since } = versionsOf(attribute);
     expect(creatable).toBeLessThanOrEqual(version);
@@ -115,9 +125,9 @@ test("the compiled manifest creates plan and check attributes and stages new blo
   }
   expect(versionsOf(program).since).toBe(versionsOf(subject).since);
   expect(check.attributes.branches).toMatchObject({
-    creatable_since: 15,
+    creatable_since: 16,
     kind: "string",
-    since: 14,
+    since: 15,
   });
 
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
@@ -135,12 +145,15 @@ test("the compiled manifest creates plan and check attributes and stages new blo
       "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
+  expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: 14 });
   expect(planRole.since).toBe(13);
   expect(planRole.creatable_since).toBe(version + 1);
-  for (const element of [decision, reading, shaped]) {
+  for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
     expect(element.since).toBe(12);
     expect(element.creatable_since).toBe(version + 1);
   }
+  const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "check", ["ci_repo"]);
   const withoutTheNewBlocks = (schema: BlockSchema): BlockSchema => {
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
@@ -155,14 +168,18 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     ...compiledBlockSchema,
     types: compiledBlockSchema.types.filter(({ name }) => name !== "plan_role"),
   };
-  const withoutBranchesOrPlanRole = withoutAttributes(withoutPlanRole, "check", ["branches"]);
-  const withoutStaged = withoutTheNewBlocks(withoutBranches);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(14);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(14);
-  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(13);
-  expect(schemaCreatable(raisedByOne(withoutPlanRole))).toBe(14);
-  expect(schemaCreatable(raisedByOne(withoutBranchesOrPlanRole))).toBe(12);
-  expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(14);
+  const withoutBranchesOrCIRepo = withoutCIRepo(withoutBranches);
+  const withoutBranchesCIRepoOrPlanRole = withoutAttributes(withoutCIRepo(withoutPlanRole), "check", [
+    "branches",
+  ]);
+  const withoutStaged = withoutTheNewBlocks(withoutBranchesOrCIRepo);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(15);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(15);
+  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(14);
+  expect(schemaCreatable(raisedByOne(withoutBranchesOrCIRepo))).toBe(13);
+  expect(schemaCreatable(raisedByOne(withoutPlanRole))).toBe(15);
+  expect(schemaCreatable(raisedByOne(withoutBranchesCIRepoOrPlanRole))).toBe(12);
+  expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(15);
   expect(schemaCreatable(raisedByOne(withoutStaged))).toBe(versionsOf(merges).since);
 });
 

@@ -771,8 +771,11 @@ type AttributedHead struct {
 	LinkedRepo      string
 	MergedAt        *time.Time
 	AttributionRule int
-	// MergeRank is the SQL merge order within the issue. The lowest rank in any
-	// subset identifies its newest merged head.
+	// MergeRank is the SQL merge order within the issue (newestMergeFirst), not a second Go
+	// ordering rule. The lowest rank in any subset identifies its newest merged head: among the
+	// issue's merged rows, among one repository's, its name compared without case, which the
+	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
+	// among the rows on a check's branches.
 	MergeRank int
 }
 

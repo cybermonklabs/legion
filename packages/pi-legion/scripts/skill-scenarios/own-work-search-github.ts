@@ -1,4 +1,4 @@
-import type { GitHubAnswer, SearchIndex } from "./own-work-search-index";
+import type { GitHubAnswer, PullDetails, SearchIndex } from "./own-work-search-index";
 import { type GitHubCheckRun, repository } from "./own-work-search-model";
 import {
   githubApiRequest,
@@ -14,10 +14,23 @@ type Route = PullSnapshot["routes"][number];
 type Rule = { type: string; parameters?: unknown };
 type Protection = { protection?: { required_status_checks?: { checks?: unknown } } };
 type Status = { context: string; state: string; created_at: string; target_url?: string };
-type CheckRun = GitHubCheckRun & {
+/** A repository as a check run's pull request names it. */
+type RunRepo = { id: number; name: string; url: string };
+/** A pull request as a check run names it, with its head and base. */
+type RunPull = {
+  base: { ref: string; repo?: RunRepo | null; sha: string };
+  head: { ref: string; repo?: RunRepo | null; sha: string };
+  id: number;
+  number: number;
+  url: string;
+};
+export type CheckRun = GitHubCheckRun & {
   status: string;
   completed_at?: string | null;
   details_url?: string | null;
+  output?: Record<string, unknown> | null;
+  app?: Record<string, unknown> | null;
+  pull_requests?: RunPull[];
 };
 type CheckSummary = {
   name: string;
@@ -49,8 +62,8 @@ function route<T>(match: string, answer: GitHubAnswer<T>): Route {
 }
 
 // gh v2.98.0's stderr for `gh pr diff`, `gh pr diff --patch` and `gh pr diff --name-only` alike
-// (exit 1, nothing on stdout) where GitHub refuses the pull request's diff, read from
-// cybermonklabs/legion pull requests 4182 (910 files) and 6754 (179 files, 39,851 lines removed).
+// (exit 1, nothing on stdout) where GitHub refuses the pull request's diff: more than 300 files,
+// else more than 20,000 lines.
 const diffRefusals = {
   files: (pull: number) =>
     `could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/${repository}/pulls/${pull})\nPullRequest.diff too_large\n`,
@@ -246,12 +259,111 @@ function requiredNames(rules: GitHubAnswer<Rule[]>, branch: GitHubAnswer<Protect
   return names;
 }
 
-/** Build the GitHub fixture from the turn or immutable commit IDs, never from the current PR head. */
+/** The base branch's answer as at the cut. GitHub serves the branch with its tip at the time of
+ * the read, so the commit that was its tip at the cut takes that tip's place; the other fields
+ * are the policy read at search time. Undefined where the branch had no tip at the cut. */
+async function branchAtCut(index: SearchIndex, base: string, at: string) {
+  const live = await index.githubObject<Protection>(`branches/${branchPath(base)}`);
+  if (!("value" in live)) return live;
+  const commit = await index.baseAt(`${base}\0${at}`);
+  return commit && { ...live, value: { ...live.value, commit } };
+}
+
+// The fields of a GitHub App that its owner can change at any time; GitHub answers them as they
+// are at the time of the read.
+const appSettings: Record<string, true> = {
+  description: true,
+  external_url: true,
+  events: true,
+  permissions: true,
+  updated_at: true,
+};
+
+/** The check runs of a head as they stood at the cut. A run started after the cut is left out, and
+ * so is a run not yet started at the time of the read: GitHub moves a queued run's start time to
+ * when it starts, after the read and so after the cut. A run that had not completed by the cut is
+ * in progress, with no conclusion and no output yet, whether it completed after the cut or is still
+ * running at the time of the read. A run's App is served without its settings. */
+export function runsAtCut(runs: readonly CheckRun[], cut: number): CheckRun[] {
+  return runs.flatMap((run) => {
+    if (
+      !run.started_at ||
+      Date.parse(run.started_at) > cut ||
+      (run.status !== "in_progress" && run.status !== "completed")
+    )
+      return [];
+    const app =
+      run.app &&
+      Object.fromEntries(
+        Object.entries(run.app).filter(([key]) => !Object.hasOwn(appSettings, key))
+      );
+    const atCut = app ? { ...run, app } : run;
+    if (run.completed_at && Date.parse(run.completed_at) <= cut) return [atCut];
+    return [
+      {
+        ...atCut,
+        status: "in_progress",
+        conclusion: null,
+        completed_at: null,
+        ...(run.output && {
+          output: { ...run.output, title: null, summary: null, text: null, annotations_count: 0 },
+        }),
+      },
+    ];
+  });
+}
+
+/** The case's own pull request as each check run of its head named it at the cut, with the head
+ * and base it had then; none where it was closed at the cut or its head is not a branch of this
+ * repository. GitHub names in a check run the open pull requests of the run's branch, with their
+ * head and base at the time of the read, and none once they are closed. Another pull request of
+ * the branch is left out, since nothing records its head and base at the cut. */
+function pullsAtCut(
+  details: PullDetails,
+  events: readonly { event: string; created_at?: string }[],
+  { pull, baseCommit, cut }: { pull: Pull; baseCommit: string; cut: number }
+): RunPull[] {
+  let last: { event: string; time: number } | undefined;
+  for (const { event, created_at } of events) {
+    const time = Date.parse(created_at ?? "");
+    if ((event === "closed" || event === "reopened") && time <= cut && (!last || time >= last.time))
+      last = { event, time };
+  }
+  const { repo: headRepo } = details.head;
+  const { repo: baseRepo } = details.base;
+  if (
+    Date.parse(pull.created_at) > cut ||
+    last?.event === "closed" ||
+    headRepo?.full_name.toLowerCase() !== repository
+  )
+    return [];
+  return [
+    {
+      base: {
+        ref: pull.base.ref,
+        repo: baseRepo && { id: baseRepo.id, name: baseRepo.name, url: baseRepo.url },
+        sha: baseCommit,
+      },
+      head: {
+        ref: pull.head.ref,
+        repo: headRepo && { id: headRepo.id, name: headRepo.name, url: headRepo.url },
+        // The replayed head, as the pull request's own answer gives it.
+        sha: "{{HEAD}}",
+      },
+      id: details.id,
+      number: pull.number,
+      url: details.url,
+    },
+  ];
+}
+
+/** Build the GitHub fixture from the turn or immutable commit IDs, never from the current PR head.
+ * Undefined where the base branch's commit at the cut cannot be read. */
 export async function githubReads(
   index: SearchIndex,
   { pull, head, baseCommit, turn }: { pull: Pull; head: string; baseCommit: string; turn: Turn },
   anchors: string[]
-): Promise<{ routes: Route[]; statusCheckRollup: object[]; policy: PolicyReads }> {
+): Promise<{ routes: Route[]; statusCheckRollup: object[]; policy: PolicyReads } | undefined> {
   const base = pull.base.ref;
   const encodedBase = branchPath(base);
   const pathPattern = [...new Set([encodedBase, encodeURIComponent(base)])]
@@ -261,36 +373,36 @@ export async function githubReads(
   const cut = Date.parse(turn.at);
   const recorded = recordedPolicy(turn, base, pull.number);
   const compare = `compare/${baseCommit}...${head}`;
-  const [rules, protection, checkRuns, commitStatuses, pullDiff] = await Promise.all([
-    recorded.rules ??
-      index.github<Rule[]>(`rules/branches/${encodedBase}?per_page=100`, "flattened"),
-    recorded.protection ?? index.github<Protection>(`branches/${encodedBase}`, "object"),
-    index.github<{ check_runs: CheckRun[] }[]>(
-      `commits/${head}/check-runs?filter=all&per_page=100`,
-      "pages"
-    ),
-    index.github<Status[]>(`commits/${head}/statuses?per_page=100`, "cached-pages"),
-    index
-      .github<string>(compare, "text", "application/vnd.github.diff")
-      .then(async (diff): Promise<Record<"diff" | "patch" | "names", GitHubAnswer<string>>> => {
-        const refusal = "value" in diff ? diffRefusal(diff.value, pull.number) : undefined;
-        // gh reads the same diff for all three forms. A refused one never reads the patch, which
-        // can run to hundreds of megabytes.
-        if (refusal) return { diff: refusal, patch: refusal, names: refusal };
-        const patch = await index.github<string>(compare, "text", "application/vnd.github.patch");
-        return { diff, patch, names: { value: anchors.join("\n") } };
-      }),
-  ]);
+  const [rules, protection, checkRuns, commitStatuses, pullDiff, details, events] =
+    await Promise.all([
+      recorded.rules ?? index.githubItems<Rule>(`rules/branches/${encodedBase}?per_page=100`),
+      recorded.protection ?? branchAtCut(index, base, turn.at),
+      index.githubObjectPages<{ check_runs: CheckRun[] }>(
+        `commits/${head}/check-runs?filter=all&per_page=100`
+      ),
+      index.githubPages<Status>(`commits/${head}/statuses?per_page=100`),
+      index
+        .githubMedia(compare, "application/vnd.github.diff")
+        .then(async (diff): Promise<Record<"diff" | "patch" | "names", GitHubAnswer<string>>> => {
+          const refusal = "value" in diff ? diffRefusal(diff.value, pull.number) : undefined;
+          // gh reads the diff for `gh pr diff` and `--name-only`, and the patch for `--patch`. A
+          // refused diff refuses all three and never reads the patch, which can run to hundreds of
+          // megabytes; a failed diff read fails `--name-only` too.
+          if (refusal) return { diff: refusal, patch: refusal, names: refusal };
+          const patch = await index.githubMedia(compare, "application/vnd.github.patch");
+          return { diff, patch, names: "value" in diff ? { value: anchors.join("\n") } : diff };
+        }),
+      index.pull(pull.number),
+      index.issueEvents(pull.number),
+    ]);
+  if (!protection) return undefined;
+  const pulls = pullsAtCut(details, events, { pull, baseCommit, cut });
   const runs =
     "value" in checkRuns
-      ? checkRuns.value
-          .flatMap((page) => page.check_runs)
-          .flatMap((run) => {
-            if (!run.started_at || Date.parse(run.started_at) > cut) return [];
-            if (run.completed_at && Date.parse(run.completed_at) > cut)
-              return [{ ...run, status: "in_progress", conclusion: null, completed_at: null }];
-            return [run];
-          })
+      ? runsAtCut(
+          checkRuns.value.flatMap((page) => page.check_runs),
+          cut
+        ).map((run) => ({ ...run, pull_requests: pulls }))
       : [];
   const statuses =
     "value" in commitStatuses

@@ -707,14 +707,16 @@ class Scanner {
   }
 }
 
-function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
+export function detachedExpansions(word: Pick<ShellWord, "expansions">, into: ShellScript[]): void {
   for (const { substitution, alternatives } of activeShellExpansions(word)) {
     if (substitution !== undefined) into.push(substitution.script);
     for (const { word: arm } of alternatives ?? []) detachedExpansions(arm, into);
   }
 }
 
-export function* activeShellExpansions({ expansions }: ShellWord): Iterable<ShellExpansion> {
+export function* activeShellExpansions({
+  expansions,
+}: Pick<ShellWord, "expansions">): Iterable<ShellExpansion> {
   if (expansions === undefined) return;
   // Keep the reader's order: top-level substitutions, then parameter arms.
   for (const expansion of expansions) if (expansion.substitution !== undefined) yield expansion;

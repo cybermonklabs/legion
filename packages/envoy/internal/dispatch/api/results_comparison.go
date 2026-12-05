@@ -53,10 +53,11 @@ func (s *server) resultsNow() time.Time {
 // A `before_merge` check is compared with every pull request head Dispatch holds for the
 // check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
 // attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. The issue a result was recorded on counts for nothing
-// here, so a child's pull request never answers for a check of its parent. A child carrying part
-// of a parent's requirement proves it with a check of its own whose `serves` names that
-// requirement.
+// which the attribution can never give it. A check CI proves that names its repository in
+// `ci_repo` is compared with the heads of that repository alone (headBases, R3). The issue a
+// result was recorded on counts for nothing here, so a child's pull request never answers for a
+// check of its parent. A child carrying part of a parent's requirement proves it with a check of
+// its own whose `serves` names that requirement.
 //
 // An `after_merge` check is compared with the branch the check's issue's newest merged pull
 // request merged into, and with the repository's default branch where the work has reached it,
@@ -150,6 +151,10 @@ type comparisonReader struct {
 	bases          map[comparisonKey]comparison
 	issueHeads     map[string][]delivery.AttributedHead
 	partBranches   map[string]model.CheckBranchSet
+	// ciScopes is the scope of the repository each check CI proves names in `ci_repo`
+	// (ciRepoScopeOf), by block id, which deriveCIResults records before it compares any check
+	// (ciRepoScope); a check it does not hold is compared with every repository's heads.
+	ciScopes map[string]string
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -189,9 +194,10 @@ type comparisonReader struct {
 	askedPulls map[[2]string]struct{}
 }
 
-// An empty branches key means a whole-issue check for before_merge comparisons.
+// An empty branches key means a whole-issue check for before_merge comparisons, and an empty repo
+// key a check that names no repository in `ci_repo` (ciRepoScope).
 type comparisonKey struct {
-	issue, when, branches string
+	issue, when, branches, repo string
 }
 
 // noCommitNamed is the `at` of a read that named no commit, which is every read but the one a
@@ -301,6 +307,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
 		partBranches: map[string]model.CheckBranchSet{},
+		ciScopes:     map[string]string{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -370,7 +377,16 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 }
 
 // comparedWith returns a check's bases, memoized by issue, when and, for a
-// before_merge check, its branch scope.
+// before_merge check, its branch scope and its repository scope.
+//
+// The repository scope is the repository a check CI proves names in `ci_repo`, under its
+// canonical name and lower-cased (ciRepoScope), and "" for every other check: such a check
+// compares with that repository's heads alone (headBases), so two checks naming one repository
+// share one list, and neither shares the list of a check that names none. deriveCIResults records
+// that scope before it compares any check, and answer reads the same one. learn reads the bases
+// before that, unscoped for every `before_merge` check; a check CI proves holds no recorded result
+// for learn to place, so that read places nothing of it, and the memo it leaves under the
+// unscoped key is the one an ordinary check reads.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -378,7 +394,8 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	key := comparisonKeyFor(check)
+	scope := c.ciRepoScope(check)
+	key := comparisonKeyFor(check, scope)
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()
@@ -387,7 +404,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 		compared, held := c.bases[key]
 		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
-				compared = c.headBases(ctx, check)
+				compared = c.headBases(ctx, check, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}

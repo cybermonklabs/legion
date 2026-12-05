@@ -1,12 +1,10 @@
 import { expect, it } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { at, noStores, reader } from "./own-work-search-fixtures";
 import { Sources, sessionStores } from "./own-work-search-sources";
-
-const reader = "00000000-0000-4000-8000-000000000002";
-const at = "2026-01-01T12:00:00.000Z";
 
 it("requires named libpq stores and passes only the intended psql environment", () => {
   expect(() => sessionStores({})).toThrow("OWN_WORK_SESSION_STORES");
@@ -77,7 +75,7 @@ if (argv.includes("session_suffix=_${reader}.jsonl")) {
       PGPASSWORD: fixtureSecret("pg"),
       PGDATABASE: "not-for-psql",
     });
-    const sources = new Sources(dir, Bun.sleep, stores);
+    const sources = new Sources(dir, stores);
     await expect(sources.session(reader)).resolves.toEqual({
       path: transcriptPath,
       turns: [{ at, entry: "task", text: "Read the case.", commands: [] }],
@@ -129,15 +127,15 @@ if (Bun.argv.includes("session_suffix=_${reader}.jsonl")) {
     const slept: number[] = [];
     const sources = new Sources(
       dir,
-      async (ms) => {
-        slept.push(ms);
-      },
       sessionStores({
         PATH: dir,
         OWN_WORK_SESSION_STORES: "first",
         SKILL_REBUILD_PG_SERVICE_FILE: "/example/service",
         SKILL_REBUILD_PG_PASS_FILE: "/example/passfile",
-      })
+      }),
+      async (ms) => {
+        slept.push(ms);
+      }
     );
     if (status === 2)
       await expect(sources.session(reader)).resolves.toEqual({ path: transcriptPath, turns: [] });
@@ -151,6 +149,41 @@ if (Bun.argv.includes("session_suffix=_${reader}.jsonl")) {
         .map((row) => JSON.parse(row).code)
     ).toEqual([...codes]);
     expect(slept).toEqual([...waits]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+it("gives two concurrent loads of one key the first value written, and neither throws", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-store-cache."));
+  const route = "issues/12/comments?per_page=100";
+  const secondRead = Promise.withResolvers<void>();
+  const firstServed = Promise.withResolvers<void>();
+  let reads = 0;
+  // Both loads miss the cache: the first read answers only once the second has started, and the
+  // second only once the first load has written its value.
+  class RacingSources extends Sources {
+    override async command() {
+      if (++reads === 1) {
+        await secondRead.promise;
+        return JSON.stringify([["first"]]);
+      }
+      secondRead.resolve();
+      await firstServed.promise;
+      return JSON.stringify([["second"]]);
+    }
+  }
+  try {
+    const sources = new RacingSources(dir, noStores);
+    const first = sources.githubPages<string>(route);
+    const second = sources.githubPages<string>(route);
+    expect(await first).toEqual(["first"]);
+    firstServed.resolve();
+    expect(await second).toEqual(["first"]);
+    expect(reads).toBe(2);
+    expect(await sources.githubPages<string>(route)).toEqual(["first"]);
+    expect(reads).toBe(2);
+    expect(await readdir(path.join(dir, "read-cache"))).toHaveLength(1);
   } finally {
     await rm(dir, { recursive: true });
   }

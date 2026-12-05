@@ -118,21 +118,44 @@ List the libpq service names to search, in lookup order, separated by commas.
 The search uses the same read-only `psql` path as `rebuild.ts`.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` and `SKILL_REBUILD_PG_PASS_FILE` to the libpq files for the read-only account.
 It reads Dispatch with `dispatch` and GitHub with `gh`, paging pull comparisons and the check-run and status lists used for replay.
-To choose a CI variant, it reads only the first 100 check runs at the source commit.
+A CI variant takes its job from the check runs at the source commit that had started by the cut, through the same paged read as the replay.
 Replay records the head's CI at the cut and the diff between the recorded base and head.
+A check run started after the cut is left out, and so is one not yet started when GitHub is read, since GitHub moves a queued run's start time to the time it starts.
+A run that had not completed by the cut is served in progress, with no conclusion and an empty output, whether it completed later or is still running when GitHub is read.
+GitHub names in each check run the open pull requests of the run's branch, with their head and base at the time of the read, and none once they are closed.
+So each check run a case serves names only the case's own pull request, with the head and base it had at the cut, and only where it was open at the cut; another pull request of the branch is left out.
+A check run's App is served without the settings its owner can change at any time: `description`, `external_url`, `events`, `permissions` and `updated_at`.
 If GitHub still returns a server error or resets the diff or patch read after retries, replay returns that error without stopping the search.
+Where the diff read fails, `gh pr diff --name-only` is answered with the same failure, since gh lists the files of the diff it reads.
 A pull request whose diff GitHub refuses (over 300 files or 20,000 lines) is answered with gh's refusal for `gh pr diff`, `--patch` and `--name-only`, and its patch is not read.
 Base rules and protection come from the recorded turn when available.
 Otherwise the search reads current policy and marks it as such in `case-facts.jsonl` and the record counts.
+The base branch's answer read that way keeps its policy fields, but its `commit` is the branch's tip at the cut, not the tip at the time of the read.
+That tip is the commit that the branch's newest change by the cut left it at, from GitHub's repository activity of the branch (`activity?ref=refs/heads/<base>`, every page).
+The branch's commit list up to the cut does not give it: after a later merge into the branch, that list can hold a commit dated before the cut that was not on the branch then.
+Where the branch's newest change by the cut deleted it, or no change came by the cut, the case is dropped as `base-commit-at-cut`.
+So a case shows no later commit or pull request state, and a later rebuild gives the same bytes.
+Each issue comment, review comment and review that a case serves, in its REST and `gh pr view --json` forms, reads as it did at the cut.
+Where one was edited after the cut, its body comes from GitHub's edit history (GraphQL `userContentEdits`), with the time of the edit that wrote it.
+Where that history gives no body at the cut, the case is dropped as `comment-at-cut`.
+Each review comment is served with its original commit and diff placement (`commit_id`, `position`, `line` and `start_line` from `original_*`, with `side` and `start_side` as given), because GitHub moves or nulls those fields on later pushes.
+A comment made on a commit before the cut's head keeps its original place, since nothing records how it moved by the cut.
+Where a review submitted by the cut was dismissed after the cut, its prior state comes from the pull request's `review_dismissed` timeline event (`issues/<n>/timeline`), while one dismissed at or before the cut stays `DISMISSED`.
+Where that timeline cannot be read or omits the dismissal record, the case is dropped as `review-timeline-at-cut`.
 A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
 The judge runs `omp --print` without tools, with a fresh temporary HOME and only the selected provider's environment variables and runtime paths.
 Give it a model credential through the provider's environment (such as `OPENAI_API_KEY`), not the caller's OMP profile.
-Where the model is reached through a gateway, set `OWN_WORK_JUDGE_MODELS` to an Oh My Pi `models.yml` that names the provider's base URL and key command: Oh My Pi reads those from that file, not from the environment, and the search copies it into each judge's fresh HOME.
+Where the model is reached through a gateway, set `OWN_WORK_JUDGE_MODELS` to an Oh My Pi `models.yml` that names the provider's base URL and key command: Oh My Pi reads those from that file, not from the environment.
+The search copies the selected provider's entry of that file, and no other provider's, into each judge's fresh HOME.
+A missing file, or one with no entry for the provider, stops the search rather than counting as a `judge` drop.
 `OWN_WORK_JUDGE_MODEL` defaults to `openai/gpt-6.2-sol`.
 An invalid or failed judgment is tried three times, then counted as a `judge` drop.
 A saved judgment for the same input and rubric is reused.
 `record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
+Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.
+Each line reads `- Review<id>: review <kind>; own-pass <yes|no|unknown>.`, with `; behaviorFindings [<indexes>]` before the full stop where the verdict has finding indexes.
 The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
+`read-cache/` keeps one value for each read in a run: where two loads of one read miss it together, both take the first value written.
 `queries.jsonl` records the reads, `drops.jsonl` records reasons for missing inputs, and `matched-turns.jsonl` indexes candidate turns.
 Keep the output directory outside the checkout: its private files can quote real sessions.
 
@@ -148,7 +171,10 @@ Run only the files in `cases/`: `rebuild-check.jsonl` names every match, mismatc
 Files with a different hash go in `not-to-run/`.
 
 To write the next version of the record, give the same command `--date YYYY-MM-DD`.
-It rereads the complete UTC day **before** that date, keeps listed verdicts, and judges only cases it discovers that were not listed.
+It rereads the complete UTC day **before** that date.
+An act the record lists, on a case row or in its `## Judges` section, keeps that verdict and is not judged again.
+Only an act that the record lists nowhere is judged.
+A `## Judges` line without finding indexes is read as well.
 It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
 Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 

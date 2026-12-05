@@ -1,8 +1,8 @@
 kind: Added
 body: |-
-  Dispatch block schema version 14 reads `check.branches`. Version 15 can create it.
-  Version 15 keeps `plan_role`, `decision`, `reading`, the `decision` attributes, and
-  `ask.shaped` uncreatable until version 16 because their writers are not on `main`.
+  Dispatch block schema version 15 reads `check.branches`. Version 16 can create it.
+  Version 16 keeps `plan_role`, `decision`, `reading`, the `decision` attributes, `ask.shaped`
+  and `check.ci_repo` uncreatable until version 17 because their writers are not on `main`.
   The Dispatch results contract adds `branches` to checks and adds `not_yet_due` and
   `no_pull_request_on_branches` to the comparison and standing reasons.
   Each `branches` entry is a branch name that matches in every repository of the issue, or
