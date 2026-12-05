@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -350,5 +351,190 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		if status == nil || *status != want.status {
 			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
 		}
+	}
+}
+
+// inFlightIndexVersion is 20261205102003_issues_in_flight, the concurrent build of the partial index
+// of the open issues in flight that the priorities read over the stored fields reads.
+const inFlightIndexVersion = 20261205102003
+
+// aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode
+// a concurrent index build takes on its table: each of them conflicts with the ROW EXCLUSIVE every
+// write of the table takes, so a session that holds or asks one holds the table's writers off.
+var aboveShareUpdateExclusive = map[string]bool{
+	"ShareLock": true, "ShareRowExclusiveLock": true, "ExclusiveLock": true, "AccessExclusiveLock": true,
+}
+
+// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues applies 20261205102003_issues_in_flight as the
+// runner applies a marked migration, in one attempt on a connection of its own and outside any
+// transaction (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds an
+// uncommitted write of issues, as a request's transaction does. A concurrent build waits for every
+// transaction that holds a lock on its table when it begins, so the build waits for that one.
+//
+// Once pg_blocking_pids says a backend of the test's database waits behind the second session, which
+// is the build's, the test reads that backend's locks on issues in pg_locks, granted or not. It fails
+// on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds
+// SHARE UPDATE EXCLUSIVE on issues, which a concurrent build holds while it waits. Then a third
+// session writes another issue, outside any transaction, and the test holds that the write commits
+// rather than queue behind the build (lockwaittest.Waiting), and that the build still waits behind
+// the second session once it has. Last, it commits the second session's write and holds that the
+// build's attempt ends without an error, that the runner recorded the migration, and that the index
+// is valid and ready.
+//
+// A pass shows that the boot that applies this migration in production waits for a request's open
+// write of issues and holds off no new one. It does not show how long the build waits.
+//
+// Negative control: the same statement without `concurrently`. Kept as a marked migration, the set
+// does not load: every test that loads it fails with `load migrations: migration
+// 20261205102003_issues_in_flight.up.sql: non-transactional migration must be CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS`, this one before it builds anything. Without the marker too, the
+// runner applies it as an ordinary migration in its transaction, which asks SHARE on issues behind
+// the second session's write, and the test fails naming ShareLock (granted false) and the third
+// session's write, which waits behind the build.
+func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, migrationBefore(t, inFlightIndexVersion))
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PMIF', 'In-flight index build', 'alice@d.example')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+		 values ('PMIF-1', 'PMIF', 1, 'Held by the older write', 'in_progress', '{"kind":"user","id":"alice"}', '00000001'),
+		        ('PMIF-2', 'PMIF', 2, 'Written beside the build', 'todo', '{"kind":"user","id":"alice"}', '00000002')`,
+	} {
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the store: %v", err)
+		}
+	}
+
+	olderConn, older := openWriteTx(t, ctx, db, "older write")
+	if _, err := older.Exec(ctx, `update issues set status = 'testing' where key = 'PMIF-1'`); err != nil {
+		t.Fatalf("the older write of PMIF-1: %v", err)
+	}
+	olderPID := int(olderConn.PgConn().PID())
+
+	built := applyMigrationsAsync(t, ctx, db, inFlightIndexVersion, inFlightIndexVersion)
+	buildPID := testwait.Until(t, "the build of the in-flight index to wait behind the older write of issues", func() (int, bool) {
+		select {
+		case attempts := <-built:
+			t.Fatalf("the build of the in-flight index ended before it waited behind the older write of issues, so nothing of its locks beside a write was read: %+v", attempts)
+		default:
+		}
+		var pid int
+		if err := db.Pool.QueryRow(ctx, `
+			select coalesce((select pid from pg_stat_activity
+			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
+			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
+			t.Fatalf("read which backend waits behind the older write: %v", err)
+		}
+		return pid, pid != 0
+	})
+
+	rows, err := db.Pool.Query(ctx, `
+		select locktype, mode, granted, relation = 'issues'::regclass
+		from pg_locks
+		where pid = $1 and (not granted or relation = 'issues'::regclass)
+		order by granted desc, locktype, mode`, buildPID)
+	if err != nil {
+		t.Fatalf("read the build's locks: %v", err)
+	}
+	type buildLock struct {
+		locktype, mode    string
+		granted, onIssues bool
+	}
+	locks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (buildLock, error) {
+		var l buildLock
+		var onIssues *bool
+		err := row.Scan(&l.locktype, &l.mode, &l.granted, &onIssues)
+		l.onIssues = onIssues != nil && *onIssues
+		return l, err
+	})
+	if err != nil {
+		t.Fatalf("read the build's locks: %v", err)
+	}
+	var read []string
+	holdsShareUpdateExclusive := false
+	for _, l := range locks {
+		read = append(read, fmt.Sprintf("%s %s on issues=%t granted=%t", l.locktype, l.mode, l.onIssues, l.granted))
+		if !l.onIssues {
+			continue
+		}
+		if l.mode == "ShareUpdateExclusiveLock" && l.granted {
+			holdsShareUpdateExclusive = true
+		}
+		if aboveShareUpdateExclusive[l.mode] {
+			t.Errorf("the build of the in-flight index (backend %d) takes %s on issues (granted %t) while it waits behind the older write, above the SHARE UPDATE EXCLUSIVE a concurrent build takes, which holds off every write of issues",
+				buildPID, l.mode, l.granted)
+		}
+	}
+	t.Logf("the build of the in-flight index (backend %d) waits behind the older write (backend %d), with these locks on issues and these waits: %v", buildPID, olderPID, read)
+	if !holdsShareUpdateExclusive {
+		t.Errorf("the build of the in-flight index (backend %d) holds no SHARE UPDATE EXCLUSIVE on issues while it waits behind the older write, which a concurrent build holds: %v", buildPID, read)
+	}
+
+	writer, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the third session: %v", err)
+	}
+	t.Cleanup(func() { writer.Close(context.Background()) })
+	writerPID := int(writer.PgConn().PID())
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(ctx, `update issues set status = 'in_progress' where key = 'PMIF-2'`)
+		wrote <- err
+	}()
+	committed := testwait.Until(t, "the third session's write of PMIF-2 to commit or to wait on a lock", func() (bool, bool) {
+		select {
+		case err := <-wrote:
+			if err != nil {
+				t.Fatalf("the third session's write of PMIF-2: %v", err)
+			}
+			return true, true
+		default:
+		}
+		var waits bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.Waiting+`)`, writerPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether the third session's write waits: %v", err)
+		}
+		return false, waits
+	})
+	if committed {
+		var stillWaits bool
+		if err := db.Pool.QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1))`, buildPID, olderPID).Scan(&stillWaits); err != nil {
+			t.Fatalf("read whether the build still waits behind the older write: %v", err)
+		}
+		if !stillWaits {
+			t.Errorf("the build of the in-flight index (backend %d) no longer waits behind the older write once the third session's write committed, so the write did not overlap the build's wait", buildPID)
+		} else {
+			t.Logf("the third session's write of PMIF-2 (backend %d) committed while the build waited behind the older write", writerPID)
+		}
+	} else {
+		var blockers []int32
+		if err := db.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, writerPID).Scan(&blockers); err != nil {
+			t.Fatalf("read what the third session's write waits behind: %v", err)
+		}
+		t.Errorf("the third session's write of PMIF-2 (backend %d) waits on a lock while the build of the in-flight index waits behind the older write, behind backends %v (the build is %d): the build holds off a write of issues",
+			writerPID, blockers, buildPID)
+	}
+
+	if err := older.Commit(ctx); err != nil {
+		t.Fatalf("commit the older write: %v", err)
+	}
+	attempts := testwait.Receive(t, "the build of the in-flight index to end", built)
+	if !committed {
+		if err := testwait.Receive(t, "the third session's write of PMIF-2 to end", wrote); err != nil {
+			t.Errorf("the third session's write of PMIF-2, after the older write committed: %v", err)
+		}
+	}
+	requireMigrationsApplied(t, attempts, 1, "in-flight index migration")
+	var recorded, valid, ready bool
+	if err := db.Pool.QueryRow(ctx, `
+		select exists (select from schema_migrations where version = $1),
+		       coalesce((select indisvalid from pg_index where indexrelid = to_regclass('issues_in_flight')), false),
+		       coalesce((select indisready from pg_index where indexrelid = to_regclass('issues_in_flight')), false)`,
+		inFlightIndexVersion).Scan(&recorded, &valid, &ready); err != nil {
+		t.Fatalf("read the in-flight index and the record of its migration: %v", err)
+	}
+	if !recorded || !valid || !ready {
+		t.Errorf("after the older write committed, the migration is recorded %t and the index issues_in_flight is valid %t and ready %t, want all three", recorded, valid, ready)
 	}
 }
