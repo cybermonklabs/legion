@@ -1747,31 +1747,24 @@ A tree volume is a PersistentVolumeClaim, so the copy itself runs where that cla
 
 ### Starting fresh when a session is lost or wedged
 
-A provider's content filter asks nothing of the operator.
-Any of the four providers' filters (Anthropic's, OpenAI's, Google's and Amazon Bedrock's) moves the session to the next model of the deployment's own `retry.fallbackChains`, in the same session, and the plugin brings it back to the role's own model an hour later.
-The refusal that lands after the model has already sent text is one of them: Oh My Pi does not walk its chain for that one, because the turn cannot be replayed, so the plugin walks it (`packages/pi-legion/src/model-fallback.ts`).
-Each further refusal of the same model doubles that wait, to at most eight hours, and a clean turn on the model puts it back to one hour.
-The two waits are a pane's and a pod's environment, `LEGION_REFUSAL_COOLDOWN_MS` (3600000, one hour) and `LEGION_REFUSAL_COOLDOWN_MAX_MS` (28800000, eight hours):
-the daemon passes each to the worker it launches while its own environment holds it, and to its own controller, which the same fallback serves; a role told neither runs on those two numbers (`refusalCooldownVariables`, `internal/daemon/specs.go`).
-The plugin writes each arming into the session's own transcript, so a worker the daemon relaunches on that session waits out the time that was left rather than coming back early.
-The return undoes the fallback's own move and nothing after it: a session that no longer runs the model the fallback put it on, because a person's `/model` moved it or a relaunch started it on another model meanwhile, stays on the model it runs.
-The return also sets the thinking level the session ran at before the fallback, as the session's transcript records it: Oh My Pi's switch of the model keeps the fallback model's level for a model that names no default level of its own, so a session that fell back to a model at `max` would otherwise run its own model at `max` after the return.
-A level changed after the fallback's switch, by a person's `/thinking` for example, is not the fallback's move, and the return leaves it.
-The return tells the two apart by level, as Oh My Pi's own restore does: it sets the earlier level only while the transcript's level is still the one the fallback's switch left.
-A `/thinking` to that same level writes no transcript entry, so the return replaces it.
+A provider's failure of a turn asks nothing of the operator.
+One rule holds for every fallback, whichever model fell back to whichever (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the session stays the same, the turn goes on on the next model of the deployment's own `retry.fallbackChains` that is not cooling, the model that failed cools for a fixed time, and the first run after that cooldown ends serves on the role's own model again.
+That holds for any of the four providers' content filters (Anthropic's, OpenAI's `cyber_policy` among OpenAI's, Google's and Amazon Bedrock's) and for every error Oh My Pi walks its chain for, a rate limit or an overload among them.
+One router in Oh My Pi (LINUX-2309) chooses the route each run serves on, keeps every cooldown and makes every return; the plugin makes no switch of model and keeps no cooldown, no deadline and no return of its own (`packages/pi-legion/src/model-fallback.ts`).
+Oh My Pi's settings set how long each cooldown is: OpenAI's `cyber_policy` refusal cools every OpenAI route for `retry.cyberPolicyCooldownMs`, one hour by default, and no request goes to an OpenAI route while that cooldown runs.
+Nothing else ends a cooldown: no prompt of the daemon's, no message, no input.
+Where the failed turn goes on depends on what the failed reply already holds.
+A refusal or an error whose reply holds nothing a replay could repeat, only thinking or text not yet shown, is Oh My Pi's: its router serves the same turn again on the next route that is not cooling, so that turn goes on.
+A reply that already holds shown text, a generated image, a provider's server-side tool call or a tool call of its own cannot be replayed (`#hasReplayUnsafeOutput`, `session/turn-recovery.ts` of the router's build), so Oh My Pi ends the turn there, refused, and cools nothing.
+For a content filter there the plugin records that failure with Oh My Pi (`ctx.models.recordFailure`, of the route that served the turn, with the provider's error text) and does nothing else: Oh My Pi cools that route for the backoff the text reads as, five minutes for a text that names no rate limit, and a longer cooldown the route already has stands.
+The turn that was refused stays refused, and the session's next run, the daemon's task sent again or the next message, serves on the next route of the chain that is not cooling (`extensions/legion-model-fallback-omp.test.ts`, "a refusal after streamed text").
+The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
+If it is, that model cools again.
 
-Every deployment sets `retry.fallbackRevertPolicy: never` beside its `retry.fallbackChains`, wherever it keeps them (the operator's `overlay.yml`, or a `role_config_files` overlay of its own).
-Without it Oh My Pi returns the session to a model it suppressed itself, for a rate limit or for an error it could not classify, as soon as that suppression ends, and its floor for one it cannot time is five minutes, well inside the plugin's hour.
-For a refusal the setting changes nothing, and the reason differs by path.
-A refusal that lands before the model has sent any text is one Oh My Pi walks the chain for itself, and it pins the fallback it walks to, which the revert leaves alone however it is set; that pin ends at the plugin's timed return, a `setModel`, which clears it and puts the session back on the role's own model.
-Before that walk, the pinned build sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
-A refusal that lands after the text Oh My Pi leaves where it is, so the revert has no fallback of its own to move: there the plugin's own `setModel` walks the chain, and the same timed return brings the session back.
-`scripts/e2e/refusal-fallback-omp.sh` measures the difference on a ten-minute cooldown: with the setting, no request at all reaches the refused model between the fifth minute and the tenth, and the first request after the tenth goes to that model again.
-The same proof has two rate-limited panes, each with `retry-after: 60`.
-For a 429 retried by the transport, the host sees only the timeout at its ten-minute first-event budget and suppresses the strong model for its five-minute floor.
-For a 429 with `x-should-retry: false`, the host sees the 429 and suppresses the strong model for sixty seconds.
-Both returns wait for that suppression, not the plugin's refusal cooldown, and the proof bounds the transcript's model switch to one request's cadence after suppression.
-The final-429 pane requests every ten seconds, so ignoring suppression is visible before sixty seconds.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261204-164134`.
+On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
+Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
+A deployment sets its `retry.fallbackChains` where it keeps its settings (the operator's `overlay.yml`, or a `role_config_files` overlay of its own), and no `retry.fallbackRevertPolicy`: the router's build has no such setting, since its router makes every return.
 
 Two commands replace what a provider keeps refusing, and the compaction is the first of them, because a new session loses what the old one held — what the worker learned of its issue, and what it had not pushed or written down yet:
 
@@ -13125,13 +13118,12 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
   a top-level `legion.yaml` key mapping a role (an issue role, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
-  A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys), with `retry.fallbackRevertPolicy: never` beside it ([Starting fresh when a session is lost or wedged](#starting-fresh-when-a-session-is-lost-or-wedged)):
+  A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys) ([Starting fresh when a session is lost or wedged](#starting-fresh-when-a-session-is-lost-or-wedged)):
 
   ```yaml
   # fallback.yml: kubectl -n legion create configmap legion-operator-roles --from-file=fallback.yml
   retry:
     modelFallback: true
-    fallbackRevertPolicy: never
     fallbackChains:
       default: [anthropic/claude-opus-5:xhigh]
   ```
@@ -14165,7 +14157,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261203-095017`, read in its source) wait up to 35 s for another process's lease to go or expire.
+The second measured build and the pinned build (`18.18.6-sami.20261204-164134`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).
