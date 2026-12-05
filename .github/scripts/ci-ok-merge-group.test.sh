@@ -580,6 +580,101 @@ check "uncountable matrix exits non-zero and names the job" \
 fi
 
 if case_; then
+echo "case: judged declares no leg name GitHub never lists: a name expression it cannot read, a nested call"
+# The rule matches each declared leg name to GitHub's listing by its text, and a declared name GitHub
+# never lists keeps its job unfinished until the run's 170-minute bound. GitHub evaluates `github`,
+# `inputs` and `vars` in a job's `name:` (only a skipped job keeps the text), and lists a job of a
+# file that a called file calls as `<caller> / <inner caller> / <job>`. So judged refuses such a
+# job, naming it, or declares for it the names GitHub lists.
+# declares_listed <dir> <job id> <names GitHub lists, JSON> <a name GitHub never lists, JSON>
+declares_listed() {
+  local dir=$1 id=$2 want=$3 never=$4 rc=0 out
+  out=$("$script_dir/ci-ok-merge-group.sh" judged "$dir" 2> "$dir.err") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    contains "$(cat "$dir.err")" "$id"
+    return
+  fi
+  jq -e --argjson want "$want" --argjson never "$never" '
+    [.. | objects | .legs? // empty | .[]] as $legs
+    | ($want - $legs | length) == 0 and ($legs | index($never) | not)
+      and ($legs | all(test("\\$\\{\\{") | not))' <<<"$out" > /dev/null 2>&1 && echo true || echo false
+}
+mkdir -p "$work/named-top" "$work/named-called" "$work/named-matrix" "$work/nested"
+cat > "$work/named-top/ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+  lint:
+    name: lint (${{ github.event_name }})
+    runs-on: ubuntu-24.04-arm
+  ci-ok:
+    runs-on: ubuntu-24.04-arm
+YAML
+check "a job of ci.yaml named lint (\${{ github.event_name }}): refused naming lint, or declared as lint (merge_group)" \
+  "$(declares_listed "$work/named-top" lint '["lint (merge_group)"]' '"lint (${{ github.event_name }})"')"
+for d in named-called named-matrix nested; do
+  cat > "$work/$d/ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+  build:
+    uses: ./.github/workflows/ci-job-build.yaml
+    with:
+      label: arm
+  ci-ok:
+    runs-on: ubuntu-24.04-arm
+YAML
+done
+cat > "$work/named-called/ci-job-build.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      label: {type: string}
+jobs:
+  unit:
+    name: unit (${{ inputs.label }})
+    runs-on: ubuntu-24.04-arm
+YAML
+check "a called job named unit (\${{ inputs.label }}), called with label arm: refused naming unit, or declared as build / unit (arm)" \
+  "$(declares_listed "$work/named-called" unit '["build / unit (arm)"]' '"build / unit (${{ inputs.label }})"')"
+cat > "$work/named-matrix/ci-job-build.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      label: {type: string}
+jobs:
+  legs:
+    name: legs ${{ inputs.label }} (leg ${{ matrix.leg }})
+    strategy:
+      matrix:
+        leg: [1, 2]
+    runs-on: ubuntu-24.04-arm
+YAML
+check "a called matrix job named legs \${{ inputs.label }} (leg \${{ matrix.leg }}): refused naming legs, or declared as build / legs arm (leg 1) and (leg 2)" \
+  "$(declares_listed "$work/named-matrix" legs '["build / legs arm (leg 1)", "build / legs arm (leg 2)"]' '"build / legs ${{ inputs.label }} (leg 1)"')"
+cat > "$work/nested/ci-job-build.yaml" <<'YAML'
+on:
+  workflow_call:
+jobs:
+  inner:
+    uses: ./.github/workflows/ci-job-inner.yaml
+YAML
+cat > "$work/nested/ci-job-inner.yaml" <<'YAML'
+on:
+  workflow_call:
+jobs:
+  unit:
+    runs-on: ubuntu-24.04-arm
+YAML
+check "a called file's job that calls another file: refused naming inner, or declared as build / inner / unit and never as build / inner" \
+  "$(declares_listed "$work/nested" inner '["build / inner / unit"]' '"build / inner"')"
+fi
+
+if case_; then
 echo "case R1 (+NC): a caller listed skipped has ended, its called jobs not expected"
 r1_check() {
   local bin=$1 out=$2
