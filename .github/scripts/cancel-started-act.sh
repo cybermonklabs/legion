@@ -393,8 +393,6 @@ def concluded: .status == "completed";
   }
 JQ
 
-# report_read3: read 3, its last window ending now, and the summary of reads 1 to 3. It sets read3
-# and summary in report's scope.
 report_read3() {
   read3=$(date -u +%s)
   windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
@@ -528,9 +526,6 @@ report() {
   exit "$exit"
 }
 
-# -------------------------------------------------------------------------------------------------
-# Which program runs: the report for `report <since>`, else the removal act when REMOVED_REF is
-# set, else the started act.
 if [ "${1:-}" = report ]; then
   report "${2:-}"
 elif [ -n "${REMOVED_REF:-}" ]; then

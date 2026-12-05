@@ -1,5 +1,4 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
-import { useLocation } from "react-router-dom";
 
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -13,17 +12,10 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
-import { routeHasMargin } from "../refs/page-routes";
+import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  dialogOpen,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -34,6 +26,7 @@ import {
   MIN_MARGIN_WIDTH,
   maxMarginWidth,
 } from "./margin-width";
+import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
@@ -44,30 +37,27 @@ export interface MarginProps {
 }
 
 export function Margin({
-  collapsed = false,
+  collapsed,
   onCollapsedChange,
   onWidthChange,
   width,
 }: MarginProps): ReactNode {
   const model = useMarginSheet();
-  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const { pathname, search } = useLocation();
-  // The new issue page's Details drawer, where the shell draws that page's frame; undefined on
-  // every other page, where the margin is the column it has always been.
-  const drawer = useMarginDrawer();
+  const {
+    columnShown,
+    drawer,
+    hasMargin,
+    isCompactViewport,
+    railShown,
+    width: marginWidth,
+  } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH);
   const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
-  const hasMargin = routeHasMargin(pathname, search);
-  // Collapsed to its rail, the margin stays mounted under it, hidden: an open composer's unsent
-  // draft is still there when the margin comes back. A drawer has no rail: closed, it is gone
-  // from the screen, and Details opens it.
-  const railShown = drawer === undefined && !isCompactViewport && collapsed && hasMargin;
   // Each compose the margin shows - a new one, one a newer selection-bar action had to wait on,
   // or one held for the document the reader came back to - is the reader's to see, so the rail
   // opens for it; collapsing the rail with a compose open keeps it collapsed.
@@ -130,7 +120,6 @@ export function Margin({
   // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
   // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
   // pads the rail's gutter.
-  const columnShown = hasMargin && !collapsed;
   return (
     <>
       {railShown ? (
@@ -150,7 +139,7 @@ export function Margin({
         </aside>
       ) : null}
       <div
-        className={`contents ${columnShown ? "xl:relative xl:order-3 xl:block xl:shrink-0" : "xl:hidden"}`}
+        className={`contents ${columnShown ? MARGIN_COLUMN_CLASS : "xl:hidden"}`}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
       >
