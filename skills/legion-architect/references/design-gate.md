@@ -94,6 +94,7 @@ For each gated step, once every child is filed:
   register with `basis` (its `dispatch://<KEY>/spec`), `basisVersion` and `reason`.
   `open_on_basis` and `pending_on_basis` ask no person.
   A root needing its own approval takes steps 4 to 6.
+  Writing a `requirement` block into a view is refused `REQUIREMENT_BELONGS_TO_ANCESTOR`.
 
 - Refusals record nothing: `VERSION_NOT_IN_DISPATCH` (register the latest version),
   `GATE_STEP_REQUIRED` (name the step),

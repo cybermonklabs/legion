@@ -2118,6 +2118,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   It reads `check`'s `ci_repo`, which version 14 reads and version 17 creates, and refuses a write that adds `ci_repo` to a document that does not already hold it: a build of version 14, 15 or 16 reads it and creates none.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16, and manifest version 16, which writes neither, moved them from 16 to 17 (The type migrations of the block schema, below).
   This build reads and creates `criterion`, the `parent` of `criterion`, `requirement`, `plan_task` and `check`, `requirement`'s `serves`, `plan_task`'s `size` (kind `minutes`), `skills` and `docs`, and an issue in `plan_task`'s `needs`, each from version 16, the version `pmdoc/schema/blocks.json` declares.
+
+- **Stored documents: what stays readable.**
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -7793,10 +7795,10 @@ Each item below names a path with its method and identity, then its purpose.
     And Dispatch refuses a person's approval of a version that breaks the form.
     The reopen still answers `200`, and the repair pass treats an issue an older build reopened the same way.
 
-  The reopen also marks owed each document whose ask blocks wait for it, and the settlement after the reopen opens the ask of a block that has none, credited to its recorded author, retracts a restored ask whose block left its document while the issue was closed, restores a retracted ask whose block came back, and takes into a restored ask the wording that a person gave its block while the issue was closed.
-  For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
-  On a document of an issue Dispatch has not converted to one tree, it also carries an approval to that version, as that version's own write does on an open issue; on a converted issue's query document it carries none, and an approval stands at that version where the version leaves the digest of its query equal to the approved one.
-  A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and, on an unconverted issue's document, carries the approval.
+  - The reopen also marks owed each document whose ask blocks wait for it, and the settlement after the reopen opens the ask of a block that has none, credited to its recorded author, retracts a restored ask whose block left its document while the issue was closed, restores a retracted ask whose block came back, and takes into a restored ask the wording that a person gave its block while the issue was closed.
+    For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
+    On a document of an issue Dispatch has not converted to one tree, it also carries an approval to that version, as that version's own write does on an open issue; on a converted issue's query document it carries none, and an approval stands at that version where the version leaves the digest of its query equal to the approved one.
+    A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and, on an unconverted issue's document, carries the approval.
 
 - `/api/v1/issues/{key}/status-change` (POST; cookie, trusted header, or bearer)
 
