@@ -1286,14 +1286,20 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(rowOf(order[0] ?? ""), "the Escape key, out of the search box").toBeFocused();
+  // Beside the reading column the Inbox's keys move the row the column shows and leave the
+  // focus where the reader put it (`Inbox.tsx`'s `move`, and `j onto a row the window's bottom
+  // edge cuts, beside the reading column` in `Inbox.test.tsx`), so each key below is read on
+  // the row it takes the reader to.
+  const onRow = (id: string, message: string) =>
+    expect(rowOf(id), message).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("j");
-  await expect(rowOf(order[1] ?? ""), "the j key").toBeFocused();
+  await onRow(order[1] ?? "", "the j key");
   await page.keyboard.press("k");
-  await expect(rowOf(order[0] ?? ""), "the k key").toBeFocused();
+  await onRow(order[0] ?? "", "the k key");
   await page.keyboard.press("ArrowDown");
-  await expect(rowOf(order[1] ?? ""), "the ArrowDown key").toBeFocused();
+  await onRow(order[1] ?? "", "the ArrowDown key");
   await page.keyboard.press("ArrowUp");
-  await expect(rowOf(order[0] ?? ""), "the ArrowUp key").toBeFocused();
+  await onRow(order[0] ?? "", "the ArrowUp key");
   const ledger = seeded((row) => row.type === "question" && row.priority === "P0");
   const ask = rowOf(ledger.id);
   const view = readingView(page);

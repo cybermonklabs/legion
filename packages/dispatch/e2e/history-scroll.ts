@@ -89,3 +89,15 @@ export function historyViewport(page: Page): Promise<{ bottom: number; top: numb
     return { bottom: box.bottom, top: box.top };
   })()`) as Promise<{ bottom: number; top: number }>;
 }
+
+/** The scroll padding the history's own scrollport keeps at its top: what a landing made with
+ *  `block: "start"` leaves between the view's box and the element it brings there (the browser's
+ *  own rule for `scroll-padding-top`). Where the page itself scrolls the history, that padding
+ *  is already inside `historyViewport`'s band, so there is none left over. */
+export function historyScrollPadding(page: Page): Promise<number> {
+  return page.evaluate(`(() => {
+    const port = ${FIND_SCROLLPORT};
+    if (port === null) return 0;
+    return Number.parseFloat(getComputedStyle(port).scrollPaddingTop) || 0;
+  })()`) as Promise<number>;
+}

@@ -554,7 +554,10 @@ export async function expectPhoneInboxOneRow(
   await expect(bar).toBeHidden();
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
-  await expect(strip).toContainText("HIGH");
+  // The urgency stands in the card's own frame head over the question, in the one place the card
+  // names it (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc: the head replaces the urgency tab
+  // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
+  await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
   const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();

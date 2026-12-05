@@ -2880,12 +2880,6 @@ function InboxBody({
   // id when none of its asks is listed; either way its registry title names it when listed.
   // Without the filter, `fromAgent` is every row, so it names no agent.
   const agentAuthor = agent === undefined ? undefined : fromAgent[0]?.author;
-  const agentSubject =
-    agent === undefined
-      ? undefined
-      : agentAuthor === undefined
-        ? { sessionId: agent, storedTitle: undefined }
-        : { actor: agentAuthor };
   // A session with no title of its own is named by the page's word for an agent nothing names,
   // never by its short id, which names nobody: the word the ask card's byline draws for it
   // (the design's Part 2, 9.2 row 4; root R22; step 9's review, fix 25). An agent named only by
@@ -3880,7 +3874,14 @@ function InboxBody({
           mode === "columns"
             ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
             : phonePage
-              ? undefined
+              ? // The first row's mark hangs its 48 px press square 10 px above the row
+                // (`styles.css`'s `label.ds-control:has(> input…)::after`), where the shell's
+                // Open navigation keeps a 44 px press square of its own: the square ran from
+                // 34 px, inside the navigation's, and a press in what they shared opened the
+                // navigation instead of marking the row (the 390 px press-square audit). The
+                // list starts 10 px lower, so the mark's square begins at the navigation
+                // square's own foot and the two meet without overlapping.
+                "pt-2.5"
               : "pb-[var(--inbox-selection-bar-top,0px)]"
         }
         data-testid="inbox-list"

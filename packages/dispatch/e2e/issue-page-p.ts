@@ -839,6 +839,7 @@ export interface StickyReading {
   readonly title: {
     readonly bottom: number;
     readonly clamp: string;
+    readonly height: number;
     readonly line: string;
     readonly size: string;
     readonly spacing: string;

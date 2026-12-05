@@ -316,9 +316,13 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
     // With the Agent row still marked, the selection bar replaces the reading strip and its More.
     // Dismiss the open Reply with the Inbox's key without clearing the unrelated mark.
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
-      0
-    );
+    // The strip and its More are what the bar replaces; the card's own "⋯" over the question is
+    // this part's and stays (`AskFrameHead`).
+    await expect(
+      readingView(page)
+        .locator("[data-inbox-reading-bar]")
+        .getByRole("button", { exact: true, name: "More" })
+    ).toHaveCount(0);
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");

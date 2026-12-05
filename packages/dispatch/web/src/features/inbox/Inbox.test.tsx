@@ -15,7 +15,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -2698,6 +2698,10 @@ test.each(["out", "refused", "answered"] as const)(
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads(rows);
+    // The column opens a row of the view it is on, so the issue the row names, and a thread's
+    // own comments, are read as well.
+    const getIssue = mockIssueReads();
+    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
       if (how === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (how === "out") return new Promise<never>(() => {});
@@ -2711,10 +2715,16 @@ test.each(["out", "refused", "answered"] as const)(
     });
     const { queryClient, unmount } = renderInbox("/?section=needs-you&group=none");
     try {
-      await screen.findByText("Which approach?");
+      // The column beside the list opens the first row and draws its question too, so the words
+      // stand twice on the page: the list's own rows say the read has landed.
+      await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
       await user.click(screen.getByRole("button", { name: "View" }));
       await user.click(screen.getByRole("radio", { name: "Dismissed" }));
-      expect(address()).toBe("/?show=dismissed&group=none");
+      // What the switch changes: the view and the section. The column beside the list opens a
+      // row of its own and names it in the address (`item=`), whichever row the view holds.
+      expect(address()).toContain("show=dismissed");
+      expect(address()).toContain("group=none");
+      expect(address()).not.toContain("section=");
       expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
       const status = how === "out" ? "pending" : how === "refused" ? "error" : "success";
       await waitFor(() =>
@@ -2733,6 +2743,8 @@ test.each(["out", "refused", "answered"] as const)(
     } finally {
       unmount();
       listMyReplies.mockRestore();
+      listComments.mockRestore();
+      getIssue.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
     }
@@ -3414,12 +3426,17 @@ test("Clear filters under Blocked on you takes the field off and keeps the secti
     "/?section=needs-you&q=approach&sort=urgency&group=none&type=question"
   );
   try {
-    await screen.findByText("Which approach?");
+    // The column beside the list opens the first row and draws its question too, so the words
+    // stand twice on the page: the list's own rows say the read has landed.
+    await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
     expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    // Clear filters takes the Type field off and keeps the section, the text and the order. The
+    // column beside the list opens a row of its own and names it in the address (`item=`), which
+    // the press does not touch.
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe(
-        "/?section=needs-you&q=approach&sort=urgency&group=none"
+        "/?item=ask-mine&section=needs-you&q=approach&sort=urgency&group=none"
       )
     );
     expect(screen.getByRole("button", { name: /^Blocked on you\b/ })).toHaveAttribute(
@@ -4859,15 +4876,21 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
     // The bar offers Mark all read only while the list holds an unread Reply row, and it is an
     // item of the bar's **More** now, so the row waits for the list before it presses.
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
-    await user.click(await screen.findByRole("button", { name: "More" }));
+    // The bar's own More, not a row's: each thread row draws one of its own.
+    const bar = document.querySelector<HTMLElement>("[data-inbox-bar]");
+    if (bar === null) throw new Error("the Inbox draws no bar");
+    await user.click(within(bar).getByRole("button", { name: "More" }));
     const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
-    jest.useFakeTimers();
-    await userOnFakeClock().click(markAll);
-    await stopTheLateWrite(queryClient);
-
+    // The clock is the stopped write's alone (`onFakeClock`), which puts the real one back
+    // however the body ends: installed here with `jest.useFakeTimers()`, a body that failed
+    // before it reached this line left `realClock()` in the `finally` throwing "Fake timers are
+    // not active" over the failure that brought it there.
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(markAll);
+      await stopTheLateWrite(queryClient);
+    });
     expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
   } finally {
-    realClock();
     unmount();
     reads();
   }
@@ -5112,7 +5135,6 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
     await screen.findByText("Question 12?");
-    await readerScrolledTo(5 * LAID_ROW_PX);
     const [marked, last, nextRow, , , , resting] = rowIds().slice(2, 9) as [
       string,
       string,
@@ -5157,9 +5179,14 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     const after = shortRow(nextRow);
     await waitFor(() => expect(after).toHaveFocus());
     expect(rowIds()).not.toContain(marked);
-    expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX);
-    expect(screen.getByTestId("inbox-list").scrollTop).toBe(5 * LAID_ROW_PX);
-    expect(window.scrollY).toBe(0);
+    // The two rows above the one the reader rests on went, and R8's landing brought the row
+    // after them to the window's top - the one scroll of the going (`scrolled`, cleared above).
+    // The reader's place here is the page's own scroll: happy-dom lays out no scroller on the
+    // list column, so that scroll falls to the window and the column's own stays where it was.
+    const landingScroll = 5 * LAID_ROW_PX - window.scrollY;
+    expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX + landingScroll);
+    expect(shortRow(nextRow).getBoundingClientRect().top).toBe(0);
+    expect(screen.getByTestId("inbox-list").scrollTop).toBe(0);
   } finally {
     unmount();
     scrolled.mockRestore();
@@ -7989,6 +8016,10 @@ test("Shift+X includes a listed row held in its old priority band", async () => 
   const rows = [first, held];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
+  // Below the split width the keys act on the row that holds the focus; from it they act on the
+  // row the column shows ("the keys act on the selected row and the pane", above), which is no
+  // row held in an old band.
+  const narrow = setWindowWidth(PHONE_LAYOUT_WIDTH);
   const { queryClient, unmount } = renderInbox("/?group=priority");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -8009,6 +8040,7 @@ test("Shift+X includes a listed row held in its old priority band", async () => 
     expect(markOf("ask-b")).toBeChecked();
   } finally {
     unmount();
+    narrow();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -9672,6 +9704,11 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     await landing.promise;
     return { snoozed_until };
   });
+  // The reading view that stands in the list's place, and the message that takes an item's place
+  // when it leaves, are the phone layout's: from the split width this part's column always shows
+  // a row, so a row that leaves is followed by the next one there (`Inbox.reading-view.test.tsx`
+  // reads the same hand-off at 390 px).
+  const widthWas = narrowToPhone();
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]));
@@ -9681,7 +9718,11 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     await user.click(shortRow("ask-c"));
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-c")).toBeInTheDocument();
-    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
+    // With the item open the bar stands in the reading strip's place and keeps the selection's
+    // own actions in its More (#6908's one control bar), which the reader opens to reach Snooze.
+    await user.click(screen.getByRole("button", { name: "More selection actions" }));
+    const actions = within(screen.getByRole("dialog", { name: "More selection actions" }));
+    await pickIn(user, () => actions.getByLabelText("Snooze selected asks"), "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
     await screen.findByText("Snoozing 2…");
 
@@ -9694,6 +9735,7 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     expect(screen.getByText("Snoozing 2…")).toBeInTheDocument();
   } finally {
     unmount();
+    widthWas();
     await act(async () => landing.resolve());
     snoozeAsk.mockRestore();
     getIssue.mockRestore();

@@ -75,6 +75,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import {
+  historyScrollPadding,
   historyScrollRange,
   historyScrollTop,
   historyViewport,
@@ -4090,15 +4091,26 @@ const LAST_DRAWN_BLOCKER = "Blocker 2:";
 
 /** An issue whose Blocked by names `blockers` issues with titles long enough to wrap over
  *  several lines of Details, five as the `t o` row above seeds it; with `waiting`, five more
- *  such issues wait on it, which Blocks lists once Details has read them. A row that needs
- *  Blocked by to stand wholly above Details' view seeds one fewer (`seedHeldHistory`, and the
- *  row at the hold that yields): under this part's group order the row stands one group
- *  higher, and the fifth blocker's line reached into the view. */
+ *  such issues wait on it, which Blocks lists once Details has read them; and `children` issues
+ *  stand under it, which Children lists.
+ *
+ *  A row that needs Blocked by to stand wholly above Details' view seeds a child
+ *  (`seedHeldHistory`, and the row at the hold that yields). Under this part's group order the
+ *  row stands two groups higher, so what lies between its foot and the history's heading is
+ *  28 px short of the view and the wheel's own 24 px, and no wheel met both of the row's bounds
+ *  at once. The blockers themselves are no lever: they stand above the row's foot, so taking
+ *  one away moves the foot and the wheel by the same pixels and leaves that distance where it
+ *  was (a probe of 2026-12-05 read the foot at 70 px of a view from 42 with three blockers and
+ *  with five alike). A child stands under Blocked by, inside Where it sits, so it lengthens
+ *  that distance by its own row and gives the scenario back; what each row asserts is
+ *  unchanged. */
 async function seedHeldRows({
   blockers: wanted = 5,
+  children = 0,
   waiting,
 }: {
   blockers?: number;
+  children?: number;
   waiting: boolean;
 }): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
@@ -4115,6 +4127,15 @@ async function seedHeldRows({
     blockers.push(blocker.key);
   }
   await patchIssue(issue.key, { blocked_by: blockers });
+  for (let index = 0; index < children; index += 1) {
+    // `force`: as for the blockers above.
+    const child = await createIssue({
+      force: true,
+      project: "CORE",
+      title: `Child ${index}: ${wrapped}`,
+    });
+    await patchIssue(child.key, { parent: issue.key });
+  }
   for (let index = 0; waiting && index < 5; index += 1) {
     // `force`: as for the blockers above.
     const waiter = await createIssue({
@@ -4304,11 +4325,16 @@ test("t v, then a wheel that leaves Blocked by partly in view above the focused 
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const view = await historyViewport(page);
       const blocked = await boxOf(blockedBy, "Blocked by");
-      await wheelOverDetails(page, Math.round(blocked.y + blocked.height - 80 - view.top));
+      // What the wheel has to turn to leave Blocked by across the view's top with its last 80 px
+      // in it. Under this part's group order `t v` can land the page there already, and a wheel
+      // of no pixels is no act of the reader's: it would wait for a scroll that cannot come.
+      const by = Math.round(blocked.y + blocked.height - 80 - view.top);
+      if (by !== 0) await wheelOverDetails(page, by);
       const left = await boxOf(blockedBy, "Blocked by");
+      const viewNow = await historyViewport(page);
       expect(
-        left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        left.y < viewNow.top && left.y + left.height > viewNow.top,
+        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(viewNow.top)}`
       ).toBe(true);
       // One read of the place the wheel left: the box has stood still for two frames, and the
       // titles, which alone move it next, are still held.
@@ -4433,15 +4459,17 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // sits (11.2), so the history, the one place a key lands below both rows, is what their growth
 // can move (rule 2).
 //
-// This part seeds three blockers where `main` seeded five: its group order stands Blocked by two
-// groups higher, and with five the row's foot was 4 px inside the view at the moment the heading
-// reached the view's bottom, with four still 28 px inside it, so no wheel met both of the row's
-// bounds at once. Three gives the scenario back; what the row asserts is unchanged.
+// This part seeds one child under the issue, which `main` did not: its group order stands
+// Blocked by two groups higher, so what lies between the row's foot and the history's heading
+// was 28 px short of Details' view and the wheel's own 24 px, and no wheel met both of the
+// row's bounds at once. The blockers are no lever - they stand above the foot, so taking one
+// away moves the foot and the wheel alike - and the child stands under Blocked by, inside Where
+// it sits, so it lengthens that distance. What the row asserts is unchanged.
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ blockers: 3, waiting: true });
+  const key = await seedHeldRows({ children: 1, waiting: true });
   const titles = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
   const { context, page } = await afterKey(
@@ -4457,14 +4485,19 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
     const landed = await boxOf(historyHeading(page), "the history's heading");
     await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
     const below = await boxOf(historyHeading(page), "the history's heading");
+    // The view as the wheel left it: the band that stays is slim once the page has scrolled -
+    // the key and the title go on one line (the design's 11.1) - and the page's own scroll
+    // padding, which is this view's top, is that band's height, so a view read before the wheel
+    // names a top 26 px lower than the one the boxes below stand in.
+    const viewNow = await historyViewport(page);
     expect(
-      below.y >= view.bottom,
-      `the wheel left the history's heading at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
+      below.y >= viewNow.bottom,
+      `the wheel left the history's heading at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(viewNow.bottom)}`
     ).toBe(true);
     const above = await boxOf(blockedBy, "Blocked by");
     expect(
-      above.y + above.height <= view.top,
-      `the wheel left Blocked by's foot at ${Math.round(above.y + above.height)} px, in Details' view, which starts at ${Math.round(view.top)}, so its growth is not above the view`
+      above.y + above.height <= viewNow.top,
+      `the wheel left Blocked by's foot at ${Math.round(above.y + above.height)} px, in Details' view, which starts at ${Math.round(viewNow.top)}, so its growth is not above the view`
     ).toBe(true);
     // The place the wheel left, read at the middle of the view. `main` read Blocked by's own
     // top here: the design's 11.2 puts People, Review, Code and About between Where it sits
@@ -4822,25 +4855,20 @@ test("/activity read cold opens Details with the history's heading at the top of
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
     const heading = historyHeading(page);
-    // Details scrolls the history's own group to the top of its view, and under this part's
-    // sidebar the group has a lead-in of its own above its heading - the group's top padding
-    // and its rule (the design's Part 2, 11.2) - so the heading lands that far below the
-    // view's top. The bound names that term, read from the page as it is drawn rather than
-    // written as a second literal: the group lands within the 24 px the landing is allowed.
-    const leadIn = await heading.evaluate((words) => {
-      const group = words.closest<HTMLElement>(
-        "[data-sidebar-group], [data-testid='issue-history']"
-      );
-      return group === null
-        ? 0
-        : Math.round(words.getBoundingClientRect().top - group.getBoundingClientRect().top);
-    });
+    // Details scrolls the history's own group to the top of its view, and its scrollport keeps
+    // its own scroll padding there: a landing made with `block: "start"` leaves the heading
+    // that far below the box `historyViewport` reads (the browser's own rule for
+    // `scroll-padding-top`; a probe of 2026-12-05 read the heading at the group's own top, so
+    // the group has no lead-in above it). The bound names that term, read from the page rather
+    // than written as a second literal: the group lands within the 24 px the landing is
+    // allowed, over the padding the port keeps.
+    const padding = await historyScrollPadding(page);
     await expect
       .poll(
         async () => {
           const view = await historyViewport(page);
           const box = await heading.boundingBox();
-          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top - leadIn);
+          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top - padding);
         },
         { message: "/activity left the history's group below the top of Details' view" }
       )
@@ -6340,18 +6368,18 @@ test("each list of the page shows what its place allows and a control for the re
 // move's boundary events at the start of the next frame, at the point the pointer rests at, and
 // observes the growth only after them. The rows below hold that.
 
-/** An issue whose Blocked by names three issues with titles long enough to wrap
- *  (`seedHeldRows`), and whose history holds thirty of the Legion daemon's notes, each a thread
- *  the history holds, so Details scrolls past every one of its sections to the history's
- *  entries.
+/** An issue whose Blocked by names five issues with titles long enough to wrap
+ *  (`seedHeldRows`), one child issue under it, and a history of thirty of the Legion daemon's
+ *  notes, each a thread the history holds, so Details scrolls past every one of its sections to
+ *  the history's entries.
  *
- *  Three, not the five `main` seeded: under this part's group order (the design's 11.2) Blocked
- *  by stands two groups higher, and with five blockers its foot was 4 px inside the view at the
- *  moment the history's heading reached the view's bottom - with four, 17 px inside it - so no
- *  wheel met both bounds at once and the scenario the rows below read, the growth wholly above
- *  the view, did not exist. Two blockers fewer give it back; the rows' bounds are unchanged. */
+ *  The child is this part's, not `main`'s: under this part's group order (the design's 11.2)
+ *  Blocked by stands two groups higher, so what lies between its foot and the history's heading
+ *  was short of Details' view and the wheel's own 24 px, and no wheel met both bounds at once.
+ *  The child stands under Blocked by inside Where it sits and lengthens that distance by its
+ *  own row; the rows' bounds are unchanged. */
 async function seedHeldHistory(): Promise<string> {
-  const key = await seedHeldRows({ blockers: 3, waiting: false });
+  const key = await seedHeldRows({ children: 1, waiting: false });
   for (let index = 0; index < 30; index += 1) {
     await createMessage(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
   }
@@ -6576,9 +6604,13 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
     // One read of the place the reader's acts left: the box has stood still for two frames,
     // and the titles, which alone move it next, are still held.
     const blocked = await boxOf(blockedBy, "Blocked by");
+    // The view as the wheel left it: the band that stays is slim once the page has scrolled (the
+    // design's 11.1), and the page's own scroll padding, which is this view's top, is that
+    // band's height, so the view read before the wheel names a top 26 px lower.
+    const after = await historyViewport(page);
     expect(
-      blocked.y + blocked.height <= view.top,
-      `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
+      blocked.y + blocked.height <= after.top,
+      `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(after.top)}`
     ).toBe(true);
     // The same settled place, read for the entries the view holds wholly: the rests below walk
     // them, and a rest moves nothing unless a growth does.
