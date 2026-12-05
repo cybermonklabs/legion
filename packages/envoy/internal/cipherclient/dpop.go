@@ -75,8 +75,10 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	d.mu.Lock()
 	nonce := d.nonce
 	d.mu.Unlock()
+	// htu is the target URI: no query and no fragment (RFC 9449 Section 4.2), and no user info,
+	// which an http(s) target URI never carries (RFC 9110 Section 4.2.4).
 	htu := *r.URL
-	htu.RawQuery, htu.Fragment = "", ""
+	htu.User, htu.RawQuery, htu.Fragment = nil, "", ""
 	compact, err := d.proof(r.Method, htu.String(), nonce, accessTokenHash(r.Header))
 	if err != nil {
 		return nil, err

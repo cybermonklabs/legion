@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Each DPoP proof the `dispatch` command signs beside its token files names the request's URL with
+  no user name and no password, since an http(s) target URI carries no user info (RFC 9110 Section
+  4.2.4). Before, a `DISPATCH_URL` such as `http://reader:<password>@host` put that password in the
+  `htu` claim of every proof the command sent.
+time: 2026-12-05T18:19:34Z
+custom:
+  Issue: INFRA-3786
