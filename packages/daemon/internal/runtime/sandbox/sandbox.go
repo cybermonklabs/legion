@@ -1165,6 +1165,7 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
 // record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
 // so no patch it sends records the end in other words, or in none.
+// It returns the patched Sandbox, with the generation the controller must acknowledge.
 //
 // A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
 // that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
@@ -1176,7 +1177,7 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // left Running records it under an act of its own, then sends the mode's operation
 // (suspendedMode) among the relabel's operations, in the relabel's one patch (ensureSandbox). The
 // two deletes write theirs (deleteSandbox, deleteFenced).
-func (r *Runtime) suspend(ctx context.Context, s *sandbox) error {
+func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
 	return r.sendSuspended(ctx, s)
 }
@@ -1188,11 +1189,10 @@ var suspendedMode = jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: m
 
 // sendSuspended sends the bare JSON patch of the mode, suspendedMode alone, fenced to the Sandbox
 // read as s (patch): a Sandbox replaced in between is never written. It records nothing: its two
-// callers, suspend and suspendOver, record the daemon's end of the pod before they call it, so
-// each suspension it sends is recorded once.
-func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) error {
-	_, err := r.patch(ctx, s, suspendedMode)
-	return err
+// callers, suspend and suspendOver, record the daemon's end of the pod before they call it. It
+// returns the Sandbox as patched, with the generation the controller must acknowledge.
+func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, error) {
+	return r.patch(ctx, s, suspendedMode)
 }
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
@@ -1285,8 +1285,7 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 // copy on the issue's volume), over the claim's connection. The recorded process must still be the
 // claim's running pod: the connection is its. That is the one rule for a request a role's shim
 // answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy". This release's shim refuses a task's branch, and its daemon sends
-// none (shimwire.AdoptWorkingCopy).
+// "adopt <claim>'s working copy".
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {

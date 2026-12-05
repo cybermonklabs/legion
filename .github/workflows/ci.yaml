@@ -28,6 +28,16 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      round-trips:
+        description: >-
+          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
+          merge groups and the daily run. plain adds a control outside the alone job.
+          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
+          and enables the sampler in the alone job.
+        type: choice
+        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
+        default: default
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -687,6 +697,7 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      round-trips: ${{ inputs.round-trips }}
 
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:
