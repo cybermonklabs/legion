@@ -81,6 +81,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -1432,8 +1433,10 @@ func main() {
 	// database before this process serves, so the backlink counts read the arm set the view holds
 	// from the first request (refs.SetFourArmsDeleted), whichever process's step deleted them; read
 	// again about every minute for the life of the process (graphcensus.FollowViewArms), and set
-	// once more by this boot's own step below, which deletes them where it may.
-	armsGone, err := graphcensus.ViewArmsGone(ctx, database.Pool)
+	// once more by this boot's own step below, which deletes them where it may. The read's wait for
+	// the locks of the tables the view reads is bounded (bootViewArmsGone), so a transaction that
+	// holds one of them keeps no boot from listening.
+	armsGone, err := bootViewArmsGone(ctx, database.Pool, slog.Default())
 	if err != nil {
 		slog.Error("dispatch: read whether graph_edges holds its four old arms", "error", err)
 		os.Exit(1)
@@ -3527,6 +3530,38 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})
 	}
+}
+
+// bootViewArmsUnreadLine is what the boot logs where its read of graph_edges' definition
+// (bootViewArmsGone) waited out its bound on a lock of a table the view reads.
+const bootViewArmsUnreadLine = "dispatch: the boot's read of whether graph_edges holds its four old arms waited out its bound on a lock of a table the view reads, so the backlink counts read the four arms until the next read"
+
+// bootViewArmsGone is the boot's read of whether graph_edges holds none of its four old arms
+// (graphcensus.ViewArmsGone), made before the process listens. pg_get_viewdef, which that read
+// runs, takes ACCESS SHARE on every table the view reads, components among them, so the read waits
+// behind any transaction that holds one of them in ACCESS EXCLUSIVE: a migration of another build,
+// or the hold on components a test takes to keep the coverage counts' fill waiting, which must not
+// keep the process from listening (TestTheServerFillsTheCoverageCountsAfterItListens). So the read
+// runs in a transaction of its own whose lock waits are bounded as every migration's are
+// (pgmigrate.LockTimeout). Past the bound it logs bootViewArmsUnreadLine and answers false, the arm
+// set the counts read before any read: a process that counts the four arms after another process's
+// step deleted them counts as the view did before that step until graphcensus.FollowViewArms reads
+// the view, within its first interval, as FollowViewArms says. Any other failure is the read's.
+func bootViewArmsGone(ctx context.Context, pool *store.Pool, logger *slog.Logger) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin the read of graph_edges' definition: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, pgmigrate.LockTimeoutSetting); err != nil {
+		return false, fmt.Errorf("bound the wait for the locks of the tables graph_edges reads: %w", err)
+	}
+	gone, err := graphcensus.ViewArmsGone(ctx, tx)
+	if pgmigrate.IsLockNotAvailable(err) {
+		logger.Warn(bootViewArmsUnreadLine, "lock_timeout", pgmigrate.LockTimeout)
+		return false, nil
+	}
+	return gone, err
 }
 
 // The lines the boot's run of the backfill logs once it has ended (runBootBackfill): done, which

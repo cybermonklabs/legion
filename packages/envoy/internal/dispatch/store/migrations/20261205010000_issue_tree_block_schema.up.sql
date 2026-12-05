@@ -80,7 +80,10 @@
 -- `create sequence`, a statement off the census's keep-on list, takes them from every later pending
 -- migration while it is pending, so this migration's release, as 20261201193844's, requires
 -- legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied first.
--- cmd/dispatch's
+-- 20261202010918_pull_request_link_reads, numbered between 20261201193844 and this one, opens with
+-- a `create sequence` too, so this release also requires legion-envoy-v35.108.0, the first release
+-- that holds 20261202010918, to be applied first: while 20261202010918 is pending, the census
+-- refuses this migration where graph_nodes or graph_tuples is above its limit. cmd/dispatch's
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill,
 -- with the census at a one-byte limit, and holds what it leaves to the file, and
 -- TestTheIssueTreeSpecMovesTheBlockSchemaOneVersion reads version 15 on a store migrated through

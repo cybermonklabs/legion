@@ -573,10 +573,16 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
 // 20261201193844_graph_supertags_version_15 follow legion-envoy-v35.69.0 (the change entries
 // pr5542-block-schema-12, plan-role-reader, INFRA-7154-Added-20261201-081635 and
-// pr4173-decisions-are-nodes of packages/envoy say so). A deployment meets each type migration
+// pr4173-decisions-are-nodes of packages/envoy say so). 20261202010918_pull_request_link_reads,
+// first in legion-envoy-v35.108.0, opens with a `create sequence` too, and the release that holds
+// the issue tree's type migration 20261205010000_issue_tree_block_schema follows
+// legion-envoy-v35.108.0 (that migration says so): pending ahead of it in one deploy, it would take
+// that type migration's admission for bounded writes, and the size exemption of
+// 20261205010001_issue_tree_head, whose index of the table it creates the census can no longer read
+// as built on a new table once the catalog reads are off. A deployment meets each type migration
 // numbered above one of these over a store where it is applied already, and the census judges it
 // there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each

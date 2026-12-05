@@ -7,6 +7,18 @@
 # formatShapes(seedShapes(t, first, firstRun)) after its seeds at 0.01, keeping the lines whose count
 # is above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedAtASmallScale$' ./cmd/dispatch-seed/
+#
+# Its graph arm lines name the arms of the issue tree's graph_edges, the thirty that
+# 20261126050009_issue_tree_graph_edges_block_node_listed states where main's view stated
+# twenty-eight. They were renamed by hand from the capture above, each keeping main's count, to the
+# arm of this view that reads the same table or tuples: main's arms 01 and 03 keep their numbers,
+# main's 04 attached_to->issue is 05 (the documents that name their node), and main's 05 to 28 are
+# 06 to 29. Main's 02 child_of->issue and 04 attached_to->issue are, in this view, the arms over
+# the issues and the documents that name no node (armGatedPerRow), and on this schema the seed
+# names the node of each one it writes, so neither answers a row: the tuple arm (29) answers the
+# issues' child_of edges and arm 05 the documents' attached_to, and assertEveryGraphArmHoldsRows
+# holds both pairs to a count in the view. The counts are main's capture's; this tree's seed at
+# 0.01 was not captured.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -16,29 +28,28 @@ anchor table row in another document comments	106
 anchor table row in the anchored document asks	4
 anchor table row in the anchored document comments	18
 graph arm 01	1023
-graph arm 02 child_of->issue	158
 graph arm 03 blocked_by->issue	198
-graph arm 04 attached_to->issue	333
-graph arm 05 anchored_to->artifact	160
-graph arm 07 owned_by->artifact	160
-graph arm 09 replies_to->comment	370
-graph arm 10 answers->comment	740
-graph arm 11 replies_to->ask	740
-graph arm 12 replies_to->message	400
-graph arm 13 followed_by->session	800
-graph arm 14 part_of->component	20
-graph arm 15 depends_on->component	10
-graph arm 16 affects->component	100
-graph arm 19 part_of->comment	11099
-graph arm 20 part_of->message	1500
-graph arm 21 part_of->ask	2291
-graph arm 22	200
-graph arm 23	50
-graph arm 24	500
-graph arm 25 replies_to->comment_block	370
-graph arm 26 replies_to->ask_block	185
-graph arm 27 replies_to->message_block	67
-graph arm 28	10492
+graph arm 05 attached_to->issue	333
+graph arm 06 anchored_to->artifact	160
+graph arm 08 owned_by->artifact	160
+graph arm 10 replies_to->comment	370
+graph arm 11 answers->comment	740
+graph arm 12 replies_to->ask	740
+graph arm 13 replies_to->message	400
+graph arm 14 followed_by->session	800
+graph arm 15 part_of->component	20
+graph arm 16 depends_on->component	10
+graph arm 17 affects->component	100
+graph arm 20 part_of->comment	11099
+graph arm 21 part_of->message	1500
+graph arm 22 part_of->ask	2291
+graph arm 23	200
+graph arm 24	50
+graph arm 25	500
+graph arm 26 replies_to->comment_block	370
+graph arm 27 replies_to->ask_block	185
+graph arm 28 replies_to->message_block	67
+graph arm 29	10492
 size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4

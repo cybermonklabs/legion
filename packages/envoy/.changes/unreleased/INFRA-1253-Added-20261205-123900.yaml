@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    This release follows a deployed release of legion-envoy-v35.108.0 or later. That release is
+    the first that holds #6695's migration `20261202010918_pull_request_link_reads`, whose `create
+    sequence` takes the migration census's size exemptions and its admission for bounded writes
+    from every later migration pending in one deploy with it. Over a store where it is pending,
+    the pre-deploy census refuses this release's type migration
+    `20261205010000_issue_tree_block_schema` where `graph_nodes` or `graph_tuples` is above 1 GiB,
+    and its migration `20261205010001_issue_tree_head` where a table it puts a trigger on is.
+time: 2026-12-05T12:39:00Z
+custom:
+    Issue: INFRA-1253

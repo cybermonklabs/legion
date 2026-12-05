@@ -224,6 +224,10 @@ func viewDefinition(ctx context.Context, q graphstore.Queryer) (string, error) {
 // arms and none of the tuple arm's joins to their tables (ViewArmsStanding answers none). A process
 // reads it before it serves and sets refs.SetFourArmsDeleted from it, so a process that boots after
 // another process's step deleted the arms counts as the view answers from its first request.
+// pg_get_viewdef takes ACCESS SHARE on every table the view reads, so the read waits behind a
+// transaction that holds any of them in ACCESS EXCLUSIVE. The boot bounds that wait (cmd/dispatch's
+// bootViewArmsGone); where the bound ends it, the process counts the four arms until FollowViewArms
+// reads the view.
 func ViewArmsGone(ctx context.Context, q graphstore.Queryer) (bool, error) {
 	definition, err := viewDefinition(ctx, q)
 	if err != nil {
