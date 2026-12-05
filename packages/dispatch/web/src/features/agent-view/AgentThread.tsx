@@ -938,6 +938,8 @@ export function AgentThread({
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
+                if (event.key !== "Tab" && !(event.ctrlKey && event.key.toLowerCase() === "m"))
+                  return;
                 // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                 if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
                   textareaListKey(event, event.currentTarget);

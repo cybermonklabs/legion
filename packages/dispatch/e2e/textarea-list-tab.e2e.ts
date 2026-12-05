@@ -177,7 +177,7 @@ for (const box of boxes) {
         await expect(page.getByTestId("agent-help-popover")).toContainText("Ctrl+M");
       } else {
         await scope.getByRole("button", { exact: true, name: "List keyboard help" }).last().click();
-        await expect(scope.getByRole("dialog", { name: "List keyboard help" })).toContainText(
+        await expect(page.getByRole("dialog", { name: "List keyboard help" })).toContainText(
           "Ctrl+M"
         );
       }
@@ -252,6 +252,41 @@ for (const box of boxes) {
       }
     });
   }
+}
+
+for (const box of ["comment", "message"] as const) {
+  // SLOW(>=2s): Opens real help at each phone viewport edge and checks its geometry, dismissal and draft.
+  test(`${box}: list keyboard help fits a 320 px viewport`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    const world = await seedWritingBoxes();
+    const { field, scope } = await openBox(page, world, box);
+    const draft = "- Parent\n- Target";
+    await field.fill(draft);
+    const trigger = scope.getByRole("button", { exact: true, name: "List keyboard help" });
+    await trigger.click();
+    // The click completed on this trigger; this snapshot checks its viewport-edge precondition.
+    const anchor = await trigger.boundingBox();
+    if (anchor === null) throw new Error("List keyboard help trigger has no bounding box");
+    if (box === "comment") expect(anchor.x).toBeLessThan(64);
+    else expect(anchor.x + anchor.width).toBeGreaterThan(256);
+    const panel = page.getByRole("dialog", { exact: true, name: "List keyboard help" });
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText("Ctrl+M");
+    // The visible panel has completed synchronous layout; this snapshot checks its placed bounds.
+    const bounds = await panel.boundingBox();
+    if (bounds === null) throw new Error("List keyboard help has no bounding box");
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(700);
+    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true
+    );
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(field).toHaveValue(draft);
+  });
 }
 
 // SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
