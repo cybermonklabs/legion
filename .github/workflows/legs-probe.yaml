@@ -1,0 +1,66 @@
+name: tmp legs probe (INFRA-5794, throwaway)
+
+# A throwaway workflow that runs only the legged jobs of ci.yaml, to measure each leg's time with
+# the trace (dispatch://INFRA-5794/comment/9c42fbf8-0faf-40c5-8429-bbfc8326ce56). It calls the
+# same reusable workflows ci.yaml calls for daemon-go, envoy-go, envoy-go-race, envoy-go-race-api,
+# envoy-go-race-docs and envoy-session-stall, with the job permissions ci.yaml gives them and no
+# secret, as ci.yaml passes none; each called workflow sets its own runner labels. ci-ok-changes
+# is the one input they take: ci-ok-report posts only on a merge_group run, so on this push it
+# reads nothing of it. It runs on a push of a tmp/infra5794-legs-* branch alone, never goes on a
+# pull request, and is deleted with its branches when the runs end.
+on:
+  push:
+    branches: ['tmp/infra5794-legs-*']
+
+permissions:
+  contents: read
+
+jobs:
+  daemon-go:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+  envoy-go:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-go.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+  envoy-go-race:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+  envoy-go-race-api:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+  envoy-go-race-docs:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+  envoy-session-stall:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
+    with:
+      ci-ok-changes: '{"result":"success","outputs":{}}'
