@@ -882,7 +882,11 @@ export interface TabCrash extends RendererCrash {
  *  `/ws/live` socket. */
 export const SILENCE_WAITS = {
   heartbeat: { ms: 90_000, what: "heartbeat on its /ws/live socket" },
-  marker: { ms: 60_000, what: "frame of the marker" },
+  // A tab's marker can wait behind its own work: at `production-10x` on 2026-12-05 the issue page,
+  // drawing a conversation of 4,630 comments, took more than 60 s to receive one. A tab that has
+  // stopped answering is caught by the heartbeat wait of the quiet step before any window, so the
+  // marker wait is the load's and costs time only on a tab that is busy.
+  marker: { ms: 600_000, what: "frame of the marker" },
 } as const;
 
 /** A tab that went silent with no crash: in the step or class window `where`, it received no

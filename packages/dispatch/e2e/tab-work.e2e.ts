@@ -808,6 +808,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     entered.push(where);
   };
   const lost: (LostTab & { readonly seq: number })[] = [];
+  /** Where in the log each write of a tab that went silent fell: no count reads it, and a window's
+   *  own-write rule does. */
+  const silentWrites: number[] = [];
   /** The first loss of `page`; undefined for a tab the measure still reads. */
   const lossOf = (page: TabWorkPage) => lost.find((item) => item.page === page);
   /** Whether the measure lost `page` to `cause`. */
@@ -840,7 +843,16 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
     // does after its silence is no work the measure counts, as a closed crashed tab does nothing.
     page.on("request", (request) => {
-      if (lostTo(name, "silent")) return;
+      // A tab that went silent is counted no more, but a write of its own still makes the reader's
+      // events: it is kept apart, so a window does not read that event as a second one.
+      if (lostTo(name, "silent")) {
+        if (
+          request.method() !== "GET" &&
+          requestKind(new URL(request.url()), origin) === "dispatch"
+        )
+          silentWrites.push(log.length);
+        return;
+      }
       const requestId = nextRequest;
       nextRequest += 1;
       ids.set(request, requestId);
@@ -1380,6 +1392,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // the marker: an event the reader is the actor of, after the first of the class's type, made
     // while a tab had sent a write in the window, is that tab's work and no second event.
     const tabWroteBy = () =>
+      silentWrites.some((seq) => seq >= openedSeq) ||
       log
         .slice(openedSeq)
         .some(

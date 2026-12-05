@@ -261,7 +261,7 @@ test("a run whose only UNKNOWNs are a silent tab's exits 2, printing each with t
   const run = verdict({ unknowns: wentSilent.unknowns });
   expect(exitOf(run)).toBe(2);
   const report = reportLines(run);
-  const why = "the tab went silent at comment.created: it received no frame of the marker in 60 s";
+  const why = "the tab went silent at comment.created: it received no frame of the marker in 600 s";
   expect(report).toContain(`UNKNOWN requests: inbox comment.created: ${why}`);
   expect(report).toContain(`UNKNOWN hidden: inbox: ${why}`);
   expect(report).toContain(`UNKNOWN live: inbox: ${why}`);

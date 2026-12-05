@@ -894,7 +894,7 @@ describe("a renderer crash", () => {
 
   test("a tab that went silent breaks no bound, and each class window and group it could not then measure is UNKNOWN, with no cause", () => {
     const why =
-      "the tab went silent at comment.created: it received no frame of the marker in 60 s";
+      "the tab went silent at comment.created: it received no frame of the marker in 600 s";
     const judged = judgeLost(silentInComment, STEPS);
     expect(judged.breach).toBeNull();
     expect(judged.why).toBe(why);
