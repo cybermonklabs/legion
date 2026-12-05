@@ -3,16 +3,20 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ApiError } from "../../api/client";
 import { focusIsFreeFor } from "../doc/form-refusals";
 
-/** Moves focus from inside the form to the form's nearest focusable ancestor instead of letting
- *  it fall to the document body, so j/k/Enter/Escape still start from the same place: whoever
- *  caused the loss, and with no scroll. In the Inbox's list layout that ancestor is the ask's own
- *  row, the reader's own place, so the focus goes to no other row; a row whose ask was answered
- *  or withdrawn elsewhere stays in the list, with the card's closed state, while it holds the
- *  focus. In the reading column it is the column's own focus stop. The Inbox's j, k and Enter
- *  answer from either. */
+/** Moves focus from inside the form to the nearest focusable ancestor outside the ask's card
+ *  instead of letting it fall to the document body, so j/k/Enter/Escape still start from the same
+ *  place: whoever caused the loss, and with no scroll. In the Inbox's list layout that ancestor is
+ *  the ask's own row, the reader's own place, so the focus goes to no other row; a row whose ask
+ *  was answered or withdrawn elsewhere stays in the list, with the card's closed state, while it
+ *  holds the focus. In the reading column it is the column's own focus stop. The Inbox's j, k and
+ *  Enter answer from either. The card itself - its article, or the ask body where no card stands
+ *  around it - takes the focus of a press on its own text (`tabIndex` -1, the card in hand), and
+ *  the form's leaving can take it off the page too, as an answer that lands swaps the card for its
+ *  record: so the search starts past the card. */
 export function handOffFocus(form: HTMLElement): void {
   if (!form.contains(document.activeElement)) return;
-  form.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+  const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
+  card.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
 }
 
 /** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the
@@ -24,12 +28,12 @@ export type AnswerForm = [
 
 /** The form's callback ref. When the form leaves while a control inside it has focus - the body
  *  swapping to its record once the ask is answered, or resolved elsewhere - its cleanup runs the
- *  hand-off without any event, which moves the focus to the form's nearest focusable ancestor,
- *  the list layout's row or the reading column's focus stop, with no scroll (`handOffFocus`);
- *  React detaches a ref before removing its node, so the form is still in the document when this
- *  cleanup runs. The form is also kept in `formRef` for the disabled-control hand-off below. The
- *  callback must be stable across renders: React re-runs a changed callback ref's cleanup on
- *  every commit, and that cleanup can move focus. */
+ *  hand-off without any event, which moves the focus to the nearest focusable ancestor outside
+ *  the ask's card, the list layout's row or the reading column's focus stop, with no scroll
+ *  (`handOffFocus`); React detaches a ref before removing its node, so the form is still in the
+ *  document when this cleanup runs. The form is also kept in `formRef` for the disabled-control
+ *  hand-off below. The callback must be stable across renders: React re-runs a changed callback
+ *  ref's cleanup on every commit, and that cleanup can move focus. */
 function useFormRef(): AnswerForm {
   const formRef = useRef<HTMLFormElement | null>(null);
   const track = useCallback((form: HTMLFormElement | null) => {

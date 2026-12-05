@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -50,13 +52,16 @@ type routeTour struct {
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
+	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
+	// ask as it stands and defines `tour`.
+	rewriteModel *modeltest.Model
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
-// on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker and
-// the broker that decides a broker-issued token faked.
+// on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
+// broker that decides a broker-issued token and Rewrite and Define's model faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -70,6 +75,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
+		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
+	)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -77,6 +86,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -89,6 +99,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
+		rewriteModel:   stand,
 	}
 }
 

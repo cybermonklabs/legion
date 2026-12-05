@@ -46,6 +46,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
+import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
@@ -181,6 +182,9 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
+  /** The question's plain-text projection as a write's label names it (`useQuestionLabel`),
+   *  read at the press: the ask body's Rewrite carries it, as the form's own writes do. */
+  readonly questionLabel: () => string;
   /** Reads the names of the references the question's projection holds, for the labels of this
    *  form's writes; the card mounts it wherever it draws. */
   readonly questionReads: ReactNode;
@@ -566,7 +570,10 @@ export function useAskAnswerForm({
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
   const isSubmitting = mutation.isPending || clarification.isPending;
-  const trimmedAnswer = answerText.trim();
+  // What the reader wrote in the box, which every check of it reads: their own lines, without a
+  // quote's (`> ` lines, Quote reply's), which are the asker's words. A box holding a quote alone
+  // holds no answer, no reason and no question back; what is sent is the whole box, quote and all.
+  const trimmedAnswer = ownWords(answerText).trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
   const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
@@ -775,6 +782,7 @@ export function useAskAnswerForm({
     isApproval,
     mutation,
     otherSelected,
+    questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

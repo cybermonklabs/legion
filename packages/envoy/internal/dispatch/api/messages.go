@@ -261,13 +261,18 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 // rereadMessageReply is the keyedReread of POST /api/v1/messages/{id}/reply and POST
 // /api/v2/messages/{id}/replies, whose answer is the reply, not the message the path names: the
 // reply as it stands now, read for the caller the repeat answers (freshMessage), shaped as
-// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer.
+// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer. A
+// reply to a definition's side question is kept with the definition and no message row: its kept
+// answer names the definition, and is replayed as the key kept it (replayDefinitionAnswer).
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	reply, err := s.freshMessage(r.Context(), who, id)
+	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
