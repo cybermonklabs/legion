@@ -287,10 +287,10 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
   }
 });
 
-// The wrap's other end. While the comment composer holds a send, Shift+Tab from the sheet's
-// first control wraps to its last control. The send holds the composer's controls by
-// `aria-disabled` and disables none of them, so each keeps its Tab stop in the sheet's cycle.
-test("a phone sheet trap wraps Shift+Tab from its first control past a held composer @phone", async ({
+// The wrap's other end. While the comment composer holds a send, Shift+Tab from the margin
+// sheet's first control wraps to the sheet's last control. The composer keeps the draft, and
+// keeps it once the send is refused.
+test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

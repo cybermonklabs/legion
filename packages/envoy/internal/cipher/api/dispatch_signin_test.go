@@ -432,8 +432,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	// Approved where sign-ins are served, its device code is polled where they are not.
 	unpolledMachine, unpolled, unpolledRecord := openDispatchSignIn(t, rig, "a sign-in not yet polled", []string{oauthwire.ScopePerson})
 	approveSignIn(t, rig, rig.URL, unpolledRecord.RecordID, unpolled.UserCode, []string{oauthwire.ScopePerson})
-	unpolled.Interval = 1
-	if _, err := unpolledMachine.at(replica).config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err == nil {
+	if _, err := unpolledMachine.at(replica).redeem(t, unpolled); err == nil {
 		t.Fatal("the replica answered the device code grant of an approved sign-in, want DISPATCH_SIGNIN_OFF")
 	} else if code, description := oauthErrorCode(t, err); code != "invalid_scope" || description != signInOff {
 		t.Fatalf("the replica's device code grant of a sign-in = %s %q, want invalid_scope %q", code, description, signInOff)
@@ -482,7 +481,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	}
 	_, answer := m.traded(t, again.AccessToken)
 	requireConsented(t, "control: the trade of the sign-in where sign-ins are served", rig, answer, oauthwire.ScopePerson)
-	if _, err := unpolledMachine.config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err != nil {
+	if _, err := unpolledMachine.redeem(t, unpolled); err != nil {
 		t.Fatalf("control: the device code grant of the same sign-in where sign-ins are served: %v", err)
 	}
 }

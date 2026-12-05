@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -66,12 +68,21 @@ func edgeListeners(t *testing.T, services string) []api.EdgeListener {
 // Envoy listener in BROKER_API_ACCOUNTS too, as a deployment does.
 func newRepositoriesServer(t *testing.T, dispatch *projectaccesstest.Server) *testServer {
 	t.Helper()
+	return newRepositoriesServerOn(t, dispatch, nil)
+}
+
+func newRepositoriesServerOn(t *testing.T, dispatch *projectaccesstest.Server, clk clock.Timeouts) *testServer {
+	t.Helper()
 	edges := edgeListeners(t, edgeServices)
 	return newTestServerWith(t, func(d *api.Deps) {
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 		d.EdgeListeners = edges
 		if dispatch != nil {
-			d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
+			if clk == nil {
+				d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
+			} else {
+				d.ProjectRepositories = projectrepos.NewOn(clk, dispatch.URL, dispatch.Account, nil)
+			}
 		}
 	})
 }
@@ -82,9 +93,10 @@ func askRepositories(base, bearer, project string) (int, []byte, error) {
 	return askRepositoriesQuery(base, bearer, "project="+url.QueryEscape(project))
 }
 
-// askRepositoriesQuery is askRepositories with the query written as given.
-func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
-	request, err := http.NewRequest(http.MethodGet, base+repositoriesPath+"?"+query, nil)
+// askRepositoriesQueryOn is GET /v1/project-repositories?<query> with bearer sent on ctx, safe to
+// call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesQueryOn(ctx context.Context, base, bearer, query string) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+repositoriesPath+"?"+query, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -98,6 +110,17 @@ func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	return response.StatusCode, body, err
+}
+
+// askRepositoriesOn is GET /v1/project-repositories?project=<project> with bearer sent on ctx,
+// safe to call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesOn(ctx context.Context, base, bearer, project string) (int, []byte, error) {
+	return askRepositoriesQueryOn(ctx, base, bearer, "project="+url.QueryEscape(project))
+}
+
+// askRepositoriesQuery is askRepositories with the query written as given.
+func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
+	return askRepositoriesQueryOn(context.Background(), base, bearer, query)
 }
 
 // repositories asks for project's repositories as account, presenting that account's own
@@ -218,18 +241,25 @@ func TestTheRepositoryAnswerIsOnlyForTheEdgeOfThatProject(t *testing.T) {
 
 // TestAnUnreadableDispatchAnswerIsUnknown: when the broker cannot get a whole answer from
 // Dispatch it answers 503 REPOSITORIES_UNKNOWN and never a list, an old one or an empty one:
-// Dispatch's 503, a Dispatch that stalls 3 s (the broker gives it 2), a body it cannot read, a
-// project Dispatch does not hold, a Dispatch refusing the broker's own token and a broker that
-// reads no Dispatch at all.
+// Dispatch's 503, a Dispatch that stalls past projectrepos.Timeout (the broker gives it 2 s,
+// driven on a fake clock), a body it cannot read, a project Dispatch does not hold, a Dispatch
+// refusing the broker's own token and a broker that reads no Dispatch at all.
 func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`elapsed > projectrepos.Timeout+time.Second`).
+	// Not parallel: it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
+	type repoAnswer struct {
+		status int
+		body   []byte
+		err    error
+		done   time.Time
+	}
 	for _, row := range []struct {
 		name  string
 		setup func(*projectaccesstest.Server)
+		stall bool
 		none  bool
 	}{
 		{name: "Dispatch's 503", setup: func(d *projectaccesstest.Server) { d.SetDown(true) }},
-		{name: "a 3 s stall", setup: func(d *projectaccesstest.Server) { d.SetStall(3 * time.Second) }},
+		{name: "a 3 s stall", stall: true, setup: func(d *projectaccesstest.Server) { d.SetStall(time.Hour) }},
 		{name: "an unreadable body", setup: func(d *projectaccesstest.Server) {
 			d.SetAnswer(http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"`)
 		}},
@@ -247,20 +277,164 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			if row.none {
 				reader = nil
 			}
-			ts := newRepositoriesServer(t, reader)
+			var (
+				clk *armedClock
+				ts  *testServer
+			)
+			if row.stall {
+				clk = newArmedClock(time.Now())
+				ts = newRepositoriesServerOn(t, reader, clk)
+			} else {
+				ts = newRepositoriesServer(t, reader)
+			}
 			// An answer read first, so a broker that kept it would have one to give.
 			status, body := ts.repositories(t, edgeAccount, "PRIV")
 			if !row.none {
 				requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
 				row.setup(dispatch)
 			}
-			start := time.Now()
-			status, body = ts.repositories(t, edgeAccount, "PRIV")
-			if elapsed := time.Since(start); elapsed > projectrepos.Timeout+time.Second {
-				t.Fatalf("the answer took %s, want at most about %s", elapsed, projectrepos.Timeout)
+			if clk != nil {
+				if armed := clk.Armed(); len(armed) != 0 {
+					t.Fatalf("after the first read, %d timer(s) stayed armed on the clock (%v), want 0", len(armed), armed)
+				}
 			}
-			requireRefused(t, status, body, http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN")
+			callsBefore := dispatch.Calls()
+
+			start := time.Now()
+			deadline := start.Add(projectrepos.Timeout + time.Second)
+			bearer := ts.accountToken(t, edgeAccount, "", time.Hour)
+			reqCtx, giveUp := context.WithCancel(testwait.Context(t))
+			defer giveUp()
+			budget := newCallersTimeout(t, row.name, start, deadline, giveUp)
+
+			var fakeStart time.Time
+			if row.stall {
+				clk.resetArm()
+				fakeStart = clk.Now()
+			} else {
+				budget.armWallOnly()
+			}
+
+			answered := make(chan repoAnswer, 1)
+			go func() {
+				st, b, err := askRepositoriesOn(reqCtx, ts.URL, bearer, "PRIV")
+				done := time.Now()
+				answered <- repoAnswer{status: st, body: b, err: err, done: done}
+			}()
+
+			if row.stall {
+				var early *repoAnswer
+				testwait.Until(t, row.name+" to reach Dispatch or answer", func() (struct{}, bool) {
+					select {
+					case res := <-answered:
+						early = &res
+						return struct{}{}, true
+					default:
+					}
+					return struct{}{}, dispatch.Calls() > callsBefore
+				})
+				if early != nil {
+					t.Fatalf("%s answered before reaching Dispatch: status=%d body=%s err=%v", row.name, early.status, early.body, early.err)
+				}
+
+				wantDeadline := fakeStart.Add(projectrepos.Timeout)
+				armed := clk.Armed()
+				if len(armed) != 1 || !armed[0].Equal(wantDeadline) {
+					t.Fatalf("%s armed %v on the reader clock while stalled at Dispatch, want one timer at %s (timeout=%s from %s)",
+						row.name, armed, wantDeadline.Format(time.RFC3339Nano), projectrepos.Timeout, fakeStart.Format(time.RFC3339Nano))
+				}
+				select {
+				case res := <-answered:
+					t.Fatalf("%s answered before projectrepos.Timeout passed: status=%d body=%s err=%v", row.name, res.status, res.body, res.err)
+				default:
+				}
+
+				armAt, armOK := clk.armWall()
+				if !armOK {
+					t.Fatalf("%s armedClock recorded no WithTimeout wall instant", row.name)
+				}
+				budget.passBound(clk.Fake, projectrepos.Timeout, armAt)
+			}
+
+			res := testwait.Receive(t, row.name+" to answer", answered)
+			if res.err != nil {
+				t.Fatalf("%s: %v", row.name, res.err)
+			}
+			requireRefused(t, res.status, res.body, http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN")
+			budget.ended(res.done)
+			wantCalls := callsBefore + 1
+			if row.none {
+				wantCalls = callsBefore
+			}
+			if got := dispatch.Calls(); got != wantCalls {
+				t.Fatalf("%s made %d call(s) to Dispatch after %d, want %d", row.name, got, callsBefore, wantCalls)
+			}
+			if clk != nil {
+				if armed := clk.Armed(); len(armed) != 0 {
+					t.Fatalf("%s left %d timer(s) armed on the reader clock after answering (%v), want 0", row.name, len(armed), armed)
+				}
+			}
 		})
+	}
+}
+
+type repoRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock: projectrepos.New (the constructor
+// cmd/cipherd uses) arms projectrepos.Timeout on the real clock through http.DefaultClient, so
+// every outbound read to Dispatch carries a context deadline within projectrepos.Timeout.
+func TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock(t *testing.T) {
+	// Not parallel: it replaces http.DefaultTransport, which the reader's default client reads.
+	dispatch := repositoriesDispatch(t)
+	parsed, err := url.Parse(dispatch.URL)
+	if err != nil {
+		t.Fatalf("parse dispatch URL %q: %v", dispatch.URL, err)
+	}
+	dispatchHost := parsed.Host
+
+	var (
+		mu          sync.Mutex
+		calls       int
+		hasDeadline bool
+		left        time.Duration
+	)
+	base := http.DefaultTransport
+	http.DefaultTransport = repoRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == dispatchHost {
+			mu.Lock()
+			calls++
+			var deadline time.Time
+			deadline, hasDeadline = req.Context().Deadline()
+			if hasDeadline {
+				left = time.Until(deadline)
+			}
+			mu.Unlock()
+		}
+		return base.RoundTrip(req)
+	})
+	t.Cleanup(func() {
+		http.DefaultTransport = base
+	})
+
+	ts := newRepositoriesServer(t, dispatch)
+	status, body := ts.repositories(t, edgeAccount, "PRIV")
+	requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
+
+	mu.Lock()
+	gotCalls, gotHasDeadline, gotLeft := calls, hasDeadline, left
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("saw %d outbound request(s) to Dispatch (%s), want 1", gotCalls, dispatchHost)
+	}
+	if !gotHasDeadline {
+		t.Fatalf("outbound request to Dispatch carried no context deadline, want one within %s", projectrepos.Timeout)
+	}
+	if gotLeft <= 0 || gotLeft > projectrepos.Timeout {
+		t.Fatalf("outbound request to Dispatch had deadline in %s, want (0, %s]", gotLeft, projectrepos.Timeout)
 	}
 }
 

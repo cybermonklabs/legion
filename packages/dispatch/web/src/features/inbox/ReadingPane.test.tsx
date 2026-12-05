@@ -12,6 +12,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
@@ -41,11 +42,13 @@ import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
-import { AskHandOnLiveContext } from "./hand-on-live";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -290,6 +293,23 @@ function runtimeWith(
   };
 }
 
+/** The Inbox's hand-on writes over `children`, as the Inbox provides them to every card it draws
+ *  (`useAskHandOnWrites`), with each set of asks whose hand-on is out handed to `onOut` as it
+ *  changes. */
+function HandOnWrites({
+  children,
+  onOut,
+}: {
+  children: ReactNode;
+  onOut: (out: ReadonlySet<string>) => void;
+}): ReactNode {
+  const writes = useAskHandOnWrites();
+  useEffect(() => {
+    onOut(writes.out);
+  }, [onOut, writes.out]);
+  return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
+}
+
 /** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
 function PhoneSlots({
   children,
@@ -307,7 +327,9 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext.Provider value={{ closeMenu: () => {}, mark, menu }}>
+    <ReadingViewSlotsContext.Provider
+      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
+    >
       {children}
     </ReadingViewSlotsContext.Provider>
   );
@@ -341,10 +363,17 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
-  /** Every registration the head's Snooze made, in order: `[askId, live]`. */
-  const snoozeLiveness: (readonly [string, boolean])[] = [];
-  /** Every registration a card's hand-on made, in order: `[askId, live]`. */
-  const handOnLiveness: (readonly [string, boolean])[] = [];
+  /** Each set of asks whose snooze write was out, in order, as the list holding the writes saw
+   *  it. */
+  const snoozesOut: string[][] = [];
+  const recordOut = (out: ReadonlySet<string>) => {
+    snoozesOut.push([...out]);
+  };
+  /** Each set of asks whose hand-on was out, in order, as the list holding the writes saw it. */
+  const handOnsOut: string[][] = [];
+  const recordHandOnsOut = (out: ReadonlySet<string>) => {
+    handOnsOut.push([...out]);
+  };
   const targets = slots
     ? {
         mark: globalThis.document.createElement("span"),
@@ -355,8 +384,6 @@ function renderPane({
     const pane = (
       <ReadingPane
         onAnswered={(id) => answered.push(id)}
-        onAssignWrite={() => {}}
-        onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
         row={{ ask: row, kind: "ask" }}
         viewer="alice"
       />
@@ -366,9 +393,14 @@ function renderPane({
         <QueryClientProvider client={client}>
           <DocumentRuntime.Provider value={runtime}>
             <MarginProvider>
-              <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
-                {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
-              </AskHandOnLiveContext>
+              <HandOnWrites onOut={recordHandOnsOut}>
+                <SnoozeWrites onOut={recordOut}>
+                  {/* The head reads the Inbox's Assign to me of its ask (`ReadingPaneHead`). */}
+                  <AskAssignWritesProvider>
+                    {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
+                  </AskAssignWritesProvider>
+                </SnoozeWrites>
+              </HandOnWrites>
             </MarginProvider>
           </DocumentRuntime.Provider>
         </QueryClientProvider>
@@ -379,11 +411,11 @@ function renderPane({
   return {
     answered,
     client,
-    handOnLiveness,
+    handOnsOut,
     opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
-    snoozeLiveness,
+    snoozesOut,
     targets,
     view,
   };
@@ -2020,20 +2052,19 @@ test("a question in no document is today's card", async () => {
   }
 });
 
-test("the head's Snooze registers its write, so the list keeps the row the column is on", async () => {
+test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
-  const { snoozeLiveness, view } = renderPane({ ask: issueAsk() });
+  const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
   try {
-    await user.selectOptions(
-      await screen.findByLabelText("Snooze CORE-1: Which approach?"),
-      "tomorrow"
-    );
-    // The optimistic snooze folds the row into Later and the column follows the list, so a
-    // head that kept its write to itself would be unmounted with the row it wrote about.
-    await waitFor(() => expect(snoozeLiveness).toEqual([["ask-a", true]]));
+    const snooze = await screen.findByLabelText("Snooze CORE-1: Which approach?");
+    await pickIn(user, () => snooze, "Tomorrow");
+    // The optimistic snooze folds the row into Later and the column follows the list, so the
+    // head goes with the row it wrote about. The list holds the write, and keeps the row while
+    // the write is out.
+    await waitFor(() => expect(snoozesOut.at(-1)).toEqual(["ask-a"]));
   } finally {
     held.resolve({ snoozed_until: "2026-10-31T09:00:00Z" });
     view.unmount();
@@ -2041,7 +2072,7 @@ test("the head's Snooze registers its write, so the list keeps the row the colum
   }
 });
 
-test("the column's card registers its hand-on, so the list keeps the row the column is on", async () => {
+test("the column's card hands on through the list's hand-on writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   // Handed to alice on an issue bob holds, so handing it back to bob takes it out of her list.
   const row = issueAsk({
@@ -2055,16 +2086,18 @@ test("the column's card registers its hand-on, so the list keeps the row the col
     { login: "alice" },
     { login: "bob" },
   ]);
-  const { handOnLiveness, view } = renderPane({ ask: row });
+  const { handOnsOut, view } = renderPane({ ask: row });
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Hand this question to"), "bob");
+    // The list of people is portalled onto the body, so its option is reached from the screen.
+    await user.click(await screen.findByLabelText("Hand this question to"));
+    await user.click(await screen.findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
-    // The control sits in the card, not in the head, so the registration reaches the list
-    // through the context the Inbox provides rather than through a prop of this column's: the
-    // optimistic `waiting_on_person` takes the row out of that list as the write starts, and
-    // the card that wrote is the only surface a refusal is shown on.
-    await waitFor(() => expect(handOnLiveness).toEqual([["ask-a", true]]));
+    // The control sits in the card, not in the head, so the write reaches the list through the
+    // context the Inbox provides rather than through a prop of this column's: the optimistic
+    // `waiting_on_person` takes the row out of that list as the write starts, and the list
+    // holds the write, and keeps the row while it is out.
+    await waitFor(() => expect(handOnsOut.at(-1)).toEqual(["ask-a"]));
   } finally {
     held.resolve({ ...row, asked_of: null, waiting_on_person: "bob" });
     view.unmount();
@@ -2091,7 +2124,7 @@ test("a project document's head names the project and the document, and opens it
   try {
     expect(await screen.findByText("CORE · Design notes")).toBeDefined();
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
-    expect(screen.queryByRole("combobox", { name: /^Priority of/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
@@ -2816,8 +2849,6 @@ function renderThread(
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
-              onAssignWrite={() => {}}
-              onSnoozeLive={() => {}}
               row={{ kind: "thread", thread: row }}
               viewer="alice"
             />

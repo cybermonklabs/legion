@@ -9,6 +9,7 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
+import { displayChoice } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -20,7 +21,6 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
-import { viewChoice } from "./inbox-view";
 import { PHONE_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -218,8 +218,8 @@ function scriptClick(target: Locator): Promise<void> {
  *
  * The scroll is recorded before the menu opens, so the reads after a pick cover the whole
  * switch, the menu's opening too. The test opens and shuts the menu with a script click on the
- * bar's View button (`[data-inbox-view]`). Playwright's own click scrolls a control into view
- * before it presses it, which would be the test's scroll and not the page's.
+ * bar's View button, the shared display menu's trigger. Playwright's own click scrolls a control
+ * into view before it presses it, which would be the test's scroll and not the page's.
  */
 async function switchBothWays(
   page: Page,
@@ -240,13 +240,13 @@ async function switchBothWays(
     ).toBe(true);
   };
   const orders = ["newest", "oldest"] as const;
-  const trigger = writer.locator("[data-inbox-view]");
-  const menu = writer.getByRole("menu", { name: "View" });
+  const trigger = writer.getByRole("button", { exact: true, name: "View" });
+  const menu = writer.getByRole("dialog", { name: "View" });
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
   for (const order of orders) {
-    const choice = viewChoice(menu, "Thread order", order);
+    const choice = displayChoice(menu, "Thread order", order);
     // A script click too, so Playwright does not scroll the menu to the choice.
     await scriptClick(choice);
     await expectAfterSwitch(order);
@@ -365,16 +365,18 @@ test("the thread order switch reorders the open thread with no reload", async ({
     // The page is on the phone's list now, whose one bar holds View under Inbox options.
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
-      const options = page.locator("[data-inbox-phone-options]");
-      await expect(options).toBeVisible();
-      const view = options.locator("[data-inbox-view]");
+      const options = page.getByRole("dialog", { name: "Inbox options" });
+      const view = options.getByRole("button", { exact: true, name: "View" });
       await expect(view).toHaveText("View");
       await view.click();
-      const order = options
-        .getByRole("menu", { exact: true, name: "View" })
+      // The shared display menu portals its panel to the body, outside Inbox options.
+      const order = page
+        .getByRole("dialog", { exact: true, name: "View" })
         .getByRole("group", { exact: true, name: "Thread order" });
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
+      // As on main, Thread order is read with Inbox options still open over the list.
+      await expect(options).toBeVisible();
     });
   } finally {
     await alice.close();
