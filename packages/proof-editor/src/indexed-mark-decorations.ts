@@ -1,10 +1,9 @@
 import { prosePluginsCtx } from "@milkdown/core";
 import type { MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin } from "@milkdown/kit/prose/state";
+import type { EditorState } from "@milkdown/kit/prose/state";
 import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
-import { $prose } from "@milkdown/kit/utils";
 import {
   getMarks,
   marksCtx,
@@ -12,7 +11,13 @@ import {
   marksPluginKey,
   type StoredMark,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { createMarkAnchorIndex, type MarkSpan, type PaintedMarkKind } from "./mark-anchor-index";
+import { noteTransactions } from "./changed-document-range";
+import {
+  createMarkAnchorIndex,
+  type MarkSpan,
+  PAINTED_MARK_KINDS,
+  type PaintedMarkKind,
+} from "./mark-anchor-index";
 
 type Range = { from: number; to: number };
 type Anchor = {
@@ -26,13 +31,56 @@ type Anchor = {
 type Drawing = Pick<Anchor, "id" | "kind" | "ranges" | "content"> & { at: string };
 
 function visibleKind(kind: string | undefined): kind is PaintedMarkKind {
-  return kind === "comment" || kind === "insert" || kind === "delete" || kind === "replace";
+  return PAINTED_MARK_KINDS.some((painted) => painted === kind);
+}
+
+/** The drawings of the records whose text carries no span of their id, from the SDK's own
+ *  anchors, given the anchors the spans drew. */
+type Recovery = (
+  state: EditorState,
+  metadata: Record<string, StoredMark>,
+  anchors: ReadonlyMap<string, Anchor>
+) => readonly Drawing[];
+
+/** A `Recovery` that reads the SDK's anchors again only for another document or another
+ *  metadata object. */
+function createRecovery(): Recovery {
+  let last:
+    | { doc: ProseMirrorNode; metadata: Record<string, StoredMark>; drawings: Drawing[] }
+    | undefined;
+  return (state, metadata, anchors) => {
+    if (last?.doc === state.doc && last.metadata === metadata) return last.drawings;
+    const drawings: Drawing[] = [];
+    let detached = false;
+    for (const id in metadata) {
+      const mark = metadata[id];
+      if (Object.hasOwn(metadata, id) && mark && !anchors.has(id) && visibleKind(mark.kind)) {
+        detached = true;
+        break;
+      }
+    }
+    if (detached) {
+      for (const mark of getMarks(state)) {
+        if (anchors.has(mark.id) || !mark.range || !visibleKind(mark.kind)) continue;
+        const data = mark.data;
+        if (mark.kind === "comment" && data && "resolved" in data && data.resolved) continue;
+        if (mark.kind !== "comment" && (!data || !("status" in data) || data.status !== "pending"))
+          continue;
+        const content =
+          data && "content" in data && typeof data.content === "string" ? data.content : undefined;
+        drawings.push({ id: mark.id, kind: mark.kind, ranges: [mark.range], content, at: mark.at });
+      }
+    }
+    last = { doc: state.doc, metadata, drawings };
+    return drawings;
+  };
 }
 
 function anchorDrawings(
   state: EditorState,
   metadata: Record<string, StoredMark>,
-  spans: readonly MarkSpan[]
+  spans: readonly MarkSpan[],
+  recover: Recovery
 ) {
   const anchors = new Map<string, Anchor>();
   for (const { id, kind, from, to, attrs } of spans) {
@@ -77,31 +125,16 @@ function anchorDrawings(
 
   // A detached record can still have an SDK-relative anchor. Keep that uncommon recovery path;
   // it is not the normal case of a mark whose text already carries the id.
-  if (
-    Object.entries(metadata).some(
-      ([id, mark]) => mark && !anchors.has(id) && visibleKind(mark.kind)
-    )
-  ) {
-    for (const mark of getMarks(state)) {
-      if (anchors.has(mark.id) || !mark.range || !visibleKind(mark.kind)) continue;
-      const data = mark.data;
-      if (mark.kind === "comment" && data && "resolved" in data && data.resolved) continue;
-      if (mark.kind !== "comment" && (!data || !("status" in data) || data.status !== "pending"))
-        continue;
-      const content =
-        data && "content" in data && typeof data.content === "string" ? data.content : undefined;
-      drawings.push({ id: mark.id, kind: mark.kind, ranges: [mark.range], content, at: mark.at });
-    }
-  }
+  for (const drawing of recover(state, metadata, anchors)) drawings.push(drawing);
   return drawings;
 }
 
 /** Keep the SDK's mark classes, replacement precedence, and compose highlight. */
-function paint(state: EditorState, spans: readonly MarkSpan[]): Decoration[] {
+function paint(state: EditorState, spans: readonly MarkSpan[], recover: Recovery): Decoration[] {
   const metadata = marksPluginKey.getState(state);
   if (!metadata) return [];
   const decorations: Decoration[] = [];
-  const drawings = anchorDrawings(state, metadata.metadata, spans);
+  const drawings = anchorDrawings(state, metadata.metadata, spans, recover);
   const compose = metadata.composeAnchorRange;
   if (compose) {
     const from = Math.max(0, Math.min(state.doc.content.size, compose.from));
@@ -113,10 +146,10 @@ function paint(state: EditorState, spans: readonly MarkSpan[]): Decoration[] {
     }
   }
   const replacements = new Map<string, Drawing>();
-  const keyOf = (ranges: Range[]) => ranges.map(({ from, to }) => `${from}:${to}`).join("|");
+  const rangesKey = (ranges: Range[]) => ranges.map(({ from, to }) => `${from}:${to}`).join("|");
   for (const drawing of drawings) {
     if (drawing.kind !== "replace") continue;
-    const key = keyOf(drawing.ranges);
+    const key = rangesKey(drawing.ranges);
     const current = replacements.get(key);
     const newer = current === undefined ? 1 : Date.parse(drawing.at) - Date.parse(current.at);
     if (!current || newer > 0 || (newer === 0 && drawing.id.localeCompare(current.id) > 0)) {
@@ -126,7 +159,7 @@ function paint(state: EditorState, spans: readonly MarkSpan[]): Decoration[] {
   const now = Date.now();
   for (const drawing of drawings) {
     const { id, kind, ranges, at } = drawing;
-    if (kind === "replace" && replacements.get(keyOf(ranges)) !== drawing) continue;
+    if (kind === "replace" && replacements.get(rangesKey(ranges)) !== drawing) continue;
     const active = kind === "comment" && metadata.activeMarkId === id ? " mark-active" : "";
     const glow = now - Date.parse(at) < 2_000 ? " proof-mark-new" : "";
     const className = `mark-${kind}${kind === "replace" ? " mark-delete" : ""}${active}${glow}`;
@@ -177,8 +210,11 @@ function carryPainting(previous: Painting, doc: ProseMirrorNode): DecorationSet 
   if (from === null) return previous.decorations;
   const end = old.findDiffEnd(next);
   if (!end) return DecorationSet.empty;
+  // Where the two ends overlap - a letter typed beside its twin - both move on by the overlap,
+  // as ProseMirror's own document comparison does, so the map keeps the insert.
+  const overlap = Math.max(from - Math.min(end.a, end.b), 0);
   const mapping = new Mapping([
-    new StepMap([from, Math.max(0, end.a - from), Math.max(0, end.b - from)]),
+    new StepMap([from, end.a + overlap - from, end.b + overlap - from]),
   ]);
   return previous.decorations.map(mapping, doc);
 }
@@ -190,9 +226,9 @@ function reconcilePainting(
 ): Painting {
   if (previous === undefined) return { doc, decorations: DecorationSet.create(doc, desired) };
   const held = carryPainting(previous, doc);
-  const keyOf = ({ from, to, spec }: Decoration) => `${from}:${to}:${spec.paintKey}`;
-  const remove = new Map(held.find().map((decoration) => [keyOf(decoration), decoration]));
-  const add = desired.filter((decoration) => !remove.delete(keyOf(decoration)));
+  const paintKey = ({ from, to, spec }: Decoration) => `${from}:${to}:${spec.paintKey}`;
+  const remove = new Map(held.find().map((decoration) => [paintKey(decoration), decoration]));
+  const add = desired.filter((decoration) => !remove.delete(paintKey(decoration)));
   const kept = remove.size === 0 ? held : held.remove([...remove.values()]);
   return { doc, decorations: add.length === 0 ? kept : kept.add(doc, add) };
 }
@@ -200,26 +236,16 @@ function reconcilePainting(
 /** The pinned plugin still owns metadata, commands and styles. Replace only its decoration prop. */
 const useIndexedDecorations: MilkdownPlugin = (ctx) => {
   const index = createMarkAnchorIndex();
+  const recover = createRecovery();
   const useMetadata = marksPlugin(ctx);
-  const useIndex = $prose(
-    () =>
-      new Plugin({
-        state: {
-          init: () => null,
-          apply(transaction) {
-            index.note(transaction);
-            return null;
-          },
-        },
-      })
-  )(ctx);
+  const useIndex = noteTransactions(index.note)(ctx);
   return async () => {
     const [removeMetadata, removeIndex] = await Promise.all([useMetadata(), useIndex()]);
     const plugin = ctx.get(prosePluginsCtx).find(({ spec }) => spec.key === marksPluginKey);
     if (!plugin) throw new Error("the mark metadata plugin did not register");
     let painted: Painting | undefined;
     plugin.props.decorations = (state) => {
-      painted = reconcilePainting(painted, state.doc, paint(state, index.read(state.doc)));
+      painted = reconcilePainting(painted, state.doc, paint(state, index.read(state.doc), recover));
       return painted.decorations;
     };
     return () => {

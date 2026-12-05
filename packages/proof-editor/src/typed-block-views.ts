@@ -169,8 +169,16 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf, visit?: () => v
         change ? oldOrigin.posAtIndex(change.oldEnd) : state.doc.content.size,
         visit
       );
+      // A reading the old document's changed blocks do not hold may stand outside them: a pasted
+      // copy of an open ask keeps its block ids until `appendTransaction` mints new ones. The
+      // blocks outside the range are the same on both sides, so the whole old document decides.
+      let whole: Set<string> | undefined;
       for (const reading of next) {
-        if (!before.has(reading)) {
+        if (before.has(reading)) continue;
+        whole ??= change
+          ? readingsBetween(state.doc, askStateOf, 0, state.doc.content.size, visit)
+          : before;
+        if (!whole.has(reading)) {
           return false;
         }
       }

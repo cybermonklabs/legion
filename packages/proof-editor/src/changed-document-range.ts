@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { Transaction } from "@milkdown/kit/prose/state";
+import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AddMarkStep,
   AddNodeMarkStep,
@@ -8,6 +8,7 @@ import {
   RemoveMarkStep,
   RemoveNodeMarkStep,
 } from "@milkdown/kit/prose/transform";
+import { $prose } from "@milkdown/kit/utils";
 
 /** One envelope in the original and final documents of a sequence of transactions. */
 function changedDocumentRange(transactions: readonly Transaction[]) {
@@ -88,4 +89,33 @@ export function changedTopLevelBlocks(
     )
   );
   return { from, oldEnd: before.childCount - suffix, newEnd: after.childCount - suffix };
+}
+
+/** The top-level blocks `doc` changed since `previous`, read from the transactions noted since
+ *  then (`pending`); undefined where they cannot tell: no `previous`, transactions that do not
+ *  lead from it to `doc`, or a step that can change the whole drawing. */
+export function changedSince(
+  previous: ProseMirrorNode | undefined,
+  doc: ProseMirrorNode,
+  pending: readonly Transaction[]
+) {
+  return previous && pending[0]?.before === previous && pending.at(-1)?.doc === doc
+    ? changedTopLevelBlocks(previous, doc, pending)
+    : undefined;
+}
+
+/** A plugin that hands every transaction to `note` and keeps no state of its own. */
+export function noteTransactions(note: (transaction: Transaction) => void) {
+  return $prose(
+    () =>
+      new Plugin({
+        state: {
+          init: () => null,
+          apply(transaction) {
+            note(transaction);
+            return null;
+          },
+        },
+      })
+  );
 }

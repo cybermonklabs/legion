@@ -1,8 +1,8 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
+import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { $prose } from "@milkdown/kit/utils";
-import { changedTopLevelBlocks } from "./changed-document-range";
+import { changedSince, noteTransactions } from "./changed-document-range";
+import { RECORD_MARK_TYPES } from "./record-mark-retype";
 
 type Placement = { pos: number; top: number };
 type LocalPlacements = Map<string, Placement>;
@@ -18,13 +18,21 @@ export type EditorPlacements = {
 type Index = Map<string, readonly number[]>;
 type Kind = "blocks" | "marks";
 const kinds = ["blocks", "marks"] as const;
+/** What the last read measured, and the document and geometry it measured them in. */
 type Snapshot = {
+  doc: ProseMirrorNode;
+  width: number;
+  height: number;
+  markOrigin: number;
   groups: Group[];
   positions: Float64Array;
   tops: Float64Array;
   indexes: Record<Kind, Index>;
 };
-const recordMarks = { proofComment: true, proofSuggestion: true, dispatchAsk: true };
+/** The most transactions a reader holds between two reads. While no read comes (a hidden
+ *  editor, a background tab), each would keep its steps and documents; past this many the reader
+ *  forgets its last read instead, and the next read measures every block. */
+const PENDING_LIMIT = 64;
 
 type PlacementView = Pick<EditorView, "dom" | "nodeDOM" | "state">;
 
@@ -71,7 +79,7 @@ function groupAt(
     if (!descendant.isText) return;
     for (const mark of descendant.marks) {
       const id = mark.attrs.id;
-      if (typeof id !== "string" || !Object.hasOwn(recordMarks, mark.type.name) || marks.has(id))
+      if (typeof id !== "string" || !RECORD_MARK_TYPES.has(mark.type.name) || marks.has(id))
         continue;
       const element = markElements.get(id);
       if (element) marks.set(id, { pos, top: element.getBoundingClientRect().top - origin - top });
@@ -202,30 +210,21 @@ function project(snapshot: Snapshot, kind: Kind, root: HTMLElement, origin: numb
 }
 
 export function createPlacementReader(visit?: () => void, visitIndex?: () => void) {
-  let previousDoc: ProseMirrorNode | undefined;
-  let previousWidth = 0;
-  let previousHeight = 0;
-  let previousMarkOrigin = 0;
   let published: EditorPlacements = { blocks: new Map(), marks: new Map(), layout: {} };
   let pending: Transaction[] = [];
   let previous: Snapshot | undefined;
 
   function note(transaction: Transaction): void {
-    if (previousDoc !== undefined && transaction.docChanged) pending.push(transaction);
+    if (previous === undefined || !transaction.docChanged) return;
+    if (pending.length === PENDING_LIMIT) {
+      previous = undefined;
+      pending = [];
+      return;
+    }
+    pending.push(transaction);
   }
 
-  const plugin = $prose(
-    () =>
-      new Plugin({
-        state: {
-          init: () => null,
-          apply(transaction) {
-            note(transaction);
-            return null;
-          },
-        },
-      })
-  );
+  const plugin = noteTransactions(note);
 
   function read(view: PlacementView, markRoot: HTMLElement): EditorPlacements {
     const doc = view.state.doc;
@@ -234,29 +233,24 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
     const transactions = pending;
     pending = [];
     if (
-      doc === previousDoc &&
-      previousWidth === width &&
-      previousHeight === height &&
-      previousMarkOrigin === markOrigin
+      doc === previous?.doc &&
+      previous.width === width &&
+      previous.height === height &&
+      previous.markOrigin === markOrigin
     ) {
       return published;
     }
 
     const change =
-      previousDoc &&
-      previousWidth === width &&
-      transactions[0]?.before === previousDoc &&
-      transactions.at(-1)?.doc === doc
-        ? changedTopLevelBlocks(previousDoc, doc, transactions)
-        : undefined;
+      previous?.width === width ? changedSince(previous.doc, doc, transactions) : undefined;
     const positions = new Float64Array(doc.childCount);
     const tops = new Float64Array(doc.childCount);
     let groups: Group[];
     let indexes: Record<Kind, Index>;
     let layoutChanged = true;
-    if (change && previous && previousDoc) {
+    if (change && previous) {
       const { from, oldEnd, newEnd } = change;
-      layoutChanged = oldEnd !== newEnd || previousMarkOrigin !== markOrigin;
+      layoutChanged = oldEnd !== newEnd || previous.markOrigin !== markOrigin;
       let pos = doc.resolve(0).posAtIndex(from);
       const edited: Group[] = [];
       positions.set(previous.positions.subarray(0, from));
@@ -277,7 +271,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
         ? boundary.getBoundingClientRect().top - origin - previous.tops[oldEnd]
         : 0;
       if (shift !== 0) layoutChanged = true;
-      const moved = doc.content.size - previousDoc.content.size;
+      const moved = doc.content.size - previous.doc.content.size;
       // Translate the untouched suffix as numeric columns, not by rebuilding placement records.
       if (shift === 0) tops.set(previous.tops.subarray(oldEnd), newEnd);
       if (moved === 0) positions.set(previous.positions.subarray(oldEnd), newEnd);
@@ -301,11 +295,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
       });
       indexes = indexGroups(groups, visitIndex);
     }
-    previous = { groups, indexes, positions, tops };
-    previousDoc = doc;
-    previousWidth = width;
-    previousHeight = height;
-    previousMarkOrigin = markOrigin;
+    previous = { doc, width, height, markOrigin, groups, indexes, positions, tops };
     published = {
       blocks: project(previous, "blocks", view.dom, 0),
       marks: project(previous, "marks", markRoot, markOrigin),

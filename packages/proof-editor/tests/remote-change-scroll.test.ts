@@ -11,8 +11,8 @@
 // in top-level blocks after the one holding the reader's selection: the blocks above the
 // reader's do not move for it, so neither does the caret. Every other change keeps upstream's
 // check and scroll. Bun's lib0 reads as no browser (`lib0/environment`'s `isBrowser`), where
-// `_isLocalCursorInView` measures nothing, so these rows stand in for its answer: the caret
-// stands on the screen.
+// `_isLocalCursorInView` measures nothing, and happy-dom's editor never holds the focus, so these
+// rows stand in for both answers: the editor has the focus, and the caret stands on the screen.
 import { expect, spyOn, test } from "bun:test";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
@@ -79,6 +79,7 @@ async function withReaderAndPeer(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, readersBlockEnd))
       );
       const binding = ySyncPluginKey.getState(view.state).binding;
+      spyOn(view, "hasFocus").mockReturnValue(true);
       const inView = spyOn(binding, "_isLocalCursorInView").mockReturnValue(true);
       const edit = (index: number, at: number | "end", text: string): RemoteChange => {
         const words = (peer.getXmlFragment(FRAGMENT).get(index) as Y.XmlElement).get(
@@ -103,7 +104,7 @@ test("a change below the reader's block, in a 10,000-block document, reads no la
     const caret = view.state.selection.head;
     expect(edit(9_000, "end", " Bob's words.")).toEqual({ scrolled: false, layoutReads: 0 });
     expect(view.state.doc.child(9_000).textContent).toBe("Paragraph 9001. Bob's words.");
-    // A new block right after the reader's own is below it too.
+    // A change at the start of the block right after the reader's own is below it too.
     expect(edit(READERS_BLOCK + 1, 0, "Bob ")).toEqual({ scrolled: false, layoutReads: 0 });
     expect(view.state.selection.head, "the caret stays where the reader left it").toBe(caret);
   });

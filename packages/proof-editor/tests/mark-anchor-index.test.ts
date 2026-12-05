@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
-import { DecorationSet } from "@milkdown/kit/prose/view";
+import { type Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { createMarkAnchorIndex } from "../src/mark-anchor-index";
 import { withMarksEditor } from "./marks-editor";
 
@@ -145,3 +145,59 @@ test("an unchanged comment's decoration moves without rebuilding the decoration 
     }
   });
 }, 90_000);
+
+test("a letter typed beside its twin carries every decoration after it, removing and adding none", async () => {
+  await withMarksEditor("Hello there", ({ handle, view }) => {
+    const { state } = view;
+    const mark = state.schema.marks.proofComment.create({ by: "human:tester", id: "comment" });
+    view.dispatch(state.tr.addMark(7, 12, mark));
+    handle.applyRemoteMarks(
+      {
+        comment: {
+          kind: "comment",
+          by: "human:tester",
+          text: "Review this",
+          createdAt: "2000-01-01T00:00:00Z",
+        },
+      },
+      { hydrateAnchors: false }
+    );
+    const read = () => view.dom.querySelector('[data-mark-id="comment"]')?.textContent;
+    expect(read()).toBe("there");
+    // Each set's own calls null out the entries of the array they are handed, so the painted
+    // decorations are read at the call.
+    const painted = (decorations: readonly Decoration[]) =>
+      decorations.flatMap(({ from, to, spec }) =>
+        spec.paintKey === undefined ? [] : [`${from}:${to}:${spec.paintKey}`]
+      );
+    const removedPaint: string[] = [];
+    const addedPaint: string[] = [];
+    const { add, remove } = DecorationSet.prototype;
+    const removed = spyOn(DecorationSet.prototype, "remove").mockImplementation(function (
+      this: DecorationSet,
+      decorations
+    ) {
+      removedPaint.push(...painted(decorations));
+      return remove.call(this, decorations);
+    });
+    const added = spyOn(DecorationSet.prototype, "add").mockImplementation(function (
+      this: DecorationSet,
+      doc,
+      decorations
+    ) {
+      addedPaint.push(...painted(decorations));
+      return add.call(this, doc, decorations);
+    });
+    try {
+      // "Hel" + "l" + "lo": the documents' two ends overlap by the repeated letters.
+      view.dispatch(view.state.tr.insertText("l", 4));
+      expect(view.state.doc.textContent).toBe("Helllo there");
+      expect(read()).toBe("there");
+      expect(removedPaint).toEqual([]);
+      expect(addedPaint).toEqual([]);
+    } finally {
+      removed.mockRestore();
+      added.mockRestore();
+    }
+  });
+});

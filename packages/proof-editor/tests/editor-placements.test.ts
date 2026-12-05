@@ -99,6 +99,8 @@ function fixture(window: Window, blocks: number) {
   );
   return {
     read: () => reader.read(view, markRoot),
+    /** What a reader that never read this editor before measures now: every block. */
+    readAfresh: () => createPlacementReader().read(view, markRoot),
     counts: () => ({ reads, visits, indexVisits }),
     clear: () => {
       reads = 0;
@@ -184,6 +186,27 @@ test("an untouched block and its comment move after an insert, line wrap, and re
     expect(placements.marks.get("below")).toEqual({ pos: 23, top: 103 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 22, top: 100 });
     expect(placements.layout).not.toBe(wrappedLayout);
+  });
+});
+
+test("a reader holds 64 changes made with no read between, and past them its next read measures every block", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 100);
+    document.read();
+    document.clear();
+    for (let change = 0; change < 64; change++) document.insertText(10);
+    document.read();
+    expect(document.counts().visits).toBeGreaterThan(0);
+    expect(document.counts().visits).toBeLessThanOrEqual(4);
+    document.clear();
+    // Past 64 the reader drops the changes it holds, rather than keep each one's steps and
+    // documents while no read comes, so its next read cannot tell which blocks changed.
+    for (let change = 0; change < 1_000; change++) document.insertText(10);
+    const placements = document.read();
+    expect(document.counts().visits).toBeGreaterThanOrEqual(100);
+    const fresh = document.readAfresh();
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
   });
 });
 

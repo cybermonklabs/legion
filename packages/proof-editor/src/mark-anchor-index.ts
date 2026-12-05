@@ -1,8 +1,9 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Transaction } from "@milkdown/kit/prose/state";
-import { changedTopLevelBlocks } from "./changed-document-range";
+import { changedSince } from "./changed-document-range";
 
-export type PaintedMarkKind = "comment" | "insert" | "delete" | "replace";
+export const PAINTED_MARK_KINDS = ["comment", "insert", "delete", "replace"] as const;
+export type PaintedMarkKind = (typeof PAINTED_MARK_KINDS)[number];
 
 export type MarkSpan = {
   id: string;
@@ -52,10 +53,7 @@ export function createMarkAnchorIndex(visit?: () => void) {
     },
     read(doc: ProseMirrorNode): readonly MarkSpan[] {
       if (doc === previous) return spans;
-      const change =
-        previous && pending[0]?.before === previous && pending.at(-1)?.doc === doc
-          ? changedTopLevelBlocks(previous, doc, pending)
-          : undefined;
+      const change = changedSince(previous, doc, pending);
       if (change && previous) {
         const before = previous.resolve(0);
         const after = doc.resolve(0);
