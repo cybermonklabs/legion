@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
@@ -9,7 +10,7 @@ import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-tab
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { setParseWorkerFactory, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, setParseWorkerFactory, warmMarkdownRenderer } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { ATTACH_BATCH } from "./useRenderedMarkdown";
@@ -326,6 +327,116 @@ test("an interrupted paint keeps the last complete frames", async () => {
     expectFramed(view.container, [3, 2]);
     expect(sortOf(last[0])).toEqual(sorted);
     expect(view.container.textContent).not.toContain("A body the worker parses.");
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
+/** The line above the first table of `container`. */
+function barOf(container: HTMLElement): HTMLElement {
+  const bar = container.querySelector<HTMLElement>("[data-markdown-table-bar]");
+  if (bar === null) throw new Error("the table has no frame");
+  return bar;
+}
+
+// A post painted again - its author's edit, an agent's turn as it streams - draws the frame's
+// controls into the new paint. The search box the reader is typing in keeps the focus, the caret
+// and the selection, with the `blur` Chromium fires at the box the paint takes away and without
+// it, and the reader types on; an open column filter stays open and filters.
+test("a repaint keeps the focus and the caret in the search box, and an open column filter", async () => {
+  const user = userEvent.setup();
+  const tableKey = `repainted-${crypto.randomUUID()}`;
+  const table = [
+    "| Fruit | Kind |",
+    "| --- | --- |",
+    "| cherry | stone |",
+    "| apple | pome |",
+    "| banana | berry |",
+  ].join("\n");
+  const body = (lead: string) => (
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+  );
+  const view = render(body("A first lead."));
+  const searchBox = () =>
+    within(barOf(view.container)).getByRole<HTMLInputElement>("searchbox", {
+      name: "Search this table",
+    });
+  const kindFilter = () =>
+    within(
+      view.container.querySelectorAll<HTMLElement>("[data-markdown-table-header-controls]")[1] ??
+        view.container
+    ).getByRole("button", { name: "Filter Kind" });
+  try {
+    await waitFor(() => expectFramed(view.container, [3]));
+    await user.click(
+      within(barOf(view.container)).getByRole("button", { name: "Search and filter" })
+    );
+    const typed = searchBox();
+    await user.type(typed, "ana");
+    typed.setSelectionRange(1, 2, "backward");
+
+    view.rerender(body("A second lead."));
+    expect(view.container.textContent).toContain("A second lead.");
+    const kept = searchBox();
+    expect(kept).not.toBe(typed);
+    expect(kept).toHaveFocus();
+    expect(kept).toHaveValue("ana");
+    expect([kept.selectionStart, kept.selectionEnd, kept.selectionDirection]).toEqual([
+      1,
+      2,
+      "backward",
+    ]);
+
+    kept.dispatchEvent(new FocusEvent("blur"));
+    view.rerender(body("A third lead."));
+    const again = searchBox();
+    expect(again).not.toBe(kept);
+    expect(again).toHaveFocus();
+    await user.keyboard("x");
+    expect(again).toHaveValue("axa");
+
+    await user.clear(again);
+    await user.click(kindFilter());
+    expect(screen.getByRole("option", { name: /^stone/ })).toBeInTheDocument();
+    const trigger = kindFilter();
+    view.rerender(body("A fourth lead."));
+    expect(kindFilter()).not.toBe(trigger);
+    await user.click(screen.getByRole("option", { name: /^stone/ }));
+    const frame = view.container.querySelector<HTMLElement>("[data-markdown-table-frame]");
+    expect(frame === null ? [] : shownFirstCells(frame)).toEqual(["cherry"]);
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
+// A table the paint draws that is no table node of its document - here one a stored tree puts in
+// a heading, where the document holds no table - is reported and left as it was painted, with no
+// frame, and the table the document holds is framed with its controls.
+test("a painted table the document does not hold is reported and left unframed", async () => {
+  const errors = quietConsoleError();
+  const table = loadedEngine()
+    ?.parse("| Fruit |\n| --- |\n| cherry |\n| apple |", "space", "text")
+    ?.firstChild?.toJSON();
+  if (table === undefined) throw new Error("the engine parsed no table");
+  const tree = {
+    content: [table, { attrs: { level: 2 }, content: [table], type: "heading" }],
+    type: "doc",
+  } as unknown as DisplayTree;
+  const tableKey = `unheld-${crypto.randomUUID()}`;
+  const view = render(<MarkdownBody markdown="| Fruit |" tableKey={tableKey} tree={tree} />);
+  try {
+    await waitFor(() =>
+      expect(framing(view.container)).toEqual([
+        { box: true, count: "2 rows", frame: true },
+        { box: false, count: null, frame: false },
+      ])
+    );
+    expect(view.container.querySelectorAll("[data-markdown-table-frame]")).toHaveLength(1);
+    expect(errors.mock.calls.map(([message]) => message)).toContain(
+      "Framing a painted table, it is no table node of the document painted"
+    );
   } finally {
     view.unmount();
     updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);

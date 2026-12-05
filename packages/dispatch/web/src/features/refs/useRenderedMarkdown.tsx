@@ -1,3 +1,4 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 import {
   type ReactNode,
@@ -13,7 +14,7 @@ import type { DisplayTree } from "../../api/types";
 import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
-import { domTableFrameHost } from "../../components/markdown-table-dom-host";
+import { domTableFrameHost, tableNodesOf } from "../../components/markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
 import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { keepTheReadersPlace } from "../doc/readers-place";
@@ -57,14 +58,16 @@ interface PaintedTables {
 const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
 
 /**
- * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), paired in tree
- * order with the parsed document's table nodes, each with its frame host
- * (`domTableFrameHost`): its view kept in the page's store under `${tableKey}:${n}` for the
- * n-th table, its columns and the table read from its node, and the box that scrolls it the
- * frame's own tab stop except inside a row of the new issue page. A paint that framed none - a
- * one-line paint - or whose frames do not match the nodes one for one gets none. Each host is
- * the paint's (`revision`, and an id of the paint), so a repaint draws the controls into its own
- * elements under the views their keys keep, and drops the elements of the paint before.
+ * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), each paired with
+ * the table node of the parsed document its frame names (`TABLE_FRAME_MARKS.node`, which the paint
+ * wrote from the node itself), with its frame host (`domTableFrameHost`): its view kept in the
+ * page's store under `${tableKey}:${n}` for the n-th table node, its columns and the table read
+ * from its node, and the box that scrolls it the frame's own tab stop except inside a row of the
+ * new issue page. A frame that names no node of the document is reported and gets no host. A
+ * paint that framed none - a one-line paint - gets none. Each host is the paint's (`revision`),
+ * and its id is its view's key, so a repaint draws the controls into its own elements, under the
+ * views their keys keep, with the frame that drew them into the paint before: what the reader is
+ * doing in it - the focus in its search box, an open column filter - stays.
  */
 function collectTables(
   element: HTMLElement,
@@ -72,41 +75,41 @@ function collectTables(
   tableKey: string,
   revision: number
 ): PaintedTables {
-  const frames = element.querySelectorAll<HTMLElement>("[data-markdown-table-frame]");
+  const frames = element.querySelectorAll<HTMLElement>(`[${TABLE_FRAME_MARKS.frame}]`);
   if (frames.length === 0) {
     return NO_TABLES;
   }
-  const nodes: ProseMirrorNode[] = [];
-  parsed.descendants((node) => {
-    if (node.type.name === "table") {
-      nodes.push(node);
-      return false;
-    }
-    return !node.isTextblock;
-  });
-  if (nodes.length !== frames.length) {
-    return NO_TABLES;
-  }
+  const nodes = tableNodesOf(parsed);
   const ownsScrollStop = element.closest(OUTLINE_ROW) === null;
-  const hosts = nodes.map((node, ordinal) => {
+  const hosts: MarkdownTableFrameHost[] = [];
+  const copies: FramedTableCopy[] = [];
+  for (const frame of frames) {
+    const mark = frame.getAttribute(TABLE_FRAME_MARKS.node);
+    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
+    const node = nodes[ordinal];
+    if (node === undefined) {
+      console.error(
+        "Drawing a table's controls, its frame names no table node of the document",
+        frame
+      );
+      continue;
+    }
     const stateKey = `${tableKey}:${ordinal}`;
-    return domTableFrameHost(frames[ordinal], {
-      columns: readTableColumns(node),
-      id: `${stateKey}@${revision}`,
-      ownsScrollStop,
-      readTable: () => readMarkdownTable(node),
-      revision,
-      stateKey,
-    });
-  });
-  // A post moves its own rows into the order that shows and hides the others
-  // (`domTableFrameHost`), so the rows of the frame are what the copy reads.
-  const copies: readonly FramedTableCopy[] = hosts.map(({ frame }, at) => ({
-    frame,
-    order: null,
-    readNode: () => nodes[at],
-  }));
-  return { copies, hosts };
+    hosts.push(
+      domTableFrameHost(frame, {
+        columns: readTableColumns(node),
+        id: stateKey,
+        ownsScrollStop,
+        readTable: () => readMarkdownTable(node),
+        revision,
+        stateKey,
+      })
+    );
+    // A post moves its own rows into the order that shows and hides the others
+    // (`domTableFrameHost`), so the rows of the frame are what the copy reads.
+    copies.push({ frame, order: null, readNode: () => node });
+  }
+  return hosts.length === 0 ? NO_TABLES : { copies, hosts };
 }
 
 /** What each place that frames tables on the page hands the page's one copy handler for them

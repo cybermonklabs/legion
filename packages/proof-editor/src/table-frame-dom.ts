@@ -20,13 +20,18 @@ export const TABLE_FRAME_MARKS = {
   headerControls: "data-markdown-table-header-controls",
   headerResize: "data-markdown-table-header-resize",
   headerText: "data-markdown-table-header-text",
+  /** On a post's frame: the place of its table among the table nodes of the document painted,
+   *  written on the table as it is painted and by which the frame is paired with its node. */
+  node: "data-markdown-table-node",
   /** The second body, which holds the rows a frozen editor table shows. */
   projected: "data-markdown-table-projected",
+  /** On the table: `"true"` once a width changed, which lays it out at fixed widths. */
+  resized: "data-markdown-table-resized",
+  /** On a body row a post paints or a frozen editor table copies: its place among the table's
+   *  body rows, which a copy of a sorted table reads. */
+  row: "data-markdown-table-row",
   scroll: "data-markdown-table-scroll",
 } as const;
-
-/** The class of a framed `<table>`. */
-export const FRAMED_TABLE_CLASS = "dispatch-markdown-table";
 
 /** An element of `document`, with its class and attributes. */
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -70,7 +75,7 @@ export function tableParts(document: Document): {
   readonly projected: HTMLTableSectionElement;
 } {
   const colgroup = element(document, "colgroup", "", { [TABLE_FRAME_MARKS.colgroup]: "" });
-  const projected = element(document, "tbody", "dispatch-table-projected", {
+  const projected = element(document, "tbody", "", {
     contenteditable: "false",
     [TABLE_FRAME_MARKS.projected]: "",
   });

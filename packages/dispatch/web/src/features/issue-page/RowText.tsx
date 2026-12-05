@@ -1,3 +1,4 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import {
   type MouseEvent,
   type ReactNode,
@@ -11,7 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
-import { TABLE_SCROLL_ATTR, TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
+import { TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
@@ -407,7 +408,7 @@ const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
  *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
  *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
  *  these. */
-const SCROLLABLE = `pre, table, [${TABLE_SCROLL_ATTR}], .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const SCROLLABLE = `pre, table, [${TABLE_FRAME_MARKS.scroll}], .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
@@ -429,7 +430,7 @@ const KEPT_SCROLLER = "data-kept-scroller";
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return CONTROL_LABELS.scrolls_code;
   if (
-    scroller.hasAttribute(TABLE_SCROLL_ATTR) ||
+    scroller.hasAttribute(TABLE_FRAME_MARKS.scroll) ||
     scroller.localName === "table" ||
     scroller.querySelector(":scope > table") !== null
   ) {

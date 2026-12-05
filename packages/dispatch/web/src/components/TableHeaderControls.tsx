@@ -68,7 +68,6 @@ export function TableSortButton({
       <button
         aria-label={ariaLabel}
         className={`inline-flex shrink-0 items-center justify-center rounded px-1 text-xs leading-none outline-none focus-visible:ring-2 ${iconSize} ${focusVisibleRing} ${surfaceMutedHoverBg} ${iconTone}`}
-        data-markdown-table-sort=""
         draggable={draggable}
         onClick={onClick}
         onDragEnd={onDragEnd}

@@ -1,4 +1,5 @@
 import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type ReactNode,
@@ -80,7 +81,7 @@ interface Projection {
  * and shows it: each a copy of its row as the engine's serializer paints a post's - its cells'
  * paragraphs with their links, their formatting and the alignment of their column, no block id
  * of the document and none of the editor's own marks - with its place among the body rows
- * (`data-markdown-table-row`, which the copy reads). Then the post's reference pass, once over
+ * (`TABLE_FRAME_MARKS.row`, which the copy reads). Then the post's reference pass, once over
  * the whole body: each reference the rows' own text cites is linked and readied for the portal
  * that draws its name.
  */
@@ -102,7 +103,7 @@ function projectRows(
     const drawn = engine.serializer.serializeNode(withShownMarks(row), { document });
     if (!(drawn instanceof HTMLElement)) continue;
     withoutBlockIds(drawn);
-    drawn.setAttribute("data-markdown-table-row", String(index));
+    drawn.setAttribute(TABLE_FRAME_MARKS.row, String(index));
     rows.push(drawn);
     words += `${row.textBetween(0, row.content.size, "\n", " ")}\n`;
   }

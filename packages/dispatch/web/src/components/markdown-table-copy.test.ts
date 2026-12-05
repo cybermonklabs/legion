@@ -40,7 +40,7 @@ const SOURCE = [
 /** Sorted by Count from Z to A, and filtered to three names of four. */
 const VIEW: MarkdownTableViewState = {
   ...EMPTY_TABLE_VIEW,
-  filters: { Name: ["Bold one", "three", "four"] },
+  filters: new Map([["Name", ["Bold one", "three", "four"]]]),
   sort: { column: "Count", desc: true },
 };
 

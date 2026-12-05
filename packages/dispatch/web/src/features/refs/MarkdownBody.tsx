@@ -1,9 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { frameTableElement } from "../../components/markdown-table-dom-host";
+import {
+  frameTableElement,
+  serializerMarkingTables,
+} from "../../components/markdown-table-dom-host";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
@@ -82,20 +86,26 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
   }
 };
 
-/** The mark of a table's frame (`frameTableElement`). */
-const TABLE_FRAME = "[data-markdown-table-frame]";
-
-/** Each table the Markdown table node painted - the engine's `table > tbody > tr` - rebuilt into
- *  the frame its controls are drawn into once the paint is complete (`frameTableElement`,
- *  `useRenderedMarkdown`). A table a frame holds already is left as it is, and so is anything
- *  that is no such table. */
+/**
+ * Each table the Markdown table node painted - the engine's `table > tbody > tr` - rebuilt into
+ * the frame its controls are drawn into once the paint is complete (`frameTableElement`,
+ * `useRenderedMarkdown`). Only a table that carries the mark of its node, which the paint wrote
+ * on it (`serializerMarkingTables`), is framed: any other is reported and left as it was painted,
+ * so no frame stands without a node to draw its controls from. A table a frame holds already is
+ * left as it is, and so is anything that is no such table.
+ */
 function frameTables(element: HTMLElement): void {
   for (const table of element.querySelectorAll("table")) {
     if (
-      table.querySelector(":scope > tbody > tr") !== null &&
-      table.closest(TABLE_FRAME) === null
+      table.querySelector(":scope > tbody > tr") === null ||
+      table.closest(`[${TABLE_FRAME_MARKS.frame}]`) !== null
     ) {
+      continue;
+    }
+    if (table.hasAttribute(TABLE_FRAME_MARKS.node)) {
       frameTableElement(table);
+    } else {
+      console.error("Framing a painted table, it is no table node of the document painted", table);
     }
   }
 }
@@ -119,7 +129,9 @@ function finishBlock(element: HTMLElement): void {
 }
 
 const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren(serializer.serializeFragment(parsed.content));
+  element.replaceChildren(
+    serializerMarkingTables(serializer, parsed).serializeFragment(parsed.content)
+  );
   finishBlock(element);
 };
 
@@ -238,8 +250,9 @@ function* paintBlockInSlices(
   engine: MarkdownEngine
 ): Generator<SliceYield> {
   const built = document.createElement("div");
+  const marking = { ...engine, serializer: serializerMarkingTables(engine.serializer, parsed) };
   for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(built, parsed.child(block), engine);
+    yield* appendNode(built, parsed.child(block), marking);
   }
   finishBlock(built);
   yield;

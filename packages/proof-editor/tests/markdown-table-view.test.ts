@@ -157,7 +157,6 @@ test("the table frame DOM matches the shared contract", async () => {
       expect(table.scrollBox.firstElementChild).toBe(table.table);
 
       expect(table.table.localName).toBe("table");
-      expect(table.table.classList.contains("dispatch-markdown-table")).toBe(true);
       const blockId = table.table.getAttribute("data-block-id");
       expect(blockId).toBeTruthy();
       expect(table.blockId).toBe(blockId);
@@ -171,7 +170,6 @@ test("the table frame DOM matches the shared contract", async () => {
       expect(content?.children).toHaveLength(2);
 
       expect(table.projected.localName).toBe("tbody");
-      expect(table.projected.classList.contains("dispatch-table-projected")).toBe(true);
       expect(table.projected.hasAttribute("data-markdown-table-projected")).toBe(true);
       expect(table.projected.getAttribute("contenteditable")).toBe("false");
       expect(table.projected.hidden).toBe(true);

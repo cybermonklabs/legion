@@ -1,3 +1,5 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
@@ -430,7 +432,7 @@ const ROW_WRITTEN = "data-row-written";
 /** The slots a Markdown table's frame draws its controls into (`components/MarkdownTableFrame.tsx`),
  *  whose words React owns: a chip that names a filtered value is no reference of the row's, and a
  *  pass that wrapped its words would take them from React. */
-const TABLE_FRAME_CONTROLS = "[data-markdown-table-bar], [data-markdown-table-header-controls]";
+const TABLE_FRAME_CONTROLS = `[${TABLE_FRAME_MARKS.bar}], [${TABLE_FRAME_MARKS.headerControls}]`;
 
 /** A link the page draws in its words' own ink: underlined in the bullets' grey, as `styles.css`
  *  draws a link in a node's drawn words. */

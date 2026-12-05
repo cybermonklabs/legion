@@ -1,4 +1,4 @@
-import type { Column } from "@tanstack/react-table";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import {
   type PointerEvent,
   type ReactNode,
@@ -26,13 +26,10 @@ import { ControlRow } from "./ControlRow";
 import { controlPadding } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { columnFilterChips, filterChips } from "./filter-chips";
+import { focusLost } from "./focus-place";
 import type { ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
-import {
-  type MarkdownTableModelRow,
-  nextSort,
-  useMarkdownTableModel,
-} from "./markdown-table-model";
+import { nextSort, useMarkdownTableModel } from "./markdown-table-model";
 import {
   clearedView,
   type MarkdownTableViewState,
@@ -53,9 +50,6 @@ import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
  * (`markdown-table-state.ts`), and its model is built only while a view is on or the row is open
  * (`MarkdownTableModelParts`).
  */
-
-/** The attribute a table carries once a width changed, which lays it out at fixed widths. */
-const RESIZED = "data-markdown-table-resized";
 
 /** What the rows of a Markdown table are called, in its header filters. */
 const ROW_NOUN: RowNoun = {
@@ -124,18 +118,18 @@ function measureColumns(
 ): Measured {
   const { colgroup, columns, table } = host;
   let measured: readonly number[] = [];
-  if (stored === undefined || columns.some((column) => stored[column.key] === undefined)) {
-    const resized = table.hasAttribute(RESIZED);
+  if (stored === undefined || columns.some((column) => !stored.has(column.key))) {
+    const resized = table.hasAttribute(TABLE_FRAME_MARKS.resized);
     const width = table.style.width;
     const cols = [...colgroup.childNodes];
     if (resized) {
-      table.removeAttribute(RESIZED);
+      table.removeAttribute(TABLE_FRAME_MARKS.resized);
       table.style.removeProperty("width");
       colgroup.replaceChildren();
     }
     measured = host.headers.map(({ cell }) => cell.getBoundingClientRect().width);
     if (resized) {
-      table.setAttribute(RESIZED, "true");
+      table.setAttribute(TABLE_FRAME_MARKS.resized, "true");
       table.style.width = width;
       colgroup.replaceChildren(...cols);
     }
@@ -144,7 +138,7 @@ function measureColumns(
     floors: host.headers.map(({ cell }) => floorOf(cell)),
     host,
     revision: host.revision,
-    starts: columns.map((column, index) => stored?.[column.key] ?? measured[index] ?? 0),
+    starts: columns.map((column, index) => stored?.get(column.key) ?? measured[index] ?? 0),
   };
 }
 
@@ -156,7 +150,7 @@ function layOutWidths(host: MarkdownTableFrameHost, widths: readonly number[] | 
   const { colgroup, table } = host;
   if (widths === null) {
     colgroup.replaceChildren();
-    table.removeAttribute(RESIZED);
+    table.removeAttribute(TABLE_FRAME_MARKS.resized);
     table.style.removeProperty("width");
     if (table.getAttribute("style") === "") table.removeAttribute("style");
     return;
@@ -175,7 +169,7 @@ function layOutWidths(host: MarkdownTableFrameHost, widths: readonly number[] | 
       })
     );
   }
-  table.setAttribute(RESIZED, "true");
+  table.setAttribute(TABLE_FRAME_MARKS.resized, "true");
   table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
 }
 
@@ -197,7 +191,7 @@ interface ColumnWidths {
  * The widths of a frame's columns (R1, R2). At rest the table lays its columns out itself, with
  * no `<col>` and no inline style. The first width set reads every header's width in one layout
  * pass and keeps them in the view as the columns' start widths (`starts`), and from then on the
- * table takes one `<col>` per column, `data-markdown-table-resized` and its width as their sum;
+ * table takes one `<col>` per column, `TABLE_FRAME_MARKS.resized` and its width as their sum;
  * when the last column is back at its start width, all three go, and the start widths with them.
  * A drag of the header's edge and the Columns menu's Narrower, Wider and Default width set the
  * same state; Default width puts a column back at its kept start width. A column is never made
@@ -228,7 +222,7 @@ function useColumnWidths(
   }, [host]);
 
   useLayoutEffect(() => {
-    if (Object.keys(widths).length === 0) {
+    if (widths.size === 0) {
       measured.current = null;
       layOutWidths(host, null);
       return;
@@ -236,7 +230,7 @@ function useColumnWidths(
     const { starts } = measure();
     layOutWidths(
       host,
-      host.columns.map((column, index) => widths[column.key] ?? starts[index] ?? 0)
+      host.columns.map((column, index) => widths.get(column.key) ?? starts[index] ?? 0)
     );
   }, [host, host.columns, measure, widths]);
 
@@ -245,7 +239,8 @@ function useColumnWidths(
     const key = host.columns[index]?.key;
     const start = known.starts[index] ?? 0;
     return {
-      current: (key === undefined ? undefined : readTableView(host.stateKey).widths[key]) ?? start,
+      current:
+        (key === undefined ? undefined : readTableView(host.stateKey).widths.get(key)) ?? start,
       floor: Math.min(known.floors[index] ?? 0, start),
     };
   };
@@ -259,18 +254,18 @@ function useColumnWidths(
     // A width within half a pixel of the column's start is no width set.
     const kept = Math.abs(next - start) < 0.5 ? undefined : next;
     update((view) => {
-      if (view.widths[key] === kept) return view;
-      const { [key]: _, ...others } = view.widths;
-      const startsKept = host.columns.every((column) => view.starts?.[column.key] !== undefined);
+      if (view.widths.get(key) === kept) return view;
+      const widths = new Map(view.widths);
+      if (kept === undefined) widths.delete(key);
+      else widths.set(key, kept);
+      const { starts } = view;
       return {
         ...view,
         starts:
-          startsKept && view.starts !== undefined
-            ? view.starts
-            : Object.fromEntries(
-                host.columns.map((column, at) => [column.key, known.starts[at] ?? 0])
-              ),
-        widths: kept === undefined ? others : { ...others, [key]: kept },
+          starts !== undefined && host.columns.every((column) => starts.has(column.key))
+            ? starts
+            : new Map(host.columns.map((column, at) => [column.key, known.starts[at] ?? 0])),
+        widths,
       };
     });
   };
@@ -280,9 +275,10 @@ function useColumnWidths(
     if (key === undefined) return;
     // The column goes back to its start width, which the view keeps while another width is set.
     update((view) => {
-      if (view.widths[key] === undefined) return view;
-      const { [key]: _, ...others } = view.widths;
-      return { ...view, widths: others };
+      if (!view.widths.has(key)) return view;
+      const widths = new Map(view.widths);
+      widths.delete(key);
+      return { ...view, widths };
     });
   };
 
@@ -334,7 +330,7 @@ function useColumnWidths(
             if (current > floor + 0.5) setWidth(index, current - COLUMN_WIDTH_STEP);
           },
         },
-        resetWidth: { disabled: widths[column.key] === undefined, onPress: () => reset(index) },
+        resetWidth: { disabled: !widths.has(column.key), onPress: () => reset(index) },
         wider: {
           onPress: () => setWidth(index, bounds(index, measure()).current + COLUMN_WIDTH_STEP),
         },
@@ -376,28 +372,6 @@ function useScrollStop(host: MarkdownTableFrameHost): void {
   }, [ownsScrollStop, scrollBox, table, takesEdits]);
 }
 
-/** One header's filter, open or shut by its own press. */
-function HeaderFilter({
-  column,
-  counts,
-}: {
-  readonly column: Column<MarkdownTableModelRow, unknown>;
-  readonly counts: ReadonlyMap<string, number>;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  return (
-    <ColumnFilter
-      column={column}
-      counts={counts}
-      noun={ROW_NOUN}
-      onOpenChange={setOpen}
-      open={open}
-      size="compact"
-      unloaded={NONE_UNLOADED}
-    />
-  );
-}
-
 /** The table as its model reads it, read again when its host or the host's revision moves. */
 function useTableReading(host: MarkdownTableFrameHost): ParsedMarkdownTable {
   const reading = useRef<{
@@ -420,6 +394,11 @@ function useTableReading(host: MarkdownTableFrameHost): ParsedMarkdownTable {
  * not, or once it goes; when the table is read again, it shows them again under the same view.
  * Open, it draws the shared control row in the line above the table and a filter in each header,
  * right of its sort control.
+ *
+ * A post painted again hands the frame a new host, whose bar and headers the part draws its
+ * controls into anew. What the reader was doing in them stays: the column filter that was open
+ * is open in its new header, and the search box that held the focus as the paint took it away
+ * holds it again in the new bar, with the caret and the selection it had (`searchBox`).
  */
 function MarkdownTableModelParts({
   active,
@@ -442,7 +421,48 @@ function MarkdownTableModelParts({
     parsed,
     view,
   });
-  const search = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLInputElement | null>(null);
+  /** The key of the column whose filter is open. */
+  const [openFilter, setOpenFilter] = useState<string | null>(null);
+  /** The search box that holds the focus, kept after a paint took it away with the focus in it
+   *  until the box drawn into the new paint is drawn (`searchBox`). */
+  const focusedSearch = useRef<HTMLInputElement | null>(null);
+  /**
+   * The search box's ref. A box drawn while the box before it has left the page with the focus in
+   * it - a post painted again - and nothing has taken the focus since takes the focus, with the
+   * caret and the selection the box before had. A box the reader left holds no focus to give
+   * back: Chromium fires a `blur` at a box taken away while it is still in the page, so a box
+   * still in the page a microtask after its `blur` is one the reader left.
+   */
+  const searchBox = useCallback((box: HTMLInputElement | null) => {
+    search.current = box;
+    if (box === null) return;
+    const before = focusedSearch.current;
+    focusedSearch.current = null;
+    if (before !== null && !before.isConnected && focusLost()) {
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(
+        before.selectionStart,
+        before.selectionEnd,
+        before.selectionDirection ?? undefined
+      );
+    }
+    const held = () => {
+      focusedSearch.current = box;
+    };
+    const left = () =>
+      queueMicrotask(() => {
+        if (box.isConnected && focusedSearch.current === box) focusedSearch.current = null;
+      });
+    if (box.ownerDocument.activeElement === box) held();
+    box.addEventListener("focus", held);
+    box.addEventListener("blur", left);
+    return () => {
+      box.removeEventListener("focus", held);
+      box.removeEventListener("blur", left);
+      search.current = null;
+    };
+  }, []);
 
   const shown = active ? model.order : null;
   /** The host this part last drew its rows with. */
@@ -452,9 +472,9 @@ function MarkdownTableModelParts({
     host.showRows(shown);
   }, [host, shown]);
   // Once this part goes, every row shows again, in the order of the document, and the table takes
-  // edits again. Only then: a new host of the same table - a peer's edit of an editor table, whose
-  // frame stays mounted - is drawn by the effect above alone, so the table is never let go and
-  // frozen again in one commit. A post's new paint is a new frame, which mounts its own part.
+  // edits again. Only then: a new host of the same table - a peer's edit of an editor table, a
+  // post painted again - is drawn by the effect above alone, so the table is never let go and
+  // frozen again in one commit.
   useLayoutEffect(() => () => drawnHost.current.showRows(null), []);
   useLayoutEffect(() => {
     if (focusAfter.current !== "search" || search.current === null) return;
@@ -463,7 +483,6 @@ function MarkdownTableModelParts({
   });
 
   if (!view.open) return null;
-  const columns = new Map(model.table.getAllLeafColumns().map((column) => [column.id, column]));
   const count = `${model.order.length} of ${rowsText(parsed.rows.length)}`;
   return (
     <>
@@ -476,7 +495,7 @@ function MarkdownTableModelParts({
             <SearchBox
               label="Search this table"
               onChange={(text) => update((current) => ({ ...current, search: text }))}
-              ref={search}
+              ref={searchBox}
               size="compact"
               value={view.search}
             />
@@ -501,11 +520,21 @@ function MarkdownTableModelParts({
       )}
       {host.headers.map(({ controls }, index) => {
         const key = host.columns[index]?.key;
-        const column = key === undefined ? undefined : columns.get(key);
+        const column = key === undefined ? undefined : model.columns.get(key);
         return column === undefined || key === undefined
           ? null
           : createPortal(
-              <HeaderFilter column={column} counts={model.counts.get(key) ?? NO_COUNTS} />,
+              <ColumnFilter
+                column={column}
+                counts={model.counts.get(key) ?? NO_COUNTS}
+                noun={ROW_NOUN}
+                onOpenChange={(open) =>
+                  setOpenFilter((current) => (open ? key : current === key ? null : current))
+                }
+                open={openFilter === key}
+                size="compact"
+                unloaded={NONE_UNLOADED}
+              />,
               controls,
               `filter-${index}`
             );
@@ -553,23 +582,27 @@ export function MarkdownTableFrame({ host }: { readonly host: MarkdownTableFrame
   useLayoutEffect(() => {
     if (columns.length === 0) return;
     const keys = new Set(columns.map((column) => column.key));
+    /** `map` with the entries of the table's columns alone: `map` itself where it holds no other. */
+    const kept = <V,>(map: ReadonlyMap<string, V>): ReadonlyMap<string, V> =>
+      [...map.keys()].every((key) => keys.has(key))
+        ? map
+        : new Map([...map].filter(([key]) => keys.has(key)));
     update((current) => {
-      const widthsKept = Object.entries(current.widths).filter(([key]) => keys.has(key));
-      const starts = Object.entries(current.starts ?? {});
-      const startsKept = starts.filter(([key]) => keys.has(key));
-      const filtersKept = Object.entries(current.filters).filter(([key]) => keys.has(key));
+      const widths = kept(current.widths);
+      const starts = current.starts === undefined ? undefined : kept(current.starts);
+      const filters = kept(current.filters);
       const sortGone = current.sort !== null && !keys.has(current.sort.column);
-      return widthsKept.length === Object.keys(current.widths).length &&
-        startsKept.length === starts.length &&
-        filtersKept.length === Object.keys(current.filters).length &&
+      return widths === current.widths &&
+        starts === current.starts &&
+        filters === current.filters &&
         !sortGone
         ? current
         : {
             ...current,
-            ...(current.starts === undefined ? {} : { starts: Object.fromEntries(startsKept) }),
-            filters: Object.fromEntries(filtersKept),
+            ...(starts === undefined ? {} : { starts }),
+            filters,
             sort: sortGone ? null : current.sort,
-            widths: Object.fromEntries(widthsKept),
+            widths,
           };
     });
   }, [columns, update]);

@@ -249,7 +249,7 @@ test("Clear takes off the search, each filter and the sort, and keeps the widths
     act(() =>
       updateTableView(host.stateKey, (current) => ({
         ...current,
-        filters: { Kind: ["pome", "stone"] },
+        filters: new Map([["Kind", ["pome", "stone"]]]),
       }))
     );
     expect(
@@ -265,8 +265,12 @@ test("Clear takes off the search, each filter and the sort, and keeps the widths
     expect(readTableView(host.stateKey)).toEqual({
       ...EMPTY_TABLE_VIEW,
       open: true,
-      starts: { Count: 80, Kind: 120, Name: 100 },
-      widths: { Name: 124 },
+      starts: new Map([
+        ["Name", 100],
+        ["Count", 80],
+        ["Kind", 120],
+      ]),
+      widths: new Map([["Name", 124]]),
     });
     expect(colWidths(host)).toEqual(["124px", "80px", "120px"]);
   } finally {
@@ -321,7 +325,7 @@ test("a touch drag of a header's edge sets its column's width, held at the floor
       { keys: "[/TouchA]", target: edge },
     ]);
     expect(colWidths(host)).toEqual(["100px", "42px", "120px"]);
-    expect(readTableView(host.stateKey).widths).toEqual({ Count: 42 });
+    expect(readTableView(host.stateKey).widths).toEqual(new Map([["Count", 42]]));
 
     await user.dblClick(edge);
     expect(host.colgroup.children).toHaveLength(0);
@@ -354,6 +358,63 @@ test("Default width of the last column set takes the cols, the attribute and the
     expect(host.table).not.toHaveAttribute("data-markdown-table-resized");
     expect(host.table).not.toHaveAttribute("style");
     expect(readTableView(host.stateKey)).toBe(EMPTY_TABLE_VIEW);
+  } finally {
+    view.unmount();
+    done();
+  }
+});
+
+// A column's key is its header's words, so a header named after a member of `Object.prototype`
+// reads that member nowhere: its width is none until one is set, and a width set is a number.
+test("a header named constructor, __proto__ or toString has no width until one is set, and no filter is on", async () => {
+  const user = userEvent.setup();
+  const { done, host } = framed(
+    [
+      "| constructor | \\_\\_proto\\_\\_ | toString |",
+      "| --- | --- | --- |",
+      "| cherry | 3 | stone |",
+      "| apple | 10 | pome |",
+    ].join("\n"),
+    [100, 80, 120]
+  );
+  const view = render(<MarkdownTableFrames hosts={[host]} />);
+  try {
+    expect(host.columns.map((column) => column.key)).toEqual([
+      "constructor",
+      "__proto__",
+      "toString",
+    ]);
+    expect(host.colgroup.children).toHaveLength(0);
+    expect(host.table).not.toHaveAttribute("style");
+    await user.click(within(host.bar).getByRole("button", { name: "Columns" }));
+    for (const name of ["constructor", "__proto__", "toString"]) {
+      expect(screen.getByRole("button", { name: `${name} default width` }), name).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+    }
+
+    await user.click(screen.getByRole("button", { name: "Make constructor wider" }));
+    await user.click(screen.getByRole("button", { name: "Make __proto__ wider" }));
+    expect(colWidths(host)).toEqual(["124px", "104px", "120px"]);
+    expect(host.table.style.width).toBe("348px");
+    expect(readTableView(host.stateKey).widths).toEqual(
+      new Map([
+        ["constructor", 124],
+        ["__proto__", 104],
+      ])
+    );
+    expect(screen.getByRole("button", { name: "toString default width" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await user.click(screen.getByRole("button", { name: "__proto__ default width" }));
+    expect(colWidths(host)).toEqual(["124px", "80px", "120px"]);
+
+    await user.click(within(host.bar).getByRole("button", { name: "Search and filter" }));
+    expect(within(host.bar).getByText("2 of 2 rows")).toBeInTheDocument();
+    expect(within(host.bar).queryByRole("button", { name: /filter$/ })).toBeNull();
+    expect(rowsShown(host)).toEqual(["cherry", "apple"]);
   } finally {
     view.unmount();
     done();

@@ -2522,7 +2522,9 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .toEqual(spec.state);
   await expectWidths(specTable, spec.widths, "the spec's widths in the new editor");
 
-  // In a comment: the same, and its author's edit paints it again, under the same view.
+  // In a comment: the same, and its author's edit paints it again, under the same view, while the
+  // reader is typing in its search box: the box keeps the focus and the caret, and the reader
+  // types on.
   await conversationTab.click();
   let commentTable = await expandCommentTable(page, comment.id);
   const made = await makeTableState(page, commentTable, "comment");
@@ -2534,6 +2536,11 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .poll(() => tableState(commentTable), { message: "the comment's view after the tab switch" })
     .toEqual(made.state);
   await expectWidths(commentTable, made.widths, "the comment's widths after the tab switch");
+  const commentSearch = frameOf(commentTable).getByRole("searchbox", {
+    name: "Search this table",
+  });
+  await commentSearch.focus();
+  await commentSearch.evaluate((box) => (box as HTMLInputElement).setSelectionRange(1, 1));
 
   await markElement(commentTable);
   const firstRow = "|Ready|Preflight check step|yes|";
@@ -2554,6 +2561,11 @@ test("keeps its state through repaint and reload", async ({ page }) => {
     .poll(() => tableState(commentTable), { message: "the comment's view on its new text" })
     .toEqual(made.state);
   await expectWidths(commentTable, made.widths, "the comment's widths on its new text");
+  await expect(commentSearch, "the repaint took the focus from the search box").toBeFocused();
+  await page.keyboard.type("z");
+  await expect(commentSearch, "the reader types on at the caret they left").toHaveValue(
+    `${STATE_SEARCH.slice(0, 1)}z${STATE_SEARCH.slice(1)}`
+  );
 
   // A reload gives the start state, in the comment and in the spec. The edit widened the comment's
   // Tag column ("yes edited"), so its start widths are read first in a page of their own, which

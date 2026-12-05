@@ -1,3 +1,4 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import {
@@ -109,7 +110,7 @@ export function markdownTableClipboard(
 
 /** One framed table a copy may cover. */
 export interface FramedTableCopy {
-  /** `[data-markdown-table-frame]`. */
+  /** The frame (`TABLE_FRAME_MARKS.frame`). */
   readonly frame: HTMLElement;
   /** The table's node, read at the copy. */
   readonly readNode: () => ProseMirrorNode;
@@ -120,17 +121,17 @@ export interface FramedTableCopy {
 
 /** The body rows of a frame that show, each with its place among the body rows: the projected
  *  body's rows while the frame is active (the editor), else the content body's rows that are not
- *  hidden. A row's place is its `data-markdown-table-row`, else where it stands. */
+ *  hidden. A row's place is its `TABLE_FRAME_MARKS.row`, else where it stands. */
 function shownRows(frame: HTMLElement): { readonly row: Element; readonly index: number }[] {
-  const active = frame.getAttribute("data-markdown-table-active") === "true";
+  const active = frame.getAttribute(TABLE_FRAME_MARKS.active) === "true";
   const body = frame.querySelector(
-    active ? "tbody[data-markdown-table-projected]" : "tbody[data-markdown-table-content]"
+    `tbody[${active ? TABLE_FRAME_MARKS.projected : TABLE_FRAME_MARKS.content}]`
   );
   const rows = [...(body?.children ?? [])].slice(active ? 0 : 1);
   return rows.flatMap((row, at) =>
     row instanceof HTMLElement && row.hidden
       ? []
-      : [{ index: Number(row.getAttribute("data-markdown-table-row") ?? at), row }]
+      : [{ index: Number(row.getAttribute(TABLE_FRAME_MARKS.row) ?? at), row }]
   );
 }
 

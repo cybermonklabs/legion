@@ -34,13 +34,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { isRecordMarkStep } from "./record-mark-history";
-import {
-  FRAMED_TABLE_CLASS,
-  frameHeaderCell,
-  frameParts,
-  TABLE_FRAME_MARKS,
-  tableParts,
-} from "./table-frame-dom";
+import { frameHeaderCell, frameParts, TABLE_FRAME_MARKS, tableParts } from "./table-frame-dom";
 
 /** One header cell of a table, with the places its controls go in. */
 export interface TableFrameHeaderSlot {
@@ -347,7 +341,6 @@ class TableFrameView implements NodeView {
     const spec = drawn(node, document);
     this.table = spec.dom as HTMLTableElement;
     this.tableAttributes = this.table.getAttributeNames();
-    this.table.classList.add(FRAMED_TABLE_CLASS);
     const hole = spec.contentDOM;
     this.contentDOM =
       hole !== undefined && hole !== this.table && hole.localName === "tbody"
@@ -397,7 +390,6 @@ class TableFrameView implements NodeView {
     if (node.type !== this.node.type) return false;
     if (!node.sameMarkup(this.node)) {
       this.tableAttributes = redrawAttributes(this.table, node, this.tableAttributes);
-      this.table.classList.add(FRAMED_TABLE_CLASS);
     }
     if (!node.eq(this.node)) {
       this.revision += 1;

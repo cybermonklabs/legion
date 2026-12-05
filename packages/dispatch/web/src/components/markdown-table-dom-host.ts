@@ -1,11 +1,12 @@
 import {
-  FRAMED_TABLE_CLASS,
   frameHeaderCell,
   frameParts,
   TABLE_FRAME_MARKS,
   tableParts,
 } from "@legion/proof-editor/table-frame-dom";
+import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 
+import type { RenderSpecWithAttrs } from "../features/refs/markdown-engine";
 import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 
@@ -16,6 +17,55 @@ import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
  * its frame shows the rows a view keeps by moving its own painted rows, and its projected body
  * stays empty.
  */
+
+/** The table nodes of `parsed`, in the order of the document: the n-th is the table a post keeps
+ *  the view of under `${tableKey}:${n}` (`useRenderedMarkdown`). A table stands in no textblock
+ *  and holds no table, so the walk enters neither. */
+export function tableNodesOf(parsed: ProseMirrorNode): ProseMirrorNode[] {
+  const tables: ProseMirrorNode[] = [];
+  parsed.descendants((node) => {
+    if (node.type.name === "table") {
+      tables.push(node);
+      return false;
+    }
+    return !node.isTextblock;
+  });
+  return tables;
+}
+
+/**
+ * `serializer`, writing on the element of each table node of `parsed` its place among them
+ * (`TABLE_FRAME_MARKS.node`, `tableNodesOf`), read off the node itself and never off where the
+ * element stands. The frame built over a table takes the mark (`frameTableElement`), so a frame is
+ * paired with its node by it alone, and a table the document does not hold carries none. The
+ * places are counted at the first table, so a paint of no table walks nothing.
+ */
+export function serializerMarkingTables(
+  serializer: DOMSerializer,
+  parsed: ProseMirrorNode
+): DOMSerializer {
+  const toDOM = serializer.nodes.table;
+  if (toDOM === undefined) return serializer;
+  // The class is read off the serializer, so this module names prosemirror-model's classes as
+  // types alone and loads none of the library (`markdown-serializer.ts` says why).
+  const Serializer = serializer.constructor as typeof DOMSerializer;
+  const renderSpec = Serializer.renderSpec as RenderSpecWithAttrs;
+  let places: Map<ProseMirrorNode, number> | undefined;
+  return new Serializer(
+    {
+      ...serializer.nodes,
+      table: (node) => {
+        places ??= new Map(tableNodesOf(parsed).map((table, place) => [table, place]));
+        const place = places.get(node);
+        if (place === undefined) return toDOM(node);
+        const drawn = renderSpec(document, toDOM(node), null, node.attrs);
+        drawn.dom.setAttribute(TABLE_FRAME_MARKS.node, String(place));
+        return drawn;
+      },
+    },
+    serializer.marks
+  );
+}
 
 /** The child elements of `parent` named by `tags`, in order: what the table DOM's own collections
  *  (`rows`, `cells`) hold, which happy-dom, the unit tests' DOM, does not give. */
@@ -29,17 +79,22 @@ function childrenNamed<E extends Element>(parent: Element | undefined, ...tags: 
  * Rebuilds a painted table (the engine's DOM: `table > tbody > tr > th|td > p`) into the frame's
  * DOM, in place: the frame, its bar, the scroll box around the table, a `<colgroup>`, the painted
  * `<tbody>` as the content body, an empty projected body, and in each header cell its inner box
- * with the text slot (the cell's own content), the controls slot and the resize slot. Each body
- * row is marked with its place among the body rows (`data-markdown-table-row`), so a copy of a
- * sorted table knows each row it reads. The painted cells and their content are the same
- * elements, so a reference drawn in one keeps its portal. Answers the frame.
+ * with the text slot (the cell's own content), the controls slot and the resize slot. The mark of
+ * the table's node (`serializerMarkingTables`) moves from the table to the frame. Each body row is
+ * marked with its place among the body rows (`TABLE_FRAME_MARKS.row`), so a copy of a sorted
+ * table knows each row it reads. The painted cells and their content are the same elements, so a
+ * reference drawn in one keeps its portal. Answers the frame.
  */
 export function frameTableElement(table: HTMLTableElement): HTMLElement {
   const document = table.ownerDocument;
   const { frame, scrollBox } = frameParts(document);
   table.replaceWith(frame);
   scrollBox.append(table);
-  table.classList.add(FRAMED_TABLE_CLASS);
+  const node = table.getAttribute(TABLE_FRAME_MARKS.node);
+  if (node !== null) {
+    table.removeAttribute(TABLE_FRAME_MARKS.node);
+    frame.setAttribute(TABLE_FRAME_MARKS.node, node);
+  }
 
   let content = childrenNamed<HTMLTableSectionElement>(table, "tbody")[0];
   if (content === undefined) {
@@ -56,7 +111,7 @@ export function frameTableElement(table: HTMLTableElement): HTMLElement {
     frameHeaderCell(cell);
   }
   body.forEach((row, index) => {
-    row.setAttribute("data-markdown-table-row", String(index));
+    row.setAttribute(TABLE_FRAME_MARKS.row, String(index));
   });
   return frame;
 }

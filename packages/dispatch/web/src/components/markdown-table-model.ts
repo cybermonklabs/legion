@@ -1,4 +1,5 @@
 import type {
+  Column,
   ColumnDef,
   ColumnFiltersState,
   FilterFn,
@@ -43,6 +44,8 @@ export interface MarkdownTableModelRow extends MarkdownTableRow {
 /** What a frame reads of its model. */
 export interface MarkdownTableModel {
   readonly table: Table<MarkdownTableModelRow>;
+  /** Each column of `table`, by its key in the view. */
+  readonly columns: ReadonlyMap<string, Column<MarkdownTableModelRow, unknown>>;
   /** The body rows' indexes, in the order they show: filtered by the search and the filters,
    *  then sorted. */
   readonly order: readonly number[];
@@ -99,6 +102,14 @@ function countValues(parsed: ParsedMarkdownTable): Map<string, Map<string, numbe
   return counts;
 }
 
+/** The id TanStack knows the column at `index` by: its place, never its key. TanStack keeps a
+ *  row's values and what each filter made of it in plain objects by the column's id, where a
+ *  key - a header's words - such as `hasOwnProperty` or `__proto__` would read or overwrite a
+ *  member of `Object.prototype`. */
+function columnId(index: number): string {
+  return String(index);
+}
+
 /**
  * The columns of the model: each sorts its cells by `collator`, an empty cell `undefined` and last
  * in both directions, and filters by a list of values or by a text. A filter that is on keeps the
@@ -122,7 +133,7 @@ function columnsOf(
       enableGlobalFilter: index === 0,
       filterFn,
       header: column.label,
-      id: column.key,
+      id: columnId(index),
       meta: text ? { text: true } : undefined,
       sortingFn: (one, other, id) =>
         collator.compare(one.getValue<string>(id), other.getValue<string>(id)),
@@ -147,30 +158,32 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
   let readFrom: ParsedMarkdownTable | undefined;
   let data: MarkdownTableModelRow[] = [];
   let counts = new Map<string, Map<string, number>>();
+  /** Each column's key, by its place: the key of the column TanStack knows by `columnId`. */
+  let keys: readonly string[] = [];
   let kinds = "";
   let columns: ColumnDef<MarkdownTableModelRow, string | undefined>[] = [];
+  let byKey: ReadonlyMap<string, Column<MarkdownTableModelRow, unknown>> = new Map();
   let changeFilters: MarkdownTableModelInput["onFiltersChange"] = () => {};
-  let filtersNow: MarkdownTableViewState["filters"] = {};
+  let filtersNow: MarkdownTableViewState["filters"] = new Map();
   let shown: readonly number[] = [];
   // The view's sort and filters the TanStack state was last built from, and that state: the same
   // arrays while neither moved, so the row models, which TanStack keeps by the identity of what
   // they read, are not built again at a draw that changed neither - a pointer move of a resize.
   let sortRead: MarkdownTableViewState["sort"] = null;
-  let filtersRead: MarkdownTableViewState["filters"] = {};
+  let filtersRead: MarkdownTableViewState["filters"] = new Map();
   let sorting: SortingState = [];
   let columnFilters: ColumnFiltersState = [];
 
   const onColumnFiltersChange: OnChangeFn<ColumnFiltersState> = (update) => {
     const before = table?.getState().columnFilters ?? [];
     const after = typeof update === "function" ? update(before) : update;
-    const modelKeys = new Set(columns.map((column) => column.id));
-    changeFilters({
-      // A filter on a column the table no longer has stays the view's, as the model never saw it.
-      ...Object.fromEntries(Object.entries(filtersNow).filter(([key]) => !modelKeys.has(key))),
-      ...Object.fromEntries(
-        after.map(({ id, value }) => [id, value as readonly string[] | string])
-      ),
-    });
+    // A filter on a column the table no longer has stays the view's, as the model never saw it.
+    const filters = new Map([...filtersNow].filter(([key]) => !keys.includes(key)));
+    for (const { id, value } of after) {
+      const key = keys[Number(id)];
+      if (key !== undefined) filters.set(key, value as readonly string[] | string);
+    }
+    changeFilters(filters);
   };
 
   return ({ onFiltersChange, parsed, view }) => {
@@ -183,11 +196,12 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
         lower: row.cells.map((cell) => cell.toLowerCase()),
       }));
       counts = countValues(parsed);
+      keys = parsed.columns.map((column) => column.key);
     }
-    const textFilters = parsed.columns.map((column) => {
-      const filter = view.filters[column.key];
+    const textFilters = keys.map((key) => {
+      const filter = view.filters.get(key);
       return filter === undefined
-        ? (counts.get(column.key)?.size ?? 0) > LIST_FILTER_LIMIT
+        ? (counts.get(key)?.size ?? 0) > LIST_FILTER_LIMIT
         : typeof filter === "string";
     });
     const kindsNow = textFilters.map((text) => (text ? "t" : "l")).join("");
@@ -200,17 +214,15 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
     // reports each such id as an error.
     if (reread || view.sort !== sortRead) {
       const { sort } = view;
-      sorting =
-        sort !== null && parsed.columns.some((column) => column.key === sort.column)
-          ? [{ desc: sort.desc, id: sort.column }]
-          : [];
+      const at = sort === null ? -1 : keys.indexOf(sort.column);
+      sorting = sort === null || at === -1 ? [] : [{ desc: sort.desc, id: columnId(at) }];
       sortRead = sort;
     }
     if (rebuilt || view.filters !== filtersRead) {
-      const keys = new Set(parsed.columns.map((column) => column.key));
-      columnFilters = Object.entries(view.filters)
-        .filter(([key]) => keys.has(key))
-        .map(([id, value]) => ({ id, value }));
+      columnFilters = keys.flatMap((key, index) => {
+        const value = view.filters.get(key);
+        return value === undefined ? [] : [{ id: columnId(index), value }];
+      });
       filtersRead = view.filters;
     }
     const options: TableOptions<MarkdownTableModelRow> = {
@@ -228,6 +240,9 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
       table = createHeadlessTable(options);
     } else {
       setHeadlessTableOptions(table, options);
+    }
+    if (rebuilt) {
+      byKey = new Map(table.getAllLeafColumns().map((column, index) => [keys[index], column]));
     }
 
     const rows = table.getRowModel().rows;
@@ -248,7 +263,7 @@ export function createMarkdownTableModel(): (input: MarkdownTableModelInput) => 
     if (reread || order.length !== shown.length || order.some((index, at) => shown[at] !== index)) {
       shown = order;
     }
-    return { counts, order: shown, table };
+    return { columns: byKey, counts, order: shown, table };
   };
 }
 

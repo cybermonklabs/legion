@@ -8,15 +8,17 @@ import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-
  * elements and keeps its view in the page's store (`markdown-table-state.ts`), never in them.
  */
 export interface MarkdownTableFrameHost {
-  /** Unique per mounted table, for React keys. */
+  /** The frame's React key: a frame drawn again with a host of the same id - a post painted
+   *  again - is the same frame, which keeps what the reader is doing in it, as the focus in its
+   *  search box and an open column filter. Unique among the hosts a place hands over at once. */
   readonly id: string;
   /** The key of the table's view in the store. */
   readonly stateKey: string;
-  /** `[data-markdown-table-frame]`. */
+  /** The frame (`TABLE_FRAME_MARKS.frame`). */
   readonly frame: HTMLElement;
-  /** `[data-markdown-table-bar]`, the line above the table. */
+  /** The line above the table (`TABLE_FRAME_MARKS.bar`). */
   readonly bar: HTMLElement;
-  /** `[data-markdown-table-scroll]`, the box that scrolls sideways. */
+  /** The box that scrolls sideways (`TABLE_FRAME_MARKS.scroll`). */
   readonly scrollBox: HTMLElement;
   readonly table: HTMLTableElement;
   /** The `<colgroup>` the frame writes a `<col>` per column into once a width changes. */

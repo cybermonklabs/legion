@@ -204,7 +204,9 @@ test("the search keeps the rows holding every word typed, in any cell and any ca
     0, 3, 2,
   ]);
   // The search and a filter intersect.
-  expect(modelOf(parsed, { filters: { Status: ["red"] }, search: "ALPHA" }).order).toEqual([0]);
+  expect(
+    modelOf(parsed, { filters: new Map([["Status", ["red"]]]), search: "ALPHA" }).order
+  ).toEqual([0]);
 });
 
 test("a column of 20 values takes a list filter with each value's count, and one of 21 a text filter", () => {
@@ -217,8 +219,8 @@ test("a column of 20 values takes a list filter with each value's count, and one
   const parsed = readMarkdownTable(tableOf(gfm(["Kind", "Item"], rows)));
   const model = modelOf(parsed);
 
-  const kind = model.table.getAllLeafColumns().find((column) => column.id === "Kind");
-  const item = model.table.getAllLeafColumns().find((column) => column.id === "Item");
+  const kind = model.columns.get("Kind");
+  const item = model.columns.get("Item");
   expect(kind?.columnDef.meta?.text).toBeUndefined();
   expect(item?.columnDef.meta?.text).toBe(true);
   expect(model.counts.get("Kind")?.size).toBe(LIST_FILTER_LIMIT);
@@ -227,25 +229,54 @@ test("a column of 20 values takes a list filter with each value's count, and one
   expect(model.counts.get("Item")?.size).toBe(LIST_FILTER_LIMIT + 1);
 
   // A list filter keeps the rows holding a value picked; the counts stay those of every row.
-  const picked = modelOf(parsed, { filters: { Kind: ["kind 0", "kind 3"] } });
+  const picked = modelOf(parsed, { filters: new Map([["Kind", ["kind 0", "kind 3"]]]) });
   expect(picked.order).toEqual([0, 3, 20]);
   expect(picked.counts.get("Kind")?.get("kind 7")).toBe(1);
 
   // A filter keeps the kind it was made with while it is on, whatever the column's values.
-  const listOnText = modelOf(parsed, { filters: { Item: ["Item 2"] } });
-  expect(
-    listOnText.table.getAllLeafColumns().find((column) => column.id === "Item")?.columnDef.meta
-  ).toBeUndefined();
+  const listOnText = modelOf(parsed, { filters: new Map([["Item", ["Item 2"]]]) });
+  expect(listOnText.columns.get("Item")?.columnDef.meta).toBeUndefined();
   expect(listOnText.order).toEqual([1]);
 });
 
 test("a text filter keeps the rows whose cell holds its text, case ignored", () => {
   const rows = Array.from({ length: LIST_FILTER_LIMIT + 1 }, (_, row) => [`Item ${row + 1}`]);
   const parsed = readMarkdownTable(tableOf(gfm(["Item"], rows)));
-  expect(modelOf(parsed, { filters: { Item: "ITEM 1" } }).order).toEqual([
+  expect(modelOf(parsed, { filters: new Map([["Item", "ITEM 1"]]) }).order).toEqual([
     0, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
   ]);
-  expect(modelOf(parsed, { filters: { Item: "m 2" } }).order).toEqual([1, 19, 20]);
+  expect(modelOf(parsed, { filters: new Map([["Item", "m 2"]]) }).order).toEqual([1, 19, 20]);
+});
+
+// A column's key is its header's words, so a header named after a member of `Object.prototype`
+// reads that member nowhere: no filter is on, a column of more values than `LIST_FILTER_LIMIT`
+// takes a text filter, and each column sorts and filters its own cells.
+test("a header named constructor, __proto__, toString or hasOwnProperty sorts and filters its own column", () => {
+  const keys = ["constructor", "__proto__", "toString", "hasOwnProperty"];
+  // 21 values in each column, from v20 in the first row down to v0 in the last.
+  const parsed = readMarkdownTable(
+    tableOf(
+      gfm(
+        ["constructor", "\\_\\_proto\\_\\_", "toString", "hasOwnProperty"],
+        Array.from({ length: LIST_FILTER_LIMIT + 1 }, (_, row) =>
+          keys.map(() => `v${LIST_FILTER_LIMIT - row}`)
+        )
+      )
+    )
+  );
+  expect(parsed.columns.map((column) => column.key)).toEqual(keys);
+  const documentOrder = [...parsed.rows.keys()];
+  const model = modelOf(parsed);
+  expect(model.order).toEqual(documentOrder);
+  for (const key of keys) {
+    const column = model.columns.get(key);
+    expect(column?.getFilterValue(), key).toBeUndefined();
+    expect(column?.columnDef.meta?.text, key).toBe(true);
+    expect(modelOf(parsed, { sort: { column: key, desc: false } }).order, key).toEqual(
+      [...documentOrder].reverse()
+    );
+    expect(modelOf(parsed, { filters: new Map([[key, "V20"]]) }).order, key).toEqual([0]);
+  }
 });
 
 test("a cell reads without its marks, a Dispatch reference as its address and any other link as its words", () => {
