@@ -38,6 +38,7 @@ import type {
   IssueReferenceSummary,
   IssueSummary,
   MeInboxResponse,
+  MessageRead,
   MyReplyRow,
   OpenAskRow,
   ReferenceQuestions,
@@ -131,7 +132,7 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
 /**
  * Whether a part of a query key, after its family, names `issue` or `document`: the id itself, an
  * address `parseNodeReference` reads as the issue or as something of it, or a list or an object
- * holding such a part (`["reference-targets", <addresses>]`, `[...myRepliesKey, { issue }]`). A
+ * holding such a part (`["reference-targets", <addresses>]`, `[...meInboxKey, { issue }]`). A
  * project document's address names it by its slug, which the event does not carry, so a document
  * is named here by its id alone.
  */
@@ -707,11 +708,56 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
   }
 }
 
+/** A withdrawal's reads: the stopped session's conversation, and every other cached conversation
+ *  holding the withdrawn message. A reply may be shown under a root aimed at another session, and
+ *  the receipt names the message, not the root, so the others are found by what they hold. The
+ *  one read hands the second test each Agent row's conversation under its own key
+ *  (`oneReadTargets`), so an Agent row holding the message is refreshed as well. */
+function appendWithdrawalConversations(
+  targets: RefreshTarget[],
+  sessionId: string,
+  messageId: string
+): void {
+  targets.push(
+    { exact: true, queryKey: agentConversationQuery(sessionId).queryKey },
+    {
+      queryKey: ["agents"],
+      when: (data, { queryKey }) => {
+        const session = queryKey[1];
+        if (
+          (queryKey[0] === "agents" &&
+            (queryKey.length !== 3 ||
+              queryKey[2] !== "conversation" ||
+              typeof session !== "string" ||
+              session === sessionId)) ||
+          !Array.isArray(data)
+        ) {
+          return false;
+        }
+        const reads = data as readonly MessageRead[];
+        for (let index = 0; index < reads.length; index += 1) {
+          const read = reads[index];
+          if (read === undefined) continue;
+          if (read.message.id === messageId) return true;
+          const { replies } = read;
+          if (replies == null) continue;
+          for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
+            const reply = replies[replyIndex];
+            if (reply !== undefined && reply.id === messageId) return true;
+          }
+        }
+        return false;
+      },
+    }
+  );
+}
+
 function isMessageEvent(event: DispatchEvent): boolean {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
     event.type === "message.accepted" ||
+    event.type === "message.withdrawn" ||
     event.type === "message.answered" ||
     event.type === "message.edited" ||
     event.type === "message.deleted"
@@ -1114,6 +1160,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "message.deleted": "none",
   "message.delivery": "none",
   "message.edited": "none",
+  "message.withdrawn": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
@@ -1463,9 +1510,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.issue_key === null && isMessageEvent(event)) {
-    const queryKey = agentConversationKey(payloadString(event, "target"));
-    if (queryKey === undefined) {
-      throw new Error("issue-less message event is missing its session target");
+    const targets: RefreshTarget[] = [];
+    if (event.type === "message.withdrawn") {
+      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
+    } else {
+      const queryKey = agentConversationKey(payloadString(event, "target"));
+      if (queryKey === undefined) {
+        throw new Error("issue-less message event is missing its session target");
+      }
+      targets.push({ queryKey });
     }
     // Every recipient of a broadcast holds an issue-less targeted message, so every event
     // that moves a broadcast's recipient table arrives here. The open broadcast views are
@@ -1477,7 +1530,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     //
     // The Inbox's Agent rows are the same two writes: the message that opens one and the reply
     // that makes it unread. `thread_logins` names the thread root's author, whose row it is.
-    const targets: RefreshTarget[] = [{ queryKey }, { queryKey: ["broadcast"] }];
+    targets.push({ queryKey: ["broadcast"] });
     if (event.type === "message.answered") {
       targets.push({ queryKey: userAgentStateQuery().queryKey });
     }
@@ -1705,14 +1758,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isMessageEvent(event)) {
-    const target = payloadString(event, "target");
-    appendAgentConversation(targets, target);
-    // The Agents page groups a conversation under its thread root, so a reply belongs to that
-    // root's conversation and not to a target of its own: a session answering a message aimed
-    // at itself names no target at all, and the event carries the root's as `thread_target`.
-    const threadTarget = payloadString(event, "thread_target");
-    if (threadTarget !== target) {
-      appendAgentConversation(targets, threadTarget);
+    if (event.type === "message.withdrawn") {
+      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
+    } else {
+      const target = payloadString(event, "target");
+      appendAgentConversation(targets, target);
+      // The Agents page groups a conversation under its thread root, so a reply belongs to that
+      // root's conversation and not to a target of its own: a session answering a message aimed
+      // at itself names no target at all, and the event carries the root's as `thread_target`.
+      const threadTarget = payloadString(event, "thread_target");
+      if (threadTarget !== target) {
+        appendAgentConversation(targets, threadTarget);
+      }
     }
     // Every message read of the issue (a reference to a message, which shows the thread under
     // its root): a reply changes its root's read, and a payload need not name the root.

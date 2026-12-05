@@ -19,6 +19,7 @@ import {
   issueQuery,
   issueStepsQuery,
   meInboxCountQuery,
+  meInboxDismissedQuery,
   meInboxQuery,
   openAsksQuery,
   prioritiesQuery,
@@ -37,6 +38,7 @@ import type {
   DispatchEvent,
   EventType,
   MeInboxResponse,
+  MessageRead,
   MyReplyRow,
   OpenAskRow,
 } from "../api/types";
@@ -45,6 +47,7 @@ import {
   answerOpenAsks,
   issueAsk,
   oneReadAnswer,
+  oneReadDismissedPages,
   openAsksAnswer,
 } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
@@ -57,6 +60,7 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { agentRow, withConversation } from "../features/threads/replies-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -913,6 +917,17 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log", "message", "rootMessage", "conversationMessages", "replies"],
     spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
   },
+  "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
+    event: event("message.withdrawn", {
+      message_id: "message-2",
+      session_id: "planner",
+      target: "role:planner",
+      attempt: 2,
+      turn_id: "turn-1",
+    }),
+    refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
+  },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
     refreshes: ["message"],
@@ -1735,6 +1750,65 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
   }
 });
 
+test.each([
+  ["an issue root", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], false],
+  ["an issue reply", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], true],
+  ["a direct reply", null, "session:other", ["broadcast", "broadcast-1"], true],
+] as const)(
+  "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
+  (_name, issueKey, target, ownerRead, isReply) => {
+    const queryClient = new QueryClient();
+    const stopped = agentConversationQuery("planner").queryKey;
+    const reviewer = agentConversationQuery("reviewer").queryKey;
+    const root = { id: "message-1", target: "session:reviewer" };
+    const withdrawn = { id: "message-2", target };
+    const matching = isReply
+      ? [{ message: root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
+      : [{ message: withdrawn }];
+    const unrelated = { message: { id: "unrelated", target: "session:other" } };
+    // The one read carries each Agent row's conversation: the reviewer's row, which holds the
+    // message, is refreshed with the reviewer's conversation, and the other session's row is not.
+    const reviewerRow = withConversation(
+      agentRow("message-1", { session: { id: "reviewer", name: "Reviewer" } }),
+      matching[0] as unknown as MessageRead
+    );
+    const otherRow = withConversation(
+      agentRow("unrelated", { session: { id: "other", name: "Other" } }),
+      unrelated as unknown as MessageRead
+    );
+    const reads = [
+      { data: [], key: stopped, stale: true },
+      { data: matching, key: reviewer, stale: true },
+      {
+        data: [unrelated],
+        key: agentConversationQuery("other").queryKey,
+        stale: false,
+      },
+      { data: matching, key: [...stopped, "page"], stale: false },
+      { data: matching, key: ["agents", "reviewer", "settings"], stale: false },
+      { data: [], key: ownerRead, stale: true },
+      { data: oneReadAnswer([reviewerRow]), key: meInboxQuery().queryKey, stale: true },
+      {
+        data: oneReadDismissedPages([otherRow]),
+        key: meInboxDismissedQuery().queryKey,
+        stale: false,
+      },
+    ];
+    for (const { data, key } of reads) queryClient.setQueryData(key, data);
+
+    const incoming = event(
+      "message.withdrawn",
+      { attempt: 1, message_id: withdrawn.id, session_id: "planner", target, turn_id: "turn-1" },
+      { issue_key: issueKey }
+    );
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+
+    for (const { key, stale } of reads) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(stale);
+    }
+  }
+);
+
 type Correction = "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted";
 
 /** One edit and one delete of each kind of post of CORE-1: comment-1, a reply to root-1 in ask-1's
@@ -2198,6 +2272,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "message.deleted": event("message.deleted", { id: "message-2" }),
   "message.edited": event("message.edited", { id: "message-2" }),
   "message.delivery": event("message.delivery", { target: "session:planner" }),
+  "message.withdrawn": event("message.withdrawn", {
+    target: "session:planner",
+    session_id: "planner",
+  }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },
