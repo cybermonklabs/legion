@@ -176,6 +176,7 @@ export function ApprovalState({
   artifact,
   ask,
   onReviewFailed,
+  onReviewed,
   onReviewSent,
 }: {
   /** The request's first document, once the column has read it. */
@@ -184,6 +185,9 @@ export function ApprovalState({
   /** The chip's request for changes was refused, so the row the press named as leaving stays
    *  (`ReadingPaneHead`'s `HeadReviews`). */
   onReviewFailed?: () => void;
+  /** Dispatch has recorded the reader's review, so the host that selected this request moves on
+   *  to the next question, as it does for an answer (`ReadingPane`'s `onAnswered`). */
+  onReviewed?: () => void;
   /** The chip's request for changes was sent, which takes the ask's row out of the reader's
    *  list: the Inbox hears it from the press (`HeadReviews`). */
   onReviewSent?: () => void;
@@ -247,6 +251,7 @@ export function ApprovalState({
         <div className="contents" {...page?.authorText}>
           <ApprovalChip
             artifact={artifact}
+            onReviewed={onReviewed}
             onReviewFailed={onReviewFailed}
             onReviewSent={onReviewSent}
             scope={false}

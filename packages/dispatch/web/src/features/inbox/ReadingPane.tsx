@@ -783,6 +783,7 @@ function ApprovalBody({
             artifact={artifact}
             ask={ask}
             onReviewFailed={() => reviews?.failed(ask.id)}
+            onReviewed={() => onAnswered(ask.id)}
             onReviewSent={() => reviews?.sent(ask.id)}
           />
         }

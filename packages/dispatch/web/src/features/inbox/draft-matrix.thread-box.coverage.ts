@@ -439,8 +439,14 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("InboxDrawer | Inbox | early return | if (!open) return …", { reason: REASONS[12] }),
   ...answers("InboxDrawer | Inbox | address prop | filter={filter}", { reason: REASONS[12] }),
+  ...answers("InboxDrawer | Inbox | address prop | onFilterChange={setFilter}", {
+    reason: REASONS[12],
+  }),
   ...answers("InboxDrawer | Inbox | address prop | pane={false}", { reason: REASONS[12] }),
   ...answers("Inbox | InboxBody | address prop | filter={filter}", { reason: REASONS[12] }),
+  ...answers("Inbox | InboxBody | address prop | onFilterChange={onFilterChange}", {
+    reason: REASONS[12],
+  }),
   ...answers("Inbox | InboxBody | address prop | pane={pane}", { reason: REASONS[12] }),
   ...answers('AppShell | InboxPage | route | <Route path="/">', { reason: REASONS[12] }),
   ...answers('AppShell | InboxPage | route | <Route path="/credentials/*">', {
@@ -501,6 +507,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode === "cards") return …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "list" || mode === "cards") ? …', {
+    reason: REASONS[13],
+  }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
   // draws nothing, so no box moves with it.
@@ -516,7 +527,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "list" && row?.kind === "thread") return …', {
     reason: REASONS[13],
   }),
-  ...answers('InboxBody | - | form | if (mode !== "list") return …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode !== "list" && mode !== "cards") return …', {
+    reason: REASONS[13],
+  }),
   ...answers("InboxBody | - | form | (id === undefined) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (paneSelection.id === undefined) ? …", {
     reason: REASONS[13],
