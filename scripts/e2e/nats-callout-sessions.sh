@@ -391,7 +391,6 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
-# The banner's exports, read as values: each `  export NAME=value` line, a quoted value unquoted.
 while IFS= read -r line; do
   name=${line#  export }
   value=${name#*=}
@@ -446,7 +445,6 @@ session_of() {
   esac
 }
 
-# What every session trades with: the stack's pod identity, at its broker.
 broker_env=(
   AGENT_SECRETS_URL="$AGENT_SECRETS_URL"
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
@@ -650,21 +648,15 @@ not_received() {
   fi
 }
 
-# consumer SESSION: the hub's own record of the session's consumer (`s-<id>`, as the listener names
-# it), read from the monitor's /jsz; nothing where it has none yet.
 consumer() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/jsz?accounts=true&streams=true&consumers=true" |
     jq -c --arg c "s-$1" 'first(.account_details[]?.stream_detail[]?.consumer_detail[]? | select(.name == $c)) // empty'
 }
-# delivered_through SESSION: the last stream sequence the session's consumer delivered, 0 for none.
 delivered_through() {
   local state
   state=$(consumer "$1") || true
   jq -r '.delivered.stream_seq // 0' <<<"${state:-{\}}"
 }
-# acked_past SESSION FLOOR: the session's consumer delivered a stream sequence past FLOOR and acked
-# every one it delivered, so the message sent after FLOOR was read was acked; it prints that
-# sequence.
 acked_past() {
   local state
   state=$(consumer "$1") && [ -n "$state" ] || return 1
@@ -689,7 +681,6 @@ message_each() {
       code="unreachable"
     acked=false
     wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
-    # The hub's record of the session's consumer, kept whatever the receive came to.
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
       sequence=$(acked_past "$session" "$floor")
@@ -758,7 +749,6 @@ probe() {
   fi
   printf '%s\n' "$probe_out" >>"$evidence/answers/probe.txt"
 }
-# probe_served AS: why the probe as AS was not served AS's own channel; nothing where it was.
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
   probe "$1" --subscribe "$own" --wait 1s
@@ -766,8 +756,6 @@ probe_served() {
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
 }
-# probe_refused AS OTHER: why the probe as AS was not refused OTHER's channel by name, in
-# nats-server's own words; nothing where it was.
 probe_refused() {
   local other=notifications.envoy.deliver.$2 refusal
   probe "$1" --subscribe "$other" --wait 2s

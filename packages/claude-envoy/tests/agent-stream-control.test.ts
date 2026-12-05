@@ -1,11 +1,3 @@
-/**
- * The live view's control subject on a Claude Code session (`startAgentStream`,
- * `../src/agent-stream-runner`): what a viewer's `replay` is answered with, what a `watch` arms,
- * what a message that is neither does, and where both subjects go after a `/clear`.
- *
- * The mod is a fake here: the events it sends and the answers its `$` calls give are the two
- * things this exercises, and the real one is driven over a socket by `./mod-link.test.ts`.
- */
 import { expect, test } from "bun:test"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -125,9 +117,7 @@ interface Running {
   readonly warnings: string[]
   /** Every event the stream handed on, which is what the session behind it reads. */
   readonly observed: ModEvent[]
-  /** Publish one control message and answer it on `reply`, then let the pump run. */
   readonly control: (session: string, body: unknown, reply?: string) => Promise<void>
-  /** The replay answered on `reply`, or undefined when nothing was. */
   readonly answered: (reply: string) => AgentStreamReplay | undefined
   readonly frames: (session: string) => AgentStreamFrame[]
 }
@@ -255,7 +245,6 @@ test("a control message that is neither a replay nor a watch is ignored", async 
   expect(live.answered("_INBOX.poke")).toBeUndefined()
   expect(live.answered("_INBOX.null")).toBeUndefined()
   expect(live.answered("_INBOX.broken")).toBeUndefined()
-  // The iterator survived all three, so a replay after them is still answered.
   await live.control(SESSION, replayRequest, "_INBOX.after")
   expect(live.answered("_INBOX.after")?.session_id).toBe(SESSION)
   live.runner.stop()
@@ -273,7 +262,6 @@ test("a clear moves the control subject, and the new id replays nothing from bef
   expect(live.nats.unsubscribed).toContain(agentStreamControlSubject(SESSION))
   expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(CLEARED)])
 
-  // The new conversation's own viewer arms it, and sees nothing of the one before.
   await live.control(CLEARED, watchRequest)
   await live.control(CLEARED, replayRequest, "_INBOX.cleared")
   const replay = live.answered("_INBOX.cleared")
@@ -284,7 +272,6 @@ test("a clear moves the control subject, and the new id replays nothing from bef
     ),
   ).toEqual([])
 
-  // The next turn is published under the new id.
   live.mod.push(prompt("row-2", "after the clear"))
   await settle()
   const conversation = live
@@ -325,7 +312,6 @@ test("an adoption of a /clear moves a live view still on the id it left, and the
 
 test("an adoption moves no live view the mod already moved on, and adopting the id it is on changes nothing", async () => {
   const live = running()
-  // The mod reports two `/clear`s; the server adopts the first only afterwards.
   live.mod.moveSession(CLEARED)
   live.mod.moveSession("ses_cleared_again")
   await settle()
@@ -342,7 +328,6 @@ test("an adoption moves no live view the mod already moved on, and adopting the 
 })
 
 test("a live view started on the id the server adopted stays on it, whatever id the link last reported", async () => {
-  // The link last reported `SESSION`; the server had adopted `CLEARED` when the view started.
   const live = running(undefined, CLEARED)
   await settle()
   expect(live.mod.link.sessionId()).toBe(SESSION)
@@ -371,13 +356,11 @@ test("a live view started for an id the connection is not admitted as yet takes 
 test("a clear takes the new id's control subject only once the connection is admitted as it", async () => {
   const admission = sessionAdmission(SESSION)
   const live = running(admission.admitted)
-  // The first subject goes through the gate too, which answers an id already admitted at once.
   await settle()
   expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(SESSION)])
 
   live.mod.moveSession(CLEARED)
   await settle()
-  // The old id's subject went at once; the new id's waits for the move.
   expect(live.nats.unsubscribed).toContain(agentStreamControlSubject(SESSION))
   expect([...live.nats.subscriptions.keys()]).toEqual([])
 
@@ -400,7 +383,6 @@ test("a second clear before the first id is admitted takes only the latest id's 
   await settle()
   live.mod.moveSession("ses_cleared_again")
   await settle()
-  // The first id's admission comes too late: the session is the second id's now.
   admission.admit(CLEARED)
   await settle()
   expect([...live.nats.subscriptions.keys()]).toEqual([])
@@ -413,8 +395,6 @@ test("a second clear before the first id is admitted takes only the latest id's 
 })
 
 test("an admission that lands for an id the session has left takes nothing", async () => {
-  // An `admitted` that settles every wait it handed out, the stale one included: the runner takes
-  // only the id it is on now.
   const waits = new Map<string, PromiseWithResolvers<void>>()
   const live = running((session) => {
     const wait = Promise.withResolvers<void>()
@@ -446,7 +426,6 @@ test("on a connection swapped in while a clear's move is pending, the new id's c
   const live = running(admission.admitted)
   live.mod.moveSession(CLEARED)
   await settle()
-  // The connection closes for good, and the server swaps in a new one.
   await live.nats.closeForGood()
   const swapped = new FakeNats()
   live.runner.useConnection(swapped)
@@ -456,7 +435,6 @@ test("on a connection swapped in while a clear's move is pending, the new id's c
   admission.admit(CLEARED)
   await settle()
   expect([...swapped.subscriptions.keys()]).toEqual([agentStreamControlSubject(CLEARED)])
-  // The subject is taken once, on the new connection alone.
   expect(swapped.calls.filter((call) => call.startsWith("nats.subscribe"))).toHaveLength(1)
   expect([...live.nats.subscriptions.keys()]).toEqual([])
   live.runner.stop()
@@ -500,16 +478,12 @@ test("a row that arrives twice is read once", async () => {
   expect(conversation).toHaveLength(1)
   expect(live.observed.filter((event) => event.kind === "append")).toHaveLength(1)
 
-  // A row of its own is still read: the guard knows one id from another.
   live.mod.push(prompt("row-2", "and 392?"))
   await settle()
   expect(live.observed.filter((event) => event.kind === "append")).toHaveLength(2)
   live.runner.stop()
 })
 
-// A control subscription can end while the connection stays up (the server refused it): the
-// view takes the subject again a second later (`../src/control-subscription`), and takes nothing
-// for an id it moved off, or once it stopped, while that retake waits.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
   const live = running()
   const subject = agentStreamControlSubject(SESSION)
@@ -523,14 +497,12 @@ test("a control subscription that ends on a live connection is taken again a sec
   await settle()
   expect(takes(subject)).toBe(1)
 
-  // Ended on a live connection: taken again about a second later.
   const endedAt = performance.now()
   live.nats.failSubscription(subject, refusal)
   await waitFor(async () => takes(subject) === 2, "the control subject taken again")
   expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
   expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
-  // Ended again, and a `/clear` lands while the retake waits: the old id is not taken again.
   live.nats.failSubscription(subject, refusal)
   await Bun.sleep(100)
   live.mod.moveSession(CLEARED)
@@ -540,7 +512,6 @@ test("a control subscription that ends on a live connection is taken again a sec
   expect(takes(subject)).toBe(2)
   expect(takes(cleared)).toBe(1)
 
-  // Ended again, and the view stops while the retake waits: nothing is taken again.
   live.nats.failSubscription(cleared, refusal)
   await Bun.sleep(100)
   live.runner.stop()
