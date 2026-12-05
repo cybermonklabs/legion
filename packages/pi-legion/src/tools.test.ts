@@ -23,7 +23,7 @@ import {
 import {
   findHandoffReport,
   type JjRunner,
-  type LatestHandoff,
+  type LatestOwnHandoff,
 } from "@legion/pi-shared/handoff-record";
 import { phaseOpParameters } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
@@ -1995,11 +1995,12 @@ function paneJj(standing = STANDING, pushed = true): JjRunner {
   };
 }
 
-/** A Dispatch answering `answer` for every phase's newest record, recording each read in `reads`. */
+/** A Dispatch answering `answer` for every phase's newest record this session wrote, recording
+ * each read in `reads`. */
 function paneDispatch(
   reads: string[] = [],
-  answer: () => Promise<typeof RECORD> = async () => RECORD
-): LatestHandoff {
+  answer: () => Promise<typeof RECORD | undefined> = async () => RECORD
+): LatestOwnHandoff {
   return async (issue, word) => {
     reads.push(`${issue} ${word}`);
     return answer();
@@ -2112,7 +2113,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
     session: LegionToolSession,
     parameters: Record<string, unknown>,
     jj: JjRunner = paneJj(),
-    latestHandoff: LatestHandoff = paneDispatch(reads)
+    latestHandoff: LatestOwnHandoff = paneDispatch(reads)
   ) =>
     createLegionTool({
       pi,
@@ -2230,10 +2231,8 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   const reportRefusals = [
     [
       paneJj(),
-      paneDispatch([], async () => {
-        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no implement handoff");
-      }),
-      "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+      paneDispatch([], async () => undefined),
+      "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
     ],
     [
       paneJj(),
@@ -2504,9 +2503,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
         role,
         env: paneEnv,
         jj: paneJj(),
-        latestHandoff: paneDispatch(reads, async () => {
-          throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no test handoff");
-        }),
+        latestHandoff: paneDispatch(reads, async () => undefined),
       }),
     branchHead: noBranchHead,
     dispatch: noDispatch,

@@ -427,7 +427,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
         claim: () => implementer,
         handoffReport: async () => {
           throw new Error(
-            "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+            "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
           )
         },
         branchHead: noBranchHead,

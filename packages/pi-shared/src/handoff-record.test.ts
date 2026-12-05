@@ -25,8 +25,8 @@ import {
   findPushedBranchHead,
   type HandoffReport,
   type JjRunner,
-  type LatestHandoff,
-  paneLatestHandoff,
+  type LatestOwnHandoff,
+  paneLatestOwnHandoff,
   pathJj,
   stepCopy,
 } from "./handoff-record";
@@ -454,9 +454,9 @@ function siblingWorkspace(): { jj: JjRunner; asked: string[] } {
 }
 
 /** A Dispatch holding `RECORDS`, recording each read. */
-function everyRecord(): { latestHandoff: LatestHandoff; reads: string[] } {
+function everyRecord(): { latestHandoff: LatestOwnHandoff; reads: string[] } {
   const reads: string[] = [];
-  const latestHandoff: LatestHandoff = async (issue, word) => {
+  const latestHandoff: LatestOwnHandoff = async (issue, word) => {
     reads.push(`${issue} ${word}`);
     const { id, version, head } = RECORDS[word as HandoffWord];
     return { id, version, body: body(head) };
@@ -644,9 +644,7 @@ test("an implementer whose left implement phase has no record, or a record namin
     const at = `the implementer at ${phase} ${completed ? "after its completion was taken" : "before it completed"}, with ${holds}`;
     const { jj, asked } = siblingWorkspace();
     const dispatch = fakeLatestHandoff(async () => {
-      if (record === "no record") {
-        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no implement handoff");
-      }
+      if (record === "no record") return undefined;
       const { id, version } = RECORDS.implement;
       return { id, version, body: record.body };
     });
@@ -673,12 +671,10 @@ test("an implementer whose left implement phase has no record, or a record namin
 });
 
 test("no record of the phase the role works, or a Dispatch that does not answer, is refused naming what to do", async () => {
-  const refusals: ReadonlyArray<readonly [() => Promise<never>, string]> = [
+  const refusals: ReadonlyArray<readonly [() => Promise<undefined>, string]> = [
     [
-      async () => {
-        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no handoff for test");
-      },
-      "LEGION-208 has no test handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase test --body-file <file>`, then complete again",
+      async () => undefined,
+      "LEGION-208 has no test handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase test --body-file <file>`, then complete again",
     ],
     [
       async () => {
@@ -701,7 +697,7 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
     ).rejects.toThrow(new Error(message));
   }
   // A phase the role left is refused the same way when Dispatch does not answer, or refuses the
-  // read: only a record Dispatch says is not there is the daemon's to answer (the test below).
+  // read: only a phase with no record this session wrote is the daemon's to answer (the test below).
   for (const [answer, message] of refusals.slice(1)) {
     const { jj, calls } = fakeJj();
     const { latestHandoff } = fakeLatestHandoff(answer);
@@ -723,9 +719,7 @@ test("a phase the role left with no record reports @- and no record, for the dae
     ["implementing", "reviewer", "review"],
   ] as const) {
     const { jj, calls } = fakeJj(false);
-    const { latestHandoff, reads } = fakeLatestHandoff(async () => {
-      throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, `no handoff for ${word}`);
-    });
+    const { latestHandoff, reads } = fakeLatestHandoff(async () => undefined);
     await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
       commit: STANDING,
     });
@@ -866,83 +860,160 @@ afterEach(async () => {
 afterEach(forgetBrokerClients);
 afterEach(forgetHeldSecrets);
 
-test("the pane's Dispatch reads the phase's newest record as the session's config names it", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
-  scratch.push(root);
-  const file = { path: path.join(root, "envoy.json"), error: null } as const;
+/** A handoff of LEGION-208 as Dispatch lists it, without its body. */
+interface ListedHandoff {
+  readonly id: string;
+  readonly issue_key: string;
+  readonly phase: string;
+  readonly version: number;
+  readonly author: { readonly kind: string; readonly id: string };
+  readonly created_at: string;
+}
+
+/** A handoff of LEGION-208 as Dispatch lists it: its phase `word` at `version`, written by the
+ * session `author`. */
+function listed(word: string, version: number, author: string): ListedHandoff {
+  return {
+    id: `${author}-${word}-${version}`,
+    issue_key: ISSUE,
+    phase: word,
+    version,
+    author: { kind: "session", id: author },
+    created_at: "2026-10-26T09:00:00Z",
+  };
+}
+
+/** A pane's Dispatch holding `handoffs` of LEGION-208, newest first, each with a body naming
+ * `heads[id]`: the issue's handoffs route lists them without bodies and the handoff route answers
+ * one by its id. Each request is recorded with its credential and its user agent. */
+function handoffsDispatch(
+  handoffs: readonly ListedHandoff[],
+  heads: Readonly<Record<string, string>>
+) {
   const requests: Array<{ url: string; authorization: string | null; userAgent: string | null }> =
     [];
-  const answers: Response[] = [];
-  const dispatch = (async (input, init) => {
+  const fetchImpl = (async (input, init) => {
     const headers = new Headers(init?.headers);
+    const url = input.toString();
     requests.push({
-      url: input.toString(),
+      url,
       authorization: headers.get("authorization"),
       userAgent: headers.get("user-agent"),
     });
-    return answers.shift() ?? Response.json({ error: "unexpected" }, { status: 500 });
+    const { pathname } = new URL(url);
+    if (pathname === `/api/v1/issues/${ISSUE}/handoffs`) return Response.json(handoffs);
+    const one = handoffs.find((handoff) => pathname === `/api/v1/handoffs/${handoff.id}`);
+    return one === undefined
+      ? Response.json({ error: "unexpected" }, { status: 500 })
+      : Response.json({ ...one, body: body(heads[one.id]) });
   }) as typeof fetch;
+  return { fetchImpl, requests };
+}
+
+test("the pane's Dispatch reads the newest record of the phase this session wrote, as the session's config names it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
+  scratch.push(root);
+  const file = { path: path.join(root, "envoy.json"), error: null } as const;
   const paneDispatchToken = fixtureSecret("dsp");
   const paneEnv = {
     ...env,
     DISPATCH_URL: "http://dispatch.test",
     DISPATCH_TOKEN: paneDispatchToken,
   };
+  const own = listed("review", 3, "pane-session");
+  const { fetchImpl, requests } = handoffsDispatch([own], { [own.id]: HEAD });
   // The plugin that reads names itself.
-  const latestHandoff = paneLatestHandoff(
+  const pane = (dispatch: typeof fetch) =>
+    paneLatestOwnHandoff(file, paneEnv, root, "pane-session", "example-plugin/1.2.3", dispatch);
+  const report = (latestHandoff: LatestOwnHandoff) =>
+    findHandoffReport({ phase: "reviewing", role: "reviewer", env: paneEnv, latestHandoff });
+
+  // The head travels in the record's body, from Dispatch's own answer to the completion.
+  await expect(report(pane(fetchImpl))).resolves.toEqual({
+    commit: HEAD,
+    handoffId: own.id,
+    handoffVersion: own.version,
+  });
+  const read = { authorization: `Bearer ${paneDispatchToken}`, userAgent: "example-plugin/1.2.3" };
+  expect(requests).toEqual([
+    { url: "http://dispatch.test/api/v1/issues/LEGION-208/handoffs", ...read },
+    { url: `http://dispatch.test/api/v1/handoffs/${own.id}`, ...read },
+  ]);
+
+  // A phase this session wrote no record of is the missing-record refusal, though another
+  // session wrote one, and this session one of another phase; no record is read by its id.
+  const none = handoffsDispatch(
+    [listed("review", 4, "other-session"), listed("test", 2, "pane-session")],
+    {}
+  );
+  await expect(report(pane(none.fetchImpl))).rejects.toThrow(
+    "LEGION-208 has no review handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase review --body-file <file>`, then complete again"
+  );
+  expect(none.requests.map(({ url }) => url)).toEqual([
+    "http://dispatch.test/api/v1/issues/LEGION-208/handoffs",
+  ]);
+
+  // A pane whose Dispatch is off says so, and asks nothing.
+  const off = paneLatestOwnHandoff(
     file,
-    paneEnv,
+    env,
     root,
     "pane-session",
     "example-plugin/1.2.3",
-    dispatch
+    fetchImpl
   );
-  const report = () =>
-    findHandoffReport({ phase: "reviewing", role: "reviewer", env: paneEnv, latestHandoff });
-
-  answers.push(
-    Response.json({
-      ...RECORD,
-      issue_key: ISSUE,
-      phase: "review",
-      author: { kind: "agent", session_id: "ses_reviewer" },
-      created_at: "2026-10-26T09:00:00Z",
-      body: JSON.stringify({ schemaVersion: 1, phase: "review", decision: "approved", head: HEAD }),
-    })
-  );
-  // The head travels in the record's body, from Dispatch's own answer to the completion.
-  await expect(report()).resolves.toEqual({
-    commit: HEAD,
-    handoffId: RECORD.id,
-    handoffVersion: RECORD.version,
-  });
-  expect(requests).toEqual([
-    {
-      url: "http://dispatch.test/api/v1/issues/LEGION-208/handoffs/review/latest",
-      authorization: `Bearer ${paneDispatchToken}`,
-      userAgent: "example-plugin/1.2.3",
-    },
-  ]);
-
-  // Dispatch's own 404 for a phase with none is the missing-record refusal.
-  answers.push(
-    Response.json(
-      { error: "no review handoff on LEGION-208", code: "HANDOFF_NOT_FOUND" },
-      { status: 404 }
-    )
-  );
-  await expect(report()).rejects.toThrow(
-    "LEGION-208 has no review handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase review --body-file <file>`, then complete again"
-  );
-
-  // A pane whose Dispatch is off says so, and asks nothing.
-  const off = paneLatestHandoff(file, env, root, "pane-session", "example-plugin/1.2.3", dispatch);
   await expect(
     findHandoffReport({ phase: "reviewing", role: "reviewer", env, latestHandoff: off })
   ).rejects.toThrow(
     /^handoff_complete could not read LEGION-208's newest review handoff from Dispatch: Dispatch is off for this pane: .*Dispatch is off; complete again once Dispatch answers$/
   );
   expect(requests).toHaveLength(2);
+});
+
+// Two agents of one role work two tasks of the issue at one time, each in its own session, and
+// both write the issue's one handoff of the phase: the newest record of the phase can be the other
+// session's, which the daemon refuses as this claim's (HANDOFF_SESSION_MISMATCH) and whose head is
+// another task's. Each role's completion names the newest record this session wrote. The control is
+// the newest record of the phase whoever wrote it: the tester and the reviewer then name the other
+// session's record and its head, and the implementer is refused that head as not its `@-`.
+test("a completion names the newest record of its phase that its own session wrote, though another session's is newer", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-own-"));
+  scratch.push(root);
+  const file = { path: path.join(root, "envoy.json"), error: null } as const;
+  const paneEnv = {
+    ...env,
+    DISPATCH_URL: "http://dispatch.test",
+    DISPATCH_TOKEN: fixtureSecret("dsp"),
+  };
+  for (const [phase, role, word, head] of [
+    ["implementing", "implementer", "implement", STANDING],
+    ["testing", "tester", "test", HEAD],
+    ["reviewing", "reviewer", "review", HEAD],
+  ] as const) {
+    const other = listed(word, 5, "other-session");
+    const own = listed(word, 4, "pane-session");
+    const { fetchImpl, requests } = handoffsDispatch(
+      [other, own, listed(word, 3, "other-session"), listed(word, 2, "pane-session")],
+      { [other.id]: TIP, [own.id]: head }
+    );
+    const latestHandoff = paneLatestOwnHandoff(
+      file,
+      paneEnv,
+      root,
+      "pane-session",
+      "example-plugin/1.2.3",
+      fetchImpl
+    );
+    const { jj } = fakeJj();
+    await expect(
+      findHandoffReport({ phase, role, env: paneEnv, jj, latestHandoff }),
+      role
+    ).resolves.toEqual({ commit: head, handoffId: own.id, handoffVersion: own.version });
+    expect(requests.map(({ url }) => url)).toEqual([
+      "http://dispatch.test/api/v1/issues/LEGION-208/handoffs",
+      `http://dispatch.test/api/v1/handoffs/${own.id}`,
+    ]);
+  }
 });
 
 // The route the reviewer's `handoff_complete` failure came from: a pane whose Dispatch has no
@@ -970,13 +1041,15 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
   const identityFile = path.join(root, "projected-token");
   await Bun.write(identityFile, `${fixtureSecret("proj")}\n`);
   const asked: Array<{ authorization: string | null; proof: string | null }> = [];
-  const dispatch = (async (_input, init) => {
+  const own = listed("review", 3, "pane-session");
+  const dispatch = (async (input, init) => {
     const headers = new Headers(init?.headers);
     asked.push({
       authorization: headers.get("authorization"),
       proof: headers.get("dpop"),
     });
-    return Response.json(RECORD);
+    const listing = new URL(input.toString()).pathname.endsWith("/handoffs");
+    return Response.json(listing ? [own] : { ...own, body: RECORD.body });
   }) as typeof fetch;
   const paneEnv = {
     ...env,
@@ -986,7 +1059,7 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
     AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile,
   };
   try {
-    const latest = paneLatestHandoff(
+    const latest = paneLatestOwnHandoff(
       file,
       paneEnv,
       root,
@@ -994,14 +1067,18 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
       "example-plugin/1.2.3",
       dispatch
     );
-    await latest("LEGION-208", "review");
+    await expect(latest("LEGION-208", "review")).resolves.toMatchObject({ id: own.id });
   } finally {
     broker.stop(true);
   }
 
   expect(trades.map((form) => form.get("session"))).toEqual(["pane-session"]);
-  expect(asked.map((one) => one.authorization)).toEqual([`DPoP ${brokerToken}`]);
-  expect(asked[0]?.proof).toBeString();
+  // The list and the record are each read under the trade's token, with a proof of its own.
+  expect(asked.map((one) => one.authorization)).toEqual([
+    `DPoP ${brokerToken}`,
+    `DPoP ${brokerToken}`,
+  ]);
+  expect(asked.map((one) => typeof one.proof)).toEqual(["string", "string"]);
 });
 
 // The revsets are jj's, so a fake cannot prove them: one real repository with a bare origin, the

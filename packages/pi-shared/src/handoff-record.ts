@@ -20,21 +20,24 @@ import { staleGitLockNote } from "./git-lock";
  * What a `handoff_complete` reports beside its summary, found in the pane before anything is
  * posted: the Dispatch handoff record the phase ended with, and the commit the completion is of.
  * The daemon reads the record back from Dispatch and holds it to the issue, the phase, the version
- * and the claim's session; this module compares no session itself.
+ * and the claim's session. Two agents of one role can work two tasks of the issue at one time,
+ * each in its own session, and both write the issue's one handoff of the phase, so the record read
+ * here is the newest of the phase that this pane's own session wrote (`paneLatestOwnHandoff`): the
+ * author the daemon holds a completion's record to.
  *
  * The phase a completion is of is the issue's (from its record) when the session's role works
  * it, and otherwise the phase the role left (`completedPhase`), where the daemon records a
  * completion that arrives once the issue moved on: the reviewer's, whose review moves the issue
  * on before it completes, is one. A file-backed phase of the role's own (`FILE_BACKED`) ends with
  * a handoff record on the issue, which the worker writes with `dispatch handoff-write`; its
- * completion reports the newest record of the phase's word, `handoffId` and `handoffVersion`,
- * read from Dispatch here. No record of the phase the role works is refused naming the command
- * that writes one. A Dispatch that does not answer, or refuses the read, is refused with its
- * answer in either phase. The completion's `commit` is the head that record names: every
- * file-backed role's handoff body carries `head`, the 40-character lower-case commit the work
- * that handoff reports was done against, and the daemon takes a completion of an earlier phase
- * entry only at the head the record holds. It is read from the record and never from the
- * workspace, because a sibling role's push moves `legion/<issue>@origin` under a worker whose
+ * completion reports the newest record of the phase's word that this session wrote, `handoffId`
+ * and `handoffVersion`, read from Dispatch here. No such record of the phase the role works is
+ * refused naming the command that writes one. A Dispatch that does not answer, or refuses the
+ * read, is refused with its answer in either phase. The completion's `commit` is the head that
+ * record names: every file-backed role's handoff body carries `head`, the 40-character lower-case
+ * commit the work that handoff reports was done against, and the daemon takes a completion of an
+ * earlier phase entry only at the head the record holds. It is read from the record and never from
+ * the workspace, because a sibling role's push moves `legion/<issue>@origin` under a worker whose
  * evidence is older. A record whose body does not parse, holds no `head`, or holds one of another
  * shape reports no commit for the planner, the tester and the reviewer, whose completion still
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
@@ -60,11 +63,11 @@ import { staleGitLockNote } from "./git-lock";
  * shares, so once the issue has moved on, `@-` is often a sibling role's commit (the tester
  * commits there); such a completion reports its record as it stands, with the head that record
  * names, and the daemon decides it. Two shapes send the workspace's `@-` by design, and no record:
- * a left phase with no record at all, which a role on a held or an admitted issue can meet, and an
- * implementer's left record that names no readable head (one written before records carried
- * `head`). Each goes as a completion that names no record goes, with the commit the workspace
- * stands on (`standingReport`), because the daemon's completion route requires a commit on every
- * implementer and merger completion (`packages/daemon/internal/api/handoff.go`, its
+ * a left phase with no record this session wrote, which a role on a held or an admitted issue can
+ * meet, and an implementer's left record that names no readable head (one written before records
+ * carried `head`). Each goes as a completion that names no record goes, with the commit the
+ * workspace stands on (`standingReport`), because the daemon's completion route requires a commit
+ * on every implementer and merger completion (`packages/daemon/internal/api/handoff.go`, its
  * `requireFailureFields` call for `commit`). The daemon refuses each, so neither is recorded: the
  * workflow answers a completion of a left phase that names no record
  * `409 HANDOFF_NOT_CURRENT_PHASE` where its `leftItsPhase` would not record it (the role's
@@ -88,19 +91,23 @@ import { staleGitLockNote } from "./git-lock";
  * throws on a non-zero exit. */
 export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
 
-/** The newest handoff record of a phase as `LatestHandoff` answers it (envoy-client's `Handoff`
- * carries these fields among others). `body` is the record's exact text, the JSON object the
- * phase's role wrote, which names the head its work was done against. */
+/** A handoff record as `LatestOwnHandoff` answers it (envoy-client's `Handoff` carries these
+ * fields among others). `body` is the record's exact text, the JSON object the phase's role wrote,
+ * which names the head its work was done against. */
 export interface LatestHandoffRecord {
   readonly id: string;
   readonly version: number;
   readonly body: string;
 }
 
-/** The newest handoff record of `issue`'s phase `word` (envoy-client's
- * `DispatchClient.latestHandoff`): throws Dispatch's answer, a `404 HANDOFF_NOT_FOUND` when the
- * phase has none. */
-export type LatestHandoff = (issue: string, word: string) => Promise<LatestHandoffRecord>;
+/** The newest handoff record of `issue`'s phase `word` that the pane's own session wrote, its
+ * author a `session` of that id (the daemon's `HandoffAuthor.IsSession`, which a completion's
+ * record must meet for the claim's session), or `undefined` when that session wrote none of the
+ * phase. Throws Dispatch's answer to a read it refuses. */
+export type LatestOwnHandoff = (
+  issue: string,
+  word: string
+) => Promise<LatestHandoffRecord | undefined>;
 
 /** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
  * when the completion carries it. */
@@ -119,8 +126,8 @@ export interface HandoffReportInput {
   readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
-  /** The pane's Dispatch (`paneLatestHandoff`). */
-  readonly latestHandoff: LatestHandoff;
+  /** This session's newest record of a phase in the pane's Dispatch (`paneLatestOwnHandoff`). */
+  readonly latestHandoff: LatestOwnHandoff;
   /** PATH's jj by default, the one the pane's own shell runs. */
   readonly jj?: JjRunner;
 }
@@ -159,35 +166,41 @@ export const pathJj: JjRunner = async (args, cwd) => {
 };
 
 /**
- * The pane's Dispatch as its `dispatch` command reaches it: `file` is the session's envoy.json (the
- * one its plugin hands its shell as `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a
- * file that moved its server takes effect without a restart. A pane whose Dispatch is off throws
- * why. `session` is the session this pane acts as, which a broker trade writes under. `userAgent`
- * is what the read names its program as: the plugin that
- * calls says which it is.
+ * This session's newest handoff of a phase in the pane's Dispatch, as its `dispatch` command
+ * reaches it: `file` is the session's envoy.json (the one its plugin hands its shell as
+ * `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a file that moved its server takes
+ * effect without a restart. A pane whose Dispatch is off throws why. `session` is the session this
+ * pane acts as, which a broker trade writes under and which the pane's `dispatch handoff-write`
+ * writes a record as: the claim's session, which the daemon holds a completion's record to.
+ * `userAgent` is what the read names its program as: the plugin that calls says which it is.
  */
-export function paneLatestHandoff(
+export function paneLatestOwnHandoff(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
   userAgent: string,
   fetchImpl: typeof fetch = fetch
-): LatestHandoff {
+): LatestOwnHandoff {
   return async (issue, word) => {
     const { dispatch } = await sessionDispatchSettings(file, env, { cwd, session });
     if (!dispatch.enabled) {
       throw new Error(`Dispatch is off for this pane: ${dispatch.error ?? dispatch.notice}`);
     }
-    return new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, {
-      userAgent,
-    }).latestHandoff(issue, word);
+    const client = new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, { userAgent });
+    // The issue's handoffs come newest first and without bodies: the first of the phase that this
+    // session wrote is its newest, which is then read with its body.
+    const own = (await client.listHandoffs(issue)).find(
+      (summary) =>
+        summary.phase === word && summary.author.kind === "session" && summary.author.id === session
+    );
+    return own === undefined ? undefined : client.handoff(own.id);
   };
 }
 
 /** What a completion by `role` reports in the pane while the issue stands at `phase`
  * (`findHandoffReport` with the pane's environment `env` and its Dispatch,
- * `paneLatestHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
+ * `paneLatestOwnHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
  * it. */
 export function paneHandoffReport(
   file: SessionConfigFile,
@@ -202,7 +215,7 @@ export function paneHandoffReport(
       ...(step === undefined ? {} : { step }),
       role,
       env,
-      latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
+      latestHandoff: paneLatestOwnHandoff(file, env, cwd, session, userAgent),
     });
 }
 
@@ -400,27 +413,24 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const own = issueBranch(env, FOR_HANDOFF);
   const { issue } = own;
   const bookmark = input.step?.bookmark ?? own.bookmark;
-  let record: LatestHandoffRecord;
+  let record: LatestHandoffRecord | undefined;
   try {
     record = await input.latestHandoff(issue, handoff.word);
   } catch (error) {
-    if (
-      error instanceof DispatchServiceError &&
-      error.fromDispatch &&
-      error.code === "HANDOFF_NOT_FOUND"
-    ) {
-      // A left phase with no record sends `@-` alone (the module doc's left-phase rule).
-      if (!works) return standingReport(input, jj);
-      throw new Error(
-        `${issue} has no ${handoff.word} handoff in Dispatch: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
-      );
-    }
     const answer =
       error instanceof DispatchServiceError && error.fromDispatch
         ? `${error.status} ${error.code}: ${error.message}`
         : messageFor(error);
     throw new Error(
       `handoff_complete could not read ${issue}'s newest ${handoff.word} handoff from Dispatch: ${answer}; complete again once Dispatch answers`
+    );
+  }
+  if (record === undefined) {
+    // A left phase with no record of this session's sends `@-` alone (the module doc's left-phase
+    // rule).
+    if (!works) return standingReport(input, jj);
+    throw new Error(
+      `${issue} has no ${handoff.word} handoff in Dispatch that this session wrote: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
     );
   }
   const report = { handoffId: record.id, handoffVersion: record.version };

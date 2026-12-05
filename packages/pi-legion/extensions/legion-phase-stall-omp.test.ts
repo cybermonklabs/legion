@@ -207,25 +207,27 @@ const PANE_IDENTITY = { JJ_USER: "Legion Test", JJ_EMAIL: "legion-test@example.i
 
 /** The handoff the worker wrote to the stand-in Dispatch with `dispatch handoff-write` before
  * completing: version 1 of the record of the phase its role works (`ROLE_PHASE`), the newest
- * record its `handoff_complete` reads and names. Its body names the head the round pushed, which
- * the workspace this file builds decides, so the body is written once that push has happened. */
+ * record of that phase its own session wrote, which its `handoff_complete` reads and names. Its
+ * body names the head the round pushed, which the workspace this file builds decides, so the body
+ * is written once that push has happened; its author is the pane's session, which the stand-in
+ * learns once the pane registers with the listener (`stallPane`). */
 const STALL_RECORD = {
   id: "0c9e7d2a-41b6-4f58-9a3e-6d1b2c8f5e70",
   issue_key: "STALL-2",
   phase: "implement",
   version: 1,
-  author: { kind: "agent", session_id: "ses_stall" },
   created_at: "2026-10-09T08:00:00Z",
 };
 
 /** One handoff record of STALL-2 as the stand-in Dispatch holds it: `phase` is the phase's word,
- * and `body` the text the writer sent. */
+ * `author` the actor that wrote it, undefined for `STALL_RECORD`, which the pane's own session
+ * wrote, and `body` the text the writer sent. */
 interface HandoffRecord {
   readonly id: string;
   readonly issue_key: string;
   readonly phase: string;
   readonly version: number;
-  readonly author: unknown;
+  readonly author?: unknown;
   readonly created_at: string;
   readonly body: string;
 }
@@ -531,6 +533,8 @@ async function stallPane(
   let origin = "";
   /** The stand-in Dispatch's handoff records of STALL-2, oldest first. */
   const records: HandoffRecord[] = [];
+  /** The session the pane last registered with the listener, the author of `STALL_RECORD`. */
+  let paneSession = "";
   const owedAnswers: LegionOwed[] = [];
   /** The connection the case's role messages are relayed on, opened by the first of them. */
   let connection: RelayConnection | undefined;
@@ -641,6 +645,9 @@ async function stallPane(
         });
       },
       answer: (url, body) => {
+        if (url.pathname === "/v1/interests/subscribe" && typeof body.session_id === "string") {
+          paneSession = body.session_id;
+        }
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
         // `handoff_complete` and `read_record` read one issue's record (dispatch://INFRA-2694), here
@@ -673,35 +680,46 @@ async function stallPane(
         if (url.pathname === "/legion/v1/claims/ready-for-update") {
           return new Response(null, { status: 204 });
         }
-        const handoff = /^\/api\/v1\/issues\/STALL-2\/handoffs\/([a-z]+)(\/latest)?$/.exec(
-          url.pathname
-        );
-        if (handoff !== null) {
-          const word = handoff[1] ?? "";
-          const ofWord = records.filter((written) => written.phase === word);
-          if (handoff[2] === undefined) {
-            // A `dispatch handoff-write`: the next version of the phase it names, written by the
-            // actor it names.
-            const written = {
-              id: randomUUID(),
-              issue_key: "STALL-2",
-              phase: word,
-              version: ofWord.length + 1,
-              author: body.actor,
-              created_at: new Date().toISOString(),
-              body: String(body.body),
-            };
-            records.push(written);
-            const { body: _, ...summary } = written;
-            return Response.json(summary, { status: 201 });
-          }
-          const newest = ofWord.at(-1);
-          return newest === undefined
+        // Every handoff of STALL-2, newest first and without bodies, and one with its body by id.
+        const withAuthor = (written: HandoffRecord): HandoffRecord => ({
+          ...written,
+          author: written.author ?? { kind: "session", id: paneSession },
+        });
+        if (url.pathname === "/api/v1/issues/STALL-2/handoffs") {
+          return Response.json(
+            [...records].reverse().map((written) => {
+              const { body: _, ...summary } = withAuthor(written);
+              return summary;
+            })
+          );
+        }
+        const byId = /^\/api\/v1\/handoffs\/([^/]+)$/.exec(url.pathname);
+        if (byId !== null) {
+          const found = records.find((written) => written.id === byId[1]);
+          return found === undefined
             ? Response.json(
-                { error: `no ${word} handoff on STALL-2`, code: "HANDOFF_NOT_FOUND" },
+                { error: `handoff ${byId[1]} not found`, code: "HANDOFF_NOT_FOUND" },
                 { status: 404 }
               )
-            : Response.json(newest);
+            : Response.json(withAuthor(found));
+        }
+        // A `dispatch handoff-write`: the next version of the phase it names, written by the actor
+        // it names.
+        const write = /^\/api\/v1\/issues\/STALL-2\/handoffs\/([a-z]+)$/.exec(url.pathname);
+        if (write !== null) {
+          const word = write[1] ?? "";
+          const written = {
+            id: randomUUID(),
+            issue_key: "STALL-2",
+            phase: word,
+            version: records.filter((one) => one.phase === word).length + 1,
+            author: body.actor,
+            created_at: new Date().toISOString(),
+            body: String(body.body),
+          };
+          records.push(written);
+          const { body: _, ...summary } = written;
+          return Response.json(summary, { status: 201 });
         }
         // The Envoy listener takes the architect notice unless a case refuses it.
         if (url.pathname === "/v1/messages/publish") return published(body);
@@ -822,9 +840,10 @@ test.skipIf(skip)(
     ]);
 
     // The worker registered through the daemon's routes; the reminder asked the daemon what the
-    // claim owes before it was sent, and the handoff_complete read the issue's record, read the
-    // newest implement record from the pane's Dispatch, held the head that record names to the
-    // commit the pane's workspace stands on, pushed to legion/STALL-2@origin, with the pane's jj,
+    // claim owes before it was sent, and the handoff_complete read the issue's record, listed the
+    // issue's handoffs in the pane's Dispatch and read the newest implement record its own session
+    // wrote, held the head that record names to the commit the pane's workspace stands on, pushed
+    // to legion/STALL-2@origin, with the pane's jj,
     // minted a grant in-process and posted the completion at that head with the record: no grant
     // file, no `legion` command, and no handoff file. Each of the two runs the host settled also
     // reported the turn it ended to the daemon (`src/turn-outcome.ts`); the turn that ended on the
@@ -842,9 +861,12 @@ test.skipIf(skip)(
     expect(pane.pushedTip).toMatch(/^[0-9a-f]{40}$/);
     expect(
       pane.requests
-        .filter((request) => request.path.startsWith("/api/v1/issues/STALL-2/handoffs/"))
         .map((request) => request.path)
-    ).toEqual(["/api/v1/issues/STALL-2/handoffs/implement/latest"]);
+        .filter(
+          (path) =>
+            path.startsWith("/api/v1/issues/STALL-2/handoffs") || path.startsWith("/api/v1/handoffs/")
+        )
+    ).toEqual(["/api/v1/issues/STALL-2/handoffs", `/api/v1/handoffs/${STALL_RECORD.id}`]);
     expect(pane.completions()).toEqual([
       {
         grantId: "stall-grant-1",
