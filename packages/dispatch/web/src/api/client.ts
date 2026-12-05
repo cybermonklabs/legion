@@ -1,5 +1,4 @@
 import {
-  type AgentInterruptNoAnswerCause,
   AgentInterruptNoAnswerResponseSchema,
   type AskThreadPage,
   type AskThreadRow,
@@ -169,7 +168,9 @@ export class ApiError extends Error {
   readonly refusal: string | undefined;
   /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
-  readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
+  readonly stopNoAnswerCause: ReturnType<
+    typeof AgentInterruptNoAnswerResponseSchema.parse
+  >["cause"];
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);

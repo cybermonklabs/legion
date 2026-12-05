@@ -1161,10 +1161,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | --- | --- |
 | `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
 | `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
-| `queued-send-withdrawn` | During a stream witnessed for at least 30 seconds, the host queue and submission log identify the unique Send and its tag. Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message. The next unrelated model request excludes the body. No model request contains the private entry. The page shows Not run and Send again. One resend creates one new id, tagged user message and model request. |
-| `queue-withdrawal-negative-control` | The same positive assertions run with a separately packed head plugin whose only source change removes the host withdrawal invocation, leaving normal abort intact. Evidence must show the surviving body in a queue, transcript user message or model request before the specific assertion failure is accepted. |
-| `no-responder-page` | A separate host runs a turn and shows Stop. After SIGKILL and an awaited exit, a real press gets 409 `AGENT_NO_ANSWER` with cause `no_responder`. The passive NATS control observer is absent for that press. The matching route log names `no_responder`. The page says “The stop reached no session. Nothing stopped.” without a late-stop warning. |
-| `no-responder-page-negative-control` | The same press and positive no-warning assertion run against this head's backend with the real Stop SPA at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`. Only the assertion failure on an actual “The turn may still stop” warning is accepted. This is not the production-SPA comparison. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
+| `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
+| `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
 | `base-plugin-negative-control` | The base plugin finishes its bash turn while the page offers no Stop and says the session does not report its turns. |
 | `nothing-to-stop-when-idle` | Stop answers `nothing_to_stop` and changes no session entry. |
 | `ended-turn-stops-nothing` | Stop names a past turn, and the current turn finishes on its own. |
@@ -1175,7 +1175,39 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
 | `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
 | `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
-| `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. Bus counts exclude only the recorded no-responder presses made while the passive observer was absent. Those presses still require their actual HTTP answers and route logs. Observed presses retain their bus order checks. |
+| `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
+
+- `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
+  The host queue and submission log identify the unique Send and its tag.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
+  The next unrelated model request excludes the body.
+  No model request contains the private entry.
+  The page shows Not run and Send again.
+
+  One resend creates one new id, tagged user message and model request.
+
+- `queue-withdrawal-negative-control` runs the same positive assertions with a separately packed head plugin.
+  Its only source change removes the host withdrawal invocation and leaves normal abort intact.
+  Evidence must show the surviving body in a queue, transcript user message or model request before the specific assertion failure is accepted.
+
+- `no-responder-page` starts a separate host that runs a turn and shows Stop.
+  After SIGKILL and an awaited exit, a real press gets 409 `AGENT_NO_ANSWER` with cause `no_responder`.
+  The passive NATS control observer is absent for that press.
+  The matching route log names `no_responder`.
+  The page shows no late-stop warning and says:
+
+  > The stop reached no session.
+  > Nothing stopped.
+
+- `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.
+  The real Stop SPA is at commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+  Only the assertion failure on an actual “The turn may still stop” warning is accepted.
+  This is not the production-SPA comparison.
+
+- `stop-log-line` checks that every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks.
+  Bus counts exclude only the recorded no-responder presses made while the passive observer was absent.
+  Those presses still require their actual HTTP answers and route logs.
+  Observed presses retain their bus order checks.
 
 Run the two positive checks and their deliberate faults together to reuse builds:
 

@@ -3,7 +3,10 @@ body: |-
     Stop in Dispatch withdraws pending Sends and Asides before aborting an Oh My Pi turn on
     hosts with queued-input withdrawal. Withdrawn inputs do not run later, post stale output,
     or return as cards, including inputs waiting for pictures or host handoff. The stopped
-    answer names each withdrawn message, and a private transcript entry records the stop.
+    answer names each withdrawn message. A private transcript entry records the stop if the write succeeds.
+    Withdrawal or record failures do not prevent the abort call.
+    They are logged separately from abort failures.
+    If host withdrawal throws, Stop reports no withdrawn messages and writes no withdrawal entry.
     Automatic reference lists also exclude withdrawn message ids on fresh reads, cached reads,
     and session rebuilds. A subagent's inherited list applies its parent's withdrawal records.
     Other messages, answers and comments remain available. Dispatch history stays unchanged.

@@ -921,13 +921,22 @@ describe("the live view's stop", () => {
     await emit("agent_start");
     agent.push(directDispatchEnvelope("steer", "old-host-queued"));
     await delivered(1);
-    await interrupt(running(), "old-host-stop");
-    await emit("agent_end");
-    expect(answers("old-host-stop")).toEqual([stopped]);
-    expect(host.calls).toEqual([{ kind: "abort" }]);
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
-    expect(stopEntries(fixture)).toEqual([]);
-    expect(replies).toEqual([]);
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "old-host-stop");
+      await emit("agent_end");
+      expect(answers("old-host-stop")).toEqual([stopped]);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(replies).toEqual([]);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ error: expect.any(String), sessionID: session })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a host whose withdrawQueued throws still has its turn stopped, names no message and records no entry", async () => {
@@ -952,6 +961,41 @@ describe("the live view's stop", () => {
     await emit("agent_end");
     expect(answers("withdraw-throws-stop")).toEqual([stopped]);
     expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("an appendEntry failure after withdrawal still aborts and answers stopped with the withdrawn id", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-entry-throws", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "withdraw-entry-throws-queued"));
+    await delivered(1);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+
+    // appendEntry writes through this fixture's entries array.
+    const push = fixture.entries.push;
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (entries.some((entry) => entry.customType === "envoy-stop-withdrawn"))
+        throw new Error("private withdrawal entry could not be written");
+      return push.apply(fixture.entries, entries);
+    });
+    try {
+      await interrupt(turnId, "withdraw-entry-throws-stop");
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+      expect(host.queued).toEqual([]);
+      expect(answers("withdraw-entry-throws-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("withdraw-entry-throws-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+      ]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      append.mockRestore();
+    }
   });
 
   test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {

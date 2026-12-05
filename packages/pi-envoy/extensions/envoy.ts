@@ -4341,6 +4341,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           });
         }
       }
+    } catch (error) {
+      logger.warn("envoy: could not withdraw or record queued Dispatch inputs for Stop", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+    try {
       const pending = abort.call(context);
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
