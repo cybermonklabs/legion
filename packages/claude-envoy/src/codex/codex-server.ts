@@ -124,8 +124,8 @@ const CODEX_INSTRUCTIONS =
 /** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
 
-// Allow one record poll for a new standby to publish its ownership entry during teardown.
-const STANDBY_START_MS = RECORD_POLL_MS
+/** Leave room for teardown within the native ten-second lifecycle bound. */
+const SHUTDOWN_STANDBY_START_MS = 5_000
 
 // If the last thread ended while this helper was waiting, give the existing one-second
 // election time for a final deregistration before the helper exits.
@@ -606,16 +606,21 @@ async function runSharedCodexOwner(
   let standby: { child: ChildProcess; published: boolean } | undefined
   let creatingStandby: Promise<void> | undefined
   let idleExit = false
-  const provisionStandby = (): Promise<void> => {
-    if ((standbyFor !== undefined && !idleExit) || standby?.published === true)
-      return Promise.resolve()
+  const provisionStandby = async (shutdown = false): Promise<void> => {
+    // Shutdown gets one fresh attempt after any normal provision operation finishes.
+    if (shutdown && creatingStandby !== undefined) {
+      await creatingStandby.catch(() => {
+        // The normal poll reports its failure. Shutdown still needs its own attempt.
+      })
+    }
+    if ((standbyFor !== undefined && !idleExit) || standby?.published === true) return
     creatingStandby ??= (async () => {
       if (await hasStandbyServer(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
         if (standby !== undefined) standby.published = true
         return
       }
-      if (standby !== undefined || !standbyBackoff.mayStart(serversDirectory)) return
+      if (standby !== undefined || (!shutdown && !standbyBackoff.mayStart(serversDirectory))) return
       if (processStarted(codexPid) !== started) return
       const failed = (text: string): void => {
         // Only publication clears startup failures, not a spawn or time spent unpublished.
@@ -673,9 +678,30 @@ async function runSharedCodexOwner(
     // Even one recorded thread needs a successor: Codex can stop this MCP process for an
     // unrecorded ephemeral thread while the recorded thread remains loaded.
     if (live.size === 0) return false
-    await provisionStandby()
-    await delay(STANDBY_START_MS)
-    return hasStandbyServer(serversDirectory, owner)
+    const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
+    await provisionStandby(true)
+    // A live child can still be loading the bundle after one record poll.
+    // Retain loaded registrations only after actual publication, within the startup deadline.
+    while (Date.now() < deadline) {
+      if (await hasStandbyServer(serversDirectory, owner)) {
+        standbyBackoff.ended(serversDirectory)
+        if (standby !== undefined) standby.published = true
+        return true
+      }
+      if (
+        standby === undefined ||
+        processStarted(codexPid) !== started ||
+        !sharedAppServer(codexPid)
+      )
+        return false
+      const current = await readSharedCodexState(stateDirectory, codexPid, started)
+      if (current.live.size === 0) return false
+      await delay(Math.min(RECORD_POLL_MS, Math.max(0, deadline - Date.now())))
+    }
+    process.stderr.write(
+      `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
+    )
+    return false
   }
   const stopThreads = (): void => {
     shutdownStandby ??= findShutdownStandby().catch((error: unknown) => {
@@ -684,15 +710,18 @@ async function runSharedCodexOwner(
     })
     for (const [thread, { generation, runtime }] of threads) {
       runtime.stop(async () => {
+        const file = sharedCodexRecordFile(stateDirectory, codexPid, thread)
+        if (
+          processStarted(codexPid) !== started ||
+          !(await sharedCodexRecordActive(file, generation))
+        )
+          return false
         // An unloaded thread must still leave the registry. A loaded sibling keeps its route
         // until the standby re-registers it with a fresh client instance.
         return (
           (await shutdownStandby) === true &&
           processStarted(codexPid) === started &&
-          (await sharedCodexRecordActive(
-            sharedCodexRecordFile(stateDirectory, codexPid, thread),
-            generation,
-          ))
+          (await sharedCodexRecordActive(file, generation))
         )
       })
     }

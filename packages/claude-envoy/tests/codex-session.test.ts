@@ -114,7 +114,7 @@ describe("the Codex session record", () => {
     ])
 
     await writeSharedCodexRecord(first, { ...record, generation: "second-load", source: "resume" })
-    expect(existsSync(`${first}.ended`)).toBe(false)
+    expect(existsSync(sharedCodexEndedFile(first, record.generation))).toBe(true)
     expect(await sharedCodexRecordActive(first, record.generation)).toBe(false)
     expect(await sharedCodexRecordActive(first, "second-load")).toBe(true)
     expect(await threads()).toEqual(["first", "second"])
@@ -827,6 +827,68 @@ describe("collection of shared Codex records", () => {
       })
     return { state, pid, started, file, record, scan, collect }
   }
+
+  test("prior-incarnation records and all their markers are collected once without claiming remote deregistration", async () => {
+    const run = await fixture("collect-prior-incarnation")
+    const stale = { ...run.record, codex_started: "prior-app-server", generation: "prior-load" }
+    await writeCodexSessionRecord(run.file, stale)
+    await markSharedCodexThreadEnded(run.file, stale.generation)
+    await markSharedCodexThreadEnded(run.file, "earlier-load")
+    const registration = `${run.file}.${"1".repeat(32)}.registration`
+    await recordSharedCodexRegistration(run.file, stale.generation, "1".repeat(32))
+    const candidates = await run.scan()
+    expect(candidates.live.size).toBe(0)
+    expect(candidates.endedRecords).toEqual([])
+    expect(candidates.endedRegistrations).toEqual([])
+    expect(candidates.staleRecords).toEqual([stale])
+    let ownershipChecks = 0
+    const owns = async () => {
+      ownershipChecks++
+      return true
+    }
+    await run.collect(candidates, { owns })
+    expect(ownershipChecks).toBe(1)
+    expect(existsSync(run.file)).toBe(false)
+    const recordsDirectory = join(run.state, "codex-sessions", String(run.pid))
+    expect(await readdir(recordsDirectory)).toEqual([
+      registration.slice(recordsDirectory.length + 1),
+    ])
+    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    const followup = await run.scan()
+    expect(followup.staleRecords).toEqual([])
+    expect(followup.orphanMarkers).toEqual([])
+    expect(followup.endedRegistrations).toEqual([])
+    await run.collect(followup, { owns })
+    expect(ownershipChecks).toBe(1)
+  })
+
+  test("a current-incarnation replacement survives collection from a stale prior-incarnation scan", async () => {
+    const run = await fixture("collect-incarnation-replacement")
+    const stale = { ...run.record, codex_started: "prior-app-server", generation: "prior-load" }
+    await writeCodexSessionRecord(run.file, stale)
+    await markSharedCodexThreadEnded(run.file, stale.generation)
+    const candidates = await run.scan()
+    expect(candidates.staleRecords).toEqual([stale])
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const held = withSharedCodexMutation(
+      sharedCodexMutationDirectory(run.file, run.started),
+      async () => {
+        entered.resolve()
+        await release.promise
+      },
+    )
+    await entered.promise
+    const replacement = { ...run.record, generation: "current-load" }
+    const published = writeSharedCodexRecord(run.file, replacement)
+    const collected = run.collect(candidates)
+    release.resolve()
+    await Promise.all([held, published, collected])
+    expect(await readCodexSessionRecord(run.file)).toEqual(replacement)
+    expect(await sharedCodexRecordActive(run.file, replacement.generation)).toBe(true)
+    expect(existsSync(sharedCodexEndedFile(run.file, stale.generation))).toBe(false)
+    expect((await run.scan()).staleRecords).toEqual([])
+  })
 
   for (const retainedBy of ["registrations", "runtimes"] as const) {
     test(`no-op collection of ended records retained by ${retainedBy} uses only each poll's scan`, async () => {

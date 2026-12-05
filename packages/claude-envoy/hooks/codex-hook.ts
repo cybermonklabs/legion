@@ -46,6 +46,9 @@ import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
 
+/** Limit gate acquisition so the hook can report failure before Codex's 20-second timeout. */
+const SHARED_RECORD_TIMEOUT_MS = 3_000
+
 /** What every Dispatch request of this hook names it as: the program and the release of the
  *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
  *  themselves `claude-envoy-hooks/<version>`. The Codex MCP server names itself apart. */
@@ -135,14 +138,25 @@ async function sessionStart(raw: unknown): Promise<void> {
           transcript_path: input.transcript_path,
         }
         if (sharedAppServer(pid)) {
-          await writeSharedCodexRecord(sharedCodexRecordFile(pluginData, pid, input.session_id), {
-            ...record,
-            generation: crypto.randomUUID(),
-          })
+          const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
+          let recorded = false
+          try {
+            await writeSharedCodexRecord(
+              sharedCodexRecordFile(pluginData, pid, input.session_id),
+              { ...record, generation: crypto.randomUUID() },
+              signal,
+            )
+            recorded = true
+          } catch (error) {
+            if (!signal.aborted) throw error
+            process.stderr.write(
+              `envoy: this thread was not recorded because the shared-record gate was not acquired within ${SHARED_RECORD_TIMEOUT_MS} ms. It gets no Envoy messages.\n`,
+            )
+          }
           // Codex can leave its MCP subprocess lazy for a new thread even after its first
           // prompt. A trusted hook can start the owner when no existing MCP process can.
           const servers = codexServersDirectory(pluginData, pid)
-          if ((await acceptingCodexOwner(servers)) === undefined) {
+          if (recorded && (await acceptingCodexOwner(servers)) === undefined) {
             const bundle = join(dirname(fileURLToPath(import.meta.url)), "envoy-channel.js")
             const child = spawnCodexEnvoyStandby(
               bundle,

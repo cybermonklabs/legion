@@ -21,6 +21,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { z } from "zod"
+import { currentOwner } from "../src/codex/codex-owner"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
@@ -454,6 +455,7 @@ describe("a shared owner's standby startup failures", () => {
   type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
   const Snapshot = z.object({
     attempts: z.array(z.number()),
+    stopped: z.boolean().optional(),
     published: z.boolean(),
     warnings: z.array(z.string()),
   })
@@ -468,7 +470,7 @@ describe("a shared owner's standby startup failures", () => {
     const generation = "standby-retry"
     const started = processStarted(process.pid)
     if (started === undefined) throw new Error("the test process's start cannot be read")
-    await writeSharedCodexRecord(threadFile, {
+    const record = {
       codex_executable: null,
       codex_home: directory,
       codex_started: started,
@@ -477,17 +479,69 @@ describe("a shared owner's standby startup failures", () => {
       session_id: thread,
       source: "startup",
       transcript_path: null,
-    })
+    }
+    await writeSharedCodexRecord(threadFile, record)
     const hub = new FakeNatsServer()
     const registrations: string[] = []
+    const registrationInstances: string[] = []
+    const registry = new Map<
+      string,
+      { session_id: string; topics: string[]; client_instance_id?: string }
+    >()
+    const registryHistory: {
+      method: "POST" | "DELETE"
+      instance: string | null
+      registeredInstance: string | null
+    }[] = []
+    const deregistrations: {
+      session: string
+      instance: string | null
+      deleted: boolean
+      registeredInstance: string | null
+    }[] = []
     const listener = Bun.serve({
       port: 0,
       fetch: async (request) => {
-        if (request.method === "DELETE") return new Response(null, { status: 200 })
-        if (new URL(request.url).pathname !== "/v1/interests/subscribe")
+        const url = new URL(request.url)
+        if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+          const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
+          const instance = url.searchParams.get("client_instance_id")?.trim() || null
+          const current = registry.get(session)
+          // Match the listener's guard. An old instance cannot remove its successor's row.
+          const deleted =
+            current !== undefined &&
+            (instance === null ||
+              !current.client_instance_id ||
+              current.client_instance_id === instance)
+          if (deleted) registry.delete(session)
+          const registeredInstance = registry.get(session)?.client_instance_id ?? null
+          deregistrations.push({ session, instance, deleted, registeredInstance })
+          if (session === thread)
+            registryHistory.push({ method: "DELETE", instance, registeredInstance })
+          return Response.json({ deleted })
+        }
+        if (request.method === "GET" && url.pathname.startsWith("/v1/interests/")) {
+          const session = decodeURIComponent(url.pathname.slice("/v1/interests/".length))
+          const current = registry.get(session)
+          return current === undefined
+            ? new Response(null, { status: 404 })
+            : Response.json({ ...current, machine_id: "test" })
+        }
+        if (request.method !== "POST" || url.pathname !== "/v1/interests/subscribe")
           return new Response(null, { status: 404 })
-        const body = (await request.json()) as { session_id: string; topics: string[] }
+        const body = (await request.json()) as {
+          session_id: string
+          topics: string[]
+          client_instance_id?: string
+        }
         registrations.push(body.session_id)
+        registry.set(body.session_id, body)
+        if (body.client_instance_id !== undefined)
+          registrationInstances.push(body.client_instance_id)
+        if (body.session_id === thread) {
+          const instance = body.client_instance_id ?? null
+          registryHistory.push({ method: "POST", instance, registeredInstance: instance })
+        }
         return Response.json({
           ...body,
           machine_id: "test",
@@ -529,6 +583,9 @@ describe("a shared owner's standby startup failures", () => {
           let child
           let published = false
           let looked = Promise.resolve()
+          let shuttingDown = false
+          let holdProvision = false
+          let releaseProvision
           const attempts = []
           const warnings = []
           const children = []
@@ -541,9 +598,28 @@ describe("a shared owner's standby startup failures", () => {
           })
           const hasStandby = owners.hasStandbyServer
           spyOn(owners, "hasStandbyServer").mockImplementation((...args) => {
-            const result = hasStandby(...args)
+            let result = hasStandby(...args)
+            if (holdProvision) {
+              holdProvision = false
+              const held = Promise.withResolvers()
+              const original = result
+              result = held.promise
+              releaseProvision = () => held.resolve(original)
+              void original.then(() => process.emit("SIGTERM"))
+            }
             looked = result.then((seen) => { published = seen })
             return result
+          })
+          const readState = records.readSharedCodexState
+          spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
+            const state = await readState(...args)
+            if (shuttingDown && releaseProvision !== undefined) {
+              // Resume the normal provision only after shutdown reaches its final record scan.
+              const release = releaseProvision
+              releaseProvision = undefined
+              setImmediate(release)
+            }
+            return state
           })
           const spawn = standbys.spawnCodexEnvoyStandby
           spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
@@ -592,6 +668,16 @@ describe("a shared owner's standby startup failures", () => {
           process.on("message", async (command) => {
             now = command.time
             mode = command.mode ?? mode
+            if (command.shutdown) {
+              shuttingDown = true
+              if (command.inFlight) {
+                holdProvision = true
+                resume()
+              } else {
+                process.emit("SIGTERM")
+              }
+              return
+            }
             if (command.exit) child.emit("exit", 0, null)
             if (command.kill) {
               const exited = once(child, "exit")
@@ -603,7 +689,9 @@ describe("a shared owner's standby startup failures", () => {
           try {
             await runCodexEnvoyServer()
           } finally {
-            await Promise.all(children.map(async (child) => {
+            if (shuttingDown) {
+              process.send({ attempts, published, warnings, stopped: true })
+            } else await Promise.all(children.map(async (child) => {
               if (child.exitCode !== null || child.signalCode !== null) return
               const exited = once(child, "exit")
               child.kill("SIGTERM")
@@ -640,14 +728,25 @@ describe("a shared owner's standby startup failures", () => {
       },
     })
     void owner.exited.then(() => polled.resolve())
+    let shutdownRequested = false
     let stderr = ""
-    void (async () => {
+    const readStderr = (async () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
     stops.push(async () => {
       await markSharedCodexThreadEnded(threadFile, generation)
-      owner.kill("SIGTERM")
+      if (!shutdownRequested) owner.kill("SIGTERM")
       await owner.exited
+      if (shutdownRequested) {
+        await waitFor(
+          async () =>
+            (await currentOwner(join(stateDirectory, "codex-servers", String(process.pid)))) ===
+            undefined,
+          "the shutdown successor to stop after the thread ends",
+          () => stderr,
+          10_000,
+        )
+      }
       listener.stop(true)
       await hub.stop()
     })
@@ -671,6 +770,39 @@ describe("a shared owner's standby startup failures", () => {
     return {
       first,
       registrations,
+      thread,
+      registrationInstances,
+      registryHistory,
+      deregistrations,
+      registeredInstance: () => registry.get(thread)?.client_instance_id,
+      stderr: () => stderr,
+      endWithLoadedSibling: async () => {
+        const sibling = "loaded-sibling"
+        await writeSharedCodexRecord(sharedCodexRecordFile(stateDirectory, process.pid, sibling), {
+          ...record,
+          session_id: sibling,
+        })
+        await markSharedCodexThreadEnded(threadFile, generation)
+      },
+      shutdown: async (inFlight: boolean, mode: Mode = "recover") => {
+        let count = snapshots.length + 1
+        shutdownRequested = true
+        owner.send({ time: 250, mode, shutdown: true, inFlight })
+        for (;;) {
+          const seen = await snapshot(count++)
+          if (seen.stopped === true) {
+            await owner.exited
+            await readStderr
+            return seen
+          }
+        }
+      },
+      whoami: () =>
+        callSharedCodexTool(
+          join(stateDirectory, "codex-servers", String(process.pid)),
+          { args: {}, name: "envoy_whoami", thread },
+          AbortSignal.timeout(10_000),
+        ),
       tick: async (time: number, options: { mode?: Mode; exit?: boolean; kill?: boolean } = {}) => {
         const count = snapshots.length + 1
         owner.send({ time, ...options })
@@ -752,6 +884,143 @@ describe("a shared owner's standby startup failures", () => {
     expect(seen.warnings).toHaveLength(6)
     expect(seen.warnings.at(-1)).toContain("trying again in 32 s")
     expect(run.registrations).toHaveLength(1)
+  }, 30_000)
+
+  for (const inFlight of [false, true]) {
+    test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
+      const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw")
+      expect(run.first.attempts).toEqual([0])
+      expect(run.registrations).toEqual([run.thread])
+      await waitFor(
+        () =>
+          run.whoami().then(
+            () => true,
+            () => false,
+          ),
+        "the original loaded thread's runtime before shutdown",
+        () => JSON.stringify(run.registryHistory),
+        10_000,
+      )
+      const firstInstance = run.registeredInstance()
+      if (firstInstance === undefined) throw new Error("the original thread has no registration")
+      expect(firstInstance).toMatch(/^[0-9a-f]{32}$/)
+      const stopped = await run.shutdown(inFlight)
+      expect(stopped.stopped).toBe(true)
+      expect(stopped.attempts).toEqual([0, 250])
+      await waitFor(
+        async () => run.registrations.length === 2,
+        "the real shutdown successor to register the loaded thread",
+        () => JSON.stringify(stopped),
+        10_000,
+      )
+      expect(run.registrations).toEqual([run.thread, run.thread])
+      await waitFor(
+        () =>
+          run.whoami().then(
+            () => true,
+            () => false,
+          ),
+        "the loaded thread's runtime on the shutdown successor",
+        () => JSON.stringify(stopped),
+        10_000,
+      )
+      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      const successorInstance = run.registeredInstance()
+      if (successorInstance === undefined) throw new Error("the successor has no registration")
+      expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
+      expect(successorInstance).not.toBe(firstInstance)
+      expect(run.registrationInstances).toEqual([firstInstance, successorInstance])
+      // Record every registry mutation, not only the final row after a possible delivery gap.
+      expect(run.registryHistory.map(({ registeredInstance }) => registeredInstance)).not.toContain(
+        null,
+      )
+      for (const deletion of run.deregistrations) {
+        expect(deletion).toEqual({
+          session: run.thread,
+          instance: firstInstance,
+          deleted: false,
+          registeredInstance: successorInstance,
+        })
+      }
+      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(run.registeredInstance()).toBe(successorInstance)
+    }, 30_000)
+  }
+
+  test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
+    const run = await ownerFixture("shutdown-never-publishes", "throw")
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before the unpublished successor attempt",
+      () => run.stderr(),
+      10_000,
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    const before = performance.now()
+    const stopped = await run.shutdown(false, "hold")
+    expect(performance.now() - before).toBeLessThan(10_000)
+    expect(stopped.stopped).toBe(true)
+    expect(stopped.attempts).toEqual([0, 250])
+    expect(stopped.published).toBe(false)
+    expect(run.stderr()).toContain("Codex Envoy standby did not publish")
+    expect(run.stderr()).toContain("shutdown startup deadline")
+    expect(run.registrations).toEqual([run.thread])
+    expect(run.registeredInstance()).toBeUndefined()
+    expect(run.deregistrations).toEqual([
+      {
+        session: run.thread,
+        instance: firstInstance,
+        deleted: true,
+        registeredInstance: null,
+      },
+    ])
+  }, 30_000)
+
+  test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
+    const run = await ownerFixture("shutdown-ended-before-deadline", "throw")
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before its end marker",
+      () => run.stderr(),
+      10_000,
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    await run.endWithLoadedSibling()
+    let settled = false
+    const stopping = run.shutdown(false, "hold").then((result) => {
+      settled = true
+      return result
+    })
+    try {
+      await waitFor(
+        async () => run.deregistrations.some(({ deleted }) => deleted),
+        "the ended thread to leave while its sibling's successor is still starting",
+        () => JSON.stringify(run.registryHistory),
+        2_000,
+      )
+      expect(settled).toBe(false)
+      expect(run.deregistrations).toEqual([
+        {
+          session: run.thread,
+          instance: firstInstance,
+          deleted: true,
+          registeredInstance: null,
+        },
+      ])
+    } finally {
+      await stopping
+    }
+    expect(run.stderr()).toContain("shutdown startup deadline")
   }, 30_000)
 })
 

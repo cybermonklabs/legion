@@ -11,6 +11,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -24,11 +25,18 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
-import { acceptingCodexOwner } from "../src/codex/codex-owner"
+import {
+  acceptingCodexOwner,
+  codexServersDirectory,
+  registerServer,
+  unregisterServer,
+} from "../src/codex/codex-owner"
 import {
   markSharedCodexThreadEnded,
   readSharedCodexState,
   recordSharedCodexRegistration,
+  sharedCodexMutationDirectory,
+  sharedCodexRecordFile,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
@@ -785,6 +793,116 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     })
     // No record of the process as a whole: that is a process of its own's.
     expect(readdirSync(join(state, "codex-sessions"))).toEqual([pid])
+  })
+
+  test("a blocked SessionStart reports its gate deadline, exits normally, and never records the timed-out thread", async () => {
+    const root = makeDirectory()
+    const state = join(root, "state")
+    const started = processStarted(process.pid)
+    if (started === undefined) throw new Error("the test process's start cannot be read")
+    const file = sharedCodexRecordFile(state, process.pid, A)
+    const gate = sharedCodexMutationDirectory(file, started)
+    const holder = await registerServer(gate, process.pid, started)
+    const preload = join(root, "hook-preload.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
+        spyOn(records, "sharedAppServer").mockReturnValue(true)
+      `,
+    )
+    const config = join(root, "envoy.json")
+    writeFileSync(
+      config,
+      JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
+    )
+    const before = performance.now()
+    const hook = Bun.spawn([process.execPath, "--preload", preload, hookEntry, "session-start"], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: root,
+        PLUGIN_DATA: state,
+        ENVOY_CONFIG_FILE: config,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    try {
+      const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
+      expect(exitCode).toBe(0)
+      expect(performance.now() - before).toBeLessThan(20_000)
+      expect(stderr).toContain("shared-record gate")
+      expect(existsSync(file)).toBe(false)
+      expect(readdirSync(gate)).toEqual(["1.json"])
+      await unregisterServer(gate, holder)
+      expect(existsSync(file)).toBe(false)
+    } finally {
+      if (hook.exitCode === null) hook.kill("SIGKILL")
+      await hook.exited
+      await unregisterServer(gate, holder)
+    }
+  })
+
+  test("SessionStart does not report a recorded thread as unrecorded when ticket release fails", async () => {
+    const root = makeDirectory()
+    const state = join(root, "state")
+    const started = processStarted(process.pid)
+    if (started === undefined) throw new Error("the test process's start cannot be read")
+    const file = sharedCodexRecordFile(state, process.pid, A)
+    const gate = sharedCodexMutationDirectory(file, started)
+    await registerServer(codexServersDirectory(state, process.pid), process.pid, started)
+    const preload = join(root, "hook-preload.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import * as fs from "node:fs/promises"
+        import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
+        spyOn(records, "sharedAppServer").mockReturnValue(true)
+        const rm = fs.rm
+        spyOn(fs, "rm").mockImplementation(async (path, options) => {
+          if (String(path) === ${JSON.stringify(join(gate, "1.json"))})
+            throw Object.assign(new Error("ticket unlink failed"), { code: "EIO" })
+          return rm(path, options)
+        })
+      `,
+    )
+    const config = join(root, "envoy.json")
+    writeFileSync(
+      config,
+      JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
+    )
+    const hook = Bun.spawn([process.execPath, "--preload", preload, hookEntry, "session-start"], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: root,
+        PLUGIN_DATA: state,
+        ENVOY_CONFIG_FILE: config,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
+    expect(exitCode).toBe(0)
+    expect(existsSync(file)).toBe(true)
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      session_id: A,
+      codex_started: started,
+    })
+    expect(stderr).toContain("could not release the shared Codex mutation ticket")
+    expect(stderr).not.toContain("was not recorded")
+    expect(stderr).not.toContain("could not record the session id")
   })
 })
 

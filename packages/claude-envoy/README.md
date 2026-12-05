@@ -341,6 +341,8 @@ and does not register.
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Each shared thread shows on the Agents page with its directory name and short id. It leaves
   when Codex unloads it and registers again under the same id when resumed.
+  SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
+  The hook says why the thread was not recorded and never publishes that timed-out record later.
   Codex unloads a thread after `thread_unload_delay_secs` of idle time with no connected client.
   The default is 60 seconds. A message can start a turn while the thread is still loaded.
   When several loaded threads have only one MCP process, a standby process keeps delivering
@@ -351,14 +353,28 @@ and does not register.
   thread leaves every recorded, loaded thread registered and receiving messages.
   Failed standby starts retry after one second, doubling the delay up to one minute.
   Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
+  During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.
+  This exception applies only while a recorded thread still needs a successor.
+  Shutdown waits for the successor's actual entry with a five-second startup deadline.
+  Expiry reports the missing publication and completes an unsuccessful handoff instead of waiting indefinitely.
+  Child failure, app-server exit, or no remaining loaded threads also ends this wait.
+  An ended thread deregisters without waiting for a successor that only its loaded siblings need.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
   registration has been removed by a successful, client-instance-guarded DELETE. Failed or
   disabled cleanup retains those files and the record. Collection skips those retained records
-  unless they have markers from older generations to remove. Record replacement, final
-  registration publication and collection share a short cross-process gate for that app-server
-  incarnation; a stopped process cannot leave the gate locked. A failed ticket release is retried
-  before the same process publishes another ticket. SessionEnd never waits for it: it publishes
+  unless they have markers from older generations to remove.
+  The owner also removes records and end markers from a prior app-server incarnation at the same PID.
+  It rechecks those records under the current incarnation's gate, so a replacement survives a stale scan.
+  Prior-incarnation registration files remain as local evidence. The scan does not queue remote deregistration for them.
+  Record replacement, final registration publication and collection share a short cross-process gate for that app-server incarnation.
+  Dead ticket holders, including Linux zombies, cannot block the gate.
+  A live temporary publisher prevents incomplete tickets from being ignored, regardless of their age.
+  Failed ticket release does not change a completed mutation's result or replace its error.
+  The process reports the first release failure and retries autonomously, even without another acquisition.
+  These retries block later same-process publications until the exact ticket is removed or disproved.
+  A waiting hook can still cancel before publication.
+  SessionEnd never waits for the gate. It publishes
   an immutable marker for the generation it captured, without recreating a missing directory.
   Collection rechecks the generation and removes the record before its matching marker, so a
   concurrent resume survives and a crash cannot make an ended record appear live.

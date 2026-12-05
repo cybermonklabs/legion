@@ -136,7 +136,7 @@ export function processExists(pid: number): boolean {
 }
 
 /** Use the same locale and time zone in hooks and servers on systems without /proc. */
-const PS_OPTIONS = {
+export const PS_OPTIONS = {
   encoding: "utf8",
   env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
   timeout: 1_000,

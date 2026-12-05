@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { processExists, processStarted } from "../session-identity"
+import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
@@ -63,12 +63,15 @@ export function sharedCodexMutationDirectory(file: string, started: string): str
 export async function writeSharedCodexRecord(
   file: string,
   record: CodexSessionRecord & { generation: string },
+  signal?: AbortSignal,
 ): Promise<void> {
   if (record.codex_started === null)
     throw new Error("a shared Codex record must name its process start")
   // Never remove markers here: this load's end hook may already have captured its generation.
-  await withSharedCodexMutation(sharedCodexMutationDirectory(file, record.codex_started), () =>
-    writeCodexSessionRecord(file, record),
+  await withSharedCodexMutation(
+    sharedCodexMutationDirectory(file, record.codex_started),
+    () => writeCodexSessionRecord(file, record),
+    signal,
   )
 }
 
@@ -159,6 +162,7 @@ export interface SharedCodexState {
   readonly endedRegistrations: readonly SharedRegistration[]
   readonly endedRecords: readonly (CodexSessionRecord & { generation: string })[]
   readonly orphanMarkers: readonly SharedEndedMarker[]
+  readonly staleRecords: readonly CodexSessionRecord[]
 }
 
 function endedMarker(name: string): SharedEndedMarker | undefined {
@@ -188,6 +192,7 @@ export async function readSharedCodexState(
   const names = await sharedNames(directory)
   const live: SharedCodexState["live"] = new Map()
   const ended = new Map<string, CodexSessionRecord & { generation: string }>()
+  const staleRecords: CodexSessionRecord[] = []
   const generations = new Map<string, string>()
   for (const name of names) {
     const thread = name.slice(0, -".json".length)
@@ -195,12 +200,12 @@ export async function readSharedCodexState(
     const file = join(directory, name)
     const record = await readRecord(file)
     const generation = record?.generation
-    if (
-      record?.session_id !== thread ||
-      record.codex_started !== started ||
-      generation === undefined
-    )
+    if (record?.session_id !== thread) continue
+    if (record.codex_started !== started) {
+      staleRecords.push(record)
       continue
+    }
+    if (generation === undefined) continue
     generations.set(thread, generation)
     if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
     else live.set(thread, { ...record, generation })
@@ -220,7 +225,13 @@ export async function readSharedCodexState(
       ? []
       : [marker]
   })
-  return { live, endedRegistrations, endedRecords: [...ended.values()], orphanMarkers }
+  return {
+    live,
+    endedRegistrations,
+    endedRecords: [...ended.values()],
+    orphanMarkers,
+    staleRecords,
+  }
 }
 
 /** Called only in the owner's reconcile chain. A stopping runtime still counts until done.
@@ -228,12 +239,17 @@ export async function readSharedCodexState(
  * collection even when their thread has a runtime or registrations.
  * Recheck every destructive precondition under the publication gate, with a fresh registration
  * listing. Remove a record before its own marker: a crash must never revive an ended record.
+ * Remove prior-incarnation records and their markers only if the gated read still matches the scan.
+ * Their registration files remain local evidence, not proof of remote deregistration.
  * removeRecord is a boundary seam for a paused unlink or a crash immediately after it. */
 export async function reclaimEndedSharedCodexRecords(
   stateDirectory: string,
   pid: number,
   started: string,
-  state: Pick<SharedCodexState, "endedRecords" | "endedRegistrations" | "orphanMarkers">,
+  state: Pick<
+    SharedCodexState,
+    "endedRecords" | "endedRegistrations" | "orphanMarkers" | "staleRecords"
+  >,
   options: {
     readonly owns: () => Promise<boolean>
     readonly hasRuntime: (thread: string) => boolean
@@ -244,6 +260,8 @@ export async function reclaimEndedSharedCodexRecords(
   const candidates = new Map<string, string | undefined>(
     state.orphanMarkers.map(({ thread }) => [thread, undefined]),
   )
+  const staleRecords = new Map(state.staleRecords.map((record) => [record.session_id, record]))
+  for (const thread of staleRecords.keys()) candidates.set(thread, undefined)
   const registered = new Set(state.endedRegistrations.map(({ record }) => record.session_id))
   for (const record of state.endedRecords) {
     const thread = record.session_id
@@ -260,12 +278,21 @@ export async function reclaimEndedSharedCodexRecords(
         if (
           record !== undefined &&
           (record.session_id !== thread ||
-            record.codex_started !== started ||
-            record.generation === undefined)
+            (record.codex_started === started && record.generation === undefined))
         )
           return
+        const stale = record !== undefined && record.codex_started !== started
+        if (stale) {
+          const scanned = staleRecords.get(thread)
+          if (
+            scanned === undefined ||
+            scanned.codex_started !== record.codex_started ||
+            scanned.generation !== record.generation
+          )
+            return
+        }
         const names = await sharedNames(dirname(file))
-        if (record !== undefined) {
+        if (record !== undefined && !stale) {
           // A different generation's marker cannot end the current record. Remove only those
           // historical markers even while this generation has a runtime or registrations.
           for (const name of names) {
@@ -274,16 +301,21 @@ export async function reclaimEndedSharedCodexRecords(
               await rm(join(dirname(file), name), { force: true })
           }
         }
-        if (options.hasRuntime(thread)) return
+        if (!stale && options.hasRuntime(thread)) return
         if (
           record !== undefined &&
+          !stale &&
           (generation === undefined ||
             record.generation !== generation ||
             !(await sharedCodexThreadEnded(file, generation)))
         )
           return
         const prefix = `${basename(file)}.`
-        if (names.some((name) => name.startsWith(prefix) && name.endsWith(".registration"))) return
+        if (
+          !stale &&
+          names.some((name) => name.startsWith(prefix) && name.endsWith(".registration"))
+        )
+          return
         if (record !== undefined) {
           if (options.removeRecord !== undefined) await options.removeRecord(file)
           else await rm(file, { force: true })
@@ -294,7 +326,7 @@ export async function reclaimEndedSharedCodexRecords(
           const marker = endedMarker(name)
           if (
             marker?.thread === thread &&
-            (record === undefined || marker.generation === record.generation)
+            (stale || record === undefined || marker.generation === record.generation)
           )
             await rm(join(dirname(file), name), { force: true })
         }
@@ -458,14 +490,6 @@ function procParent(pid: number): number | undefined {
     return undefined
   }
 }
-
-/** How the hook and the server run `ps`: in one fixed environment, so the start time each prints
- *  is the same text (macOS's `ps` formats it by the locale and the time zone), and briefly. */
-const PS_OPTIONS = {
-  encoding: "utf8",
-  env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
-  timeout: 1_000,
-} as const
 
 /** Whether `record` belongs to the `codex` process `pid` now runs, rather than to an earlier
  *  process that had the same id. A record or a process whose start cannot be read is not taken:

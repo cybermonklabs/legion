@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -194,13 +195,11 @@ function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started"> | und
 const UNREADABLE_ENTRY_MS = 5_000
 
 /**
- * One look at `directory`, from one listing of it, or undefined when an entry could not be read
- * yet: a numbered file that is still empty or half-written (placed by an exclusive create where
- * the file system has no hard links), which no look may decide past. Such a file older than
- * `UNREADABLE_ENTRY_MS` counts as dead, so a server killed in that write blocks no owner for long.
- * A directory that is not there is an empty look; a listing that fails for any other reason
- * rejects, since a look read off nothing would have a server publish again, or decide, on entries
- * it never saw.
+ * Read `directory` once, or return undefined while a numbered entry is incomplete.
+ * An incomplete entry older than `UNREADABLE_ENTRY_MS` normally counts as dead.
+ * Mutation mode waits regardless of age while a live temporary publisher exists.
+ * A missing directory is empty. Other listing failures reject.
+ * Mutation mode also rejects entry and temporary-file read failures other than ENOENT.
  *
  * `publishing` says a server that still runs is publishing: its whole temporary file is in the
  * listing, or was and is gone now, its entry placed after the listing. That server has read the
@@ -272,9 +271,10 @@ async function readEntries(
 }
 
 /**
- * The live server that owns the session: the live entry with the lowest number; undefined when
- * there is none, or when an entry could not be read yet, and no answer can be given. It rejects
- * when the directory cannot be listed (`readEntries`).
+ * Return the live entry with the lowest number, or undefined when ownership is not yet certain.
+ * In mutation mode, incomplete entries block while a live temporary publisher exists, regardless of age.
+ * Listing failures reject, except ENOENT.
+ * Mutation mode also rejects entry and temporary-file read failures other than ENOENT.
  *
  * While a server that still runs is publishing (`readEntries`), it may take any number below the
  * owner's that is free, so the answer is undefined unless every such number is taken by the file
@@ -428,12 +428,24 @@ export async function stillOwner(
 const mutations = new Map<string, Promise<void>>()
 const unreleasedMutations = new Map<string, CodexServerEntry>()
 const MUTATION_PROBE: ProcessProbe = {
-  signal: (pid) => process.kill(pid, 0),
+  signal: (pid) => {
+    process.kill(pid, 0)
+    if (process.platform !== "linux") return
+    let state: string | undefined
+    try {
+      const text = readFileSync(`/proc/${pid}/stat`, "utf8")
+      state = text.slice(text.lastIndexOf(")") + 2).split(" ")[0]
+    } catch {
+      return // An unreadable state does not prove that the holder exited.
+    }
+    if (state === "Z" || state === "X")
+      throw Object.assign(new Error("the mutation holder exited"), { code: "ESRCH" })
+  },
   // Mutation tickets are short-lived: a cached start could mistake a reused pid for a holder.
   started: processStarted,
 }
 
-/** Keep a failed release until a later acquisition can remove or disprove this exact ticket. */
+/** Remove or disprove this acquisition's exact ticket before another same-process publication. */
 async function releaseSharedCodexMutation(directory: string): Promise<void> {
   const self = unreleasedMutations.get(directory)
   if (self === undefined) return
@@ -446,11 +458,27 @@ async function releaseSharedCodexMutation(directory: string): Promise<void> {
   unreleasedMutations.delete(directory)
 }
 
+/** Retry autonomously. One warning covers all failures until this ticket is released or disproved. */
+async function retrySharedCodexMutationRelease(directory: string, error: unknown): Promise<void> {
+  process.stderr.write(
+    `envoy-channel: could not release the shared Codex mutation ticket in ${directory}: ${messageFor(error)}. Retrying release.\n`,
+  )
+  for (;;) {
+    await delay(100, undefined, { ref: false })
+    try {
+      await releaseSharedCodexMutation(directory)
+      return
+    } catch {
+      // Keep the exact ticket and the same-process queue until release succeeds.
+    }
+  }
+}
+
 /** Serialize only shared-record publication, registration fencing and collection. The directory
  * names one app-server incarnation. Same-process callers queue too: election alone names a pid,
  * not a particular acquisition. Live tickets never expire, and dead holders require no unlink.
- * Cancellation settles publication before removing this acquisition's own ticket. A failed release
- * must be retried before this process publishes another ticket in the same directory. */
+ * Cancellation settles actual I/O before release. A failed release does not change the mutation's result.
+ * Autonomous release retries block later same-process publications, but not their cancellation. */
 export async function withSharedCodexMutation<T>(
   directory: string,
   mutate: () => Promise<T>,
@@ -458,9 +486,11 @@ export async function withSharedCodexMutation<T>(
   list?: (directory: string) => Promise<string[]>,
 ): Promise<T> {
   const previous = mutations.get(directory) ?? Promise.resolve()
+  let began = false
+  let released = Promise.resolve()
   const operation = previous.then(async () => {
+    began = true
     signal?.throwIfAborted()
-    await releaseSharedCodexMutation(directory)
     try {
       const self = await registerServer(
         directory,
@@ -481,17 +511,40 @@ export async function withSharedCodexMutation<T>(
         await delay(10, undefined, waiting)
       }
     } finally {
-      await releaseSharedCodexMutation(directory)
+      try {
+        await releaseSharedCodexMutation(directory)
+      } catch (error) {
+        released = retrySharedCodexMutationRelease(directory, error)
+      }
     }
   })
   const settled = operation.then(
-    () => undefined,
-    () => undefined,
+    () => released,
+    () => released,
   )
   mutations.set(directory, settled)
-  try {
-    return await operation
-  } finally {
+  void settled.then(() => {
     if (mutations.get(directory) === settled) mutations.delete(directory)
+  })
+  if (signal === undefined) return operation
+  const { promise, resolve, reject } = Promise.withResolvers<T>()
+  const cancelled = (): void => {
+    // Before publication, no I/O needs settling. The queued operation will observe the abort.
+    if (began) return
+    signal.removeEventListener("abort", cancelled)
+    reject(signal.reason)
   }
+  signal.addEventListener("abort", cancelled, { once: true })
+  if (signal.aborted) cancelled()
+  void operation.then(
+    (value) => {
+      signal.removeEventListener("abort", cancelled)
+      resolve(value)
+    },
+    (error: unknown) => {
+      signal.removeEventListener("abort", cancelled)
+      reject(error)
+    },
+  )
+  return promise
 }
