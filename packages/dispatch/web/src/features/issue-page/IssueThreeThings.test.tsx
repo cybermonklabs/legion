@@ -476,17 +476,32 @@ async function pointerPress(user: UserEvent, control: HTMLElement, held: Element
 // A row's press leaves the focus where it is, so where it stood on a row of what the stage draws,
 // the commit that draws the view the row turns on took a focused element out, and React ran no
 // blur of the view it left (dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730).
-// The press takes the focus off that row, onto the page's body, before it moves, as a press of the
-// view row's control does (`tree-focus.ts`'s `leaveTheView`). A focus outside what the stage
-// draws stays where it is, and so does one on a row of the view the press keeps: Plan's row
+// The press of either row of In short, Plan's or Verification's, takes the focus off the stage's
+// row, onto the page's body, before it moves, as a press of the view row's control does
+// (`tree-focus.ts`'s `leaveTheView`;
+// dispatch://INFRA-6968/comment/f8835dd8-2717-413a-864a-a4b17e71e46f). A focus outside what the
+// stage draws stays where it is, and so does one on a row of the view the press keeps: Plan's row
 // pressed under Plan, where In short stands above the view with no Contents pane beside it.
 test.each([
-  { from: "decisions", held: "a row of the view", leaves: true, to: "the page's body" },
-  { from: "decisions", held: "Approve", leaves: false, to: "Approve" },
-  { from: "plan", held: "a row of the view", leaves: false, to: "the view's row" },
+  {
+    from: "decisions",
+    held: "a row of the view",
+    leaves: true,
+    row: "plan",
+    to: "the page's body",
+  },
+  { from: "decisions", held: "Approve", leaves: false, row: "plan", to: "Approve" },
+  { from: "plan", held: "a row of the view", leaves: false, row: "plan", to: "the view's row" },
+  {
+    from: "decisions",
+    held: "a row of the view",
+    leaves: true,
+    row: "verification",
+    to: "the page's body",
+  },
 ] as const)(
-  "the Plan row's press from $from with the focus on $held leaves it on $to",
-  async ({ from, held: name, leaves }) => {
+  "the $row row's press from $from with the focus on $held leaves it on $to",
+  async ({ from, held: name, leaves, row }) => {
     const user = userEvent.setup();
     const seen = new Map<string, Element | null>();
     const root = treeNode(KEY, "issue", { children: [planTask(1)] });
@@ -504,10 +519,10 @@ test.each([
     try {
       const held = screen.getByRole("button", { name });
       act(() => held.focus());
-      await pointerPress(user, rowFor("plan"), held);
-      const to = presetPath(KEY, "plan");
+      await pointerPress(user, rowFor(row), held);
+      const to = presetPath(KEY, row);
       expect(where()).toBe(to);
-      if (from !== "plan") {
+      if (from !== row) {
         expect(seen.get(to), "the focus as the press moved").toBe(leaves ? document.body : held);
       }
       expect(document.activeElement).toBe(leaves ? document.body : held);

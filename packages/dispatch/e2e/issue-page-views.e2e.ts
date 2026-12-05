@@ -56,7 +56,11 @@
  *   in the document, by its own test id, out of the column's flow, with `visibility: hidden`,
  *   `content-visibility: hidden` and `inert`, its Contents landmark out of the accessibility tree
  *   and no node of it at the centre of its box (`elementFromPoint`); a cold load of either draws
- *   none at all (part 3.2). `contentsPane` (`e2e/issue-page.ts`) is the pane that is shown.
+ *   none at all (part 3.2). A press of a view that draws it shows it again with its scroll and its
+ *   folds, drawn at the address the press shows: Decisions' index lists the parts the view's
+ *   header counts there (`[data-index-part="count"]` beside `[data-decisions-header-part]`), and
+ *   the current mark is on the line of the reader's place. `contentsPane` (`e2e/issue-page.ts`)
+ *   is the pane that is shown.
  * - `button` "Hide" in the pane's head; the pane stays hidden across loads until the Outline
  *   control shows it again (parts 3, 3.3).
  * - The sections' heading lines in the pane and the sheet: `button`s with `aria-expanded` named
@@ -2773,12 +2777,55 @@ function columnEdges(
   );
 }
 
+/** One of Decisions' parts as a line of the page counts it: its token and its count. */
+interface PartCount {
+  readonly count: string;
+  readonly part: string;
+}
+
+/** Decisions' parts as the view's header counts them, each of its links
+ *  (`[data-decisions-header-part]`) by its part and the count it draws, and as `pane`'s index
+ *  lists them, each of its lines (`[data-index-entry]`) by its part and its count
+ *  (`[data-index-part="count"]`), in the order each draws them, once two reads a poll apart
+ *  agree. */
+function decisionsParts(
+  pane: Locator
+): Promise<{ readonly counted: readonly PartCount[]; readonly indexed: readonly PartCount[] }> {
+  return settledValue("Decisions' parts in the view's header and in the pane's index", () =>
+    pane.evaluate((root) => ({
+      counted: [
+        ...document.querySelectorAll(
+          "[data-issue-page] [data-view-header] [data-decisions-header-part]"
+        ),
+      ].map((link) => ({
+        count: (link.querySelector("[data-author-text]")?.textContent ?? "").replace(/\D/g, ""),
+        part: link.getAttribute("data-decisions-header-part") ?? "",
+      })),
+      indexed: [...root.querySelectorAll("[data-index-entry]")].map((line) => ({
+        count: (line.querySelector('[data-index-part="count"]')?.textContent ?? "").replace(
+          /\D/g,
+          ""
+        ),
+        part: line.getAttribute("data-index-entry") ?? "",
+      })),
+    }))
+  );
+}
+
 // SLOW(>=2s): the views seed, then Threads loaded cold at 1440 px and its column read, Decisions
-// loaded, an entry of the pane folded and the pane turned down by the wheel, then Threads pressed
-// and Decisions pressed.
-test("A17 a press of Threads under Decisions leaves the pane in the document, hidden and out of the column's flow, and a press of Decisions shows it again with its scroll and its folds @views", async ({
+// loaded with its agents part on, an entry of the pane folded and the pane turned by the wheel to
+// In short, then Threads pressed and Decisions pressed.
+test("A17 a press of Threads under Decisions leaves the pane in the document, hidden and out of the column's flow, and a press of Decisions shows it again with its scroll and its folds, drawn at the address the press shows @views", async ({
   browser,
 }) => {
+  // The pane hidden under Threads draws nothing again and reads the address it stood at
+  // (`contents-frame.tsx`'s `HeldWhileHidden`, `useStoodAt`); shown again, it draws once, at the
+  // address then shown, with its scroll and its folds kept (the architect's ruling,
+  // dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). Decisions is loaded with
+  // its agents part on (`?state=agents`), which a press of a view does not carry: the press keeps
+  // the words (`?q=`) alone (`IssuePresets.tsx`'s `press`). So the press of Decisions after
+  // Threads shows `/decisions`, whose index lists every part, where the pane hid with that one
+  // part: drawn at the address it hid at, it lists and marks the agents part alone.
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
@@ -2789,9 +2836,19 @@ test("A17 a press of Threads under Decisions leaves the pane in the document, hi
     await expectLoadSettled(traffic);
     await expect(threadsView(page), "a cold load of Threads drew no Threads view").toBeVisible();
     const cold = await columnEdges(page, "Threads' column at a cold load");
-    await openView(page, seed, "decisions");
+    await openView(page, seed, "decisions", { search: "?state=agents" });
     const pane = contentsPane(page);
     await expect(pane, "the pane does not stand under Decisions at 1440×900").toBeVisible();
+    const opened = await paneScroll(page, "the pane's scroll as it opened");
+    const narrowed = await decisionsParts(pane);
+    expect(
+      narrowed.counted.map(({ part }) => part),
+      "Decisions' header at ?state=agents does not count the agents part alone"
+    ).toEqual(["agents"]);
+    expect(
+      narrowed.indexed,
+      "the pane's index under Decisions at ?state=agents does not list the part the view's header counts"
+    ).toEqual(narrowed.counted);
     // The pane's landmark, as the accessibility tree names it: here once, and under Threads none.
     const landmark = page.getByRole("complementary", {
       exact: true,
@@ -2814,11 +2871,27 @@ test("A17 a press of Threads under Decisions leaves the pane in the document, hi
       "aria-expanded",
       "false"
     );
-    // The reader's wheel over the pane turns the pane's own scroller, away from where it opened.
+    // The reader's wheel over the pane turns the pane's own scroller, away from where it opened,
+    // to the middle of In short, its first section. The index under it, which the press of
+    // Decisions draws anew for the address it shows, then stands below all the reader sees, so
+    // nothing the reader sees moves as the pane shows again, and no keeping of what is in view,
+    // the page's (`IssueContents.tsx`'s `useScrollerPlace`) or the browser's, turns the scroller.
+    const toInShort = await settledValue("where In short's middle stands in the pane", () =>
+      pane.evaluate((scroller) => {
+        const section = scroller.querySelector('[data-testid="issue-three-things"]');
+        if (section === null) return null;
+        const box = section.getBoundingClientRect();
+        const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+        return Math.round(box.top + box.height / 2 - top);
+      })
+    );
+    expect(toInShort, "the pane under Decisions holds no In short").not.toBeNull();
     await pane.hover();
-    await page.mouse.wheel(0, 1_500);
+    await page.mouse.wheel(0, toInShort ?? 0);
     const scrolled = await paneScroll(page, "the pane's scroll after the wheel");
-    expect(scrolled, "the wheel over the pane did not scroll it down").toBeGreaterThan(0);
+    expect(scrolled, "the wheel over the pane did not turn it from where it opened").not.toBe(
+      opened
+    );
     await settleAfter(page, () => pickPreset(page, PRESET_NAMES.threads));
     await expect(threadsView(page), "the press of Threads drew no Threads view").toBeVisible();
     // The pane's own mark, shown or hidden: `contentsPane` is the one shown.
@@ -2859,6 +2932,24 @@ test("A17 a press of Threads under Decisions leaves the pane in the document, hi
       await paneScroll(page, "the pane's scroll once it is shown again"),
       `the pane shown again under Decisions does not stand where the reader scrolled it, ${scrolled} px down`
     ).toBe(scrolled);
+    // Shown again, the pane draws at the address the press shows, with no part on: its index
+    // lists every part the view's header counts there, with its count, and its current mark is
+    // on the line of the reader's place, the group the heading line names, else, at the view's
+    // top, the index's first line.
+    const shown = await decisionsParts(pane);
+    expect(
+      shown.counted.length,
+      "the press of Decisions shows an address whose header counts no part but the agents part, so the pane has no other index to draw"
+    ).toBeGreaterThan(1);
+    expect(
+      shown.indexed,
+      "the pane shown again under Decisions does not list the parts the view's header counts at the address the press shows: it draws the address it was hidden at"
+    ).toEqual(shown.counted);
+    const heading = await headingReading(page, "decisions");
+    expect(
+      (await shownEntries(pane)).current,
+      "the pane shown again under Decisions does not mark the line of the reader's place at the address the press shows"
+    ).toBe(heading.stuck[0]?.id ?? shown.counted[0]?.part);
   });
 });
 
