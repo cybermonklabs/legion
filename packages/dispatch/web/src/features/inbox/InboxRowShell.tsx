@@ -21,8 +21,9 @@ export interface InboxRowProps {
   /** Whether the reader has marked this row for a bulk action. */
   marked: boolean;
   /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
-   *  ways in. */
-  onMark: (id: string) => void;
+   *  ways in. A shift-click on that checkbox takes the range from the anchor to this row
+   *  (`useInboxSelection`'s `markRange`). */
+  onMark: (id: string, range: boolean) => void;
   /** Set on the held row - one the server dropped or moved to another band that stays where
    *  the reader last saw it while they are still on it; called when their focus or pointer
    *  leaves it. */

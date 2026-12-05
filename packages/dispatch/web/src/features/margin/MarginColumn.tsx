@@ -1,10 +1,8 @@
 import { lazy, type ReactNode, Suspense } from "react";
-import { useLocation } from "react-router-dom";
 
-import { MarginCodeComing, useMarginDrawer } from "../issue-page/margin-slot";
-import { routeHasMargin } from "../refs/page-routes";
+import { MarginCodeComing } from "../issue-page/margin-slot";
 import type { MarginProps } from "./Margin";
-import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
+import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
 /**
  * Where the shell places the margin, and where the margin's own code is fetched: after the first
@@ -13,15 +11,26 @@ import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
  * The margin is mounted on every route, and draws nothing on most of them - it returns null on a
  * desktop route that has no margin (`Margin.tsx`) - but it carries the comment composer, the
  * thread cards and the Markdown surfaces under them, a tenth of what the entry chunk used to
- * make every first page load parse. Nothing of it is on any route's first frame, so the shell
+ * make every first page load parse. None of that is on any route's first frame, so the shell
  * loads it the way `features/doc/editor.ts` loads the editor: behind `import()`, beside the
  * component it loads rather than in the shell, since the margin's rule for what it draws is the
- * margin's own.
+ * margin's own (`useMarginLayout.ts`, which this file reads without loading the margin).
  *
  * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
  * the reader left behind on an issue are still there when they come back to it
- * (`useMarginSheet.ts`). Until it arrives the column's own room stands in its place
- * (`MarginRoom`).
+ * (`useMarginSheet.ts`). On the frames before it arrives the reader sees the page, and beside it
+ * what `MarginColumnFallback` draws by the margin's own rule:
+ *
+ * - On a desktop route that has a margin, other than the new issue page, with the margin open,
+ *   an empty column of the margin's own width in its place, so the page has its final width
+ *   from the first paint rather than narrowing when the margin arrives, its tab list wrapping
+ *   and its content moving down under the reader. The column fills in when the margin's code
+ *   arrives.
+ * - Everywhere else nothing, since there the margin takes no width from the page either: on a
+ *   desktop route with no margin it draws nothing; collapsed, it is a fixed rail over
+ *   the gutter the shell already keeps for it (`app.tsx`'s `marginRailShown`); on the new issue
+ *   page it is Details, a drawer over the page; and below the compact layout it is a sheet fixed
+ *   at the foot of the screen. The rail, Details and the sheet appear when the margin's code does.
  */
 const Margin = lazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
 
@@ -34,34 +43,40 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
  * narrows it when it does, which moves every line of the body and every control in it - the
  * same move row 26 holds the approval's controls to (INFRA-6758's architect, 2026-12-02,
  * dispatch://INFRA-6758/comment/5d31ddaa-3e2b-4c35-b498-7fd0805e06f7). It is the margin's own
- * box with nothing in it: the same classes, so the breakpoint that places the column places this
- * too, and the same width, read from the reader's preference the shell holds
- * (`margin-width.ts`, its own module for this reason).
+ * box with nothing in it: the same class the margin's column carries, so the breakpoint that
+ * places the column places this too, and the same width, which the margin's own rule reads from
+ * the reader's preference the shell holds and clamps (`useMarginLayout.ts`). It is empty and
+ * hidden from assistive technology, since there is nothing in it to read yet.
  *
  * It keeps room only where the margin keeps a column, which is the answer `Margin` draws its own
  * from: a route with a margin, not collapsed to its rail - the shell pads that rail's gutter
  * itself - and not the new issue page's Details, which is a drawer over the page and takes no
  * room beside it.
+ *
+ * The word, `MarginCodeComing`, stands for as long as this fallback does, wherever the margin
+ * draws: today's issue page waits on it before it draws its sidebar in its own column, so no
+ * property of the sidebar moves when the margin's code lands and takes that sidebar into the
+ * column's head (`margin-slot.tsx`'s `useMarginSidebarComing`).
  */
-function MarginRoom({ collapsed = false, width }: MarginProps): ReactNode {
-  const { pathname, search } = useLocation();
-  const drawer = useMarginDrawer();
-  const columnShown = drawer === undefined && routeHasMargin(pathname, search) && !collapsed;
+export function MarginColumnFallback(props: MarginProps): ReactNode {
+  const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
   return (
     <>
       <MarginCodeComing />
-      <div
-        className={`contents ${columnShown ? "xl:relative xl:order-3 xl:block xl:shrink-0" : "xl:hidden"}`}
-        data-margin-room=""
-        style={{ width: `${clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH)}px` }}
-      />
+      {columnShown && drawer === undefined && !isCompactViewport ? (
+        <div
+          aria-hidden="true"
+          className={`hidden ${MARGIN_COLUMN_CLASS}`}
+          style={{ width: `${width}px` }}
+        />
+      ) : null}
     </>
   );
 }
 
 export function MarginColumn(props: MarginProps): ReactNode {
   return (
-    <Suspense fallback={<MarginRoom {...props} />}>
+    <Suspense fallback={<MarginColumnFallback {...props} />}>
       <Margin {...props} />
     </Suspense>
   );

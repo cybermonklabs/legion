@@ -4,7 +4,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Issue } from "../web/src/api/types";
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -526,8 +526,7 @@ export function answeredReplyPreview(row: Locator): Locator {
  *  dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab, read in
  *  `e2e/header-ask-card.e2e.ts` row 58). `openInboxReplyRow` opens the one a row reads. */
 export async function openInboxReplies(page: Page): Promise<void> {
-  await page.goto("/agents");
-  await page.locator("body").focus();
+  await openAgents(page);
   await page.keyboard.press("i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }

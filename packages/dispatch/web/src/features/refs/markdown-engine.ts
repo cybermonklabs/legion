@@ -77,11 +77,9 @@ export type RenderSpecWithAttrs = (
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
-  /** `DOMSerializer.renderSpec`, which opens one node where the serializer would write it whole,
-   *  for the painter that fills an element a batch at a time (`MarkdownBody`,
-   *  `paintBlockInSlices`). It is a static of that class, and this module names the class as a
-   *  type alone: everything written against prosemirror-model's own classes is built in the
-   *  chunk the engine loads with, so the first route parses none of them
+  /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
+   *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
+   *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
   /** The schema this engine parses with, which the parse worker is built from too: what turns

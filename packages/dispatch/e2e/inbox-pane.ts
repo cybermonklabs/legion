@@ -92,7 +92,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
       }
     )
     .toBe(true);
-  const open = readingView(page).and(page.locator(`[data-inbox-reading-row="${askId}"]`));
+  const open = readingViewOf(page, askId);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],

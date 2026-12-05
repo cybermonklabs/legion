@@ -525,6 +525,7 @@ function renderSelection() {
         candidates: [row],
         drawnIds: new Set([id]),
         filters: {},
+        order: () => [id],
         rows: new Map([[id, row]]),
         showDismissed: false,
       }),

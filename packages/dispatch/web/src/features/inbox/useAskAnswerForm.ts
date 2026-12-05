@@ -436,6 +436,14 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
+    // An approval request answered here is pressed under the scope #6908 gave the approval's
+    // own write, which this part moved into the card: the card answers an open request asked
+    // of the reader, with one note box (step 9's fix 6), and the chip's own Approve and Request
+    // changes review the document instead (`doc/ApprovalChip.tsx`). The scope narrows which
+    // surface of this store handles the press and reads its variables, so a retry of an
+    // approval never runs under a surface drawn for an answer of another kind
+    // (`outstanding-answers.ts`'s `surfaceOf` and `retry`).
+    scope: ask.kind === "approval" ? "request-approval" : undefined,
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
@@ -803,9 +811,12 @@ export function useAskAnswerForm({
   // A refusal for the form is the request's that the press was of (`onError` keeps it there), so
   // the card shows it from what is kept for the request it shows, never from the write's last
   // error: a host may draw the card for another request while the answer is out, and that
-  // request was not refused. Every other failure is the press's, with its Retry.
+  // request was not refused. Every other failure is the press's, with its Retry - and only
+  // where the press is this surface's own kind, which is what its variables say: a press of
+  // another scope in the same store is another surface's to report (#6908's narrowing,
+  // `outstanding-answers.ts`).
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
       : answerFailure({ error: mutation.error, method: mutation.method }, isApproval);
 

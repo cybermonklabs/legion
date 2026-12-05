@@ -428,10 +428,25 @@ const SNOOZED_ROWS = [
   inboxIssue("ask-c", "CORE-3", "Which name?"),
 ];
 
+async function openSelectionActions(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  return within(screen.getByRole("dialog", { name: "More selection actions" }));
+}
+
+/** The movable reading-column fixture does not match the phone media query. */
+function phoneViewport(): () => void {
+  const { happyDOM, innerWidth } = window as unknown as {
+    happyDOM: { setViewport: (size: { width: number }) => void };
+    innerWidth: number;
+  };
+  happyDOM.setViewport({ width: 390 });
+  return () => happyDOM.setViewport({ width: innerWidth });
+}
+
 /** Opens `ask-b` of `SNOOZED_ROWS`, marks it in its reading view, and picks the bar's Snooze,
  *  whose write `serveHeldSnoozes` holds: the bar stays up, and the row stays drawn in its view,
  *  while the write is out. Answers the view's scroller. */
-async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
+async function snoozeOpenRow(user: UserEvent, phone = false): Promise<HTMLElement> {
   await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
   await user.click(shortRow("ask-b"));
   await screen.findByTestId("inbox-reading-view");
@@ -439,7 +454,8 @@ async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await user.click(mark);
   await user.keyboard("x");
   await screen.findByText("1 selected");
-  await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
+  const actions = phone ? await openSelectionActions(user) : screen;
+  await pickIn(user, () => actions.getByLabelText("Snooze selected asks"), "Tomorrow");
   await screen.findByText("Snoozing 1…");
   expect(viewRow()).toBe("ask-b");
   return mark;
@@ -520,21 +536,27 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
 // that one commit, before the selection is handed on to the next row, whose view hides the list
 // again in the commit after. The hand-off reads the open row from the selection, so its landing
 // waits through that commit and is made on the next row's view's scroller. At 390 px the bar
-// stands at the foot (`SelectionBar`'s `foot`), and with no float on the page no foot pass is
-// pending, so a landing is made in the commit that asks for it.
+// replaces the reading strip, which comes back when the bar goes.
 test("at 390 px the bar's Dismiss of the open row lands on the next row's view's scroller, never in the hidden list", async () => {
   const user = userEvent.setup();
-  const width = movableWindowWidth(390);
+  const restoreViewport = phoneViewport();
   const threads = serveThreads();
   const { unmount } = renderInbox("/?group=none");
   const focus = recordFocus();
   try {
     await markOpenThread(user);
+    expect(
+      screen.getByTestId("inbox-reading-view").querySelector("[data-inbox-reading-bar]")
+    ).toBeNull();
     const from = focus.landed.length;
 
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    const panel = await openSelectionActions(user);
+    await user.click(panel.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(viewRow()).toBe("reply:c3"));
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+    expect(
+      screen.getByTestId("inbox-reading-view").querySelector("[data-inbox-reading-bar]")
+    ).not.toBeNull();
     // Still there once every frame and task the going asked for has run.
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(viewMark()));
@@ -543,7 +565,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
     focus.stop();
     await threads.restore();
     unmount();
-    width.restore();
+    restoreViewport();
   }
 });
 
@@ -551,26 +573,61 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
 // view while the write is out, and the commit the write lands in takes the row and the bar away
 // together and draws the list for that one commit. The landing is made on the next row's view's
 // scroller.
-test("at 390 px the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list", async () => {
+test.each([false, true])(
+  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %s)",
+  async (phone) => {
+    const user = userEvent.setup();
+    // Not a phone, and still the Inbox's phone layout: the widest window that draws it
+    // (`PHONE_LAYOUT_WIDTH`), where the bulk bar holds its own actions rather than a More.
+    const restoreViewport = phone
+      ? phoneViewport()
+      : movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
+    const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
+    const { unmount } = renderInbox();
+    const focus = recordFocus();
+    try {
+      await snoozeOpenRow(user, phone);
+      const from = focus.landed.length;
+
+      await snoozes.land();
+      await waitFor(() => expect(viewRow()).toBe("ask-c"));
+      await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+      await afterFrameAndTasks();
+      expect(placeOf(document.activeElement)).toBe(placeOf(viewMark()));
+      expect(focus.landed.slice(from).filter((place) => place.startsWith("the list"))).toEqual([]);
+    } finally {
+      focus.stop();
+      unmount();
+      restoreViewport();
+      snoozes.restore();
+    }
+  }
+);
+
+test("at 390 px h focuses Snooze selected asks with More selection actions already open", async () => {
   const user = userEvent.setup();
-  const width = movableWindowWidth(390);
+  const restoreViewport = phoneViewport();
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
   const { unmount } = renderInbox();
-  const focus = recordFocus();
   try {
-    await snoozeOpenRow(user);
-    const from = focus.landed.length;
-
-    await snoozes.land();
-    await waitFor(() => expect(viewRow()).toBe("ask-c"));
-    await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
-    await afterFrameAndTasks();
-    expect(placeOf(document.activeElement)).toBe(placeOf(viewMark()));
-    expect(focus.landed.slice(from).filter((place) => place.startsWith("the list"))).toEqual([]);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    viewMark().focus();
+    await user.keyboard("x");
+    // From a closed panel, h opens it and focuses its first action.
+    await user.keyboard("h");
+    const panel = within(screen.getByRole("dialog", { name: "More selection actions" }));
+    const snooze = panel.getByLabelText("Snooze selected asks");
+    expect(snooze).toHaveFocus();
+    await user.tab();
+    expect(panel.getByRole("button", { name: "Select all" })).toHaveFocus();
+    // With the panel already open, h goes back to Snooze without toggling it shut.
+    await user.keyboard("h");
+    expect(snooze).toHaveFocus();
   } finally {
-    focus.stop();
     unmount();
-    width.restore();
+    restoreViewport();
     snoozes.restore();
   }
 });
@@ -756,9 +813,12 @@ test.each(["no act", "a wheel", "a key"] as const)(
     const threads = serveHeldDismiss();
     const { unmount } = renderInbox("/?group=none");
     const focus = recordFocus();
+    let moving: number | undefined;
     try {
       const mark = await markTwoThreads(user);
       travel();
+      // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
+      moving = window.setInterval(travel, 100);
       await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
       travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
@@ -787,6 +847,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
       const from = focus.landed.length;
 
       // The pointer rests, and the rows go.
+      window.clearInterval(moving);
       rest();
       await waitFor(() => expect(viewRow()).toBe("reply:c3"));
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
@@ -796,6 +857,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
       expect(rowIds()).toEqual(["reply:c3"]);
       expect(focus.landed.slice(from).filter((place) => place.startsWith("the list"))).toEqual([]);
     } finally {
+      window.clearInterval(moving);
       focus.stop();
       await threads.land();
       unmount();
@@ -1914,7 +1976,7 @@ test("below the split width clearing the agent filter beside the column keeps a 
     // link does, that is no row's opening.
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: "Clear agent filter" }));
+    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
@@ -2600,9 +2662,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  column. */
   async function landsOnRow(next: string): Promise<void> {
     await waitFor(() => expect(selectedIds()).toEqual([next]));
-    await waitFor(() => expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus());
+    await waitFor(() => expect(shortRow(next)).toHaveFocus());
     await afterFrameAndTasks();
-    expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus();
+    expect(shortRow(next)).toHaveFocus();
+    expect(shortRow(next)).toHaveAttribute("aria-current", "true");
   }
 
   // The two acts above that untick the open row's mark, in the form they take on a mark: the
@@ -2610,7 +2673,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Space and a press held 100 ms untick the row's own checkbox in the list beside the column.
   // The rule is the same: the bar's Snooze lands, its answer takes the row and the bar away in one
   // commit, the remembered control has left the page, and the going owes the landing, made on the
-  // next row's own mark.
+  // next row itself.
   const rememberedOnTheRow: readonly (readonly [string, ViewReader])[] = [
     [
       "Space on the row's own mark in the list beside the column, a key with its own keyup, which unticks it",
@@ -2629,7 +2692,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     ],
   ];
   for (const [what, reader] of rememberedOnTheRow) {
-    test(`Remembered at 1440 px: ${what} while the bar is up is remembered, and the bar's going with the row owes the landing on the next row's own mark`, async () => {
+    test(`Remembered at 1440 px: ${what} while the bar is up is remembered, and the bar's going with the row owes the landing on the next row itself`, async () => {
       const user = userEvent.setup();
       const held = await snoozedSelectedRow(user);
       await reader(user, held);

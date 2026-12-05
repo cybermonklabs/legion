@@ -18,6 +18,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
@@ -344,9 +345,16 @@ export function AskMoreMenu({
       >
         {assign === null ? null : <span className="flex px-2">{assign}</span>}
         {openPage === undefined ? null : (
-          <Link className="rounded-md px-2 py-1 hover:underline" data-inbox-owner="" to={openPage}>
+          // A thread's own page can be an agent's live conversation, which the workspace opens
+          // in its pane rather than over the page (`WorkspaceLink`, #6988): the menu's item is
+          // the one Open page the thread's head draws, where the column's head drew it before.
+          <WorkspaceLink
+            className="rounded-md px-2 py-1 hover:underline"
+            data-inbox-owner=""
+            to={openPage}
+          >
             Open page
-          </Link>
+          </WorkspaceLink>
         )}
         {reference === undefined ? null : (
           <span className="flex items-center justify-between gap-2 px-2">
