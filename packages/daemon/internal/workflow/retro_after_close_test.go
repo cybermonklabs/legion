@@ -218,7 +218,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {
 			return err
 		}
-		if err := r.engine.EndOpenRetro(ctx, tx, readmitted); err != nil {
+		if err := r.engine.EndOpenRetro(ctx, tx, readmitted, record.RetroEndTodo); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(ctx, tx)

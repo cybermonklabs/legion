@@ -12,14 +12,13 @@ import (
 )
 
 // The merge moves the issue from merging into verifying while the retro beside the merge is open,
-// and the retro goes on there: it holds neither the merge nor the close. The task of the retro is
-// given again as the daemon gives a held task again, at the send of a released claim's pending
-// task (the daemon's retroAfterCloseHolds) and at the outbox's start of the retro (retroHolds):
-// each asks record.RetroTaskHolds of the issue as the store holds it, and the issue in verifying at
-// the retro's run takes the task, so it still reaches the implementer. The start the sign-off
-// queued is still queued after the merge, and the retro's report is taken while the issue verifies
-// and moves nothing. Its control: RetroTaskHolds without verifying, under which the issue in
-// verifying takes no retro task and the task is dropped rather than sent.
+// and the retro goes on there: the merge leaves the run's run_retros row open and drops nothing of
+// the retro, so the start of the retro the sign-off queued for the implementer is still queued
+// after the merge, with the same task. The retro's report is then taken while the issue verifies:
+// it ends the row passed by the report, and the issue stays in verifying. That such a start still
+// reaches the implementer while the issue verifies is the daemon's to show, where the outbox's
+// fence of the start runs (internal/daemon's
+// TestARetroStartReachesTheImplementerWhileTheIssueVerifies).
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -39,10 +38,6 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
 		t.Fatalf("the run_retros row after the merge = %+v, want the retro beside the merge still open", row)
 	}
-	if !record.RetroTaskHolds(*verifying, starts[0].RetroRun) {
-		t.Fatalf("the retro's task given again while %s verifies is dropped (record.RetroTaskHolds of %s, %s at generation %d is false); "+
-			"want it delivered: the retro beside the merge goes on through verifying", key, verifying.Phase, verifying.Status, verifying.Generation)
-	}
 	if again := retroStartsOf(supervisesSince(t, r.pool, key, 0)); len(again) != 1 || again[0].Task != starts[0].Task {
 		t.Fatalf("starts of the retro after the merge = %+v, want the sign-off's one, still queued", again)
 	}
@@ -57,14 +52,14 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 }
 
 // A next change started while run 1's retro beside the merge is open ends that retro stopped by
-// its own cause, the next change's start (endRetroAtNextChange, record.RetroEndNextChange), as a
+// its own cause, the next change's start (EndOpenRetro with record.RetroEndNextChange), as a
 // todo that takes the issue into a new run ends one: the change is new work of generation 2, whose
 // issue takes no task of run 1's retro, so the retro does not stay open beside it until its bound.
 // LEGION-208 walks into merging, which opens the retro of run 1, merges into verifying with the
 // retro still open, and a check that fails after the merge starts the next change at the read an
 // hour after the merge (changeDue). Generation 2 then holds no open retro of run 1, or of any run,
 // and a late report of run 1's retro is refused naming its end in the cause's words. Its control:
-// StartNextChange without its call of endRetroAtNextChange, under which run 1's retro is still open
+// StartNextChange without its call of EndOpenRetro, under which run 1's retro is still open
 // in generation 2.
 func TestANextChangeEndsTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 	t.Parallel()

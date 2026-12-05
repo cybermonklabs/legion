@@ -1136,7 +1136,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err
 	}
-	if err := e.EndOpenRetro(ctx, tx, child); err != nil {
+	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {

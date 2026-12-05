@@ -54,10 +54,11 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // generation's facts are cleared with the gate kept (record.Store.ClearChangeGeneration),
 // so the change asks no person to approve the design again; and the owning architect is told. An
 // open retro of no phase of the run before, the retro beside the merge that goes on while the issue
-// verifies, ends stopped there, by the next change's start (endRetroAtNextChange, its cause
-// record.RetroEndNextChange), as a todo that takes the issue into a new run ends it, before the
-// clear: the change is new work of a new generation, whose issue takes no task of that retro
-// (record.RetroTaskHolds), so it does not stay open beside the change until its bound.
+// verifies, ends stopped there, by the next change's start (EndOpenRetro, with the cause
+// record.RetroEndNextChange), as a todo that takes the issue into a new run ends it (with the cause
+// record.RetroEndTodo), before the clear: the change is new work of a new generation, whose issue
+// takes no task of that retro (record.RetroTaskHolds), so it does not stay open beside the change
+// until its bound.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -130,7 +131,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {
 		return err
 	}
-	if err := e.endRetroAtNextChange(ctx, tx, started); err != nil {
+	if err := e.EndOpenRetro(ctx, tx, started, record.RetroEndNextChange); err != nil {
 		return err
 	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
