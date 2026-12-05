@@ -584,7 +584,7 @@ request, not first in the merge queue.
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
-../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
+@legion/dispatch-e2e/api: the suite reaches it (rig-isolation.test.ts names
 e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
 typecheck compiles it, a program that holds six modules of this directory (api.ts,
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
@@ -1769,11 +1769,22 @@ own files.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read: envoy-go-build compares
-every migration it holds with this run's tree, the range the push landed. A dispatch on
-main without it fails that check, which cannot tell what the run lands. A dispatch on
-another branch without it compares with the branch's merge
-base with main (.github/scripts/edited-migrations-base.sh).
+The commit main pointed at before the push the bypass check read. It has two readers, and a
+change to the input's name or to what the bypass check passes changes both.
+
+- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
+  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
+  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
+  the run lands. A dispatch on another branch without it compares with the branch's merge base
+  with main.
+- The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
+  reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
+  ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
+  push that grew the baseline fails. A dispatch without it, on main or on a branch, compares
+  the head's baseline with itself and passes, printing that the head is its own base: a branch
+  reaches main only through a pull request and the merge queue, where the gate reads the real
+  base.
 
 ## What a newer push cancels, and what is never cancelled
 
@@ -2030,16 +2041,30 @@ and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
 .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own say why).
 
-## The changes job's timeout: the sum of its steps
+## The changes job's timeout, below the sum of its steps' own
 
-`changes` sets `timeout-minutes: 45` (and `JOB_TIMEOUT_MINUTES: 45` for `gh-read.sh`'s wait, held
-equal by `check-workflow-files.sh`), one minute above the 44-minute sum of its steps' own timeouts:
-9 for `generate` (`ci-filters-generate.sh` stops this tree's run at 300 s and kills it 15 s later,
-and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s); 5 for
-`scope` (`.github/scripts/ci-scope.sh`, with `STEP_TIMEOUT_MINUTES: 5` for `gh-read.sh`); 3 each
-for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge base,
-the upload and the paths filter (9 × 3 = 27); and 1 each for `ref`, `schedule` and the statement of
-what decided each slow suite (3 × 1 = 3).
+`changes` sets `timeout-minutes: 40` (and `JOB_TIMEOUT_MINUTES: 40` for `gh-read.sh`'s wait, held
+equal by `check-workflow-files.sh`), the ceiling it has on `main`. The ceiling bounds the job, not
+the sum of its steps' own timeouts, which is higher on some events. The steps' own timeouts: 9 for
+`generate` (`ci-filters-generate.sh` stops this tree's run at 300 s and kills it 15 s later, and
+bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s); 5 for `scope`
+(`.github/scripts/ci-scope.sh`, with `STEP_TIMEOUT_MINUTES: 5` for `gh-read.sh`); 3 each for the
+two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
+upload and the paths filter; and 1 each for `ref`, `schedule` and the statement of what decided
+each slow suite. The steps that can run on each event sum to:
+
+- a pull request and an approval's call, which run every step: 44;
+- a merge group, which skips the merge base: 41;
+- the release comparison, which skips the paths filter and the statement: 40;
+- a scheduled run and a dispatch of `main`, which skip the merge base, the second cache restore
+  and the paths filter: 35;
+- a request and a refusal, which also skip the statement: 34.
+
+The job's own time is far below its ceiling. On 20 successful `changes` jobs of recent runs, the
+job took a median of 47 s and at most 89 s; its slowest step, the filter computation, took at most
+63 s, and `scope` took at most 7 s on a request. A step that reaches its own timeout fails the job
+at once; the ceiling stops only a job whose steps each stay within their own limits and together
+run past 40 minutes, as in a sustained outage.
 
 ## Why the docs output is selected like any other
 
@@ -3373,7 +3398,8 @@ the merge queue, where it costs under a second.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
-The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
+The dashboard's and the proof editor's lint, typecheck, unit tests, build, asset checks and clone
+gate.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
 the merge queue, the nightly, a trusted approval of a large pull request and a requested
 `dispatch-browser` run execute - is a slow suite, while these checks must come back on every push.
@@ -3383,7 +3409,8 @@ resolution reads contracts' built dist/ (the comment on the step "Build contract
 suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
 without it). tsc and
 bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build aliases its sources, so that spawn is the whole of what the build is for.
+Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
+build is for.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).

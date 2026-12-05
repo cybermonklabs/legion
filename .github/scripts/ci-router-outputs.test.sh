@@ -785,6 +785,64 @@ else
   check "copy_with found base step block" false
 fi
 
+# step_limits_of <workflow> <argument>...: the changes job's timeout-minutes and
+# JOB_TIMEOUT_MINUTES, each step that runs with its own timeout-minutes, and their sum, one line
+# each, as --step-limits evaluates them for that event.
+step_limits_of() {
+  local workflow=$1 out rc=0
+  shift
+  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --step-limits "$@") || rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" || echo "ERROR(exit $rc)"
+}
+# steps_of <--step-limits lines>: the label of each step that runs, each followed by `|`, then
+# whether the sum line is those steps' limits added up. The rows read the steps and not the sums,
+# so a later change of one step's limit changes the printed sum and fails no row.
+steps_of() {
+  sed -n 's/^step \(.*\): timeout-minutes=.*/\1|/p' <<<"$1" | tr -d '\n'
+  awk -F'timeout-minutes=' '/^step /{split($2, a, " "); s += a[1]} /^sum=/{t = substr($0, 5)}
+    END{print (t != "" && s == t + 0) ? "sum adds up" : "sum " t " is not " s}' <<<"$1"
+}
+echo "case: the changes job keeps main's 40 minutes"
+check "changes' timeout-minutes and JOB_TIMEOUT_MINUTES are 40" \
+  "$(is "$(step_limits_of "$ci" --event pull_request | sed -n 1p)" "job changes: timeout-minutes=40 JOB_TIMEOUT_MINUTES=40")"
+if broken=$(copy_with "$work/changes-45" ci.yaml \
+  "    timeout-minutes: 40"$'\n' "    timeout-minutes: 45"$'\n' \
+  "JOB_TIMEOUT_MINUTES: 40 " "JOB_TIMEOUT_MINUTES: 45 "); then
+  check "a ci.yaml copy whose changes limit is 45 fails the row" \
+    "$(is "$(step_limits_of "$broken" --event pull_request | sed -n 1p)" "job changes: timeout-minutes=45 JOB_TIMEOUT_MINUTES=45")"
+else
+  check "copy_with found changes' 40 minutes" false
+fi
+
+echo "case: --step-limits prints the steps each event runs, and their limits added up"
+# The steps every event runs, then the base and the restore of its cached filters where a base is
+# known, the generation and its upload, the paths filter and the statement where the filters decide
+# (.github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
+limits_start='ref|schedule|actions/cache/restore|actions/checkout|scope|Install the Go packages/daemon/go.mod names|Setup Bun|Install dependencies|'
+limits_generate='generate|Keep the filters this run computed|'
+check "a pull request: every step" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event pull_request)")" \
+    "${limits_start}base|actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
+check "an approval's call: every step" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event pull_request_review)")" \
+    "${limits_start}base|actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
+check "a merge group: all but the base step" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event merge_group)")" \
+    "${limits_start}actions/cache/restore|${limits_generate}filter|$statement|sum adds up")"
+check "the release comparison: all but the paths filter and the statement" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old")")" \
+    "${limits_start}base|actions/cache/restore|${limits_generate}sum adds up")"
+check "a scheduled run: no base, no cached filters and no paths filter" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event schedule)")" "${limits_start}${limits_generate}$statement|sum adds up")"
+check "the dispatch of main: the same steps" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/heads/main)")" \
+    "${limits_start}${limits_generate}$statement|sum adds up")"
+check "a request: no statement either" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input job=text-checks)")" \
+    "${limits_start}${limits_generate}sum adds up")"
+check "a refusal: the same steps" \
+  "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/heads/feature)")" "${limits_start}${limits_generate}sum adds up")"
+
 echo "case: an expression this reader does not model is refused, never read as false"
 mkdir -p "$work/.github/workflows"
 printf 'f: []\n' > "$work/filters.yaml"
@@ -2670,4 +2728,4 @@ else
   check "yq_copy gave ci.yaml the base's concurrency" false
 fi
 
-summary "ci.yaml's router outputs, jobs, run-name, concurrency, statement step, filter generation and step gates"
+summary "ci.yaml's router outputs, jobs, run-name, concurrency, statement step, filter generation, step limits and step gates"

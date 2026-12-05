@@ -21,7 +21,10 @@ from the changes job; for a job that calls no workflow, --steps reads the job's 
 of its steps. With --jobs it evaluates every top-level job of the workflow in `needs:`
 order and prints the id of each job that starts; with --run-name it evaluates the workflow's
 `run-name`; with --concurrency the top-level group of any workflow file, `tests-closed.yaml`'s
-among them; with --caller <job> and --step-env or --step-if one step of the workflow that job calls.
+among them; with --caller <job> and --step-env or --step-if one step of the workflow that job calls;
+and with --step-limits it prints the changes job's timeout, each of its steps that runs with that
+step's own, and their sum
+(.github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own).
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
@@ -44,8 +47,8 @@ under --history the verdicts the Git history gives; the
 `base` step's `sha` is the --base given, since that step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
 falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
-job and step runs, here, under --jobs, under --steps and under --step-if. It evaluates the subset
-of GitHub's expression language those use:
+job and step runs, here, under --jobs, under --steps, under --step-if and under --step-limits. It
+evaluates the subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.run_attempt`, `github.token`, `github.repository`,
 `github.repository_owner`, `github.event.pull_request.number`, `github.event.pull_request.draft`,
@@ -91,7 +94,7 @@ Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <r
   [--step-outputs <id>=<file>]...
   [--fail-step <step> [--kept-outputs <names|none>]] [--no-outputs] [--changes-result <result>]
   [--filter-step | --generate-step | --concurrency | --run-name | --step-env <step name>
-   | --step-if <step name> | --steps <job> | --all-steps <job> | --jobs] [--job <id>]
+   | --step-if <step name> | --steps <job> | --all-steps <job> | --jobs | --step-limits] [--job <id>]
   [--caller <job>]
        ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
@@ -187,7 +190,15 @@ for any workflow file (one with no changes job needs no --filters); with `--job 
 prints `job.<called_id>.group`, `job.<called_id>.cancel-in-progress` and, where set,
 `job.<called_id>.queue` for each job with a `concurrency:` of its own in the workflow `<id>` calls;
 a `concurrency:` that is a string is a group that never cancels. --run-name prints the workflow's
-`run-name` evaluated (empty when it has none). --steps <job> prints instead, for the workflow that
+`run-name` evaluated (empty when it has none). --step-limits prints
+`job changes: timeout-minutes=<n>` with the job's JOB_TIMEOUT_MINUTES beside it, both evaluated
+before any step starts; then `step <label>: timeout-minutes=<n>` for each step of the changes job
+that runs, in order, with its STEP_TIMEOUT_MINUTES beside it where it sets one, both evaluated when
+the step starts (its label is its id, else its name, else the action it uses without its ref, else
+its `run:`'s first line); then `sum=<n>`, those steps' timeout-minutes added up. A step its `if:`
+skips takes no time, so it is neither printed nor counted. The job, or a step that runs, with no
+timeout-minutes, or one that evaluates to no number, is refused, and so is --step-limits beside
+--no-outputs. --steps <job> prints instead, for the workflow that
 job of <workflow> calls, `job <id>=<true|false>` for each called job whose `if:` reads an input the
 caller fills from the changes job and `<step>=<true|false>` for each step of a running called job
 whose `if:` reads such an input, with that job's `with:` evaluated over those outputs and
@@ -214,6 +225,7 @@ import argparse
 from contextlib import ExitStack
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -916,6 +928,60 @@ def step_env(started, chosen, what):
     return evaluated_env(step, Evaluator(at_start))
 
 
+def minutes(value, evaluator, where):
+    """A `timeout-minutes` as GitHub reads one when its job or step starts: a number, or an
+    expression that evaluates to one. None, or anything that is no finite number, is refused,
+    naming where it is."""
+    if value is None:
+        raise Refused(f"{where} has no timeout-minutes, so the limits have no sum")
+    text = text_of(interpolate(value, evaluator))
+    try:
+        number = float(text)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number):
+        raise Refused(f"{where} has timeout-minutes {text!r}, which is no number of minutes")
+    return number
+
+
+def limit_label(step):
+    """A step as --step-limits names it: its id, else its name, else the action it uses without
+    its ref, else its `run:`'s first line."""
+    for key in ("id", "name"):
+        if step.get(key) is not None:
+            return str(step[key])
+    if step.get("uses") is not None:
+        return str(step["uses"]).split("@", 1)[0]
+    return str(step.get("run", "")).strip().split("\n", 1)[0]
+
+
+def step_limits(job, context, started):
+    """The --step-limits lines: the job's timeout-minutes and JOB_TIMEOUT_MINUTES, which read no
+    step; each step that ran, in order, with its timeout-minutes and STEP_TIMEOUT_MINUTES (where it
+    sets one), each evaluated in the context the step started in; then the sum of those steps'
+    timeout-minutes. A step its `if:` skipped takes no time, so it is neither printed nor counted."""
+    before = Evaluator(dict(context, steps={}))
+    line = f"job changes: timeout-minutes={text_of(minutes(job.get('timeout-minutes'), before, 'the changes job'))}"
+    job_env = job.get("env") or {}
+    if "JOB_TIMEOUT_MINUTES" in job_env:
+        line += f" JOB_TIMEOUT_MINUTES={text_of(interpolate(job_env['JOB_TIMEOUT_MINUTES'], before))}"
+    lines, total = [line], 0.0
+    for step, at_start, ran in started:
+        if not ran:
+            continue
+        label = limit_label(step)
+        evaluator = Evaluator(at_start)
+        limit = minutes(step.get("timeout-minutes"), evaluator, f"step {label} of the changes job")
+        total += limit
+        line = f"step {label}: timeout-minutes={text_of(limit)}"
+        own_env = step.get("env") or {}
+        if "STEP_TIMEOUT_MINUTES" in own_env:
+            line += f" STEP_TIMEOUT_MINUTES={text_of(interpolate(own_env['STEP_TIMEOUT_MINUTES'], evaluator))}"
+        lines.append(line)
+    lines.append(f"sum={text_of(total)}")
+    return lines
+
+
 def dispatch_inputs(document, event, given):
     triggers = document.get("on", document.get(True)) or {}
     declared = ((triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
@@ -1479,6 +1545,7 @@ def main():
     parser.add_argument("--step-env")
     parser.add_argument("--step-if")
     parser.add_argument("--caller")
+    parser.add_argument("--step-limits", action="store_true")
     parser.add_argument("--fail-step")
     parser.add_argument("--kept-outputs")
     parser.add_argument("--no-outputs", action="store_true")
@@ -1514,6 +1581,9 @@ def main():
         return 2
     if args.no_outputs and args.fail_step:
         print("ci_router_outputs: --no-outputs cannot be used beside --fail-step", file=sys.stderr)
+        return 2
+    if args.no_outputs and args.step_limits:
+        print("ci_router_outputs: --step-limits cannot be used beside --no-outputs", file=sys.stderr)
         return 2
     kept_outputs = None
     if args.kept_outputs is not None:
@@ -1653,6 +1723,10 @@ def main():
             return 0
         if args.step_if and not args.caller:
             print(text_of(started_step(started, lambda s: s.get("name") == args.step_if, f"step named {args.step_if!r}")[2]))
+            return 0
+        if args.step_limits:
+            for line in step_limits(changes, context, started):
+                print(line)
             return 0
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
