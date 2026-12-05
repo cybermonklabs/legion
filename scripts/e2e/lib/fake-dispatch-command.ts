@@ -32,8 +32,6 @@ const found = Bun.which("bash", { PATH: "/usr/bin:/bin" });
 if (found === null) throw new Error("no bash in /usr/bin or /bin");
 const bash: string = found;
 
-/** One run of a read script: its exit code, both its streams, and each call of the fake
- *  `dispatch`, its arguments one call to a line. */
 export interface ReadRun {
   code: number;
   stdout: string;
@@ -94,8 +92,6 @@ export function fakeDispatchRead(
   };
 }
 
-/** `lines` with each line that matches `pick` replaced by its `edit`, one to a line and
- *  newline-ended, as the fake `dispatch` prints an answer. */
 export function changed(
   lines: readonly string[],
   pick: RegExp,

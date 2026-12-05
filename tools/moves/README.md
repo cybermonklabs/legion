@@ -7,8 +7,8 @@ Every open pull request then crosses the move with one local command, `legion-ca
 The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
-This build handles `file_rename`.
-`go_decl_extract` and `file_split` are refused as an `unsupported-kind` until their transforms land.
+This build handles `file_rename` and `file_split`.
+`go_decl_extract` is refused as an `unsupported-kind` until its transform lands.
 
 ## Build `legion-carry`
 
@@ -18,11 +18,19 @@ Build it from `main`'s `tools/` module, not from the branch you carry, which may
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
 GOTOOLCHAIN=local go -C "$src/tools" mod download
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$HOME/.local/bin/legion-carry" ./moves/cmd/legion-carry
+bin="$HOME/.local/bin/legion-carry"
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+
+In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
+Call the built binary by its path, `"$bin"`.
+Remove the temporary directory when the merge attempt finishes or you stop.
+
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
@@ -62,9 +70,71 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - Paths are repository-relative, clean, and never leave the tree.
   A destination under its own source, overlapping sources and an unknown field are refused.
 
+### A file split
+
+```json
+{
+  "id": "20261201160000-dispatch-readme",
+  "kind": "file_split",
+  "sources": ["packages/envoy/cmd/dispatch/README.md"],
+  "destinations": ["packages/envoy/cmd/dispatch/readme"],
+  "splitter": ["go", "run", "split.go", "packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme", "^## "],
+  "reads": ["packages/envoy/cmd/dispatch/README.md"],
+  "writes": ["packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme"]
+}
+```
+
+A `file_split` splits one shared file into one file per entry and a skeleton that the shared file keeps.
+
+- `sources` names the shared file, and only it.
+
+- `destinations` names the directories the entries go to, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
+
+- `splitter` is the command that splits the file.
+  It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
+  It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
+
+- `writes` names the shared file and the entries' directories, not each entry: an entry a branch adds is then in `writes` too.
+
+- `settle` may list the rules below.
+
+The splitter reads the shared file on standard input.
+It writes, each followed by a NUL byte, a path and a content for each entry, and last the skeleton at the shared file's path.
+It is deterministic, and the skeleton split again gives the skeleton alone.
+`tools/moves/internal/splittest/testdata/split.go` is one: it splits a file at the lines a regular expression matches, each with the `#` comment lines right above it.
+
+The carry runs the splitter on the merge base's copy and on the branch's copy of the shared file.
+It refuses a splitter that fails (`splitter-failed`, with every line from standard error) or gives invalid output (`malformed-split`).
+It also refuses a non-regular shared file (`malformed-split`) or an entry outside `writes` (`split-outside-writes`).
+When the splitter writes entries, the carry refuses an occupied destination (`occupied-destination`).
+Each destination must be free or contain the exact entry the splitter writes.
+Each refusal lists every offending line or path at once.
+A map that is not a file split the carry can run (more than one shared file, no splitter, an unknown settle rule) is refused as `bad-move-map`, and a splitter that cannot start at all stops the carry with a `FAILED` line naming its command.
+
+After the merge, each rule a split declares settles one overlap on an entry file that git leaves in conflict:
+
+- `removed`: one side removed the entry, and the other changed only its comment lines.
+  The entry is removed.
+
+- `reason`: both sides added the entry with the same lines other than comments, and only one wrote comment lines.
+  That copy is kept.
+
+- `appended`: one side only added comment lines, and in each copy the comment lines come before the others.
+  The other side's copy is kept, with the added lines after its own comment lines.
+
+Empty lines at the end of an entry are not compared: an entry in the middle of the shared file ends with the blank line before the next one.
+An executable-mode change is not a comment-only change.
+The rules leave the conflict if they would discard that mode change.
+The rules also leave a conflict if the splitter did not emit the file as an entry on a transformed side that has it.
+If a later map changes the entry at that path, the earlier split's rules no longer apply there.
+
+A comment line is a line whose first byte is `#`.
+Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.
+The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it settles, and leaves every other conflict for you.
+
 ## Make a move
 
-1. Write the map and commit it alone.
+1. Write the map, with a split's splitter beside it, and commit them alone.
 
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
@@ -90,6 +160,8 @@ git fetch origin
 legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origin
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
+
+In jj, `apply` leaves the merge itself as `@`, ready for `jj describe` and `jj new`.
 
 Before applying the map onto a new target, the command checks that the current head is exactly the map applied to its merge base with that target, except for the map's own directory.
 
@@ -135,7 +207,29 @@ M lands first and P carries over M with a review of its carried head; P's merge-
 
 ## Carry a branch across the moves
 
-On the merge-forward wake, in a checkout with no changes of its own (a jj workspace with an empty `@` on the branch head):
+On the merge-forward wake, use a checkout with no changes of its own.
+In a jj workspace, start with an empty `@` on the branch head.
+
+For a Legion merge-forward, use the pull request's current base, not necessarily `main`.
+Read its branch name with `gh pr view <n> -R <owner>/<repo> --json baseRefName -q .baseRefName`.
+Set `ref` to that name, and fetch it with `jj git fetch --remote origin --branch "exact:$ref"`.
+Use the Git store from `jj git root` to find the merge base of the issue bookmark and `origin/$ref`.
+From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
+For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
+
+When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+
+- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+
+- If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
+  Use the map's directory name as `<id>`.
+
+- If the branch adds more than one map the target lacks, stop.
+  The move procedure takes one map.
+
+- If no map is unique to the branch and the target added maps, carry the branch across them.
+  Count a map that both sides added as a target map, including when a stacked branch already contains the move.
+  In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
 legion-carry                  # target: origin/main under git, main@origin under jj
@@ -143,20 +237,32 @@ legion-carry <parent head>    # a stacked branch: onto its parent's carried head
 legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
-`-C <dir>` runs it in another checkout, and `--no-commit` leaves a clean merge for you to commit.
-With no map in B..U it makes an ordinary merge, so it serves every forward merge.
+`-C <dir>` runs it in another checkout.
+Use `--no-commit` to leave a clean merge for you to commit: staged under git, or as `@` in jj.
+Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the target added no map.
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Clean: the merge is made with parents H then U (under jj, `@-` is the merge) | Push it as you push the branch. |
+| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge. Then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
+| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
+
+For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
+Otherwise, handle it as a failure and read the last `Next:` line.
+
+In a Legion merge-forward, finish an existing merge if the last `Next:` line says the merge is made or is `@`.
+Run the commands that line gives, then return to the shared procedure to describe the merge and resolve any conflicts.
+If the line instead gives a recovery command, run it and retry once.
+An `abandon` command from this recovery applies only to commits created by this merge attempt.
+If no `Next:` line gives a command or the retry fails, report the output to the architect and stop.
+Do not use a plain merge in place of a failed move.
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
+A file split adds `splitter-failed`, `malformed-split`, `split-outside-writes` and `bad-move-map` ("A file split", above).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.
