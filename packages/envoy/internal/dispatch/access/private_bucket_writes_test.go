@@ -524,7 +524,8 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			name: "invited_first_sign_in", key: privatebucket.LimitedMembersKey,
 			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'nora@outside.example', ` + byOlga + `);`,
 			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
-				return r.invitations().signIn(r.ctx, tx, w, "nora@outside.example", "subject-nora", "refresh-nora")
+				_, err := r.invitations().signIn(r.ctx, tx, w, "nora@outside.example", "subject-nora", "refresh-nora")
+				return err
 			},
 			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
 			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}, "nora@outside.example": {"PRIV"}}),
@@ -535,7 +536,8 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			name: "invited_sign_in_restricts_a_full_row", key: privatebucket.LimitedMembersKey,
 			setup: `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'erin@example.com', ` + byOlga + `);`,
 			write: func(r *bucketRig, tx pgx.Tx, w *BucketWrite) error {
-				return r.invitations().signIn(r.ctx, tx, w, erin, "subject-erin", "refresh-erin")
+				_, err := r.invitations().signIn(r.ctx, tx, w, erin, "subject-erin", "refresh-erin")
+				return err
 			},
 			committed: wantLimited(t, map[string][]string{bob: {"OTHER"}, lena: {}}),
 			during:    wantLimited(t, map[string][]string{bob: {"OTHER"}, erin: {"PRIV"}, lena: {}}),

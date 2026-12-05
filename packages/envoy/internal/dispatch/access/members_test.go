@@ -153,6 +153,76 @@ func TestSetMemberKindRecordsTheRegistration(t *testing.T) {
 			t.Fatalf("after the kind the row holds: %+v, want full, registered, signed in at %v", got, *before.signedInAt)
 		}
 	})
+	for _, owner := range []struct{ name, project, group string }{
+		{name: "same_kind_on_a_limited_project_owner", project: "OWNED"},
+		{name: "same_kind_on_a_limited_group_owner", group: "owned"},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			email := owner.name + "@outside.example"
+			signedIn(t, email)
+			if owner.project != "" {
+				if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, 'Owned', $2)`, owner.project, email); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := database.Pool.Exec(ctx, `insert into access_groups (name, owner) values ($1, $2)`, owner.group, email); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.Pool.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, email); err != nil {
+				t.Fatal(err)
+			}
+			before := read(t, email)
+			if before.kind != model.MemberRestricted || before.registered != nil {
+				t.Fatalf("before registering a limited owner: %+v, want restricted with no registration", before)
+			}
+			ownership := func() ([]string, []string) {
+				t.Helper()
+				var projects, groups []string
+				if err := database.Pool.QueryRow(ctx, `select
+					array(select key from projects where owner = $1 order by key),
+					array(select name from access_groups where owner = $1 order by name)`, email).Scan(&projects, &groups); err != nil {
+					t.Fatal(err)
+				}
+				return projects, groups
+			}
+			projects, groups := ownership()
+			if !set(t, email, model.MemberRestricted) {
+				t.Fatal("registering a limited owner at their own kind reported nothing written")
+			}
+			first := read(t, email)
+			if first.kind != model.MemberRestricted || first.registered == nil || !first.signedInAt.Equal(*before.signedInAt) {
+				t.Fatalf("after registering a limited owner: %+v, want limited, registered, with the same sign-in", first)
+			}
+			if gotProjects, gotGroups := ownership(); !slices.Equal(gotProjects, projects) || !slices.Equal(gotGroups, groups) {
+				t.Fatalf("registration changed ownership from %v / %v to %v / %v", projects, groups, gotProjects, gotGroups)
+			}
+			if set(t, email, model.MemberRestricted) {
+				t.Fatal("repeating a limited owner's registration reported a write")
+			}
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				return RemoveRegistration(ctx, tx, noBucket(), email, model.MemberRestricted)
+			}); !errors.Is(err, ErrMemberOwns) {
+				t.Fatalf("removing a limited owner's registration = %v, want MEMBER_OWNS", err)
+			}
+			if got := read(t, email); got.kind != first.kind || got.registered == nil || !got.registered.Equal(*first.registered) {
+				t.Fatalf("refused removal changed the kind or registration: %+v, want %+v", got, first)
+			}
+			set(t, email, model.MemberFull)
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				_, _, err := SetMemberKind(ctx, tx, noBucket(), email, model.MemberRestricted)
+				return err
+			}); !errors.Is(err, ErrMemberOwns) {
+				t.Fatalf("changing a full owner to limited = %v, want MEMBER_OWNS", err)
+			}
+			if got := read(t, email); got.kind != model.MemberFull || got.registered == nil || !got.registered.Equal(*first.registered) {
+				t.Fatalf("refused downgrade changed the kind or registration: %+v, want full and the same registration", got)
+			}
+			if gotProjects, gotGroups := ownership(); !slices.Equal(gotProjects, projects) || !slices.Equal(gotGroups, groups) {
+				t.Fatalf("refused writes changed ownership from %v / %v to %v / %v", projects, groups, gotProjects, gotGroups)
+			}
+		})
+	}
 	t.Run("repeat_writes_nothing", func(t *testing.T) {
 		const email = "repeat@example.com"
 		signedIn(t, email)

@@ -33,8 +33,9 @@ type PgPeopleStore struct {
 // NewPgPeopleStore returns a PeopleStore backed by pool that seals each refresh token under a key
 // derived from the current key of keys, the keys session cookies are signed with
 // (DISPATCH_SIGNING_KEY), opens one sealed under any of them, and retires one stored in plain text
-// by revoking it through revoker, the sign-in pool's code flow; a nil revoker (no sign-in pool)
-// revokes nothing, so such a token stays. keys must not be empty.
+// by revoking it through revoker, the sign-in pool's code flow. A nil revoker (no sign-in pool)
+// revokes nothing: the boot keeps the token, while a sign-in replaces it and logs the failure.
+// keys must not be empty.
 func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRevoker) *PgPeopleStore {
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
@@ -60,13 +61,11 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	return nil
 }
 
-// RetirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
-// sign-in that replaces it (SignIn, SignInSubject, or access.Invitations.SignIn before its
-// transaction) never forgets one the pool still accepts. It runs before the sign-in's transaction
-// opens, since a revoke asks the sign-in pool. When the pool does not revoke it, this logs that at
-// ERROR, naming the person to sign out at the pool since no later boot will see the token, and
-// proceeds.
-func (s *PgPeopleStore) RetirePlainBeforeSignIn(ctx context.Context, email string) error {
+// retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text,
+// before a Workspace or Cognito sign-in replaces it. It runs before any transaction opens, since a
+// revoke asks the sign-in pool. When the pool does not revoke it, this logs that at ERROR, naming
+// the person to sign out at the pool since no later boot will see the token, and proceeds.
+func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -86,10 +85,10 @@ func (s *PgPeopleStore) RetirePlainBeforeSignIn(ctx context.Context, email strin
 // SignIn records a sign-in through a Cognito sign-in pool, replacing any membership email held
 // before (auth.PeopleStore.SignIn), confirmed at the database's now(), as one no invitation
 // admitted (invited_sign_in false); the stored subject is neither read nor written. A refresh token
-// the row holds in plain text is retired first (RetirePlainBeforeSignIn), so the replacement never
+// the row holds in plain text is retired first (retirePlainBeforeSignIn), so the replacement never
 // forgets one the pool still accepts.
 func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) error {
-	if err := s.RetirePlainBeforeSignIn(ctx, email); err != nil {
+	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
 	if _, err := s.pool.Exec(ctx, `
@@ -105,9 +104,9 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) 
 // SignInSubject records a sign-in for a Workspace domain (auth.PeopleStore.SignInSubject) in a
 // transaction of its own, through SignInSubjectIn, as one the Workspace's hd admitted
 // (invited_sign_in false). A refresh token the row holds in plain text is retired first
-// (RetirePlainBeforeSignIn), as SignIn's.
+// (retirePlainBeforeSignIn), as SignIn's. A warning about ended sessions is logged only after commit.
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
-	if err := s.RetirePlainBeforeSignIn(ctx, email); err != nil {
+	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -115,41 +114,54 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := s.SignInSubjectIn(ctx, tx, email, subject, refreshToken, false); err != nil {
+	effects, err := s.SignInSubjectIn(ctx, tx, email, subject, refreshToken, false)
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
+	s.SignInCommitted(ctx, email, effects)
 	return nil
+}
+
+// SignInEffects holds the plaintext token and session-revocation warning a sign-in defers until
+// its transaction commits. Its caller passes it to SignInCommitted only after a successful commit;
+// a refused or rolled-back sign-in discards it. The value needs no separate allocation.
+type SignInEffects struct {
+	plainRefreshToken string
+	revokedSessions   bool
 }
 
 // SignInSubjectIn records a sign-in under the Google account subject in tx, the caller's
 // transaction, replacing any membership email held before, confirmed at the database's now() (the
 // start of tx), with invited the rule that admitted it: true for an invitation
-// (access.Invitations.SignIn), false for the Workspace's hd (SignInSubject). The caller retires a
-// refresh token the row holds in plain text before tx opens (RetirePlainBeforeSignIn). It creates
-// email's row when there is none and then locks it, so two sign-ins to one address take turns, two
-// first sign-ins included: the second waits on the first's insert, then reads the subject it
-// committed. A new or pre-registered person has no session to end. For a person who has signed in,
+// (access.Invitations.SignIn), false for the Workspace's hd (SignInSubject). It returns the effects
+// its caller must apply through SignInCommitted only after a successful commit. It creates email's
+// row when there is none and then locks it, so two sign-ins to one address take turns, two first
+// sign-ins included: the second waits on the first's insert, then reads the subject it committed.
+// A new or pre-registered person has no session to end. For a person who has signed in,
 // a subject change ends every session of email (revokeSessionsSQL) before it records subject with
 // the refresh token. This covers an address Google reassigned and a row that recorded no Google
 // account. A revoke that fails fails the call, so the caller's rollback leaves the old subject for
-// the next sign-in to revoke again; one that succeeds is logged at WARN here, before the caller's
-// commit, which each caller makes right after this call.
-func (s *PgPeopleStore) SignInSubjectIn(ctx context.Context, tx pgx.Tx, email, subject, refreshToken string, invited bool) error {
+// the next sign-in to revoke again. It captures a replaced plaintext token under the same row lock;
+// no issuer request or successful session-revocation warning runs inside the transaction.
+func (s *PgPeopleStore) SignInSubjectIn(ctx context.Context, tx pgx.Tx, email, subject, refreshToken string, invited bool) (effects SignInEffects, err error) {
 	if _, err := tx.Exec(ctx, `insert into people (email, signed_in_at) values ($1, null) on conflict (email) do nothing`, email); err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return effects, fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
-	var stored string
+	var stored, plain string
 	var signedIn bool
-	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), `+PersonSignedInFilterSQL+` from people where email = $1 for update`, email).Scan(&stored, &signedIn); err != nil {
-		return fmt.Errorf("read the subject the sign-in of %q replaces: %w", email, err)
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), `+PersonSignedInFilterSQL+`,
+		coalesce(case when refresh_token not like '`+sealedRefreshTokenPrefix+`%' then refresh_token end, '')
+		from people where email = $1 for update`, email).Scan(&stored, &signedIn, &plain); err != nil {
+		return effects, fmt.Errorf("read the sign-in of %q being replaced: %w", email, err)
 	}
+	effects.plainRefreshToken = plain
 	revoked := signedIn && stored != subject
 	if revoked {
 		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
-			return fmt.Errorf("end the sessions of %q, which another Google account signs in to now: %w", email, err)
+			return effects, fmt.Errorf("end the sessions of %q, which another Google account signs in to now: %w", email, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -157,12 +169,26 @@ func (s *PgPeopleStore) SignInSubjectIn(ctx context.Context, tx pgx.Tx, email, s
 		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3, invited_sign_in = $4
 		where email = $1
 	`, email, s.seal.seal(email, refreshToken), subject, invited); err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return effects, fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
-	if revoked {
+	effects.revokedSessions = revoked
+	return effects, nil
+}
+
+// SignInCommitted applies the effects of a committed SignInSubjectIn, after the transaction has
+// released its locks: log the sessions it ended and revoke any plaintext token it replaced.
+// Retirement changes no row, so it cannot clear the new token. A retirement failure is logged at
+// ERROR, naming the person to sign out at the pool, and does not fail a sign-in that already
+// committed. A rollback or failed commit must never call this method.
+func (s *PgPeopleStore) SignInCommitted(ctx context.Context, email string, effects SignInEffects) {
+	if effects.revokedSessions {
 		slog.Warn("dispatch: a sign-in under another Google account ended every session of the address", "email", email)
 	}
-	return nil
+	if effects.plainRefreshToken != "" {
+		if err := s.revokePlain(ctx, effects.plainRefreshToken); err != nil {
+			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", "email", email, "error", err)
+		}
+	}
 }
 
 // Membership reads email's membership; found is false for a person who never signed in. The
@@ -290,14 +316,23 @@ var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN
 // carries the token; the caller logs it. Only a value without the sealed format's prefix reaches
 // it: a sealed one is never sent to the pool.
 func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
+	if err := s.revokePlain(ctx, plain); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
+		return fmt.Errorf("forget the revoked refresh token of %q: %w", email, err)
+	}
+	return nil
+}
+
+// revokePlain asks the sign-in pool to revoke a plaintext refresh token. It writes no row and is
+// called only outside transactions, either before a row is cleared or after a replacement commits.
+func (s *PgPeopleStore) revokePlain(ctx context.Context, plain string) error {
 	if s.revoker == nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, errNoSignInPool)
 	}
 	if err := s.revoker.Revoke(ctx, plain); err != nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, err)
-	}
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
-		return fmt.Errorf("forget the revoked refresh token of %q: %w", email, err)
 	}
 	return nil
 }

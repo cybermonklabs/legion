@@ -812,12 +812,14 @@ func signInInTx(t *testing.T, database *Store, people *PgPeopleStore, email, sub
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := people.SignInSubjectIn(ctx, tx, email, subject, refreshToken, invited); err != nil {
+	effects, err := people.SignInSubjectIn(ctx, tx, email, subject, refreshToken, invited)
+	if err != nil {
 		t.Fatalf("sign %s in inside a transaction: %v", email, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	people.SignInCommitted(ctx, email, effects)
 }
 
 // SignInSubjectIn writes in the transaction it is handed: rolled back, a first sign-in leaves no
@@ -846,7 +848,7 @@ func TestPgPeopleStoreSignInSubjectInRecordsTheSubjectInTheCallersTransaction(t 
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if err := people.SignInSubjectIn(ctx, tx, email, subject, "refresh-rolled-back", true); err != nil {
+		if _, err := people.SignInSubjectIn(ctx, tx, email, subject, "refresh-rolled-back", true); err != nil {
 			t.Fatalf("sign in under %s inside a transaction: %v", subject, err)
 		}
 		var recorded string

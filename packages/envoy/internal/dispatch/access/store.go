@@ -121,11 +121,13 @@ func (e *MemberOwns) Message(sees func(string) bool, listsGroups bool) string {
 
 // SetMemberKind registers an email or changes its membership. Every call records the registration
 // (people.registered_at, kept where one stands), which invites the person to sign in from outside
-// the Workspace (Invited): a new row, a change of kind, a call naming the kind the row holds, and a
-// call on a signed-in row. It reports whether it wrote a row: a call that finds the kind the same
-// and the registration standing writes nothing. The transaction must see all projects, not only
-// the acting admin's. A change of a person's kind, and a person registered limited, writes
-// limited-members to bucket before the transaction commits.
+// the Workspace under Google sign-in with a domain (Invited): a new row, a change of kind, a call
+// naming the kind the row holds, and a call on a signed-in row. It reports whether it wrote a row:
+// a call that finds the kind the same and the registration standing writes nothing. Registering an
+// already-limited owner at that kind keeps their ownership; changing a full owner to limited is
+// refused. The transaction must see all projects, not only the acting admin's. A change of a
+// person's kind, and a new person registered limited, writes limited-members to bucket before the
+// transaction commits.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email string, kind model.MemberKind) (model.Member, bool, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -154,7 +156,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email st
 		if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &registered, &answer.SignedIn); err != nil {
 			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
 		}
-		if kind == model.MemberRestricted {
+		if kind == model.MemberRestricted && previous != kind {
 			if err := refuseOwner(ctx, tx, login); err != nil {
 				return model.Member{}, false, err
 			}

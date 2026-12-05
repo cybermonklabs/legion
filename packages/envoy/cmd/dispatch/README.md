@@ -1382,7 +1382,9 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
   at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
-  A sign-in that replaces a plain-text token retires it the same way first.
+  A Workspace or Cognito sign-in that replaces a plain-text token retires it the same way first.
+  An invited sign-in captures the old token under its row lock and revokes it only after the sign-in commits, without clearing the newly stored token.
+  A refused invitation, failed bucket write or failed commit therefore leaves the old token and confirmation unchanged and sends no revocation request.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
   A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
   A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `msg="dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
@@ -7639,7 +7641,8 @@ Each item below names a path with its method and identity, then its purpose.
   The registration stands until an admin removes it, and invites a verified Google email outside the Workspace to sign in under Google sign-in with a domain (Identity, above).
   Registering an unknown email signs nobody in.
   An invalid email or kind is `400 MEMBER_INPUT`, and malformed JSON is `400 INVALID_JSON`.
-  A request to make a project or group owner limited is `409 MEMBER_OWNS`.
+  A request to change a full project or group owner to limited is `409 MEMBER_OWNS`.
+  Registering an owner who is already limited at that same kind succeeds and keeps their ownership.
   The refusal names visible projects and counts projects the caller cannot see.
   It names groups for callers who can list them and counts the groups for other callers.
   Give each project and group to another full member before changing the member to limited.

@@ -57,19 +57,23 @@ func (i *Invitations) Invited(ctx context.Context, email string) (bool, error) {
 }
 
 // SignIn records the sign-in of email, the canonical address an invitation admitted, under the
-// Google account subject with refreshToken. It retires a refresh token the row holds in plain text
-// first (store.PgPeopleStore.RetirePlainBeforeSignIn), since that asks the sign-in pool, and then
-// writes the sign-in in one transaction of the pool (signIn). An invitation withdrawn since the
-// callback's read refuses it with identity.ErrNotInvited, and a bucket that refuses its write fails
-// it; either way the transaction writes nothing: no row, no kind, no subject.
+// Google account subject with refreshToken in one transaction of the pool (signIn). An invitation
+// withdrawn since the callback's read refuses it with identity.ErrNotInvited, and a bucket that
+// refuses its write fails it; either way nothing changes, including an earlier plaintext token and
+// its confirmation. Only after commit does it retire a replaced plaintext token and log any ended
+// sessions (store.PgPeopleStore.SignInCommitted), with no transaction or row lock held.
 func (i *Invitations) SignIn(ctx context.Context, email, subject, refreshToken string) error {
 	login := model.CanonicalLogin(email)
-	if err := i.people.RetirePlainBeforeSignIn(ctx, login); err != nil {
+	var effects store.SignInEffects
+	if err := WriteWithBucket(ctx, i.pool.Begin, i.bucket, func(tx pgx.Tx, write *BucketWrite) error {
+		var err error
+		effects, err = i.signIn(ctx, tx, write, login, subject, refreshToken)
+		return err
+	}); err != nil {
 		return err
 	}
-	return WriteWithBucket(ctx, i.pool.Begin, i.bucket, func(tx pgx.Tx, write *BucketWrite) error {
-		return i.signIn(ctx, tx, write, login, subject, refreshToken)
-	})
+	i.people.SignInCommitted(ctx, login, effects)
+	return nil
 }
 
 // signIn is SignIn's transaction, tx. It takes its locks in the order every access write takes
@@ -87,48 +91,49 @@ func (i *Invitations) SignIn(ctx context.Context, email, subject, refreshToken s
 // MEMBER_OWNS refusal: a limited member may own a project, and sees what they own. A new row is
 // limited. Each change of who is limited writes limited-members to the bucket. Last it records the
 // sign-in as one an invitation admitted (store.PgPeopleStore.SignInSubjectIn), confirmed at
-// tx's now(), its start, which comes before the invitation read.
-func (i *Invitations) signIn(ctx context.Context, tx pgx.Tx, write *BucketWrite, login, subject, refreshToken string) error {
+// tx's now(), its start, which comes before the invitation read. It returns the effects SignIn
+// applies only after commit.
+func (i *Invitations) signIn(ctx context.Context, tx pgx.Tx, write *BucketWrite, login, subject, refreshToken string) (effects store.SignInEffects, err error) {
 	public, err := lockForDowngrade(ctx, tx, login)
 	if err != nil {
-		return err
+		return effects, err
 	}
 	inserted, err := tx.Exec(ctx, `
 		insert into people (email, member_kind, signed_in_at) values ($1, $2, null)
 		on conflict (email) do nothing
 	`, login, model.MemberRestricted)
 	if err != nil {
-		return fmt.Errorf("record an invited person: %w", err)
+		return effects, fmt.Errorf("record an invited person: %w", err)
 	}
 	var kind model.MemberKind
 	var registered bool
 	if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null from people where email = $1 for update`, login).Scan(&kind, &registered); err != nil {
-		return fmt.Errorf("lock an invited person's row: %w", err)
+		return effects, fmt.Errorf("lock an invited person's row: %w", err)
 	}
 	invited, err := i.invited(ctx, tx, login)
 	if err != nil {
-		return unreadable(err)
+		return effects, unreadable(err)
 	}
 	if !invited {
-		return identity.ErrNotInvited
+		return effects, identity.ErrNotInvited
 	}
 	switch {
 	case inserted.RowsAffected() == 1:
 		if err := write.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
-			return err
+			return effects, err
 		}
 		if err := store.AnnounceAccessChange(ctx, tx); err != nil {
-			return err
+			return effects, err
 		}
 	case !registered && kind == model.MemberFull:
 		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, model.MemberRestricted); err != nil {
-			return fmt.Errorf("write an invited person's member kind: %w", err)
+			return effects, fmt.Errorf("write an invited person's member kind: %w", err)
 		}
 		if err := kindChanged(ctx, tx, write, login, model.MemberRestricted, public); err != nil {
-			return err
+			return effects, err
 		}
 		if err := store.AnnounceAccessChange(ctx, tx); err != nil {
-			return err
+			return effects, err
 		}
 	}
 	return i.people.SignInSubjectIn(ctx, tx, login, subject, refreshToken, true)
