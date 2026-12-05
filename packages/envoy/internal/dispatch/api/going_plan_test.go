@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1026,6 +1027,53 @@ func TestAFailedChangeSkipsWhatNeedsIt(t *testing.T) {
 	}
 	if rig.title(t, held) != "Held by bob" || rig.title(t, free) != "Renamed free" {
 		t.Errorf("the titles are %q and %q, want the skipped row's left and the free row's written", rig.title(t, held), rig.title(t, free))
+	}
+}
+
+// TestAStopRowIsDoneOnlyWhereItsSessionStoppedTheTurn: an approved stop of an agent session's turn
+// runs through its route, which the session answers over the agent stream and which answers 200
+// for each of the session's outcomes. A turn the session stopped leaves the row done; a session
+// with nothing to stop, or one that cannot stop its turns, leaves it failed, TURN_NOT_STOPPED, in
+// the words the live view's Stop shows: that there was nothing to stop, or the session's reason.
+func TestAStopRowIsDoneOnlyWhereItsSessionStoppedTheTurn(t *testing.T) {
+	t.Parallel()
+	writes := newGoingWritesRig(t)
+	stream := agentstream.NewMemory()
+	writes.served.deps.AgentStream = stream
+	rig := newGoingPlanRigOver(t, writes)
+	const reason = "This session cannot stop its turns."
+	for _, c := range []struct {
+		outcome, answer, state, code, message string
+	}{
+		{"stopped", `{"v":1,"outcome":"stopped","withdrawn":[]}`, "done", "", ""},
+		{"nothing_to_stop", `{"v":1,"outcome":"nothing_to_stop"}`, "failed", goingTurnNotStopped, "There was nothing to stop."},
+		{"cannot_stop", `{"v":1,"outcome":"cannot_stop","reason":"` + reason + `"}`, "failed", goingTurnNotStopped, reason},
+	} {
+		t.Run(c.outcome, func(t *testing.T) {
+			turn := "turn-" + c.outcome
+			words := "stop the agent's turn, which answers " + c.outcome
+			stream.SetInterrupt(interruptTestSession, agentstream.Frame(c.answer))
+			rig.loop.script.set(words, func(n int) agenttest.Reply {
+				if n == 1 {
+					return proposing(goingChange("dispatch_stop_agent_turn", map[string]any{"session": interruptTestSession, "turn_id": turn}))
+				}
+				return answered("The stop ran.")
+			})
+			run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+			rig.waiting(t, run)
+			rig.answer(t, run, "approve", map[string]any{"plan": 1})
+			if record := rig.ended(t, run, time.Minute); record.state != "done" {
+				t.Fatalf("the run ended %s with %q, want done", record.state, record.reason)
+			}
+			if sent := stream.Interrupts(interruptTestSession); !slices.Contains(sent, turn) {
+				t.Fatalf("the session was asked to stop %v, want %s among them", sent, turn)
+			}
+			row := rig.plan(t, run).Rows[0]
+			if row.State != c.state || row.Result == nil || row.Result.Status != http.StatusOK || row.Result.Code != c.code ||
+				row.Result.Message != c.message {
+				t.Fatalf("the stop's row is %s with %+v, want %s, 200, code %q, saying %q", row.State, row.Result, c.state, c.code, c.message)
+			}
+		})
 	}
 }
 

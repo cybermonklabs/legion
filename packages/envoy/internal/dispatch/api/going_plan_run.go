@@ -575,14 +575,16 @@ func (a *AgentListener) refreshPlanState(ctx context.Context, run string, plan i
 }
 
 // recordRow keeps what a row's call came to on its row, under the call's key: done where its
-// route answered below 300, and failed where it answered a refusal, or where the tool's schema or
-// translation refused it before anything was sent, with what became of the message of a row that
-// sends one (goingRowDelivery). A call that failed in the server, or whose lease is not the run's,
-// keeps nothing: its next try runs the row on under the same key. A call that panicked is kept
-// failed (recordRowPanicked). The record keeps how the row's upload was sent (goingRowUpload),
-// which a second try of the key sends again, and the key of an earlier try whose landings a try of
-// this key takes over (goingRowRecord.Resumes). A row done carries what its write left to the later
-// rows of its item (carryRowWrite).
+// route answered below 300, and failed where it answered a refusal - 300 or above, or an answer
+// below 300 that its tool reads as one (goingWriteTool.Refused), kept with its status beside the
+// refusal's code and words - or where the tool's schema or translation refused it before anything
+// was sent, with what became of the message of a row that sends one (goingRowDelivery). A call
+// that failed in the server, or whose lease is not the run's, keeps nothing: its next try runs the
+// row on under the same key. A call that panicked is kept failed (recordRowPanicked). The record
+// keeps how the row's upload was sent (goingRowUpload), which a second try of the key sends again,
+// and the key of an earlier try whose landings a try of this key takes over
+// (goingRowRecord.Resumes). A row done carries what its write left to the later rows of its item
+// (carryRowWrite); a failed row carries nothing.
 func (a *AgentListener) recordRow(ctx context.Context, request agentwire.CallRequest, answer agentwire.CallAnswer, refusal *agentwire.Error) {
 	record := goingRowRecord{Step: request.Step, Call: request.Call}
 	state := "done"
@@ -599,6 +601,11 @@ func (a *AgentListener) recordRow(ctx context.Context, request agentwire.CallReq
 		}
 	default:
 		record.Status = answer.Status
+		if refused := goingWriteTools[request.Tool].Refused; refused != nil {
+			if code, message, ok := refused(answer.Body); ok {
+				state, record.Code, record.Message = "failed", code, message
+			}
+		}
 	}
 	record.Delivery = a.s.goingRowDelivery(ctx, request, answer, state == "failed")
 	if _, err := a.s.deps.Store.Pool.Exec(ctx, `

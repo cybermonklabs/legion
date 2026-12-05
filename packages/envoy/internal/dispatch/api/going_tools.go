@@ -22,6 +22,7 @@ package api
 // spec, and serves the `dispatch` command and this server alike (goingToolRows).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -212,6 +214,12 @@ type goingWriteTool struct {
 	// catalogue it serves at GET /api/v1/going/catalogue. going/record_test.go says what
 	// going/decision_models.json measured, and the follow tools' entry below why neither is offered.
 	Proposed bool
+	// Refused reads the body of an answer below 300 of the tool's route, for a route that answers
+	// 2xx for an outcome in which nothing it was asked for was done: the code and the words a row
+	// of the tool is kept failed with (recordRow), and true where the answer is such a refusal;
+	// false for an answer that is the write done, and for a body that does not read, cut or
+	// replayed with none. Nil for a tool whose every answer below 300 is its write done.
+	Refused func(body []byte) (code, message string, refused bool)
 }
 
 // goingReadTool is one tool that changes nothing: the rows it reads. A tool whose spec binds its
@@ -323,6 +331,29 @@ func goingArgumentText(value any) (string, bool) {
 		return strconv.FormatBool(value), true
 	}
 	return "", false
+}
+
+// goingTurnNotStopped is the code a row of a stop is kept failed with where its session stopped
+// nothing (goingStopRefusal).
+const goingTurnNotStopped = "TURN_NOT_STOPPED"
+
+// goingStopRefusal reads the answer of a stop's route (agentInterruptResponse), which answers 200
+// for each outcome the session gives: stopped is the stop done; nothing_to_stop, a turn that was
+// not running, and cannot_stop, a session that does not stop its turns, are refused
+// TURN_NOT_STOPPED in the words the live view's Stop shows for them (AgentConversationPage): that
+// there was nothing to stop, or the session's reason.
+func goingStopRefusal(body []byte) (code, message string, refused bool) {
+	var answer agentInterruptResponse
+	if json.Unmarshal(body, &answer) != nil {
+		return "", "", false
+	}
+	switch answer.Outcome {
+	case agentstream.NothingToStop:
+		return goingTurnNotStopped, "There was nothing to stop.", true
+	case agentstream.CannotStop:
+		return goingTurnNotStopped, cmp.Or(answer.Reason, "This session could not stop the turn."), true
+	}
+	return "", "", false
 }
 
 // goingWriteTools is every dispatch tool that changes something, by the tool's own name.
@@ -861,8 +892,9 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_reply_comment_delivery":  {Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "comment.answered"},
 	// A stop ends the session's running turn when the session answers it, and the messages it
 	// withdraws run only when they are sent again. Its receipt (message.withdrawn) is never
-	// published to a session, so no row of it waits on a delivery.
-	"dispatch_stop_agent_turn": {Undo: goingUndoNotUndone, Class: goingClassStop, Event: "message.withdrawn"},
+	// published to a session, so no row of it waits on a delivery. Its route answers 200 for a
+	// stop that stopped nothing too, which keeps its row failed (goingStopRefusal).
+	"dispatch_stop_agent_turn": {Undo: goingUndoNotUndone, Class: goingClassStop, Event: "message.withdrawn", Refused: goingStopRefusal},
 	// A read mark only moves forward, and a dismissal's rows are not read before.
 	"dispatch_mark_thread_read":   {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: "user_thread_state.updated"},
 	"dispatch_mark_inbox_read":    {Undo: goingUndoNotUndone, Class: goingClassSetting, Event: "user_thread_state.updated"},
