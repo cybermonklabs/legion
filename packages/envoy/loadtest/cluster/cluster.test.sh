@@ -3240,7 +3240,7 @@ pass "replay --open-docs starts the drive in the replay bundle's project after t
 run_cluster collect --namespace "$ns"
 ((RC == 0)) || fail "collect of the drive's run exited $RC"
 part=$run_dir/upload/cluster-load-test-$run-raw-open-docs.tar.zst.part00
-{ [ -f "$part" ] && tar -tf "$part" | grep -qx 'od-pass/REPORT.md'; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
+{ [ -f "$part" ] && tar -tf "$part" | grep -x 'od-pass/REPORT.md' >/dev/null; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
 curves=" $(logged_steps 'curves -out') "
 for s in od-pass od-miss od-step od-step-miss od-dead od-replay; do
   [[ $curves != *" $s "* ]] || fail "collect's curves took the drive's step $s:$curves"
