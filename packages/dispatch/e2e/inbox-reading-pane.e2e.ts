@@ -275,8 +275,9 @@ test("a question the server withdraws leaves the list at once and the next row i
 // The same withdrawal with the reader's focus in the selected question's answer box, nothing typed
 // there, and no press or key of theirs live when it lands. The column drawn next shows another
 // question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
-// scrolls, as `components/focus-place.ts` answers every such loss, and `j` answers from there.
-test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then steps", async ({
+// scrolls, as `components/focus-place.ts` answers every such loss, and the Inbox's keys answer from
+// there. The row the selection moves to is the list's last, so the key is `k`.
+test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and k then selects the row above", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -308,7 +309,7 @@ test("a question the server withdraws under the focus in its answer box with no 
     expect(next, "the Inbox selected the next row").not.toBeNull();
     await expectStillOnBody(page, offsets, before, "the column was drawn for the next question");
 
-    await page.keyboard.press("j");
+    await page.keyboard.press("k");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", next ?? "");
   } finally {
     await alice.close();
