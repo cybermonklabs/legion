@@ -1687,6 +1687,17 @@
     }
   },
   {
+    "type": "message.withdrawn",
+    "source": "writer packages/envoy/internal/dispatch/api/agent_interrupts.go:321, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json withdrawn from the queue of the session it names by a stop of that session's turn",
+    "payload": {
+      "message_id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
+      "attempt": 1,
+      "session_id": "01a16553-3e04-7776-a285-c3590293cf71",
+      "target": "session:01a16553-3e04-7776-a285-c3590293cf71",
+      "turn_id": "5f0d2c1e-8a47-4b39-9e62-71c3a8d4f0b5"
+    }
+  },
+  {
     "type": "priority.updated",
     "source": "writer packages/envoy/internal/dispatch/api/priorities.go:625",
     "payload": {

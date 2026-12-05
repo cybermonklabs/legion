@@ -815,6 +815,12 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofA("message.edited"),
     needsRow("api/message_corrections.go:172", "a message of the writer's to a session")
   ),
+  "message.withdrawn": hook(
+    "message.withdrawn",
+    "none",
+    ofA("message.withdrawn"),
+    `${noHelper("api/agent_interrupts.go:321", "stops a session's turn")}: the stop withdraws a message only when a session on the agent stream answers it naming that message`
+  ),
   "priority.updated": write(
     "priority.updated",
     "createPriority",

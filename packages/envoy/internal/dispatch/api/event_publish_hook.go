@@ -68,6 +68,7 @@ var publishedPayloads = map[string]publishedPayload{
 	"message.deleted":          {ownerless: true, decode: decodeEventPayload[model.MessageEventPayload]},
 	"message.delivery":         {ownerless: true, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
 	"message.accepted":         {ownerless: true, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
+	"message.withdrawn":        {ownerless: true, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
 }
 
 // decodeEventPayload reads payload into T, refusing a member T does not declare, so the Go type

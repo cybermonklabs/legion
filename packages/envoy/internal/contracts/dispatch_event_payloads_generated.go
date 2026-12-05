@@ -12260,6 +12260,16 @@ const DispatchEventPayloadsSchemaJSON = `{
                     "type": "null"
                   }
                 ]
+              },
+              "withdrawn_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -12773,6 +12783,37 @@ const DispatchEventPayloadsSchemaJSON = `{
     },
     "message.edited": {
       "$ref": "#/$defs/message.answered"
+    },
+    "message.withdrawn": {
+      "readOnly": true,
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "attempt",
+        "session_id",
+        "target",
+        "turn_id"
+      ],
+      "additionalProperties": false
     },
     "priority.updated": {
       "readOnly": true,

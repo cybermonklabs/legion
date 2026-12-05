@@ -55,6 +55,7 @@ import {
 } from "./dispatch-api-issues";
 import {
   MessageAcceptedEventPayloadSchema,
+  MessageWithdrawnEventPayloadSchema,
   WrittenMessageDeliveryEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api-messages";
@@ -154,6 +155,7 @@ export const EVENT_PAYLOAD_CONTRACTS: { readonly [T in EventType]: EventPayloadC
   "message.deleted": { zod: WrittenMessageEventPayloadSchema },
   "message.delivery": { zod: WrittenMessageDeliveryEventPayloadSchema },
   "message.edited": { zod: WrittenMessageEventPayloadSchema },
+  "message.withdrawn": { zod: MessageWithdrawnEventPayloadSchema },
   "priority.updated": { zod: PriorityUpdatedEventPayloadSchema },
   "project.access_changed": { zod: ProjectAccessChangedEventPayloadSchema },
   "project.controller_changed": { zod: ProjectControllerChangedEventPayloadSchema },

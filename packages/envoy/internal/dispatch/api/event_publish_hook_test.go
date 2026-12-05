@@ -52,6 +52,7 @@ var hookOwnerlessTypes = map[string]bool{
 	"message.deleted":          true,
 	"message.delivery":         true,
 	"message.edited":           true,
+	"message.withdrawn":        true,
 }
 
 // hookOwnerOf is the owner the first row publishes eventType on: none for a type the broker

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 
 import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../../web/src/features/credentials/pending";
@@ -709,9 +710,9 @@ describe("the clock rule", () => {
   // The rule run over a model of the app's timers, which TanStack Query re-arms at every update of
   // its query: five tabs, each with a 15 s roster poll and a 15 s credential poll at a phase of its
   // own, and the issue page's 30 s GitHub reads; some windows' events refetch the roster as well.
-  // Seventy windows open, and no timer falls due inside any window's span, nor does any step pass
+  // One window opens for each event class, and no timer falls due inside any window's span, nor does any step pass
   // the silence bound. The model's phases come from a fixed seed, so the row reads one run.
-  test("over seventy windows of a model of the app's timers, no window holds a timer's request", () => {
+  test("over one window per event class of a model of the app's timers, no window holds a timer's request", () => {
     let seed = 7;
     const random = () => {
       seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
@@ -761,7 +762,7 @@ describe("the clock rule", () => {
     }
     let { timers } = learnTimers(quiet, index);
     expect(timers).toHaveLength(11);
-    for (let window = 0; window < 70; window += 1) {
+    for (let window = 0; window < DISPATCH_EVENT_TYPES.length; window += 1) {
       for (let moves = 0; ; moves += 1) {
         if (moves > 20) throw new Error(`window ${window} never opened`);
         const move = nextMove({ index, lastFrameIndex: lastFrame }, timers);
