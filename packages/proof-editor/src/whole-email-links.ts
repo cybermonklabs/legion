@@ -618,13 +618,18 @@ function isFlankingNeutral(char: string | undefined): boolean {
   return char === undefined || /^[\p{P}\p{S}\s]$/u.test(char);
 }
 
-/** Whether the run of `char` holding `index` touches an ASCII letter or digit, as an emphasis
- *  delimiter may (Go's `emphasisDelimiter`); an `_` between two of them is no delimiter. */
-function delimiterBeside(text: string, index: number, char: string): boolean {
+/** The run of `char` in `text` that holds `index`, as its start and its end. */
+function delimiterRun(text: string, index: number, char: string): [start: number, end: number] {
   let start = index;
   while (start > 0 && text[start - 1] === char) start -= 1;
   let end = index + 1;
   while (end < text.length && text[end] === char) end += 1;
+  return [start, end];
+}
+
+/** Whether the run of `char` from `start` to `end` touches an ASCII letter or digit, as an
+ *  emphasis delimiter may (Go's `emphasisDelimiter`); an `_` between two of them is no delimiter. */
+function delimiterBeside(text: string, start: number, end: number, char: string): boolean {
   const before = asciiAlphanumeric(text.charCodeAt(start - 1));
   const after = asciiAlphanumeric(text.charCodeAt(end));
   return (char !== "_" || !before || !after) && (before || after);
@@ -680,13 +685,10 @@ function escapedText(text: string, context: TextContext): WrittenText {
         break;
       case "*":
       case "_": {
-        let start = index;
-        while (start > 0 && text[start - 1] === char) start -= 1;
-        let end = index + 1;
-        while (end < text.length && text[end] === char) end += 1;
+        const [start, end] = delimiterRun(text, index, char);
         backslash =
           delimiters === "all" ||
-          delimiterBeside(text, index, char) ||
+          delimiterBeside(text, start, end, char) ||
           (char === "*" &&
             ((start === 0 && context.opener === "*") ||
               (end === text.length && context.closer === "*")));

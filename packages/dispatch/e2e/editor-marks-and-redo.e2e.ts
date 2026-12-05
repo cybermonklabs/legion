@@ -24,7 +24,6 @@
  *  server stores the version the settlement writes after each key */
 import { MessageType, readField } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarUint } from "lib0/decoding";
-import { messageYjsUpdate } from "y-protocols/sync";
 import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { goReadBack } from "./read-back";
@@ -36,6 +35,10 @@ import { asUser } from "./users";
 /** The document both rows open: a paragraph holding a footnote reference, and its definition. */
 const paragraph = "see the note[^d] here";
 const definition = "[^d]: The note.";
+
+/** y-protocols' sync subtype of a Yjs update (`messageYjsUpdate`), which this package names as
+ *  e2e/visual-guard.ts does, since it declares no editor package. */
+const SYNC_UPDATE = 2;
 
 /** One inline piece of a drawn paragraph: a run of text, or a footnote reference by its label,
  *  with the marks the editor draws around it, sorted. */
@@ -105,7 +108,7 @@ function sentYjsUpdates(page: Page): () => number {
         const decoder = createDecoder(payload);
         readField(decoder); // the document name
         if (readVarUint(decoder) !== MessageType.Sync) return;
-        if (readVarUint(decoder) === messageYjsUpdate) count += 1;
+        if (readVarUint(decoder) === SYNC_UPDATE) count += 1;
       } catch {
         count += 1;
       }
