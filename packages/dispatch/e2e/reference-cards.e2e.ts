@@ -1,3 +1,4 @@
+/** @stack real opens the spec's live editor and its margin thread */
 import {
   baseUrl,
   createAsk,

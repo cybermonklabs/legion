@@ -74,6 +74,18 @@ type DispatchIssue struct {
 	// by its daemon-authored todo event.
 	ActorSession string
 	DaemonActor  bool
+	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
+	// nonempty id as decoded, or the operator's own write through its grant (api's
+	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
+	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
+	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
+	PersonActor string
+	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
+	// controller's set_status, an architect's rerun_child or release_children, or a person's,
+	// the operator's legion issue status among them. A request for new work on a merged issue
+	// carries it to the request it writes. It is empty for a decoded event, whose actor says who
+	// wrote it.
+	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
 	// The workflow takes it when it first records the issue, and a recorded issue's record follows
@@ -271,10 +283,14 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 // (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
-// later than this one, then finds its fence.
-func OwnStatusWrite(written dispatch.Issue) DispatchIssue {
+// later than this one, then finds its fence. requester is who asked the route for the write
+// (DispatchIssue.Requester), and personActor the person who asked through the operator's grant,
+// "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as the
+// daemon's, so only the route can say who asked.
+func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
+	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
 	}
@@ -819,6 +835,25 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchResultChanged is a change of what Dispatch computes for the checks of Key's
+// Verification document, at Seq in Key's event log: a result recorded against one of them
+// (result.recorded, with its id, its check's block id and its verdict), a retraction of one
+// (result.retracted, with no verdict), a pull request that reached Key or left it
+// (issue.pull_request_attribution_changed), or a new deploy of a program a live check of Key reads
+// (deploy.recorded), the last two with no result and no check. Dispatch appends a result's events
+// on the issue whose document holds the check, whichever issue the result was recorded on, so Key
+// is the issue whose close the change may decide. None of them decides a check: the read of the
+// checks does (record.CloseRead), which each queues for an issue whose close waits.
+type DispatchResultChanged struct {
+	Key      string
+	Seq      int64
+	ResultID string
+	Check    string
+	Verdict  string
+}
+
+func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at
@@ -1339,8 +1374,11 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, the head
-// and base it merged, and GitHub's merge time. A field is zero if the observation omits it.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
+// head the pull request merged at, "" when the observation names none, Base, the branch it merged
+// into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the
+// issue after an earlier one. A field is zero where the observation omits it, and MergedAt where it
+// carries one that does not parse: no reader invents one.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
@@ -1390,6 +1428,40 @@ type MergeQueueReadDone struct {
 }
 
 func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
+// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
+// generation the read was queued for, and ReadAt the moment its row began its first Dispatch call,
+// so a read in flight across an entry into verifying is not taken as a read after it. Answer is
+// what Dispatch answered, in the layout the close's stored read keeps (record.CheckReadAnswer): the
+// results, the results at the newest merge's final head where the close needs them, the issue's
+// children, and the Verification document's approval. It is nil where the read failed, and Failure
+// then says why. The workflow stores it as the issue's newest read (record.CheckRead) and judges
+// the close on it.
+type CloseChecksRead struct {
+	Issue      string
+	Generation uint64
+	ReadAt     time.Time
+	Failure    string
+	Answer     *record.CheckReadAnswer
+}
+
+func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
+
+// MergeRead is the outbox's read of an older issue's merge (record.MergeRead) finding it, carried
+// back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
+// the newest merged pull request that names the issue, as GitHub answered it, in the snapshot's
+// fields (record.Store.PutMergeSnapshot), with a field GitHub did not answer left zero. The
+// executor posts no fact for a read with no answering candidate: an unread merge is no merge. No
+// handler has a case for it, the workflow's included, so applying it changes nothing of the issue
+// (daemon's answerMergeRead).
+type MergeRead struct {
+	Issue      string
+	Generation uint64
+	Merge      record.Merge
+}
+
+func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 
 // ConflictConfirmDone is the outbox's second read of a conflicting head (record.ConflictConfirm)
 // finishing with no answer that decides: never decoded from an event. GitHub answered UNKNOWN for
@@ -1464,6 +1536,12 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
+	// Task is the task of the issue's plan the completion is of: the task of the step the claim's
+	// agent runs (record.Issue.StepOfAgent), else of the step the latest phases row naming the
+	// claim runs, else the task that merges (api's completingTask); "" for an issue with no plan
+	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
+	// of that task (workflow's completionScope).
+	Task string
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names
@@ -1537,6 +1615,11 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
+	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
+	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
+	// no plan rows, which holds no task: a move of it that names one is refused (TaskOfNoPlan).
+	Task string
 	// PhaseEntry is, for a phase worker's move, the entry of the requester's phases row its claim
 	// serves (supervise.Claim.ServingEntry, the entry of the task its turn is on), which the route
 	// sets for a phase worker's grant alone (api's phaseBackward): the move is the decision of a
@@ -1567,12 +1650,19 @@ const (
 // (api's phaseRetry): its claim and the issue's generation its route read, which the workflow
 // judges again under the fact lock (ArchitectRequest). The operator's retry of a held claim
 // (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither.
+//
+// Task is the task of the issue's plan the decision is of, "" where it names none: the held task
+// of a plan whose other tasks may run on (workflow's heldScope). A decision that names none is of
+// the one held task; with two or more held it is refused (TaskRequired), and a named task that is
+// not held is refused too (TaskNotAtPhase). Of a run with no plan rows it is the decision on the
+// issue's hold as before, and a decision that names a task is refused (TaskOfNoPlan).
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Task       string
 }
 
 func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
@@ -1599,12 +1689,17 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // SignOff records the architect's post-production-check approval: the claim of the architect, and
 // the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// fact lock (ArchitectRequest, EnteredRequest). Task is the task of the issue's plan it accepts,
+// "" for none named: a sign-off that names none is of the one task at accepting, refused
+// TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
+// refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Task       string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -1696,7 +1791,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange, or StartedBeforePlans for an issue that ran before Legion took plans),
+// (plan.RunningChange; MergeMovedFromRunningTask; or StartedBeforePlans for an issue that ran before
+// Legion took plans),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2174,7 +2270,7 @@ type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
-// CheckReport is the checking role's report on one look of its closed issue's production check:
+// CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
 // the look the route read as the check's current one, so a report of a look its bound or a hold
@@ -2185,8 +2281,8 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // OpenedAt is the check instance the report names (record.ProductionCheck.OpenedAt), the
 // report's checkOpenedAt that the route matched to the open check, so a report of a check that a
 // later merge of the same issue replaced before the fact applied is not recorded on the check
-// that replaced it. The route always sets it; a zero OpenedAt is not fenced
-// (record.ProductionCheck.NamedBy).
+// that replaced it. The route always sets it; a zero OpenedAt names only a check of generation 0,
+// one an older binary opened (record.ProductionCheck.NamedBy).
 type CheckReport struct {
 	Issue    string
 	Claim    claim.Token
@@ -2382,10 +2478,15 @@ type Handler interface {
 // nothing either, and a later call under that key is judged by the fence again. A handler writes
 // nothing where it sets it. A PlanGiven applies whatever its mark (factApplies), so its Unspent
 // changes only what a release before reads, which decides by the mark alone.
+//
+// Defect is what the workflow answers report_defect and withdraw_defect where it took the call,
+// which the route writes as its answer (api's reportDefect, withdrawDefect), and nil for every
+// other fact and for a refusal.
 type Result struct {
 	Refusal   *Refusal
 	Duplicate bool
 	Unspent   bool
+	Defect    *DefectAnswer
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -2403,14 +2504,29 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
-// of the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), or one that moves the merge away from a running task
+// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
+// the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+}
+
+// MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
+// merge away from task, the task that merges (the one task no task needs), while task runs or is
+// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
+// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
+// it first, so it starts again on the plan that version gives.
+func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
+	named := "task " + needers[0]
+	if len(needers) > 1 {
+		named = "tasks " + strings.Join(needers, ", ")
+	}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
+		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -2592,6 +2708,35 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
+// TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task
+// where tasks, two or more tasks of its plan in id order, each stand at at, the act the call
+// answers: the call does not say which of them it is of, so it changed nothing.
+func TaskRequired(issue string, tasks []string, at phase.Phase) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_REQUIRED", Message: fmt.Sprintf(
+		"tasks %s of %s each stand at %s: name the task with task.", strings.Join(tasks, ", "), issue, at)}
+}
+
+// TaskNotAtPhase is the 409 TASK_NOT_AT_PHASE refusal of an owner's call on issue that names task,
+// which stands at stands, the phase its own place derives, and not at at, the act the call
+// answers; stands is "" for a task the issue's plan does not hold. It changed nothing.
+func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
+	if stands == "" {
+		return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+			"the plan of %s holds no task %s, so it stands at no %s.", issue, task, at)}
+	}
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
+}
+
+// TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
+// issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
+// stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
+// back). A call that names no task acts on the issue. It changed nothing.
+func TaskOfNoPlan(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
+}
+
 // RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
 // architect's retry or escalation, the operator's restart — where the issue is held because task
 // was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
@@ -2639,7 +2784,7 @@ func HeldParentWaitsForChildren(issue, holding string) string {
 // settle of each fact and at each admission pass, with nobody acting (workflow's StartHeldRetro).
 // The reason beside a held root's set-back todo, the refusal of a release of the hold
 // (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
-const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
@@ -2684,6 +2829,18 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 // fact's lock, so a worker reads the same words from either.
 func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)}
+}
+
+// NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
+// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
+// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
+// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
+// its own read (workflow's completionScope). The completion completes no phase, whatever phase
+// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
+// the role may well work.
+func NoStepOfPlan(role claim.Role, issue string) *Refusal {
+	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
+		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
@@ -3075,6 +3232,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Refusal == nil {
 			result.Refusal = applied.Refusal
+		}
+		if result.Defect == nil {
+			result.Defect = applied.Defect
 		}
 		result.Unspent = result.Unspent || applied.Unspent
 	}
