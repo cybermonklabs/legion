@@ -3,10 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { seedAgents } from "./agents";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { sql } from "./psql";
-
-/** How far below its first reading the top of a list's first row may sit once a narrowing is
- *  on: one more line of chips, a 44 px control and the row's own 8 px gap. */
-export const CHIP_LINE = 52;
+import { MORE_CHIPS } from "./table-controls";
 
 /** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
 export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
@@ -99,10 +96,6 @@ export function cutInChipsLine(row: Element, measure: string): string[] {
   });
 }
 
-/** The name of the row's `+N more`, `<N> more filters`, as a screen reader hears what it opens,
- *  and of the panel it opens. */
-export const MORE_FILTERS = /^\d+ more filters?$/;
-
 /** The chips line of the control row `row` once it stands for the `count` narrowings that are on:
  *  the chips it draws, by name and in their order, and how many its `+N more` names (`left`). The
  *  line is read until its chips and that number add up to `count`. A chip the line draws in part
@@ -113,7 +106,7 @@ export async function settledChipsLine(
   count: number,
   where: string
 ): Promise<{ left: number; line: string[] }> {
-  const more = row.getByRole("button", { name: MORE_FILTERS });
+  const more = row.getByRole("button", { name: MORE_CHIPS });
   let left = 0;
   await expect
     .poll(
@@ -152,8 +145,8 @@ export async function chipsInLineAndPanel(
   let { line } = settled;
   let listed: string[] = [];
   if (settled.left > 0) {
-    await row.getByRole("button", { name: MORE_FILTERS }).click();
-    const panel = page.getByRole("dialog", { name: MORE_FILTERS });
+    await row.getByRole("button", { name: MORE_CHIPS }).click();
+    const panel = page.getByRole("dialog", { name: MORE_CHIPS });
     await expect(panel, `${where}: +N more opened no panel named for it`).toBeVisible();
     // The panel lists the chips the line leaves out in the commit that draws it, which was waited
     // for above, so the line and the panel are read here as one split of the chips.
@@ -232,4 +225,14 @@ export function focusPlace(
       scrollY,
     };
   }, inside ?? null);
+}
+
+/** The row holding the keyboard focus, by the value of `rowAttribute` it carries, or null where
+ *  the focus is in no such row. */
+export async function focusedRowOf(page: Page, rowAttribute: string): Promise<string | null> {
+  return page.evaluate(
+    (attribute) =>
+      document.activeElement?.closest(`[${attribute}]`)?.getAttribute(attribute) ?? null,
+    rowAttribute
+  );
 }
