@@ -13,8 +13,8 @@
 #
 # The first case reads the pod's models.yml, its operator overlay and its architect role's overlay
 # and prints only whether each sets a remoteCompaction, a compaction.remoteEndpoint or a Bedrock
-# route, which none may, and whether the role overlay's fallback chain is the one the chain cases
-# run. Then the cases on the model the overlay puts on `default`, some tens of short requests
+# route, which none may, and notes the architect's fallback chain the run read, failing where it
+# read none. Then the cases on the model the overlay puts on `default`, some tens of short requests
 # through a recording proxy that records each request body, which is how a compaction's own request
 # is read: the entry of each of the six paths as the daemon renders it, to an idle session and to a
 # session in a turn after a tool result, the carried-gate-opened notice among them; two cards in the
@@ -23,17 +23,23 @@
 # relaunches into the same session, also after a changes request and after a later approval; the
 # date-reminder case; a task subagent, a side turn and the handoff prompt; R1's words sent as a card
 # that wakes an idle session. Then the chain cases: a session on each model of the architect's
-# fallback chain (claude-fable-5-2, gemini-4-neon, claude-sonnet-5-5, gpt-6.2-sol, claude-opus-5 and
-# kimi-k3.1-pro) on the pod's own models.yml as it is, with the design-approved entry and two
-# requests after it, which hold the message last as `system` on a model that takes a system message
-# inside the conversation, and on any other at the end of the top-level system prompt and nowhere
-# else, with pi-legion's mark in the session; and a session on claude-opus-5-5 whose case overlay
-# chains it to gemini-4-neon alone, on a copy of the pod's models.yml (mode 0600 in the run's work
-# directory, removed with the session) whose anthropic baseUrl is the stand-in. The stand-in
-# forwards each request to the gateway until the placement is answered, then answers 429
-# rate_limit_error with x-should-retry: false and a retry-after of ten minutes, so the session
-# falls back to gemini-4-neon at once and stays there for two requests; then it forwards again,
-# and the driver sets the model back to claude-opus-5-5 (the RPC set_model) for one more request.
+# fallback chain of claude-opus-5-5, which the driver reads when the run starts from the files a
+# pod's architect session reads through PI_CONFIG_FILES (the operator overlay, then the role
+# overlay; the later file wins), on the pod's own models.yml as it is, with the design-approved
+# entry and two requests after it. The driver asks the pinned build which wire API each model of
+# that chain speaks and whether it takes a system message inside the conversation (its catalogue's
+# compat.supportsMidConversationSystem, on the pod's models.yml) and prints both; each request
+# after the entry holds the message last as `system` on a model that takes one, and on any other
+# at the end of the top-level system prompt and nowhere else, with pi-legion's mark in the session;
+# a model on a wire API pi-legion does not place the message on fails its case, naming the API.
+# Then a session on claude-opus-5-5 whose case overlay chains it to gemini-4-neon alone and sets
+# retry.rateLimitWalksChain as the role overlay does, on a copy of the pod's models.yml (mode 0600
+# in the run's work directory, removed with the session) whose anthropic baseUrl is the stand-in.
+# The stand-in forwards each request to the gateway until the placement is answered, then answers
+# 429 rate_limit_error with x-should-retry: false and a retry-after of 30 seconds, so the session
+# falls back to gemini-4-neon at once for two requests and cools claude-opus-5-5 for those 30
+# seconds; then it forwards again, and once the cooldown has ended one more prompt goes back to
+# claude-opus-5-5 by itself.
 # The driver, packages/pi-legion/test/approval-message-capture.ts, holds the cases and their
 # checks, and packages/pi-legion/test/approval-message-omp.test.ts runs the cases on the default
 # model in CI on a stand-in model, and again on claude-sonnet-5, which takes no system message
@@ -54,13 +60,16 @@
 #   APPROVAL_MESSAGE_MODELS     the pod's models.yml ($PI_CODING_AGENT_DIR/models.yml), which the
 #                               driver reads in its own process, its base URLs and keys printed
 #                               nowhere, and checks that it offers the overlay's default model on
-#                               its anthropic provider and each model of the chain on its API
+#                               its anthropic provider and that the pinned build offers each model
+#                               of the chain on it
 #   APPROVAL_MESSAGE_OVERLAY    the pod's operator overlay (the overlay.yml PI_CONFIG_FILES names),
 #                               which each session reads through PI_CONFIG_FILES as the pod's do,
 #                               and whose modelRoles.default every case but the chain cases runs
 #   APPROVAL_MESSAGE_ROLE_OVERLAY  the overlay of the pod's architect role (role-architect.yml
-#                               beside the operator overlay), whose fallback chain the chain cases
-#                               run
+#                               beside the operator overlay), which the driver reads after the
+#                               operator overlay for the fallback chain of claude-opus-5-5 that the
+#                               chain cases, the flag-off negative control and the top-level
+#                               capture run
 #   APPROVAL_MESSAGE_ENTRIES    each-path: the first entry file of each path; every: all of them;
 #                               chain-flag-off: the flag-off negative control alone (below);
 #                               top-level-capture: none of the cases, but the capture of the wire
@@ -76,25 +85,26 @@
 #                               every session's recorded requests, one file per case
 #
 # APPROVAL_MESSAGE_PLUGINS_REF=e516478c APPROVAL_MESSAGE_ENTRIES=chain-flag-off is the flag-off
-# negative control: after the first case, a session on each model of the chain that takes no
-# system message inside the conversation (gemini-4-neon, gpt-6.2-sol and kimi-k3.1-pro), with the
-# plugins of a revision from before pi-legion put the approval message at the end of the top-level
-# system prompt. Each must show the message as a user message of the conversation and no top-level
-# system prompt holding it, and the run ends with
-# `approval message capture: flag-off negative control PASS` or names the first case that failed.
-# With this checkout's plugins those cases fail by design.
+# negative control: after the first case, a session on each model of the chain the driver read
+# that takes no system message inside the conversation (on 2026-12-05 gemini-4-neon,
+# gpt-6.1-sol-flex and moonshot's kimi-k3.1-pro), with the plugins of a revision from before
+# pi-legion put the approval message at the end of the top-level system prompt. Each must show the
+# message as a user message of the conversation and no top-level system prompt holding it, and the
+# run ends with `approval message capture: flag-off negative control PASS` or names the first case
+# that failed. With this checkout's plugins those cases fail by design.
 #
 # APPROVAL_MESSAGE_ENTRIES=top-level-capture runs one short session of the pinned build per body
 # on the pod's own models.yml and overlay, each with the recorder alone loaded and neither plugin,
 # so no approval handler touches a request; it starts no NATS server and packs nothing. The driver
 # writes each session's `before_provider_request` body of its second prompt, every local path
 # written over, under packages/pi-legion/test/fixtures/approval-context/top-level/, and prints
-# where: claude-sonnet-5 (anthropic-messages), gemini-4-neon and kimi-k3.1-pro
-# (openai-completions), and gpt-6.2-sol (openai-responses) twice, on the pod's own models.yml and
-# on a copy of it in the run's work directory, mode 0600, removed once that session ends, whose
-# gpt-6.2-sol entry flips compat.supportsDeveloperRole, so the two bodies hold the system prompt
-# as `instructions` and as leading `developer` items. It needs bash, bun, curl and tar, and ends
-# with `approval message capture: top-level capture PASS` or names the first session that failed.
+# where: claude-sonnet-5 (anthropic-messages), and each model of the chain it read that takes no
+# system message inside the conversation, on its own API; each of those on openai-responses twice,
+# on the pod's own models.yml and on a copy of it in the run's work directory, mode 0600, removed
+# once that session ends, whose entry for the model flips compat.supportsDeveloperRole, so the two
+# bodies hold the system prompt as `instructions` and as leading `developer` items. It needs bash,
+# bun, curl and tar, and ends with `approval message capture: top-level capture PASS` or names the
+# first session that failed.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -189,14 +199,14 @@ if [ -z "$overlay" ] || [ ! -r "$overlay" ]; then
   fail "no readable operator overlay ('$overlay'): set APPROVAL_MESSAGE_OVERLAY to the pod's own"
 fi
 note "model route: $models and the overlay $overlay"
+# The fallback chain of the architect role, which the driver reads after the operator overlay's.
+role_overlay=${APPROVAL_MESSAGE_ROLE_OVERLAY:-${overlay%/*}/role-architect.yml}
+[ -r "$role_overlay" ] ||
+  fail "no readable architect role overlay ('$role_overlay'): set APPROVAL_MESSAGE_ROLE_OVERLAY to the pod's own"
+note "the architect role's overlay $role_overlay"
 if [ "$entry_files" = top-level-capture ]; then
   note "the top-level capture: the recorder alone, no plugin"
 else
-  # The fallback chain of the architect role, which the chain cases run and the first case reads.
-  role_overlay=${APPROVAL_MESSAGE_ROLE_OVERLAY:-${overlay%/*}/role-architect.yml}
-  [ -r "$role_overlay" ] ||
-    fail "no readable architect role overlay ('$role_overlay'): set APPROVAL_MESSAGE_ROLE_OVERLAY to the pod's own"
-  note "the architect role's overlay $role_overlay"
   note "entries: $entry_files; plugins: ${ref:-this checkout}${only:+; only the cases whose names start with '$only'}"
 fi
 note "evidence directory $evidence"
@@ -250,7 +260,7 @@ if [ "$entry_files" = top-level-capture ]; then
   # prints a section per session and the run's last line, its verdict.
   driver_ran=1
   bun "$driver" --entries top-level-capture --omp "$omp" --models "$models" --overlay "$overlay" \
-    --work "$work" --evidence "$evidence/records"
+    --role-overlay "$role_overlay" --work "$work" --evidence "$evidence/records"
   exit 0
 fi
 

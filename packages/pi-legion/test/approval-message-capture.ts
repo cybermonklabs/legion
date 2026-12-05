@@ -31,12 +31,19 @@
 // conversation holding it.
 //
 // The script then runs the chain cases (`chainCases`), on the pod's route alone: a session on each
-// model of the pod's fallback chain of the architect role (`CHAIN`), on the pod's own models.yml as
-// it is, with the design-approved entry and two requests after it, which reads the message as a
-// `system` message on a model that takes one, and at the end of the top-level system prompt on any
-// other, where the session also holds pi-legion's mark of it; and a session on claude-opus-5-5 that
-// falls back to gemini-4-neon on a rate limit the stand-in answers, and that the driver then sets
-// back (`fallbackCase`).
+// model of the architect role's fallback chain of claude-opus-5-5, on the pod's own models.yml as
+// it is, with the design-approved entry and two requests after it. The run reads that chain when
+// it starts (`architectChain`): `retry.fallbackChains` of claude-opus-5-5 in the files a pod's
+// architect session reads through `PI_CONFIG_FILES`, the operator overlay and then the role
+// overlay, the later file winning as Oh My Pi reads them. It judges each model by what the pinned
+// build's catalogue gives it on the pod's models.yml (`catalogue`): its wire API and its
+// `compat.supportsMidConversationSystem`, which each request's model must hold too. A chain case
+// reads the message as a `system` message on a model that takes one, and at the end of the
+// top-level system prompt in its API's form on any other, where the session also holds
+// pi-legion's mark of it; a model on a wire API pi-legion does not place the message on fails its
+// case, naming the model and the API. Then a session on claude-opus-5-5 that falls back to
+// gemini-4-neon on a rate limit the stand-in answers, and that returns to claude-opus-5-5 once the
+// rate limit's cooldown has ended (`fallbackCase`).
 //
 //   bun packages/pi-legion/test/approval-message-capture.ts --omp <binary> --nats <url> \
 //     --envoy <plugin> --legion <plugin> --models <models.yml> --overlay <overlay.yml> \
@@ -46,27 +53,30 @@
 // prints `== <case>`, what it observed and `ok <case>` or `FAIL <case>: <why>` for each case, and
 // ends with `approval message capture: PASS`, or with FAIL naming the first case that failed, or
 // the failure that stopped the run before its cases. It first checks the route: the models.yml
-// offers the overlay's `default` model on its `anthropic` provider and each model of `CHAIN` on
-// its API; and its first case reads the models.yml and both overlays for a remote compaction or a
-// Bedrock route, printing only which keys are set, and checks that the role overlay's chain is
-// `CHAIN` (`routeSettingsCase`). `--only <prefix>` runs only the cases whose names start with the
-// prefix (`chain:` runs the chain cases and the fallback case), after that first case.
+// offers the overlay's `default` model on its `anthropic` provider, and the pinned build offers
+// each model of the chain it read on the pod's models.yml, which it prints with each one's API and
+// flag; and its first case reads the models.yml and both overlays for a remote compaction or a
+// Bedrock route, printing only which keys are set, and notes the chain it read, failing where it
+// read none (`routeSettingsCase`). `--only <prefix>` runs only the cases whose names start with
+// the prefix (`chain:` runs the chain cases and the fallback case), after that first case.
 // `--negative-control` runs the same cases, whose placing ones fail by design, and then exits 0
 // exactly when the run sent requests and none of them holds an approval message.
-// `--entries chain-flag-off` runs, after that first case, only a session on each model of `CHAIN`
-// that takes no system message inside the conversation (`flagOffCase`), each of which must show the
-// approval message as a user message of the conversation and no top-level system prompt holding
-// it: the negative control of the plugins of a revision from before pi-legion put it there, which
-// ends with `approval message capture: flag-off negative control PASS` or names the first case
-// that failed.
+// `--entries chain-flag-off` runs, after that first case, only a session on each model of the chain
+// it read that takes no system message inside the conversation (`flagOffCase`), each of which must
+// show the approval message as a user message of the conversation and no top-level system prompt
+// holding it: the negative control of the plugins of a revision from before pi-legion put it
+// there, which ends with `approval message capture: flag-off negative control PASS` or names the
+// first case that failed.
 //
 //   bun packages/pi-legion/test/approval-message-capture.ts --entries top-level-capture \
-//     --omp <binary> --models <models.yml> --overlay <overlay.yml> --work <dir> [--evidence <dir>]
+//     --omp <binary> --models <models.yml> --overlay <overlay.yml> \
+//     --role-overlay <role-architect.yml> --work <dir> [--evidence <dir>]
 //
 // runs none of the cases: it is the capture of fixture F4 of the approval message's plan
 // (`topLevelCapture`), the wire bodies Oh My Pi itself sends to the models whose
-// `compat.supportsMidConversationSystem` is off. Each of its sessions loads the recorder alone,
-// neither plugin, so no approval handler touches a request, on the pod's own models.yml and
+// `compat.supportsMidConversationSystem` is off: claude-sonnet-5, and each model of the chain it
+// reads, as above, that the catalogue gives no such flag. Each of its sessions loads the recorder
+// alone, neither plugin, so no approval handler touches a request, on the pod's own models.yml and
 // overlay, and it writes one `before_provider_request` body per session under
 // fixtures/approval-context/top-level/. It prints `== <session>`, the file it wrote and
 // `ok <session>` or `FAIL <session>: <why>`, and ends with
@@ -443,13 +453,19 @@ async function forward(
 }
 
 /**
+ * How long, in seconds, the stand-in's rate limit asks for (`rateLimited`'s `retry-after`). Oh My
+ * Pi cools the model the session leaves for that long (`#routeAfterFailure`'s `retryAfterMs`,
+ * packages/coding-agent/src/session/turn-recovery.ts at the pinned tag), and the session goes back
+ * to its own model at the first run after that cooldown ends; no input ends it sooner. Long enough
+ * for the fallback case's limited prompt to run its gemini-4-neon requests, short enough to wait out.
+ */
+const RATE_LIMIT_COOLDOWN_S = 30;
+
+/**
  * The stand-in's rate limit on the `anthropic` route, in Anthropic's form: 429, a
  * `rate_limit_error`, and `x-should-retry: false`, so neither the Anthropic client nor Oh My Pi's
  * retry sends the request to that model again, and the session walks its fallback chain at once.
- * Its `retry-after` of ten minutes is the cooldown Oh My Pi gives the model it leaves
- * (`noteRetryFallbackCooldown`, packages/coding-agent/src/session/turn-recovery.ts at the pinned
- * tag), so the session does not go back to it by itself before the case sets it back, as it does
- * at the next run once the cooldown ends (`#maybeRestoreRetryFallbackPrimary`).
+ * Its `retry-after` (`RATE_LIMIT_COOLDOWN_S`) is the cooldown Oh My Pi gives the model it leaves.
  */
 function rateLimited(): Response {
   return Response.json(
@@ -460,7 +476,10 @@ function rateLimited(): Response {
         message: "This request would exceed the rate limit of requests per minute.",
       },
     },
-    { status: 429, headers: { "x-should-retry": "false", "retry-after": "600" } }
+    {
+      status: 429,
+      headers: { "x-should-retry": "false", "retry-after": String(RATE_LIMIT_COOLDOWN_S) },
+    }
   );
 }
 
@@ -992,8 +1011,9 @@ interface PaneState {
   /** While set, the stand-in answers each Messages request of the `anthropic` route with a rate
    *  limit instead of forwarding it to the gateway. */
   limited: boolean;
-  /** How many requests it answered so. */
+  /** How many requests it answered so, and when it answered the last one (epoch milliseconds). */
   limitedAnswers: number;
+  limitedAt: number;
 }
 
 /** What a case does with one life of its pane: the steps of `PaneLife`, each prompt and card
@@ -1352,6 +1372,7 @@ async function openPane(
     answers: [],
     limited: false,
     limitedAnswers: 0,
+    limitedAt: 0,
   };
   const { route } = setup;
   const pod = route.kind === "pod" ? route : undefined;
@@ -1482,6 +1503,7 @@ async function openPane(
         if (dispatch !== undefined) return dispatch;
         if (gateway !== undefined && url.pathname === "/anthropic/v1/messages" && state.limited) {
           state.limitedAnswers += 1;
+          state.limitedAt = Date.now();
           return rateLimited();
         }
         if (gateway !== undefined && url.pathname.startsWith("/anthropic/")) {
@@ -2167,10 +2189,16 @@ export function captureCases(entries: "every" | "each-path"): CaptureCase[] {
   ];
 }
 
-/** A model of the pod's fallback chain of the architect role, as the pod's models.yml names it and
- *  at the thinking level the chain runs it at, and whether Oh My Pi's catalogue lets it take a
- *  system message inside the conversation (`compat.supportsMidConversationSystem`). */
-interface ChainModel extends TopLevelModel {
+/** A model of the architect's fallback chain as the run reads it (`architectChain`): the provider,
+ *  id and thinking level its selector names, and what Oh My Pi's catalogue gives it on the pod's
+ *  models.yml (`catalogue`): its wire API, and whether it takes a system message inside the
+ *  conversation (`compat.supportsMidConversationSystem`). */
+interface ChainModel {
+  readonly provider: string;
+  readonly id: string;
+  /** The level after the selector's colon; undefined where the selector names none. */
+  readonly thinking: string | undefined;
+  readonly api: string;
   readonly midConversationSystem: boolean;
 }
 
@@ -2178,69 +2206,162 @@ interface ChainModel extends TopLevelModel {
  *  which the fallback case starts on and returns to. */
 const CHAIN_HEAD = { provider: "anthropic", id: "claude-opus-5-5", thinking: "xhigh" } as const;
 
-/** The model the fallback case falls back to. */
-const GEMINI: ChainModel = {
-  provider: "model-gateway",
-  id: "gemini-4-neon",
-  api: "openai-completions",
-  thinking: "high",
-  midConversationSystem: false,
-};
+/** The model the fallback case falls back to, which that case's own overlay chains `CHAIN_HEAD` to
+ *  whatever the architect's chain is: a model on `openai-completions` that takes no system message
+ *  inside the conversation. */
+const GEMINI = { provider: "model-gateway", id: "gemini-4-neon", thinking: "high" } as const;
 
-/** A model of `CHAIN` that the top-level capture runs too (`TOP_LEVEL_MODELS`). */
-const KIMI: ChainModel = {
-  provider: "model-gateway",
-  id: "kimi-k3.1-pro",
-  api: "openai-completions",
-  thinking: "max",
-  midConversationSystem: false,
-};
+/**
+ * The fallback chain of `CHAIN_HEAD` in `files`, the files a pod's architect session reads through
+ * `PI_CONFIG_FILES` in their order: the operator overlay, then the architect role's overlay. The
+ * last file whose `retry.fallbackChains` sets that chain wins, as Oh My Pi reads them. Answers its
+ * selectors and that file, or undefined where no file chains `CHAIN_HEAD` to a model.
+ */
+function architectChain(
+  files: readonly string[]
+): { readonly file: string; readonly selectors: readonly string[] } | undefined {
+  const head = `${CHAIN_HEAD.provider}/${CHAIN_HEAD.id}`;
+  let read: { readonly file: string; readonly selectors: readonly string[] } | undefined;
+  for (const file of files) {
+    const parsed = (Bun.YAML.parse(readFileSync(file, "utf8")) ?? {}) as Record<string, unknown>;
+    const chain = fallbackChains(parsed)[head];
+    if (chain === undefined) continue;
+    if (!Array.isArray(chain) || !chain.every((one) => typeof one === "string")) {
+      fail(`${file} chains ${head} to ${JSON.stringify(chain)}, not to a list of model selectors`);
+    }
+    read = { file, selectors: chain };
+  }
+  return read === undefined || read.selectors.length === 0 ? undefined : read;
+}
 
-/** The Responses model of `CHAIN`, which the top-level capture runs too (`RESPONSES_MODEL`). */
-const GPT: ChainModel = {
-  provider: "openai",
-  id: "gpt-6.2-sol",
-  api: "openai-responses",
-  thinking: "xhigh",
-  midConversationSystem: false,
-};
+/** A model as Oh My Pi's catalogue gives it (`catalogue`). */
+interface CatalogueModel {
+  readonly api: string;
+  readonly midConversationSystem: boolean;
+}
 
-/** The fallback chain of `CHAIN_HEAD` in the pod's architect role overlay, in its order: the
- *  models check e4b07a29 names. */
-const CHAIN: readonly ChainModel[] = [
-  {
-    provider: "anthropic",
-    id: "claude-fable-5-2",
-    api: "anthropic-messages",
-    thinking: "xhigh",
-    midConversationSystem: true,
-  },
-  GEMINI,
-  {
-    provider: "anthropic",
-    id: "claude-sonnet-5-5",
-    api: "anthropic-messages",
-    thinking: "xhigh",
-    midConversationSystem: true,
-  },
-  GPT,
-  {
-    provider: "anthropic",
-    id: "claude-opus-5",
-    api: "anthropic-messages",
-    thinking: "xhigh",
-    midConversationSystem: true,
-  },
-  KIMI,
-];
+/**
+ * Oh My Pi's catalogue as a chain case's session reads it: the models the pinned build offers on
+ * the pod's own models.yml, linked into a scratch profile as that session links it, with the
+ * operator overlay through `PI_CONFIG_FILES`, by `<provider>/<id>`, each with its `api` and its
+ * `compat.supportsMidConversationSystem`, the flag the recorder reads off each request's model.
+ * One RPC `get_available_models` to an omp that loads no extension and sends no model request.
+ * Nothing of its answer is printed: a model there holds its provider's base URL.
+ */
+async function catalogue(
+  binary: string,
+  models: string,
+  overlay: string
+): Promise<ReadonlyMap<string, CatalogueModel>> {
+  const cleanup: Cleanup = [];
+  try {
+    const { home, workspace, sessions } = await ompRoot(binary, "approval-catalogue-", cleanup);
+    await symlink(models, path.join(home, ".omp", "agent", "models.yml"));
+    const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
+    const rpc = spawnRpc(
+      binary,
+      {
+        extensions: [],
+        home,
+        workspace,
+        sessions,
+        env: {
+          PI_CONFIG_FILES: overlay,
+          ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+        },
+        onFrame: (frame) => {
+          const record = frame as Record<string, unknown>;
+          if (record.type === "response" && record.command === "get_available_models") {
+            resolve(record);
+          }
+        },
+      },
+      cleanup
+    );
+    const timer = setTimeout(
+      () => reject(new Error(`omp answered no get_available_models in ${STEP_MS} ms`)),
+      STEP_MS
+    );
+    rpc.send({ type: "get_available_models" });
+    let answer: Record<string, unknown>;
+    try {
+      answer = await Promise.race([promise, rpc.closed]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (answer.success !== true) {
+      fail(`omp answered get_available_models with ${String(answer.error)}`);
+    }
+    const listed = (answer.data as { readonly models?: unknown } | undefined)?.models;
+    if (!Array.isArray(listed)) fail("omp answered get_available_models with no list of models");
+    await rpc.end();
+    return new Map(
+      listed.flatMap((one: unknown) => {
+        if (typeof one !== "object" || one === null) return [];
+        const { provider, id, api, compat } = one as Record<string, unknown>;
+        if (typeof provider !== "string" || typeof id !== "string") return [];
+        const flag =
+          typeof compat === "object" && compat !== null && "supportsMidConversationSystem" in compat
+            ? compat.supportsMidConversationSystem
+            : undefined;
+        return [
+          [
+            `${provider}/${id}`,
+            { api: String(api), midConversationSystem: flag === true },
+          ] as const,
+        ];
+      })
+    );
+  } finally {
+    for (const step of cleanup.splice(0).reverse()) await step().catch(() => undefined);
+  }
+}
 
-/** A model's selector, as a fallback chain names it: `<provider>/<id>:<thinking>`. */
+/** A selector as a fallback chain names a model: `<provider>/<id>`, then a thinking level after a
+ *  colon or none. */
+const SELECTOR = /^([^/:\s]+)\/([^/:@\s]+)(?::([a-z]+))?$/;
+
+/** The models `selectors` name, in their order, each given what `offered` (the catalogue) gives
+ *  it. Fails, naming it, on a selector of another form, or on a model the pinned build does not
+ *  offer on `models`. */
+function chainModels(
+  selectors: readonly string[],
+  offered: ReadonlyMap<string, CatalogueModel>,
+  models: string
+): ChainModel[] {
+  return selectors.map((selector) => {
+    const match = SELECTOR.exec(selector);
+    const provider = match?.[1];
+    const id = match?.[2];
+    if (provider === undefined || id === undefined) {
+      fail(`the architect's chain names ${selector}, not <provider>/<id>[:<thinking level>]`);
+    }
+    const found =
+      offered.get(`${provider}/${id}`) ??
+      fail(
+        `the pinned build offers no model ${provider}/${id} (the chain's ${selector}) on ${models}`
+      );
+    return { provider, id, thinking: match?.[3], ...found };
+  });
+}
+
+/** One line of the chain the run read: each model's selector, API and flag. */
+function chainLine(file: string, chain: readonly ChainModel[], models: string): string {
+  const each = chain.map(
+    (one) =>
+      `${selectorOf(one)} (${one.api}, ${one.midConversationSystem ? "takes" : "takes no"} system message inside the conversation)`
+  );
+  return `the architect's chain of ${CHAIN_HEAD.provider}/${CHAIN_HEAD.id}, read from ${file}: ${each.join(", ")}, each as the pinned build's catalogue gives it on ${models}`;
+}
+
+/** A model's selector, as a fallback chain names it: `<provider>/<id>`, and `:<thinking>` where it
+ *  names a level. */
 function selectorOf(model: {
   readonly provider: string;
   readonly id: string;
-  readonly thinking: string;
+  readonly thinking?: string | undefined;
 }): string {
-  return `${model.provider}/${model.id}:${model.thinking}`;
+  return `${model.provider}/${model.id}${model.thinking === undefined ? "" : `:${model.thinking}`}`;
 }
 
 /** Whether `request` went to `model`. */
@@ -2248,8 +2369,8 @@ function sentTo(request: Sent, model: { readonly provider: string; readonly id: 
   return request.model.provider === model.provider && request.model.id === model.id;
 }
 
-/** Each request of the conversation of `requests` went to `model`, which takes a system message
- *  inside the conversation exactly where `CHAIN` says it does. */
+/** Each request of the conversation of `requests` went to `model`, and its model takes a system
+ *  message inside the conversation exactly where Oh My Pi's catalogue gave `model` that flag. */
 function onModel(requests: readonly Sent[], model: ChainModel): void {
   for (const request of mains(requests)) {
     if (!sentTo(request, model)) {
@@ -2259,7 +2380,7 @@ function onModel(requests: readonly Sent[], model: ChainModel): void {
     }
     if (request.model.midConversationSystem !== model.midConversationSystem) {
       fail(
-        `request #${request.index}'s model ${modelOf(request)} ${request.model.midConversationSystem ? "takes" : "takes no"} system message inside the conversation, which this case reads otherwise`
+        `request #${request.index}'s model ${modelOf(request)} ${request.model.midConversationSystem ? "takes" : "takes no"} system message inside the conversation, which the catalogue read before the run gives it otherwise`
       );
     }
   }
@@ -2299,21 +2420,36 @@ async function chainSession(
 }
 
 /**
- * A session on one model of `CHAIN`, with the design-approved entry and two requests after it. On
- * a model that takes a system message inside the conversation, the first request after the entry
- * holds the message last as `system`, and the next holds it at its place with the same bytes and
- * role. On any other, each request of the conversation after the entry ends its top-level system
- * prompt with the message, which no other part of it holds, and the session holds pi-legion's
- * mark for that version and model. No request before the entry holds the message.
+ * A session on one model of the architect's chain as the run read it, with the design-approved
+ * entry and two requests after it, judged by the flag Oh My Pi's catalogue gives the model, which
+ * each request's model must hold too (`onModel`). On a model that takes a system message inside
+ * the conversation, the first request after the entry holds the message last as `system`, and the
+ * next holds it at its place with the same bytes and role. On any other, each request of the
+ * conversation after the entry ends its top-level system prompt with the message, in its API's
+ * form (`endsTopLevelWith`), which no other part of it holds, and the session holds pi-legion's
+ * mark for that version and model. No request before the entry holds the message. A model on a
+ * wire API that pi-legion does not place the message on, or whose body this driver does not read,
+ * fails the case before its session, naming the model and the API.
  */
 function chainCase(model: ChainModel): CaptureCase {
+  const selector = selectorOf(model);
   return {
-    name: `chain: ${selectorOf(model)}`,
+    name: `chain: ${selector}`,
     run: async (setup) => {
+      if (!isWireApi(model.api)) {
+        fail(
+          model.midConversationSystem
+            ? `${selector}: Oh My Pi's catalogue gives it the API ${model.api}, whose body this driver does not read`
+            : `${selector}: Oh My Pi's catalogue gives it the API ${model.api} and no system message inside the conversation, and pi-legion ends the top-level system prompt of no request on that API with the approval message (TOP_LEVEL, src/approval-message.ts)`
+        );
+      }
+      setup.note(
+        `${selector}: ${model.api}, and Oh My Pi's catalogue ${model.midConversationSystem ? "sets" : "does not set"} its compat.supportsMidConversationSystem`
+      );
       const { pane, requests, answer, mark } = await chainSession(
         setup,
         model,
-        `chain-${model.id}`
+        `chain-${model.provider}-${model.id}`
       );
       holdsNoText(requests.slice(0, mark), setup.words, "before the entry");
       const after = requests.slice(mark);
@@ -2353,17 +2489,21 @@ function chainCase(model: ChainModel): CaptureCase {
 }
 
 /**
- * The flag-off negative control on one model of `CHAIN` that takes no system message inside the
- * conversation, for the plugins of a revision from before pi-legion put the approval message at
- * the end of the top-level system prompt: the first request after the entry holds the message as
- * a user message of the conversation, and no request of the session holds it in its top-level
- * system prompt.
+ * The flag-off negative control on one model of the architect's chain that takes no system message
+ * inside the conversation, as Oh My Pi's catalogue gives it, for the plugins of a revision from
+ * before pi-legion put the approval message at the end of the top-level system prompt: the first
+ * request after the entry holds the message as a user message of the conversation, and no request
+ * of the session holds it in its top-level system prompt.
  */
 function flagOffCase(model: ChainModel): CaptureCase {
   return {
     name: `flag-off negative control: ${selectorOf(model)}`,
     run: async (setup) => {
-      const { requests, answer, mark } = await chainSession(setup, model, `flag-off-${model.id}`);
+      const { requests, answer, mark } = await chainSession(
+        setup,
+        model,
+        `flag-off-${model.provider}-${model.id}`
+      );
       const first =
         mains(requests.slice(mark))[0] ??
         fail("no request of the conversation came after the entry");
@@ -2397,19 +2537,24 @@ const BACK = "Run no command: reply with the word back.";
 
 /**
  * A session on claude-opus-5-5 whose case overlay sets its fallback chain to gemini-4-neon alone
- * and leaves `retry.rateLimitWalksChain` at its default, which changes nothing for a candidate of
- * another provider: Oh My Pi defers only a same-provider Anthropic candidate while the last answer
- * carries another model's signed thinking (`#tryRetryModelFallback`,
- * `packages/coding-agent/src/session/turn-recovery.ts` at the pinned tag). Its models.yml is a
+ * and sets `retry.rateLimitWalksChain: true`, as the pod's architect role overlay does, so a rate
+ * limit walks the chain at once and cools claude-opus-5-5 for the `retry-after` the rate limit
+ * asks for (`RATE_LIMIT_COOLDOWN_S`). Left at its default, off, a rate limit whose stated wait is
+ * below `retry.maxDelayMs` holds the session on the rate-limited model, which it retries after
+ * that wait (`retry.rateLimitWalksChain` and `#routeAfterFailure`,
+ * `packages/coding-agent/src/session/turn-recovery.ts` at the pinned tag). A candidate of another
+ * provider is never deferred: Oh My Pi defers only a same-provider Anthropic candidate while the
+ * last answer carries another model's signed thinking. Its models.yml is a
  * copy of the pod's whole file whose `anthropic` provider reaches the gateway through the stand-in
  * (`PaneSpec.models`). After the design-approved entry and the request that holds the placement's
  * answer, the stand-in answers each request to that provider with a rate limit (`rateLimited`), so
  * a prompt's first request fails with no retry on claude-opus-5-5, the session falls back to
  * gemini-4-neon at once, and that prompt's run makes gemini-4-neon's two requests: a tool call, and
  * the answer after its result (a request the gateway refuses and Oh My Pi sends again with the same
- * messages counts once). Then the stand-in forwards again, the driver sets the session's model
- * back to claude-opus-5-5 with the RPC `set_model`, which also ends the fallback, and one more
- * prompt makes one request. The gemini-4-neon requests hold the text only at the end of their
+ * messages counts once). Then the stand-in forwards again, the driver waits until the cooldown the
+ * rate limit asked for has ended (`RATE_LIMIT_COOLDOWN_S`), and one more prompt makes one request,
+ * which Oh My Pi's router sends to claude-opus-5-5 again by itself, its first run after that
+ * cooldown. The gemini-4-neon requests hold the text only at the end of their
  * top-level system prompt, and the first request after the return holds the earlier placement at
  * its place with the same bytes and role `system`.
  */
@@ -2431,6 +2576,7 @@ const fallbackCase: CaptureCase = {
         models: "stub",
         overlay: [
           "retry:",
+          "  rateLimitWalksChain: true",
           "  fallbackChains:",
           `    ${CHAIN_HEAD.provider}/${CHAIN_HEAD.id}: [${selectorOf(GEMINI)}]`,
         ],
@@ -2451,11 +2597,8 @@ const fallbackCase: CaptureCase = {
         await fellBack;
         life.state.limited = false;
         limitedAnswers = life.state.limitedAnswers;
-        const switched = await life.command("set_model", {
-          provider: CHAIN_HEAD.provider,
-          modelId: CHAIN_HEAD.id,
-        });
-        if (switched.success !== true) fail(`set_model answered ${JSON.stringify(switched)}`);
+        const cooled = life.state.limitedAt + RATE_LIMIT_COOLDOWN_S * 1000 + 2000 - Date.now();
+        if (cooled > 0) await Bun.sleep(cooled);
         marks.back = await life.prompt(BACK);
       }
     );
@@ -2516,14 +2659,15 @@ const fallbackCase: CaptureCase = {
       `requests #${fallen.map((request) => request.index).join(", #")} to ${GEMINI.id}, ${distinct} requests in ${fallen.length} sends, end ${topLevelForm(firstFallen)} with the approval message and hold it nowhere else; the session holds ${geminiMarks.length} mark of version ${answer.version} on ${name}`
     );
     setup.note(
-      `after set_model, request #${first.index} to ${CHAIN_HEAD.id} holds the copy at ${placement.place} with the same bytes and role system, right before its answer`
+      `once the cooldown had ended, request #${first.index} to ${CHAIN_HEAD.id} holds the copy at ${placement.place} with the same bytes and role system, right before its answer`
     );
   },
 };
 
-/** The chain cases of the script's run, after the cases on the overlay's default model. */
-function chainCases(): CaptureCase[] {
-  return [...CHAIN.map(chainCase), fallbackCase];
+/** The chain cases of the script's run, after the cases on the overlay's default model: one on each
+ *  model of `chain`, the architect's chain as the run read it, then the fallback case. */
+function chainCases(chain: readonly ChainModel[]): CaptureCase[] {
+  return [...chain.map(chainCase), fallbackCase];
 }
 
 /** Every key path of `value`, its keys joined with dots. */
@@ -2578,8 +2722,10 @@ function fallbackChains(
  * no remote compaction (a `remoteCompaction` key anywhere, or `compaction.remoteEndpoint`) and no
  * Bedrock route (a provider of the models.yml that is one, or a model role or a fallback chain of
  * an overlay that names one), so no compaction's own request of a case goes where no payload hook
- * sees it but the ones the plan reads; and the role overlay's fallback chain of `CHAIN_HEAD` is
- * `CHAIN`. Prints only whether each key is set, never a value.
+ * sees it but the ones the plan reads; and a file of the two overlays, which a pod's architect
+ * session reads in that order through `PI_CONFIG_FILES`, chains `CHAIN_HEAD` to models
+ * (`architectChain`): the chain the chain cases run, which it notes. Prints only whether each key
+ * is set, never a value.
  */
 const routeSettingsCase: CaptureCase = {
   name: "the route's settings: no remote compaction, no Bedrock route, and the architect's chain",
@@ -2589,12 +2735,11 @@ const routeSettingsCase: CaptureCase = {
     const parsed = (file: string): Readonly<Record<string, unknown>> =>
       (Bun.YAML.parse(readFileSync(file, "utf8")) ?? {}) as Record<string, unknown>;
     const bedrock = bedrockProviders(route.gateway.file);
-    const role = parsed(route.roleOverlay);
     const set: string[] = [];
     for (const [file, value] of [
       [route.models, route.gateway.file as Readonly<Record<string, unknown>>],
       [route.overlay, parsed(route.overlay)],
-      [route.roleOverlay, role],
+      [route.roleOverlay, parsed(route.roleOverlay)],
     ] as const) {
       const paths = keyPaths(value);
       const chains = fallbackChains(value);
@@ -2628,14 +2773,13 @@ const routeSettingsCase: CaptureCase = {
       }
     }
     const head = `${CHAIN_HEAD.provider}/${CHAIN_HEAD.id}`;
-    const chain = fallbackChains(role)[head];
-    const want = CHAIN.map(selectorOf);
-    if (JSON.stringify(chain) !== JSON.stringify(want)) {
-      set.push(
-        `${route.roleOverlay} chains ${head} to ${JSON.stringify(chain)}, not to the models the chain cases run, ${want.join(", ")}`
-      );
+    const read = architectChain([route.overlay, route.roleOverlay]);
+    if (read === undefined) {
+      set.push(`neither ${route.overlay} nor ${route.roleOverlay} chains ${head} to a model`);
     } else {
-      setup.note(`${route.roleOverlay}: ${head} falls back to ${want.join(", ")}`);
+      setup.note(
+        `${read.file}: ${head} falls back to ${read.selectors.join(", ")}, the chain the chain cases run`
+      );
     }
     if (set.length > 0) fail(set.join("; "));
   },
@@ -2655,31 +2799,34 @@ const TOP_LEVEL_COMMAND =
  *  (`CONTRACT`'s rule 3). */
 const AGAIN = "Run no command: reply with the word again.";
 
-/** The wire APIs of the models the top-level capture runs. */
-type WireApi = "anthropic-messages" | "openai-completions" | "openai-responses";
+/** The wire APIs pi-legion ends the top-level system prompt of with the approval message on a model
+ *  that takes no system message inside the conversation (`TOP_LEVEL` in src/approval-message.ts),
+ *  which are the APIs whose bodies this driver reads. */
+const WIRE_APIS = ["anthropic-messages", "openai-completions", "openai-responses"] as const;
+type WireApi = (typeof WIRE_APIS)[number];
+
+function isWireApi(api: string): api is WireApi {
+  return (WIRE_APIS as readonly string[]).includes(api);
+}
 
 /** A model of the top-level capture, as the pod's models.yml names it, at the thinking level the
- *  fallback chain of the pod's architect role runs it at; claude-sonnet-5, which the chain does
- *  not name, at the level of the overlay's `per-call-claude-sonnet-5` role. */
+ *  fallback chain of the pod's architect role runs it at. */
 interface TopLevelModel {
   readonly provider: string;
   readonly id: string;
   readonly api: WireApi;
-  readonly thinking: string;
+  readonly thinking: string | undefined;
 }
 
-/** The Responses model, whose body the capture takes twice: on the pod's own models.yml, and on a
- *  copy whose entry for it flips `compat.supportsDeveloperRole`, the other form of its system
- *  prompt (`openai-responses.ts`: `developer` items for a reasoning model with the flag on,
- *  `instructions` otherwise). */
-const RESPONSES_MODEL: TopLevelModel = GPT;
-
-const TOP_LEVEL_MODELS: readonly TopLevelModel[] = [
-  { provider: "anthropic", id: "claude-sonnet-5", api: "anthropic-messages", thinking: "xhigh" },
-  GEMINI,
-  KIMI,
-  RESPONSES_MODEL,
-];
+/** The model the top-level capture runs first, beside the models of the architect's chain that
+ *  take no system message inside the conversation: claude-sonnet-5, which takes none either and
+ *  which the chain does not name, at the level of the overlay's `per-call-claude-sonnet-5` role. */
+const SONNET: TopLevelModel = {
+  provider: "anthropic",
+  id: "claude-sonnet-5",
+  api: "anthropic-messages",
+  thinking: "xhigh",
+};
 
 /** What a placeholder in a body of the top-level capture stands for: each local path, written
  *  over. */
@@ -3018,7 +3165,7 @@ async function topLevelSession(
       provider: model.provider,
       id: model.id,
       api: model.api,
-      thinking: model.thinking,
+      thinking: model.thinking ?? null,
       input: recorded.input,
       supportsMidConversationSystem: recorded.supportsMidConversationSystem ?? null,
       modelsFile: session.modelsFile,
@@ -3056,12 +3203,16 @@ async function topLevelSession(
 }
 
 /**
- * The top-level capture: one session on each model of `TOP_LEVEL_MODELS` on the pod's own
- * models.yml, then one more on the Responses model from a copy of that file, mode 0600 in the
- * run's work directory and removed once the session ends, whose entry for it flips
- * `compat.supportsDeveloperRole` to the value that gives the other form of its system prompt
- * than its first body showed. No case runs, and nothing is asserted of an approval message.
- * Answers the exit status: 0 when every session wrote its body, and 1 otherwise.
+ * The top-level capture: one session on claude-sonnet-5 (`SONNET`) and one on each model of the
+ * architect's chain as the run reads it (`architectChain`, `catalogue`) that takes no system message
+ * inside the conversation, on the pod's own models.yml; then one more on each of those on
+ * `openai-responses` from a copy of that file, mode 0600 in the run's work directory and removed
+ * once the session ends, whose entry for it flips `compat.supportsDeveloperRole` to the value that
+ * gives the other form of its system prompt than its first body showed (`openai-responses.ts`:
+ * `developer` items for a reasoning model with the flag on, `instructions` otherwise). A model of
+ * the chain on a wire API pi-legion does not place the message on is a failed session, named with
+ * its API. No case runs, and nothing is asserted of an approval message. Answers the exit status:
+ * 0 when every session wrote its body, and 1 otherwise.
  */
 async function topLevelCapture(args: readonly string[]): Promise<number> {
   const required = (name: string): string =>
@@ -3072,9 +3223,26 @@ async function topLevelCapture(args: readonly string[]): Promise<number> {
   const binary = required("omp");
   const models = required("models");
   const overlay = required("overlay");
+  const roleOverlay = required("role-overlay");
   const work = required("work");
+  const read =
+    architectChain([overlay, roleOverlay]) ??
+    fail(
+      `neither ${overlay} nor ${roleOverlay} chains ${CHAIN_HEAD.provider}/${CHAIN_HEAD.id} to a model`
+    );
+  const chain = chainModels(read.selectors, await catalogue(binary, models, overlay), models);
+  const flagOff = chain.filter((one) => !one.midConversationSystem);
+  const unplaced = flagOff.filter((one) => !isWireApi(one.api));
+  const topLevel: TopLevelModel[] = [
+    SONNET,
+    ...flagOff.flatMap((one) =>
+      isWireApi(one.api)
+        ? [{ provider: one.provider, id: one.id, api: one.api, thinking: one.thinking }]
+        : []
+    ),
+  ];
   const pod = (Bun.YAML.parse(readFileSync(models, "utf8")) ?? {}) as ModelsFile;
-  for (const model of TOP_LEVEL_MODELS) modelEntry(pod, model, models);
+  for (const model of topLevel) modelEntry(pod, model, models);
   const keys = providerKeys(pod);
   const run: TopLevelRun = {
     binary,
@@ -3089,7 +3257,14 @@ async function topLevelCapture(args: readonly string[]): Promise<number> {
   console.log(
     `   ${run.omp} (${run.build}) with the recorder alone, no plugin, on ${models} and the overlay ${overlay}`
   );
+  console.log(`   ${chainLine(read.file, chain, models)}`);
   const failed: string[] = [];
+  for (const one of unplaced) {
+    failed.push(
+      `top-level capture: ${selectorOf(one)}: Oh My Pi's catalogue gives it the API ${one.api}, and pi-legion ends the top-level system prompt of no request on that API with the approval message (TOP_LEVEL, src/approval-message.ts)`
+    );
+    console.log(`FAIL ${failed.at(-1)}`);
+  }
   const started = Date.now();
   const once = async (
     session: TopLevelSession,
@@ -3118,34 +3293,38 @@ async function topLevelCapture(args: readonly string[]): Promise<number> {
       }
     }
   };
-  let own: SystemPromptAt | undefined;
-  for (const model of TOP_LEVEL_MODELS) {
-    const at = await once(
+  // Each Responses model, with where its body on the pod's own models.yml held the system prompt.
+  const responses: { readonly model: TopLevelModel; readonly own: SystemPromptAt | undefined }[] =
+    [];
+  for (const model of topLevel) {
+    const own = await once(
       { model, models, modelsFile: "the pod's own models.yml", stem: model.id },
       ""
     );
-    if (model === RESPONSES_MODEL) own = at;
+    if (model.api === "openai-responses") responses.push({ model, own });
   }
-  const flippedName = `top-level capture: ${RESPONSES_MODEL.provider}/${RESPONSES_MODEL.id}, its developer role flipped`;
-  if (own === undefined) {
-    failed.push(
-      `${flippedName}: not run, since the session on the pod's own models.yml wrote no body`
-    );
-    console.log(`FAIL ${failed.at(-1)}`);
-  } else {
+  for (const { model, own } of responses) {
+    const flippedName = `top-level capture: ${model.provider}/${model.id}, its developer role flipped`;
+    if (own === undefined) {
+      failed.push(
+        `${flippedName}: not run, since the session on the pod's own models.yml wrote no body`
+      );
+      console.log(`FAIL ${failed.at(-1)}`);
+      continue;
+    }
     const developerRole = own.form === "instructions";
     const copy = path.join(work, "top-level-models.yml");
     // JSON is YAML: the pod's file, its entry for the model flipped.
-    await writeFile(copy, JSON.stringify(withDeveloperRole(pod, RESPONSES_MODEL, developerRole)), {
+    await writeFile(copy, JSON.stringify(withDeveloperRole(pod, model, developerRole)), {
       mode: 0o600,
     });
     try {
       await once(
         {
-          model: RESPONSES_MODEL,
+          model,
           models: copy,
-          modelsFile: `a copy of the pod's models.yml whose ${RESPONSES_MODEL.id} entry sets compat.supportsDeveloperRole to ${developerRole}`,
-          stem: `${RESPONSES_MODEL.id}-developer-role-${developerRole}`,
+          modelsFile: `a copy of the pod's models.yml whose ${model.id} entry sets compat.supportsDeveloperRole to ${developerRole}`,
+          stem: `${model.id}-developer-role-${developerRole}`,
           form: developerRole ? "leading developer items" : "instructions",
         },
         `, compat.supportsDeveloperRole ${developerRole}`
@@ -3154,7 +3333,7 @@ async function topLevelCapture(args: readonly string[]): Promise<number> {
       await rm(copy, { force: true });
     }
   }
-  const sessions = TOP_LEVEL_MODELS.length + 1;
+  const sessions = unplaced.length + topLevel.length + responses.length;
   console.log(
     `${failed.length} of the ${sessions} sessions failed; the run took ${Math.round((Date.now() - started) / 1000)}s`
   );
@@ -3177,13 +3356,15 @@ function flag(args: readonly string[], name: string): string | undefined {
 }
 
 /**
- * The script's run: the route's check, the route's settings (`routeSettingsCase`), then every case
- * on the overlay's default model and the chain cases (`chainCases`), or with `--entries
- * chain-flag-off` the flag-off negative control (`flagOffCase`) on each model of `CHAIN` that takes
- * no system message inside the conversation, each list cut to the cases `--only` names; or, with
- * `--entries top-level-capture`, the top-level capture alone (`topLevelCapture`). Answers the exit
- * status: 0 when every case passed, or under `--negative-control` when the run sent requests and
- * none of them holds an approval message, and 1 otherwise.
+ * The script's run: the route's check, the architect's chain read from the two overlays
+ * (`architectChain`) with what Oh My Pi's catalogue gives each of its models (`catalogue`), the
+ * route's settings (`routeSettingsCase`), then every case on the overlay's default model and the
+ * chain cases (`chainCases`), or with `--entries chain-flag-off` the flag-off negative control
+ * (`flagOffCase`) on each model of that chain that takes no system message inside the
+ * conversation, each list cut to the cases `--only` names; or, with `--entries
+ * top-level-capture`, the top-level capture alone (`topLevelCapture`). Answers the exit status: 0
+ * when every case passed, or under `--negative-control` when the run sent requests and none of
+ * them holds an approval message, and 1 otherwise.
  */
 async function main(args: readonly string[]): Promise<number> {
   const required = (name: string): string =>
@@ -3200,17 +3381,31 @@ async function main(args: readonly string[]): Promise<number> {
       "--negative-control and --entries chain-flag-off are two negative controls: run each alone"
     );
   }
+  const binary = required("omp");
   const models = required("models");
   const overlay = required("overlay");
+  const roleOverlay = required("role-overlay");
   const gateway = podGateway(models);
   const model = overlayDefault(overlay, gateway, models);
-  for (const one of CHAIN) modelEntry(gateway.file, one, models);
+  // No chain read: the route's settings, the first case, fail and name it.
+  const read = architectChain([overlay, roleOverlay]);
+  const chain =
+    read === undefined
+      ? []
+      : chainModels(read.selectors, await catalogue(binary, models, overlay), models);
+  const takesNone = chain.filter((one) => !one.midConversationSystem);
+  if (flagOff && read !== undefined && takesNone.length === 0) {
+    fail(
+      `${chainLine(read.file, chain, models)}; none takes no system message inside the conversation, so the flag-off negative control has no session to run`
+    );
+  }
   const listed = flagOff
-    ? CHAIN.filter((one) => !one.midConversationSystem).map(flagOffCase)
-    : [...captureCases(entries), ...chainCases()];
+    ? takesNone.map(flagOffCase)
+    : [...captureCases(entries), ...chainCases(chain)];
   const only = flag(args, "only");
   const picked = only === undefined ? listed : listed.filter((one) => one.name.startsWith(only));
-  if (picked.length === 0) fail(`--only ${only} names no case of this run`);
+  if (only !== undefined && picked.length === 0) fail(`--only ${only} names no case of this run`);
+  if (read !== undefined) console.log(`   ${chainLine(read.file, chain, models)}`);
   console.log(
     flagOff
       ? `   the route: ${models}; the flag-off negative control runs ${picked.length} sessions on the models of the architect's fallback chain that take no system message inside the conversation`
@@ -3218,9 +3413,9 @@ async function main(args: readonly string[]): Promise<number> {
   );
   const sent: Sent[] = [];
   const base = {
-    binary: required("omp"),
+    binary,
     nats: required("nats"),
-    route: { kind: "pod", models, gateway, overlay, roleOverlay: required("role-overlay") },
+    route: { kind: "pod", models, gateway, overlay, roleOverlay },
     plugins: { envoy: required("envoy"), legion: required("legion") },
     reverse: false,
     words: await approvalWords(),
