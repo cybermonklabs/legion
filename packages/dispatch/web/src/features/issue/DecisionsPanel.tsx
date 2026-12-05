@@ -32,7 +32,7 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import { decisionHeadingTree, useDecisionHeadingWords } from "./decision-heading";
 
 /** The word that opens the paragraph the server reads as a decision's doubt
@@ -258,7 +258,7 @@ function TabDecision({
   /** Whether the card takes the decision's Keep and Change: in its section, on an open issue. */
   writes: boolean;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issueKey, documentId);
+  const source = documentSourceOf(documentId, issueKey);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
   const props: DecisionCardProps = {

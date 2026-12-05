@@ -20,7 +20,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
@@ -182,7 +182,9 @@ export interface HistoryInput {
    *  is gone; and while the blocks are not known, by `main`'s word for the block alone, since
    *  whether it is gone is not known yet (`historyLine`). */
   readonly blocks: ReadonlyMap<string, HistoryBlock> | undefined;
-  readonly comments: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[] | undefined;
+  readonly comments:
+    | readonly (Comment & Pick<CommentWithTrees, "body_tree" | "question_document">)[]
+    | undefined;
   readonly events: readonly DispatchEvent[];
   /** `user_issue_state.last_read_seq`: the reader's read mark. */
   readonly lastReadSeq: number;
@@ -243,7 +245,7 @@ export function historyBlocks(
     blocks.set(check.block_id, {
       node: {
         id: check.block_id,
-        source: textSourceOf("artifact", check.artifact_id, issueKey, check.artifact_id),
+        source: documentSourceOf(check.artifact_id, issueKey),
         text: check.text,
         tree: check.text_tree,
         type: "check",

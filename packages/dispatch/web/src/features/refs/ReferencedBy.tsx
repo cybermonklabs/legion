@@ -28,7 +28,7 @@ import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
-import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, type TextSource } from "./text-references";
 
 const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
@@ -256,25 +256,6 @@ const BODY_NODE_KINDS: readonly string[] = ["ask", "block", "comment", "message"
  *  its title or name, which is one line of text already. */
 function excerptIsBody(edge: GraphEdge): boolean {
   return edge.excerpt?.block_id !== undefined || BODY_NODE_KINDS.includes(edge.node.kind);
-}
-
-/** The record a body excerpt is the head of, where the citing node is one a `TextSource` names:
- *  an ask, a comment or a message, or a document. A citing block is a block of its holder - a
- *  comment, an ask, a message or a document - which the node carries as its `parent`
- *  (`refs/graph.go`), so its excerpt is the holder's text and a `#id` in it names a question of
- *  the holder's document. A citing comment, ask or message names its document for this reader
- *  (`question_document`), and so does the holder of a citing block of one, on the `parent` that
- *  names it; a document is its own. */
-function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
-  const holder = node.kind === "block" ? node.parent : node;
-  if (holder === null) return undefined;
-  const kind = textSourceKind(holder.kind);
-  return textSourceOf(
-    kind,
-    holder.id,
-    node.issue_key,
-    kind === "artifact" ? holder.id : holder.question_document
-  );
 }
 
 function Excerpt({

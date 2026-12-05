@@ -25,7 +25,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -102,11 +102,9 @@ export function DecisionCard({
   // person (R5) - leaves the heading as plain words.
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
-  const source = textSourceOf(
-    "artifact",
+  const source = documentSourceOf(
     item.documentId,
-    route !== undefined && "key" in route ? route.key : undefined,
-    item.documentId
+    route !== undefined && "key" in route ? route.key : undefined
   );
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.

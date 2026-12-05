@@ -34,10 +34,8 @@ test("an earlier answer's chosen options are drawn from the trees of their label
     <MemoryRouter>
       <AskAnswerHistory
         answers={answers}
-        askId="ask-1"
-        issue="CORE-1"
-        questionDocument={null}
         renderText={markdownText}
+        source={{ document: null, id: "ask-1", issue: "CORE-1", kind: "ask" }}
       />
     </MemoryRouter>
   );

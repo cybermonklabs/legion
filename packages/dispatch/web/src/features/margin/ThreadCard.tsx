@@ -220,6 +220,7 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  const source = textSourceOf("comment", comment.id, comment.issue_key, comment.question_document);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -260,7 +261,7 @@ function CommentBody({
         <PostBody
           deleted={deleted}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+          source={source}
           surface="margin-comment-body"
           tree={comment.body_tree}
         />
@@ -273,12 +274,7 @@ function CommentBody({
               <PostBody
                 deleted={deleted}
                 markdown={comment.body}
-                source={textSourceOf(
-                  "comment",
-                  comment.id,
-                  comment.issue_key,
-                  comment.question_document
-                )}
+                source={source}
                 surface="margin-comment-body"
                 tree={comment.body_tree}
               />

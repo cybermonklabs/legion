@@ -130,11 +130,6 @@ function linked(container: HTMLElement): string[] {
   );
 }
 
-/** The question-map reads a row made, as `[kind, id]`, in the order it made them. */
-function reads(getReferenceQuestions: Mock<typeof api.getReferenceQuestions>): string[][] {
-  return getReferenceQuestions.mock.calls.map(([kind, id]): string[] => [kind, id]);
-}
-
 const documentText: TextSource = {
   document: "doc-1",
   id: "doc-1",
@@ -157,7 +152,7 @@ test("a `#id` naming a copied question block names the ask it was copied from", 
   try {
     await waitFor(() => expect(linked(view.container)).toEqual(["dispatch://CORE-7/ask/ask-9"]));
     // A document's own text names itself: its map is read once, and nothing else.
-    expect(reads(getReferenceQuestions)).toEqual([["artifact", "doc-1"]]);
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "doc-1"]]);
   } finally {
     view.unmount();
   }
@@ -204,7 +199,7 @@ test("a comment's `#id` resolves against the document its read names, not its is
     await waitFor(() =>
       expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
     );
-    expect(reads(getReferenceQuestions)).toEqual([["artifact", "design-1"]]);
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "design-1"]]);
   } finally {
     view.unmount();
   }
@@ -242,7 +237,7 @@ test("two texts whose reads name one document read its map once", async () => {
         "dispatch://CORE-1/ask/ask-spec",
       ])
     );
-    expect(reads(getReferenceQuestions)).toEqual([["artifact", "spec-1"]]);
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
   } finally {
     view.unmount();
   }
@@ -287,7 +282,7 @@ test("a text no read named reads its source's binding, then the document it name
     await waitFor(() =>
       expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
     );
-    expect(reads(getReferenceQuestions)).toEqual([
+    expect(getReferenceQuestions.mock.calls).toEqual([
       ["comment", "comment-1"],
       ["artifact", "design-1"],
     ]);
@@ -331,7 +326,7 @@ test("a live-only text drawn twice and drawn again reads its source's binding on
         "dispatch://CORE-1/ask/ask-spec",
       ])
     );
-    expect(reads(getReferenceQuestions)).toEqual([
+    expect(getReferenceQuestions.mock.calls).toEqual([
       ["message", "message-1"],
       ["artifact", "spec-1"],
     ]);

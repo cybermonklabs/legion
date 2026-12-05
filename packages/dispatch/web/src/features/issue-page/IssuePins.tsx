@@ -280,10 +280,11 @@ interface PinnedRecord {
 /** A pin's line: its record's one line, as the outline draws a node's (`node-line.tsx`'s
  *  `useNodeLine`) - its first line, projected from the server's reading of its text where the
  *  read sent one and from its text as stored otherwise, each reference in it read as its
- *  target's name, and cut by R1's first-line rule - with the record as the source its references
- *  are read against. Nothing of it until the projection has answered, and the page's word for
- *  the pin's kind where the line holds no words. A pin no read holds the record of is drawn by
- *  `IssuePins` itself, so the projection runs only for a record there is. */
+ *  target's name, and cut by R1's first-line rule. Of the record's source the line reads only
+ *  the issue the record is on (`source.issue`), which each role in it is read by. Nothing of it
+ *  until the projection has answered, and the page's word for the pin's kind where the line
+ *  holds no words. A pin no read holds the record of is drawn by `IssuePins` itself, so the
+ *  projection runs only for a record there is. */
 function PinLine({
   id,
   issueKey,

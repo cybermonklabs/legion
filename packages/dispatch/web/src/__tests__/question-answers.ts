@@ -45,7 +45,7 @@ const namedAsk = {
  *  row answers (`question_document`), and the document every other record is bound to, whose
  *  map declares nothing. */
 export const NAMED_DOCUMENT = "the-document";
-export const OTHER_DOCUMENT = "another-document";
+const OTHER_DOCUMENT = "another-document";
 
 /**
  * Answers the reads a `#q2` is named through, for the text of one record alone: that record's

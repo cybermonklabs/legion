@@ -1204,9 +1204,7 @@ const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
  * belongs to, for a text whose document no read named, so nothing else reads it again but an
  * event this build cannot read (`unknownEventTargets`) that names that document, or names its
  * issue where a read the page holds lists that document. The whole-cache refresh after a gap
- * (`refreshQueries` with no targets) reads every document's map and the reads that name each
- * text's document, and passes a source's read by (`isSourceBindingQuery` in
- * `api/query-refresh.ts`).
+ * passes a source's read by (`isSourceBindingQuery` in `api/query-refresh.ts` says why).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {

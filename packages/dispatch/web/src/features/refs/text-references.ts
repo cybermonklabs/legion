@@ -3,6 +3,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
+import type { GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode } from "./code-ranges";
 import { countReferenceRead } from "./reference-reads";
@@ -83,8 +84,8 @@ export interface TextReferenceNeeds {
  *  server's to say (`refs.ScopeOf`), and the read that answered the record says it for its
  *  reader (`document`): the document itself, the document an ask or a comment is written on or
  *  anchored to, an issue message's spec. Text that is no record's - an agent's conversation, a
- *  broadcast, a search hit - names no source and gets no `#id` links, which is right: a `#id`
- *  there declares nothing. */
+ *  broadcast - names no source and gets no `#id` links, which is right: a `#id` there declares
+ *  nothing. */
 export interface TextSource {
   readonly kind: "artifact" | "ask" | "comment" | "message";
   readonly id: string;
@@ -139,6 +140,33 @@ export function textSourceOf(
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
     : { document, id, issue: issue ?? undefined, kind };
+}
+
+/** The source of a document's own text: the document `id`, on `issue`, which names itself as the
+ *  document a `#id` in it resolves against (`TextSource.document`). */
+export function documentSourceOf(
+  id: string | null | undefined,
+  issue: string | null | undefined
+): TextSource | undefined {
+  return textSourceOf("artifact", id, issue, id);
+}
+
+/** The record a graph node's excerpt is the head of, where the node is one a `TextSource` names:
+ *  an ask, a comment or a message, or a document. A block is a block of its holder - a comment,
+ *  an ask, a message or a document - which the node carries as its `parent` (`refs/graph.go`), so
+ *  its excerpt is the holder's text and a `#id` in it names a question of the holder's document.
+ *  A comment, ask or message names its document for this reader (`question_document`), and so
+ *  does the holder of a block of one, on the `parent` that names it; a document is its own. */
+export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
+  const holder = node.kind === "block" ? node.parent : node;
+  if (holder === null) return undefined;
+  const kind = textSourceKind(holder.kind);
+  return textSourceOf(
+    kind,
+    holder.id,
+    node.issue_key,
+    kind === "artifact" ? holder.id : holder.question_document
+  );
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a

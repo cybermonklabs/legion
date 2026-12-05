@@ -14,7 +14,7 @@ import { RefLink } from "../refs/RefLink";
 import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
-import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useTextReferences } from "../refs/useTextReferences";
 import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-model";
@@ -110,12 +110,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
-      ? textSourceOf(
-          "artifact",
-          summarySpec(issueSummary?.data)?.id,
-          source.needsSpecOf,
-          summarySpec(issueSummary?.data)?.id
-        )
+      ? documentSourceOf(summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
       : source
   );
   // The issue the draft is written on, which every pill's reference is read against.

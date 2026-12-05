@@ -46,7 +46,7 @@ import {
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
-import { type TextSource, textSourceOf } from "./text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
@@ -465,7 +465,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
         <Body
           markdown={specMarkdown}
-          source={textSourceOf("artifact", spec?.id, issue.key, spec?.id)}
+          source={documentSourceOf(spec?.id, issue.key)}
           tree={specTree}
         />
       )}
@@ -511,12 +511,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
           markdown={markdown}
-          source={textSourceOf(
-            "artifact",
-            artifact.id,
-            "key" in route ? route.key : undefined,
-            artifact.id
-          )}
+          source={documentSourceOf(artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
         />
       )}
@@ -547,12 +542,10 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
+  const issue = "key" in route ? route.key : undefined;
   // The post a block of a comment or message is of, whose delete the card says in its place. The
   // card draws no word of that post, so its document is left unnamed and no question map is read.
-  const post =
-    item === undefined
-      ? undefined
-      : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined, undefined);
+  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (holder !== undefined && block === undefined && blockDeletion !== null) {
     return (
@@ -569,6 +562,12 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     return <Heading>{shortForm(route)}</Heading>;
   }
   const { node } = block;
+  // The block's text is its holder's: its document's own, or its item's, whose document the
+  // node's parent names for this reader (`question_document`).
+  const source =
+    item === undefined
+      ? documentSourceOf(artifact?.id, issue)
+      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -604,16 +603,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       {blockDeletion !== null ? (
         <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
       ) : text === undefined || text.trim() === "" ? null : (
-        <Body
-          markdown={text}
-          source={textSourceOf(
-            "artifact",
-            artifact?.id,
-            "key" in route ? route.key : undefined,
-            artifact?.id
-          )}
-          tree={textTree}
-        />
+        <Body markdown={text} source={source} tree={textTree} />
       )}
     </>
   );

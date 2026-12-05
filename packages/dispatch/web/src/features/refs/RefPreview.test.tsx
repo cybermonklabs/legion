@@ -9,6 +9,12 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -1352,6 +1358,70 @@ test("a comment or message block's card names its item and author, a comment's p
     getIssueSummary.mockRestore();
     getMessage.mockRestore();
     getComment.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// A block of a comment is the comment's text, so a `#id` in it names a question of the document
+// the comment's text belongs to, which the block node's parent names for this reader
+// (`question_document`): the card draws the `#id` as the question it names, from that
+// document's map alone. A source of the block's document, which an item's block has none of,
+// left the `#id` as the words written.
+test("a comment block's card reads a #id in its text against the document its parent names", async () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getIssue = mockIssues();
+  const answers = answerQuestionOf("comment", comment);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: {
+      ...graphNodeFields(),
+      block_id: "b2",
+      id: `comment/${comment}#b2`,
+      issue_key: "CORE-1",
+      kind: "block",
+      made_by: [{ id: "alice", kind: "user" }],
+      parent: {
+        id: comment,
+        kind: "comment",
+        question_document: NAMED_DOCUMENT,
+        ref: `dispatch://CORE-1/comment/${comment}`,
+      },
+      project: "CORE",
+      ref: `dispatch://CORE-1/comment/${comment}#b-b2`,
+      text: "Decide #q2 now.",
+    },
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/"
+        {...referenceTriggerProps({
+          block: { id: "b2" },
+          id: comment,
+          key: "CORE-1",
+          kind: "comment",
+        })}
+      >
+        the comment block
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the comment block" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() =>
+      expect(card.querySelector(`[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
+    );
+    expect(card).toHaveTextContent(`Decide ${NAMED_QUESTION} now.`);
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    answers.restore();
     getIssue.mockRestore();
   }
 });

@@ -14,7 +14,7 @@ import { ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import type { StepEntry } from "./gated-steps";
 
 /** A value drawn inside `NoTooltips` - a document's name, a version, a reviewer's reason - keeps
@@ -194,12 +194,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
     reason === null ? null : (
       <MarkdownBody
         markdown={reason}
-        source={textSourceOf(
-          "artifact",
-          entry.document?.id,
-          entry.document?.issue_key,
-          entry.document?.id
-        )}
+        source={documentSourceOf(entry.document?.id, entry.document?.issue_key)}
         surface="approval-review-reason"
         tree={approval.reason_tree}
         variant="inline"

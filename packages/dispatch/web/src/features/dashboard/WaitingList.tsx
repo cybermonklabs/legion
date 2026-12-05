@@ -29,7 +29,7 @@ import {
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
@@ -138,7 +138,7 @@ function DecisionItem({
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issue.key, documentId);
+  const source = documentSourceOf(documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
     () =>

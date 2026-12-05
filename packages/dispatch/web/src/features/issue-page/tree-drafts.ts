@@ -7,7 +7,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
@@ -348,12 +348,7 @@ function addDocumentBlocks(
       const tree = context.treeOf(reference);
       if (tree !== undefined) {
         draft.tree = tree;
-        draft.source = textSourceOf(
-          "artifact",
-          document.artifactId,
-          context.key,
-          document.artifactId
-        );
+        draft.source = documentSourceOf(document.artifactId, context.key);
       }
       if (block.type === "requirement" && document.artifactId === specId) draft.statement = true;
       // A check with no result recorded against it is in no state the results read would name,
@@ -647,7 +642,7 @@ function addDecisions(
   // against (`TreeNode.source`). The read names that document by its address, and a source
   // names a document by its id.
   const decisionsDocument = decisionsDocumentId(reads.issue.artifacts, reads.decisions);
-  const source = textSourceOf("artifact", decisionsDocument, context.key, decisionsDocument);
+  const source = documentSourceOf(decisionsDocument, context.key);
   // A decision waits for the reader's review where it is on their review list (R35), which
   // reads a statement as a requirement the coverage read holds (`coverageStatements`), the rule
   // the header's count reads too (`features/dashboard/useWaitingItems.ts`), and not as the rows
@@ -782,7 +777,7 @@ function addRequirements(
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source = held?.source ?? textSourceOf("artifact", specId, context.key, specId);
+      draft.source = held?.source ?? documentSourceOf(specId, context.key);
     }
   });
 }
@@ -837,8 +832,7 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source =
-        held?.source ?? textSourceOf("artifact", check.artifact_id, context.key, check.artifact_id);
+      draft.source = held?.source ?? documentSourceOf(check.artifact_id, context.key);
     }
     (check.results ?? []).forEach((result, index) => {
       const row = add(drafts, blank(result.id, "result", index));

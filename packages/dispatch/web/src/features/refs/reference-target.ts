@@ -172,8 +172,9 @@ export interface ReferenceTarget {
   readonly descriptionTree: DisplayTree | undefined;
   /** The document a `#id` in the text of an ask, a comment or a message target resolves against
    *  for this reader, as the target's own read named it (`question_document`,
-   *  `TextSource.document`): what a card drawing `description` names as its source's. Undefined
-   *  while that read is out, from a Dispatch older than the field, and for every other target. */
+   *  `TextSource.document`), and for a block, its holder's, which the block's graph node names on
+   *  its `parent`: what a card drawing `description` names as its source's. Undefined while that
+   *  read is out, from a Dispatch older than the field, and for every other target. */
   readonly questionDocument: string | null | undefined;
   /** The bytes route of the picture a reference to an image artifact names - the version it pins,
    *  else the latest - for a thumbnail beside the title; undefined for anything else. */
@@ -364,12 +365,8 @@ export const blockQuery = (reference: string | undefined) =>
   });
 
 /** What marks a question-map read of a source that is no document (`questionsQuery` of an ask,
- *  a comment or a message): the read that says only which document that text belongs to, kept
- *  for a text whose document no read named (`TextSource.document` undefined). The whole-cache
- *  refresh after a gap passes such a read by (`isSourceBindingQuery` in `api/query-refresh.ts`),
- *  as it passes GitHub's: a text the page holds from a read names its document on that read,
- *  which the refresh reads again, and a text held from a live frame or an older Dispatch's answer
- *  keeps the binding it was given while its document's own map is read again. */
+ *  a comment or a message), which the whole-cache refresh after a gap passes by
+ *  (`isSourceBindingQuery` in `api/query-refresh.ts` says why). */
 const SOURCE_BINDING = { sourceBinding: true } as const;
 
 /** `GET /api/v1/references/questions?kind=&id=` for one source: the server's own question map
@@ -387,26 +384,19 @@ const SOURCE_BINDING = { sourceBinding: true } as const;
  *  document and by an ask event of its block asks or of an ask its map holds; and the
  *  whole-cache refresh after a gap in the feed reads every document's map and passes each
  *  source's binding by (`isSourceBindingQuery` in `api/query-refresh.ts`). */
-export const questionsQuery = (source: TextSource | undefined) =>
+export const questionsQuery = (source: Pick<TextSource, "id" | "kind">) =>
   queryOptions({
-    queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
-      // `useQuestionMap` enables the read only for a text that names its source, so an absent
-      // one never reaches Dispatch.
-      if (source === undefined) {
-        throw new Error("the question map is read for one named source");
-      }
-      return await api.getReferenceQuestions(source.kind, source.id);
-    },
+    queryKey: ["references", "questions", source.kind, source.id] as const,
+    queryFn: async () => await api.getReferenceQuestions(source.kind, source.id),
     retry: false,
     ...EVENT_FRESH,
-    ...(source === undefined || source.kind === "artifact" ? {} : { meta: SOURCE_BINDING }),
+    ...(source.kind === "artifact" ? {} : { meta: SOURCE_BINDING }),
   });
 
 /** The read of `document`'s own question map: `questionsQuery` of the document as a source of
  *  its own, under the key every text bound to it reads it by. */
 function documentQuestionsQuery(document: string) {
-  return questionsQuery({ document, id: document, issue: undefined, kind: "artifact" });
+  return questionsQuery({ id: document, kind: "artifact" });
 }
 
 /**
@@ -1086,11 +1076,9 @@ export function useReferenceTarget(
   const questionDocument =
     kind === "ask"
       ? ask?.ask.question_document
-      : kind === "comment"
-        ? comment?.comment.question_document
-        : kind === "message"
-          ? message?.message.question_document
-          : undefined;
+      : kind === "block"
+        ? block?.node.parent?.question_document
+        : post?.question_document;
 
   let shown: ShownTarget;
   if (kind === "message") {

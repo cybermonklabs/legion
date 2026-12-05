@@ -48,30 +48,6 @@ afterEach(realClock);
 const SOURCE_ASK = "ask-1";
 const SOURCE_ASK_REFERENCE = `dispatch://CORE-1/ask/${SOURCE_ASK}`;
 
-/** The texts of the page, each as the read that answered it names its document where `named`,
- *  and as an older Dispatch's answer leaves it unnamed otherwise. */
-function textsOf(named: boolean): readonly TextSource[] {
-  return [
-    ...Array.from({ length: 40 }, (_, n) => ({ id: `c-${n}`, issue: "CORE-1", owner: "doc-d" })),
-    ...Array.from({ length: 5 }, (_, n) => ({ id: `e-${n}`, issue: "CORE-2", owner: "doc-e" })),
-    ...Array.from({ length: 5 }, (_, n) => ({ id: `f-${n}`, issue: "CORE-3", owner: "doc-f" })),
-  ].map(({ id, issue, owner }) => ({
-    document: named ? owner : undefined,
-    id,
-    issue,
-    kind: "comment" as const,
-  }));
-}
-const TEXTS = textsOf(true);
-const BOUND_TO_D = TEXTS.filter((source) => source.issue === "CORE-1");
-
-/** Each document map the page reads, once. */
-const DOCUMENT_MAPS = [
-  ["artifact", "doc-d"],
-  ["artifact", "doc-e"],
-  ["artifact", "doc-f"],
-];
-
 /** The document the server binds each text's source to (`refs.ScopeOf`): its own id for a
  *  document, else the one its comment's issue gives it here. */
 function documentOf(kind: string, id: string): string {
@@ -89,6 +65,30 @@ function documentOf(kind: string, id: string): string {
   }
   throw new Error(`no text of this page has the source ${kind} ${id}`);
 }
+
+/** The texts of the page, each as the read that answered it names its document where `named`,
+ *  and as an older Dispatch's answer leaves it unnamed otherwise. */
+function textsOf(named: boolean): readonly TextSource[] {
+  return [
+    ...Array.from({ length: 40 }, (_, n) => ({ id: `c-${n}`, issue: "CORE-1" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `e-${n}`, issue: "CORE-2" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `f-${n}`, issue: "CORE-3" })),
+  ].map(({ id, issue }) => ({
+    document: named ? documentOf("comment", id) : undefined,
+    id,
+    issue,
+    kind: "comment" as const,
+  }));
+}
+const TEXTS = textsOf(true);
+const BOUND_TO_D = TEXTS.filter((source) => source.issue === "CORE-1");
+
+/** Each document map the page reads, once. */
+const DOCUMENT_MAPS = [
+  ["artifact", "doc-d"],
+  ["artifact", "doc-e"],
+  ["artifact", "doc-f"],
+];
 
 /** The page on `client`: each of `texts` in a section of its own, the one named by `without`
  *  left out. */
