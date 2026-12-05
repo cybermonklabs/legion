@@ -23,6 +23,7 @@
       "!!packages/dispatch/e2e/__recordings__",
       "!!packages/daemon/internal/runtime/sandbox/testdata/golden",
       "!!packages/envoy/internal/dispatch/asof/testdata",
+      "!!packages/envoy/internal/dispatch/docs/testdata",
       "!!packages/envoy/internal/dispatch/pmdoc/testdata",
       "!!packages/envoy/internal/dispatch/text/testdata",
       "!!packages/contracts/src/dashboard-pages.json",

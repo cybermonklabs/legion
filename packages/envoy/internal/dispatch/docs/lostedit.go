@@ -248,11 +248,20 @@ func (c *lossCheck) lost(doc *crdt.Doc) ([]int, error) {
 	if c == nil || doc == nil {
 		return nil, nil
 	}
+	return c.lostInFragment(doc.GetXmlFragment(fragmentName))
+}
+
+// lostInFragment is lost over a fragment the caller already holds, taking no document lock so it
+// runs inside crdt.Doc.View (lostAtStoredHead).
+func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
+	if c == nil || fragment == nil {
+		return nil, nil
+	}
 	written := make(map[string]struct{}, len(c.inserted))
 	for block := range c.inserted {
 		written[block] = struct{}{}
 	}
-	held, err := pmdoc.AuthoredTextRuns(doc.GetXmlFragment(fragmentName), c.client, c.since, written)
+	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
