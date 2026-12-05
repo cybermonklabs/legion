@@ -151,6 +151,9 @@ var storeWriteCallSites = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	// The seed's deliveries: the delivered_to the outbox states of each session an event about a
+	// comment or a message reached, appended after the batch's owner locks and its events.
+	"cmd/dispatch-seed/write_deliveries.go#writeDeliveries": "cmd/dispatch-seed#TestTheSeedsDeliveryWriteTakesTheStoreLockOrder",
 	// The backfill command's five batches: the blocks, the block references and the comments
 	// written before the store existed, the role and page nodes of the roles the census holds to
 	// one (addressedRoles), and the session nodes of the sessions it holds to one

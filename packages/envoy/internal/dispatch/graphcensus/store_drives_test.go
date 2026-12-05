@@ -470,7 +470,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: seedCommentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_items.go#writeComments", "cmd/dispatch-seed/write_items.go#stateAtSentinel",
-			"cmd/dispatch-seed/write_items.go#writeMessages",
+			"cmd/dispatch-seed/write_items.go#writeMessages", "cmd/dispatch-seed/write_deliveries.go#writeDeliveries",
 			"graphstore/write.go#Write"},
 		Drive: func(t *testing.T) {
 			t.Helper()
@@ -485,7 +485,9 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		// The comments, as the comment path states one, in their project, their meaning tuples and
 		// citations, and the messages, which the seed writes after its comments, with their author,
 		// parent, meaning tuples and citations; the body blocks of both with their links, and each
-		// author's part in the thread written to with the read mark the write moves.
+		// author's part in the thread written to with the read mark the write moves; and, after
+		// them, the delivered_to of each session a delivery's event about a comment or a message
+		// reached, as the outbox states it (writeDeliveries), which bus_delivery counts.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -497,6 +499,8 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindComment, graphstore.TupleRepliesTo}:      {"reply"},
 			{graphstore.KindComment, graphstore.TuplePartOf}:         {"reply"},
 			{graphstore.KindComment, graphstore.TupleMentions}:       {"citation"},
+			{graphstore.KindComment, graphstore.TupleDeliveredTo}:    {"bus_delivery"},
+			{graphstore.KindMessage, graphstore.TupleDeliveredTo}:    {"bus_delivery"},
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeProject}:    {graphstore.KindMessage},
