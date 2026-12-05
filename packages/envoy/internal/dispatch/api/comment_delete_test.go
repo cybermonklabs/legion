@@ -833,6 +833,7 @@ func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *test
 	const phrase = "zarquonquokkatelemetry"
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": phrase + " calibration drifted overnight."}, "alice")
 	refreshTermStats(t, database, "TEST")
+	indexRelatedItems(t, database)
 	check := map[string]any{"title": phrase + " calibration", "keywords_only": true}
 	first := keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {

@@ -16,11 +16,15 @@ import (
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
 // arms search (api/search.go, buildSearchKeywordLegs). Search's broadening word counts
 // (api/search_request.go, searchRarestWords) read it through search_items_search, and the keyword
-// arms move onto it later. Two writers keep it, and only these two: the worker, which takes the
-// queue 20261201082432's triggers fill
-// inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+// arms move onto it later. This build's writers keep it, and the term statistics beside it
+// (20261202123349), through one path: the worker, which takes the event log above its cursor, the
+// `keyword` marks of the writes that append no event and the queue 20261201082432's triggers fill
+// (SearchItemsIndex, in search_items_index.go), the fill, which walks every item once
+// (FillSearchItems), and the rebuilds and the refill of the statistics and the table
+// (RebuildSearchItemsTerms, RefillSearchItems). The release before's worker drains the queue alone
+// (DrainSearchItemsQueue) and writes no statistics. All of them write from the same per-kind read
+// (searchItemSources), compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write
+// through the same upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -101,10 +105,11 @@ func documentNameExtension(name string) (stem, extension string) {
 // key the fill walks it by.
 //
 // The statement answers, in this order: id, project_key, issue_key, author as text, written_at,
-// node_kind, node_id, the two parts the name is made of (nameParts), text, and search as text;
-// the item's kind is the source's (readSearchItems). A vector's text form reads back as the same
-// vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
-// an author's jsonb does the same.
+// node_kind, node_id, the two parts the name is made of (nameParts), text, search as text, and
+// title_lexemes as text; the item's kind is the source's (readSearchItems). A vector's text form
+// reads back as the same vector (`::tsvector`), and an array's as the same array (`::text[]`),
+// which is how each crosses Go to the upsert without a codec of its own, and an author's jsonb
+// does the same.
 type searchItemSource struct {
 	kind string
 	// selected is the select list and the from clause, with no where.
@@ -129,41 +134,69 @@ type searchItemSource struct {
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-// searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
-// are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
-// the functions that make the kind's search column today, and each vector the vector today's arm
-// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
+// searchItemSources are the five kinds in the order the fill walks them. Each one's from and
+// where are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
+// the functions that make the kind's search column today, and each vector computed here by the
+// expression the kind's trigger computes it by today, so a row's vector is the one the trigger
+// wrote for the same text, and the table needs no trigger's column to fill it:
+//
+//   - an issue's, issues_search's and artifact_versions_issues_search's (20261105145242,
+//     20261124034909): issue_search_vector of its key, its title and issue_embedding_spec, the
+//     markdown of its primary document's latest version. Its title_lexemes is
+//     title_lexemes(title), which issues_search writes into issues.title_lexemes (0088); every
+//     other kind's is null.
+//   - a document's, artifact_versions_search's (20261121060636), which
+//     artifact_versions_document_search copies into document_search (20261101182454):
+//     search_vector of the empty head and search_document_text(markdown), of its latest version
+//     that holds markdown. That version is read from artifact_versions by its (artifact_id,
+//     number) key, as the trigger's guard and its `excluded.number >= document_search.number`
+//     choose the one document_search holds, and its created_at is the row's written time, as
+//     document_search's is that version's.
+//   - a comment's and a message's, comments_search's and messages_search's (0087): search_vector
+//     of the empty head and search_text(body).
+//   - an ask's, asks_search's (0087): search_vector of the empty head and search_text of the
+//     question, a space and ask_search_suffix(options, answer).
+//
+// A per-table column holds the vector its function made when the row was last written, so where
+// a later migration changed a function and rewrote no stored vector (20261121060636 changed
+// search_document_text), an item not written since can hold a vector its row here, made by the
+// function as it stands, does not equal. A document's name and slug are in its text and its name,
+// and not in its vector, as they are not in the vector today's arm matches: a vector of the two
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
+// search_vector would then keep only the markdown's first half. A text a source uses twice, an
+// issue's spec or a post's body, is made once in a lateral (`offset 0` keeps the planner from
+// folding it back into each use). A strict function is never handed a null: a null spec is the
+// empty spec, and a null vector the empty vector.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
 		selected: `
 		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
-		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
-		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || search_document_text(coalesce(spec.markdown, '')),
+		       coalesce(issue_search_vector(i.key, i.title, spec.markdown), ''::tsvector)::text,
+		       title_lexemes(i.title)::text
+		  from issues i
+		  cross join lateral (select issue_embedding_spec(i.key) as markdown offset 0) spec`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 	},
 	{
 		kind: "document",
 		selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || latest.body,
+		       coalesce(search_vector('', latest.body), ''::tsvector)::text,
+		       null
 		  from artifacts a
 		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
+		  cross join lateral (
+		    select v.created_at, search_document_text(v.markdown) as body
+		      from artifact_versions v
+		     where v.artifact_id = a.id and v.markdown is not null
+		     order by v.number desc
+		     limit 1) latest`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
@@ -174,11 +207,13 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
-		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from comments c
 		  left join issues i on i.key = c.issue_key
-		  left join artifacts a on a.id = c.artifact_id`,
+		  left join artifacts a on a.id = c.artifact_id
+		  cross join lateral (select search_text(c.body) as text offset 0) body`,
 		key: "c.id", keyType: "uuid",
 	},
 	{
@@ -187,11 +222,13 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
-		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from asks k
 		  left join issues i on i.key = k.issue_key
-		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
+		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+		  cross join lateral (select search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)) as text offset 0) body`,
 		key: "k.id", keyType: "uuid",
 	},
 	{
@@ -200,10 +237,12 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
-		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from messages m
-		  join issues i on i.key = m.issue_key`,
+		  join issues i on i.key = m.issue_key
+		  cross join lateral (select search_text(m.body) as text offset 0) body`,
 		key: "m.id", keyType: "uuid",
 	},
 })
@@ -259,6 +298,8 @@ type searchItem struct {
 	writtenAt                    time.Time
 	nodeKind, nodeID, name, text string
 	search                       string
+	// titleLexemes is an issue's title_lexemes as text, nil for every other kind.
+	titleLexemes *string
 }
 
 // readSearchItems runs one of source's statements and answers its rows, each of source's kind and
@@ -274,7 +315,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 		item := searchItem{kind: source.kind}
 		var first, second string
 		if err := rows.Scan(&item.id, &item.projectKey, &item.issueKey, &item.author, &item.writtenAt,
-			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.search); err != nil {
+			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.search, &item.titleLexemes); err != nil {
 			return nil, fmt.Errorf("read a %s item: %w", source.kind, err)
 		}
 		if source.nameParts != nil {
@@ -288,31 +329,73 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
+// searchItemsSchema is which of the two later additions to the search table the schema holds:
+// titleLexemes, the column search_items.title_lexemes (20261202123347), and statistics, the term
+// statistics beside the table (20261202123349). This build's boot migrates past both before any
+// writer of the table runs, so the worker, the release before's drain and the refill write both
+// (searchItemsLatest) and read no catalogue. The fill alone reads which the schema holds, in each
+// of its batches (fillSearchItemsSchemaQuery), since it also runs on the schema of
+// 20261201082432, which holds neither: that is the newest migration of the release whose server
+// fills the table, and a store migrated as a deployment was is filled there before it meets
+// 20261202203342's guard (cmd/dispatch's fillTheSearchTable, and api's
+// requireNoMigrationRewritesAPassStoredBeforeTheRule).
+type searchItemsSchema struct{ titleLexemes, statistics bool }
+
+// searchItemsLatest is the schema this build migrates to, which holds both additions.
+var searchItemsLatest = searchItemsSchema{titleLexemes: true, statistics: true}
+
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
 // whose row holds every value already writes nothing - the `where` refuses the update - so a
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row will cost an entry in the bm25 index a later release builds on the table.
-const upsertSearchItemsQuery = `
-	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+//
+// upsertSearchItemsBeforeTitleLexemesQuery is the same statement over a table 20261202123347 has
+// not added title_lexemes to: it names no title_lexemes and binds no $12. Only the fill writes
+// it, on such a schema (searchItemsSchema).
+var (
+	upsertSearchItemsQuery                   = upsertSearchItemsStatement(true)
+	upsertSearchItemsBeforeTitleLexemesQuery = upsertSearchItemsStatement(false)
+)
+
+// upsertSearchItemsStatement is the text of upsertSearchItemsQuery, with title_lexemes in each of
+// its lists where titleLexemes says so and in none of them where it does not, so the two forms
+// differ in that column alone.
+func upsertSearchItemsStatement(titleLexemes bool) string {
+	ifTitleLexemes := func(text string) string {
+		if titleLexemes {
+			return text
+		}
+		return ""
+	}
+	return `
+	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search` +
+		ifTitleLexemes(`, title_lexemes`) + `)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector
+	       u.search::tsvector` + ifTitleLexemes(`, u.title_lexemes::text[]`) + `
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
-	              $9::text[], $10::text[], $11::text[])
-	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+	              $9::text[], $10::text[], $11::text[]` + ifTitleLexemes(`, $12::text[]`) + `)
+	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search` +
+		ifTitleLexemes(`, title_lexemes`) + `)
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
-	       name = excluded.name, text = excluded.text, search = excluded.search
+	       name = excluded.name, text = excluded.text, search = excluded.search` +
+		ifTitleLexemes(`, title_lexemes = excluded.title_lexemes`) + `
 	 where (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
-	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search)
+	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search` +
+		ifTitleLexemes(`, search_items.title_lexemes`) + `)
 	       is distinct from
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
-	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
+	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search` +
+		ifTitleLexemes(`, excluded.title_lexemes`) + `)`
+}
 
-// upsertSearchItems writes items and answers how many rows it inserted or changed.
-func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
+// upsertSearchItems writes items in the form schema's table holds, upsertSearchItemsQuery or, on
+// a table with no title_lexemes, upsertSearchItemsBeforeTitleLexemesQuery, and answers how many
+// rows it inserted or changed.
+func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem, schema searchItemsSchema) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -327,50 +410,69 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	names := make([]string, len(items))
 	texts := make([]string, len(items))
 	searches := make([]string, len(items))
+	// title_lexemes' array, which only upsertSearchItemsQuery binds, so none on an older table.
+	var titleLexemes []*string
+	if schema.titleLexemes {
+		titleLexemes = make([]*string, len(items))
+	}
 	for i, item := range items {
 		kinds[i], ids[i] = item.kind, item.id
 		projectKeys[i], issueKeys[i], authors[i] = item.projectKey, item.issueKey, item.author
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
 		names[i], texts[i], searches[i] = item.name, item.text, item.search
+		if schema.titleLexemes {
+			titleLexemes[i] = item.titleLexemes
+		}
 	}
-	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
-		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
+	// Room for the twelfth array, title_lexemes'.
+	args := append(make([]any, 0, 12), kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
+	query := upsertSearchItemsBeforeTitleLexemesQuery
+	if schema.titleLexemes {
+		query, args = upsertSearchItemsQuery, append(args, titleLexemes)
+	}
+	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
 	}
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
+// lockSearchItemsQuery is the one lock every writer of search_items takes before it reads, held
+// to its transaction's commit: the worker's batch (SearchItemsIndex.batch), the fill's batch
+// (fillSearchItemsBatch), the rebuild of a project's statistics (RebuildSearchItemsTerms), the
+// refill's batches (RefillSearchItems) and the release before's queue drain
+// (DrainSearchItemsQueue) alike, blocking, as a two-int key the way api/issue_parent.go and
 // access/store.go key theirs.
 //
-// Why. Both writers write a row from a read of the live tables, and a row written from an older
+// Why. Each writer writes a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
 // batch reads an item, a person changes the item and commits, the worker reads the new state and
-// writes it, and the fill batch then writes the old state it read over it - and the queue row that
-// change made is gone, taken by the worker, so nothing would write the item again. Under the lock
-// the two batches run one after the other, and each one reads only after it holds the lock. A
+// writes it, and the fill batch then writes the old state it read over it - and the event, mark
+// or queue row that change made is taken, so nothing would write the item again. Under the lock
+// the batches run one after the other, and each one reads only after it holds the lock. A
 // transaction is READ COMMITTED, so each of its statements sees every commit made before that
 // statement began: the batch that runs second reads after the first committed, and so reads a
 // state at least as new as the one the first wrote. A person's write that commits after a
-// batch's read queues its own row (20261201082432), which a later worker batch takes and reads
-// again, so the newest state of every item is the last one written.
+// batch's read appends its event, leaves its mark or queues its row, which a later worker batch
+// takes and reads again, so the newest state of every item is the last one written. The same
+// lock keeps search_items_counted to one writer at a time, so a batch's statistics move from the
+// counted rows as they stood when it read them (countSearchItemsQuery).
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
-// row and waits on nothing of the table's.
+// row, a mark is one insert, and neither waits on anything of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
-// SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
+// SearchItemsQueueBatch is how many queue rows one batch takes, of the worker's
+// (SearchItemsIndex.batch) and of DrainSearchItemsQueue.
 //
-// The worker drains every second and drains again at once while a batch comes back full, so the
-// size bounds one batch and not the rate: a burst of writes drains in batches of this size within
-// the same tick. Each item of a batch is one probe of its table's primary key and of the joins
-// its arm makes, and the batch two statements more, the upsert and the delete of what is gone,
-// so 500 keeps one batch's transaction short, and with it the time a fill batch waits behind it
-// on the shared lock. It is a bound and not a measured optimum. It also bounds what a batch holds
-// in memory: each item's text and vector, which for a document is its whole markdown.
+// The worker takes them at each pass, on its tick and at each event, and again at once while a
+// batch comes back full, so the size bounds one batch and not the rate: a burst of writes drains
+// in batches of this size within the same pass. Each item of a batch is one probe of its table's
+// primary key and of the joins its arm makes, and the batch a few statements more, the upsert,
+// the delete of what is gone and the move of the statistics, so 500 keeps one batch's
+// transaction short, and with it the time a fill batch waits behind it on the shared lock. It is
+// a bound and not a measured optimum. It also bounds what a batch holds in memory: each item's
+// text and vector, which for a document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
 // drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
@@ -391,12 +493,18 @@ const deleteSearchItemsQuery = `
 // searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
-// DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
-// current row of each distinct item they name from its kind's source, writes the items a source
-// read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
-// took, so the loop that calls it drains again at once while a batch comes back full
-// (SearchItemsQueueBatch).
+// DrainSearchItemsQueue runs one batch of the release before's worker in a transaction of its
+// own: it takes the shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch
+// queue rows, reads the current row of each distinct item they name from its kind's source,
+// writes the items a source read and deletes the rows of the ones none did, and commits. It
+// answers how many queue rows it took, so the loop that calls it drains again at once while a
+// batch comes back full (SearchItemsQueueBatch).
+//
+// It moves no term statistics, as the release before's drain, which runs in every process of
+// that release during a roll, moves none. This build's worker takes the queue in its own batch,
+// which moves them (SearchItemsIndex.batch); this build calls this one only where nothing else
+// writes the table, cmd/dispatch-seed's settling, which then rebuilds the statistics, and a test
+// stands it in for the release before's drain.
 //
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
@@ -460,7 +568,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		goneKinds = append(goneKinds, key.kind)
 		goneIDs = append(goneIDs, key.id)
 	}
-	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
+	if _, err := upsertSearchItems(ctx, tx, items, searchItemsLatest); err != nil {
 		return 0, err
 	}
 	if len(goneIDs) > 0 {
@@ -593,6 +701,15 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
 //
+// It fills the schema of 20261201082432 as well as this build's (searchItemsSchema): each batch
+// reads from the catalogue whether search_items has title_lexemes and whether the term statistics
+// are there, and writes each only where it is. On this build's schema every batch writes both. On
+// the older one a row holds no title_lexemes, and once 20261202123347 adds the column it holds
+// null until a writer of this build writes the item again, as that migration's header says of the
+// release before's rows; and the batches move no statistics, which the worker's first pass after
+// 20261202123349 builds for every project from the table (RebuildUnbuiltSearchItemsTerms), each
+// project having no totals row then.
+//
 // What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
 // it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
 // so far and the size of the next batch, and one that it finished with the rows, the batches and
@@ -638,6 +755,19 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 // commit, so the batch and the cursor it moves commit together or not at all.
 const fillSearchItemsCursorQuery = `select kind, id, done from search_items_fill for update`
 
+// fillSearchItemsSchemaQuery reads searchItemsSchema from the catalogue: whether search_items, as
+// the upsert names it, has the column title_lexemes, and whether search_items_counted, as
+// countSearchItemsQuery names it, is there, one of the three tables of the statistics that
+// 20261202123349 creates in one transaction. It reads a column as graphcensus'
+// backfillMarkHeldQuery does and a table as searchItemsCursorPresentQuery does. Each batch reads
+// it in its own transaction, so a migration that adds either while a pass runs is read by the
+// next batch, and a batch that read the catalogue before that migration committed writes as a
+// batch on the older schema does (FillSearchItems).
+const fillSearchItemsSchemaQuery = `
+	select exists (select from pg_attribute
+	                where attrelid = to_regclass('search_items') and attname = 'title_lexemes' and not attisdropped),
+	       to_regclass('public.search_items_counted') is not null`
+
 // moveSearchItemsFillQuery moves the cursor, and records the pass finished where $3 says so.
 const moveSearchItemsFillQuery = `
 	update search_items_fill
@@ -661,12 +791,15 @@ type searchItemsFillBatchResult struct {
 // commit: the time a worker batch that came meanwhile waited behind it. The last two size the
 // next batch (nextSearchItemsFillBatch).
 //
-// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
-// then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
-// source: the very read the worker makes, by keyset rather than by id. It writes them and moves
-// the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor, then
+// which of the search table's later additions the schema holds (fillSearchItemsSchemaQuery), then
+// up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
+// source: the very read the worker makes, by keyset rather than by id. It writes them in the form
+// the schema holds, moves the term statistics by them, where the schema holds them, from their
+// counted rows as the worker does (countSearchItems), so the statistics stay right whichever
+// writer wrote an item last, and moves the cursor to the last id it read. A batch that read fewer
+// than limit has read the kind to its end, and moves the cursor to the next kind, at its start;
+// after the message kind, the last, it records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -686,6 +819,10 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: time.Since(locked)}, nil
 	}
+	var schema searchItemsSchema
+	if err := tx.QueryRow(ctx, fillSearchItemsSchemaQuery).Scan(&schema.titleLexemes, &schema.statistics); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read which of the search table's additions the schema holds: %w", err)
+	}
 	source, at, err := searchItemSourceOf(kind)
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
@@ -699,9 +836,18 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
-	written, err := upsertSearchItems(ctx, tx, items)
+	written, err := upsertSearchItems(ctx, tx, items, schema)
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
+	}
+	if schema.statistics {
+		keys := make([]searchItemKey, len(items))
+		for i, item := range items {
+			keys[i] = searchItemKey{item.kind, item.id}
+		}
+		if _, err := countSearchItems(ctx, tx, keys, items, false); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
 	}
 	nextKind, nextID := source.kind, id
 	if len(items) > 0 {

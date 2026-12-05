@@ -531,26 +531,17 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 // the count ended; the server runs on a countedStore, whose pools ping every connection they hand
 // out and dial again for each one the count ended.
 //
-// It ends no transaction. An issue create leaves one running past its answer: the refresh of its
-// project's search term statistics (ensureSearchTermStats; awaitNoTransactionIDHolder says how
-// its end shows). So the count first waits until project's refresh has committed, and then spares
-// only the transactions that hold a transaction id as it begins (the test's own open writer), each
-// while it holds that same id. A backend in a transaction begun since, which may have done the read
-// the count is for, is waited for until that transaction ends, and then ended too.
-func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
+// It ends no transaction. It spares only the transactions that hold a transaction id as it begins
+// (the test's own open writer), each while it holds that same id. A backend in a transaction begun
+// since, which may have done the read the count is for, is waited for until that transaction ends,
+// and then ended too.
+func countEventsRead(t *testing.T, database *store.Store) func() int64 {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
-		var refreshed bool
-		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
 	spared := heldTransactionIDs(t, conn)
 	before := eventsTuplesRead(t, conn, spared)
 	return func() int64 { return eventsTuplesRead(t, conn, spared) - before }
@@ -686,7 +677,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	// The server's one read at boot is its boot mark's, which closes bootMark once it has run; the
 	// relay reads nothing before its first subscription starts it.
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
-	readSince := countEventsRead(t, rig.database, "TEST")
+	readSince := countEventsRead(t, rig.database)
 	// subscribeEvents returns with the start's events_start, which the start sends once its reads
 	// of the log have returned; the event committed after it reaches the subscription through the
 	// relay's first read from the start's cursor, next in order; and the count's read ends every
@@ -734,7 +725,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	readSince := countEventsRead(t, rig.database, "TEST")
+	readSince := countEventsRead(t, rig.database)
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
 	// The start's reads of the log have returned once its events_start has come, and the relay's
@@ -903,7 +894,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 
 	// An event insert that opened before the next process boots, and outlives its first start.
 	open, release := holdEventInsert(t, database)
-	readSince := countEventsRead(t, database, "TEST")
+	readSince := countEventsRead(t, database)
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)

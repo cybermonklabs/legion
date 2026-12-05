@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -197,8 +199,11 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
 // and records (store.ErrNestedAcquire).
+//
+// viewer is what the edit's caller may see (callerViewer): the projects every check answers from
+// (relatedInput.viewer).
 func (s *server) decisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, viewer model.Viewer,
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
@@ -217,7 +222,7 @@ func (s *server) decisionBlockChecks(
 		}
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
-			source: source, question: true, record: true,
+			source: source, viewer: viewer, question: true, record: true,
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -270,6 +275,12 @@ type relatedInput struct {
 	// issue's or the no-write route's title, an ask's or decision block's question.
 	title  string
 	source suggestionSource
+	// viewer is what the check's caller may see (callerViewer): the projects every statement of
+	// the check answers from, its term statistics, its one-project statements and its
+	// cross-project leg alike (searchSees). The check reads as nobody for the visibility of a node
+	// (relatedSearch), and as its caller for the projects. The zero viewer sees no project, so a
+	// check run without one offers nothing.
+	viewer model.Viewer
 	// excludeIssue leaves that issue and everything it owns out of the results and out of the
 	// terms' document frequencies, as an issue source's own issue is (the no-write route's
 	// exclude_issue).
@@ -335,13 +346,14 @@ type relatedPick struct {
 // not do, it says in the result. It waits at most relatedAllowance.
 //
 // It resolves the project when the input does not name it, then starts two things at once: stage
-// 1, which picks the text's rarest words (pickRelatedTerms) and runs search's keyword query over
-// them, and, when an embedder is configured and keywords alone were not asked for, the text's
-// embedding followed by stage 2, search's meaning query, which fuses the same keyword arms with
-// the nearest vectors. Stage 2's answer within relatedMeaningAllowance is the result, searched by
-// meaning and keywords; otherwise stage 1's is, searched by keywords only, with the reason. If
-// stage 1 has not answered when the allowance ends, the check was not made, for time; if the
-// request that ran it goes away first, it was not made, cancelled.
+// 1, which picks the text's rarest words and weighs them (relatedCheckTerms) and runs the check's
+// keyword query over them (relatedKeywordStatement), whose legs read the search table; and, when
+// an embedder is configured and keywords alone were not asked for, the text's embedding followed
+// by stage 2, the meaning query, which fuses the same keyword legs with search's meaning arms
+// over the nearest vectors. Stage 2's answer within relatedMeaningAllowance is the result,
+// searched by meaning and keywords; otherwise stage 1's is, searched by keywords only, with the
+// reason. If stage 1 has not answered when the allowance ends, the check was not made, for time;
+// if the request that ran it goes away first, it was not made, cancelled.
 //
 // The source's own items are left out, each owner keeps its best-ranked item, open owners come
 // before done issues, and the best three are Related. A check whose write is a question
@@ -349,13 +361,21 @@ type relatedPick struct {
 // questions of the other projects nearest it in meaning (relatedMeaningStage). Unless record is
 // false it then records what it offered and how it went (recordRelatedChecks).
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
+	suggestions, _ := s.timedRelatedCheck(ctx, input)
+	return suggestions
+}
+
+// timedRelatedCheck is relatedCheck, answering also how long the check took in milliseconds:
+// its related_checks row's total_ms, which an issue create's request line names
+// (accesslog.NoteCreateSteps).
+func (s *server) timedRelatedCheck(ctx context.Context, input relatedInput) (*model.Suggestions, int) {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
-	return suggestions
+	return suggestions, record.totalMS
 }
 
 // runRelatedCheck is relatedCheck up to its records: the result and the related_checks row's
@@ -433,7 +453,7 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
+		pick.terms, pick.err = s.relatedCheckTerms(keywordCtx, s.deps.Store.Pool, project, input, exclusion)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
 		switch {
@@ -443,7 +463,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = model.SearchResponse{Results: []model.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded, input.viewer)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -503,7 +523,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.viewer)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -608,6 +628,84 @@ func (s *server) runRelatedCheck(
 	return suggestions, record
 }
 
+// relatedCheckTerms is stage 1's term selection: the text's rarest words (pickRelatedTerms),
+// each then given the weight it carries into the check's keyword rank (weighRelatedTerms). A
+// text that yields no term is answered as the picker answered it, with nothing to weigh.
+func (s *server) relatedCheckTerms(
+	ctx context.Context, q queryer, project string, input relatedInput, exclusion relatedExclusion,
+) (relatedTerms, error) {
+	picked, err := s.pickRelatedTerms(ctx, q, project, input.text, input.title, exclusion, input.viewer, probeUnknownTerms)
+	if err != nil || len(picked.Terms) == 0 {
+		return picked, err
+	}
+	if err := weighRelatedTerms(ctx, q, project, input.text, input.viewer, picked.Terms); err != nil {
+		return relatedTerms{}, fmt.Errorf("weigh the related-item check's terms: %w", err)
+	}
+	return picked, nil
+}
+
+// weighRelatedTerms sets the IDF of each of terms, the words the picker chose from text, to its
+// weight in the check's keyword rank (relatedCoordinationRank, which reads it through
+// relatedTermWeights): relatedIDF of the lexeme's df and the project's item count as the search
+// table's term statistics hold them (search_items_terms and search_items_term_totals,
+// 20261202123349). It reads them with the near-copy gate's term statement
+// (store.TextTermStatsQuery), which answers the df of every lexeme of a text from those statistics
+// less the counted items whose node is reserved for its author now (the read the picker's
+// relatedTermsSQL shares, store.RelatedTermStatsCTEs). The statistics count no item reserved for
+// its author, so no row a reader may not read moves a weight, and with it the order of the rows
+// the check offers. The statement excludes no owner, so the weights count the items of the check's
+// own source that the worker has taken, which the picker's df leaves out.
+//
+// A lexeme the statistics do not hold is weighed at df 1: the picker chose it because its probe
+// found some row of the search table holding it that the statistics do not count yet, and a word
+// one item holds is as rare as a held word gets. A project with no totals row has statistics no
+// build has made (the worker builds them in the first pass that finds the project without them,
+// store's RebuildUnbuiltSearchItemsTerms), and the statement answers none of them: every term is
+// then weighed at df 1 of 0 items, so all weigh the same and the rank counts the chosen words an
+// item holds. The picker picks in such a project as it weighs, from no statistics: N is 0 and
+// each word its probe finds is taken at df 1 (pickRelatedTerms). Neither starts a build of them,
+// since the worker's next pass makes one.
+//
+// viewer is the check's caller (relatedInput.viewer), whose projects the statement binds: the
+// statistics of a project it may not read weigh nothing.
+func weighRelatedTerms(ctx context.Context, q queryer, project, text string, viewer model.Viewer, terms []relatedTerm) error {
+	rows, err := store.QueryTextTermStats(ctx, q, project, text, access.VisibilityArgument(viewer))
+	if err != nil {
+		return err
+	}
+	counted := make(map[string]int, len(terms))
+	var items *int
+	var (
+		lexeme, quoted, surface string
+		tf                      int
+		df                      *int
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&lexeme, &tf, &quoted, &df, &surface, &items}, func() error {
+		if df != nil {
+			counted[lexeme] = *df
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	held := 0
+	if items != nil {
+		held = *items
+	}
+	for index := range terms {
+		terms[index].IDF = relatedIDF(held, max(counted[terms[index].Lexeme], 1))
+	}
+	return nil
+}
+
+// relatedIDF is the idf the check weighs a lexeme by, Lucene's BM25 idf as the picker computes it
+// (pickRelatedTerms): ln(1 + (N - df + 0.5)/(df + 0.5)) for a lexeme df of a project's items
+// items hold, with N floored at df so that no idf is below zero.
+func relatedIDF(items, df int) float64 {
+	n, holders := float64(max(items, df)), float64(df)
+	return math.Log(1 + (n-holders+0.5)/(holders+0.5))
+}
+
 // relatedMeaningStage is stage 2: the text's embedding, started at once, then, once stage 1 has
 // picked the terms, the meaning query over them, which leaves out the owners excluded names. Its
 // reason is empty when it answered and names why it did not otherwise; ctx ends at the meaning
@@ -638,8 +736,11 @@ func (s *server) runRelatedCheck(
 // not while it waits for keyword terms. If admission or the statement outlasts the
 // allowance, the check returns keyword results. decisionBlockChecks describes the
 // queue when one edit contains several questions.
+//
+// viewer is the check's caller (relatedInput.viewer), whose projects both the meaning statement
+// and the cross-project leg bind.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string, viewer model.Viewer,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -666,7 +767,7 @@ func (s *server) relatedMeaningStage(
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []model.SearchResult, 1)
 		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity())
+			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
@@ -691,7 +792,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded, viewer)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -746,7 +847,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string, viewer model.Viewer,
 ) (model.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -756,7 +857,7 @@ func (s *server) relatedMeaningSearch(
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded, viewer,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -793,11 +894,13 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they are its last
-// parameter, which is why that filter reads $11 of the keyword statement and $14 of the meaning
-// one; with none, the statement is the one without the filter.
+// parameter but two, which is why that filter reads $11 of the keyword statement and $14 of the
+// meaning one; with none, the statement is the one without the filter. The acting credential and
+// the caller's projects, viewer's (access.VisibilityArgument), are bound after every other
+// parameter, in that order (searchSees).
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
-	excluded []string, meaning ...any,
+	excluded []string, viewer model.Viewer, meaning ...any,
 ) (model.SearchResponse, error) {
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
@@ -815,12 +918,14 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
-	// The acting credential, last of the parameters each statement declares. The check runs off
-	// the write that triggered it, on a context of its own and with no credential of that
-	// writer's to hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a
-	// node reserved for its author is suggested to nobody, which is the answer that can mislead
-	// no reader.
-	args = append(args, refs.VisibilityArg(model.Actor{}))
+	// The acting credential, then the caller's projects, the last two of the parameters each
+	// statement declares. The check runs off the write that triggered it, on a context of its own
+	// and with no credential of that writer's to hand, so it reads as one that proves no author
+	// (graphstore.ProvesAuthor): a node reserved for its author is suggested to nobody, which is
+	// the answer that can mislead no reader. It answers only from the projects its caller may
+	// read, which the request resolved (relatedInput.viewer): an item of a project the caller may
+	// not read is suggested to it no more than search would answer it.
+	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return model.SearchResponse{}, err

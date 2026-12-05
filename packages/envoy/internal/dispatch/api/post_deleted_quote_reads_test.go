@@ -53,7 +53,7 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 		{"1.22 GET /api/v1/projects/{key}/related, a comment it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := comment(t, match+" calibration drifted, "+phrase+".")
-			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			post.absent = true
 			return post, related(match), withdraw
 		}},
@@ -61,7 +61,7 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 		{"1.22 GET /api/v1/projects/{key}/related, a message it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := message(t, match+" calibration drifted, "+phrase+".")
-			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			post.absent = true
 			return post, related(match), withdraw
 		}},

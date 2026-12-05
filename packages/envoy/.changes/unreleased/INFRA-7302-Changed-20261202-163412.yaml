@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  The search table, `search_items`, is kept from the event log after each commit, by one server
+  process at a time under the hold `search-items-index` (`api.RunSearchItemsIndex`), in place of
+  every process draining `search_items_queue` every second. The holder takes each event once it
+  is final (up to the event log's safe horizon), wakes on each commit that wrote an event, and
+  every 250 ms takes the `keyword` marks a write that appends no event leaves in
+  `search_upkeep_marks` (`store.MarkSearchItem`) and the rows the queue's triggers, kept for the
+  release before, still write. Its cursor and reach are in `search_items_cursor` (migration
+  `20261202123349`); a reset of the event log empties the table and fills it again. The worker also
+  keeps per-project term statistics beside the table (`search_items_terms`,
+  `search_items_term_totals`, `search_items_counted`), which count no item reserved for its author
+  and move by each item's change from what was counted of it, and after each pass that finds
+  `search_term_queue` holding rows it runs the related terms refresh's step for the projects named
+  there, so the release before's `search_term_stats` stays current and the queue stays at most one
+  batch. Its hold, the hold's renewal and its batches run on the shared pool, so a server opens no
+  more connections to Postgres (`store.ConnectionsPerProcess` is unchanged). `dispatch-seed`
+  builds every project's statistics and leaves the worker's cursor at the newest event.
+time: 2026-12-02T16:34:12Z
+custom:
+    Issue: INFRA-7302

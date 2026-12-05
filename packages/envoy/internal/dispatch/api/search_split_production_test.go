@@ -48,7 +48,9 @@ func searchSplitSubjectsRead(t *testing.T, passOver string) string {
 	}
 	return `-- The subjects of search's split, the production form of subjects.sql (TestSearchReadSplitScript,
 -- search_split_test.go): the same read, each name of the database written with its schema, and the
--- words passed over (` + searchSplitPassOverEnv + `) written in. Run it as one read of the read
+-- words passed over (` + searchSplitPassOverEnv + `) written in. Its words come from the search
+-- table's term statistics (search_items_terms), tables of this release: run it against a database
+-- that holds them, one migrated to this release or a later one. Run it as one read of the read
 -- login's command, with -A and -t so that psql prints the JSON alone:
 --   psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - "$CONNINFO" < subjects-read.sql > subjects.json
 ` + searchSplitSubjectsQuery(searchSplitLiteral(t, words, "")+"::text[]")

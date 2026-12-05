@@ -205,9 +205,13 @@ var searchAsOfPosts = `text_posts as materialized (
 //   - text_standing is each matched version of a comment, an ask or a message that the project
 //     filter keeps, by the version's own project_key, and that names no post a delete has marked,
 //     an anti-join on the index of the deleted posts (migrations 20261124162630_comments_deleted
-//     and 20261124162631_messages_deleted), so no row of a post that stands is read. Its id is a
-//     uuid's canonical spelling, the one a present row's id joins (store.CanonicalUUID) and the
-//     one the arms write as c.id::text.
+//     and 20261124162631_messages_deleted), so no row of a post that stands is read. It keeps a
+//     version only where the reader may read its project (searchItemAccess over the version's
+//     own project_key, bound at the parameter after seen, searchSees), which kinds binds over
+//     every row again, so that no row of a project the reader may not read moves a boundary. Its
+//     id is a uuid's canonical spelling, the one a present row's id joins (store.CanonicalUUID)
+//     and the one the arms write as c.id::text, and it carries the project_key, which a row below
+//     its kind's boundary carries on to kinds as its owner_project (searchAsOfBoundedTail).
 //   - text_bounds is each kind's boundary: the least r of its first $7 rows by r that the acting
 //     person may see (refs.VisibleKind, bound at seen), since kinds leaves out every other row
 //     before it ranks. The predicate is read as the rows come in order of r, so for $7 rows and
@@ -235,9 +239,10 @@ var searchAsOfPosts = `text_posts as materialized (
 func searchAsOfBoundedPosts(seen int) string {
 	matched := store.CanonicalUUID(`v.id`)
 	standing := func(kind, deleted string) string {
-		arm := `  select v.kind, v.id, v.r
+		arm := `  select v.kind, v.id, v.project_key, v.r
     from text_matched v
-   where v.kind = '` + kind + `' and ($2 = '' or v.project_key = $2) and ` + matched + ` is not null`
+   where v.kind = '` + kind + `' and ($2 = '' or v.project_key = $2) and ` + matched + ` is not null
+     and ` + searchItemAccess("v.kind", "v.id", "null::text", "v.project_key", searchSees(seen))
 		if deleted != "" {
 			arm += `
      and not exists (select from public.` + deleted + ` d where d.id = ` + matched + ` and d.deleted_at is not null)`
@@ -396,7 +401,7 @@ var searchAsOfBoundedPostArms = [...]string{
 const asOfPostKinds searchKinds = (1 << searchCommentKind) | (1 << searchAskKind) | (1 << searchMessageKind)
 const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
-         null::text, null::text, null::text, null::text, null::text, null::timestamptz,
+         null::text, null::text, w.project_key, null::text, null::text, null::timestamptz,
          false, w.r
     from text_standing w join text_bounds b on b.kind = w.kind
    where w.r < b.r`
@@ -535,20 +540,24 @@ page as (
 )`
 
 // searchAsOfQuery is searchQuery at the cut of versions: the same parameters, the acting
-// credential at searchSeenParam among them, over the keyword legs at the cut
-// (searchAsOfKeywordLegs), their texts (searchAsOfTexts) and the page that reads what a hit shows
-// (searchAsOfShown). Which nodes the acting person may see is read as it stands now
-// (refs.VisibleKind and refs.VisibleEnd over graph_nodes, which keeps no history), so a past-time
-// search answers no node the reader may not see today. ranksFirst is whether the search ranks each
-// post kind first (searchParameters.ranksFirstAtACut), which chooses how the post arms read their
-// posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
-// filters to its posts, so it serves only a search that narrows by none of them.
+// credential at searchSeenParam and the reader's projects after it (searchSees) among them, over
+// the keyword legs at the cut (searchAsOfKeywordLegs), their texts (searchAsOfTexts) and the page
+// that reads what a hit shows (searchAsOfShown). Which nodes the acting person may see is read as
+// it stands now (refs.VisibleKind and refs.VisibleEnd over graph_nodes, which keeps no history),
+// and so are the projects the reader may read (callerViewer resolves them with no cut, and kinds
+// binds them as a search of the present does, searchKindsCTE), so a past-time search answers no
+// node the reader may not see today and no row of a project the reader may not read today. An
+// item's project is read at the cut where the statement reads its owner there, which is the
+// project it is in now: nothing moves an item or an issue between projects. ranksFirst is whether
+// the search ranks each post kind first (searchParameters.ranksFirstAtACut), which chooses how the
+// post arms read their posts (searchAsOfVersions): a statement built with ranksFirst true applies
+// none of the three filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
+// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same nineteen
 // parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
 // project and the three filters inside its candidate limit, as the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of
@@ -624,8 +633,10 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // reads what a hit shows (searchAsOfShown). seen is the parameter the acting credential is bound
 // at: each walk's test binds its own kind's visibility predicate, as searchQueryMeaningBody's
 // candidate CTEs do before their limits, so a node the acting person may not see takes no place
-// in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
-// the arms meet as searchQueryMeaningBody applies it.
+// in the cut; and the rule of project access those CTEs bind (searchMeaningCandidateAccess, over
+// the reader's projects at searchSees), so an item of a project the reader may not read today
+// takes none either. exclude is the kinds the search leaves out (searchKinds.exclusion), applied
+// where the arms meet as searchQueryMeaningBody applies it.
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := func(optional bool) string {
@@ -643,7 +654,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                where present_issue.key = e.id
                  and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
-                 and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
+                 and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+` and `+searchMeaningCandidateAccess(searchIssueKind, "i.project_key", searchSees(seen))+
 			project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
@@ -659,7 +670,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
                where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
                  and v.created_at <= `+cut+`
-                 and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+
+                 and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+` and `+searchMeaningCandidateAccess(searchDocumentKind, "present_issue.project_key", searchSees(seen))+
 				project("p.key")+searchRowFilters(statusThen, "a.created_by", "v.created_at", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningDocumentProjection
 	commentThen := searchAsOfRowThen(false, "comments", "present_comment", "c", "id", asof.CommentUnchangedAfter("present_comment", cut),
@@ -679,7 +690,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 left join meaning_projects p on p.key = a.project_key, q
                where present_comment.id = `+windowItemUUID+`
                  and present_comment.deleted_at is null and v.body = present_comment.body
-                 and `+refs.VisibleKind("comment", "c.id::text", searchParam(seen))+
+                 and `+refs.VisibleKind("comment", "c.id::text", searchParam(seen))+` and `+searchMeaningCandidateAccess(searchCommentKind, "present_issue.project_key", searchSees(seen))+
 				project("coalesce(present_issue.project_key, p.key)")+
 				searchRowFilters(statusThen, "c.author", "coalesce(c.edited_at, c.created_at)", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
@@ -702,7 +713,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 left join projects p on p.key = a.project_key, q
                where present_ask.id = `+windowItemUUID+`
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
-                 and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
+                 and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+` and `+searchMeaningCandidateAccess(searchAskKind, "i.project_key", searchSees(seen))+
 			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningAskProjection
@@ -718,7 +729,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 join public.issues present_issue on present_issue.key = m.issue_key`+issueThen(false)+`, q
                where present_message.id = `+windowItemUUID+`
                  and present_message.deleted_at is null and v.body = present_message.body
-                 and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
+                 and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+` and `+searchMeaningCandidateAccess(searchMessageKind, "i.project_key", searchSees(seen))+
 			project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningMessageProjection

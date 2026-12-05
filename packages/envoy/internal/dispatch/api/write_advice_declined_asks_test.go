@@ -209,7 +209,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	// three of its places with other items keeps it, and a check that was not made at all keeps
 	// it too.
 	t.Run("whatever the related-item check answered", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 		createAdviceProject(t, handler, "CROWD")
 		// One invented word per filler issue, each held by that issue alone, so the picker
 		// chooses them all and every filler is a keyword match: four owners for three places.
@@ -225,6 +225,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		declinedID := openAskAs(t, handler, issue.Key, "session-crowded", question)
 		declineTheAsk(t, handler, declinedID, note)
 		declined := theDeclinedAsk(declinedID)
+		indexRelatedItems(t, database)
 
 		crowded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 			"question": crowding, "actor": adviceSessionActor("session-crowded"),

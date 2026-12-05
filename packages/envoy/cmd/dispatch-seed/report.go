@@ -232,13 +232,32 @@ var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 1
 // reportWords measures how many documents each candidate word is in, at their latest version,
 // and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
-// stemmer, not the draw, decides what a tsvector finally holds.
+// stemmer, not the draw, decides what a tsvector finally holds. On a schema that carries the
+// search table (seedRun.searchItems) they count its document rows, one for each document at
+// its latest version with markdown, which every keyword reader reads
+// (store.SearchItemsDocumentsMatching); on the schema of a release before it, each artifact's
+// latest version's own vector (artifact_versions.search), as the report counted the words before
+// that table.
 func (r *seedRun) reportWords(ctx context.Context) error {
 	words := make([]string, len(wordRanks))
 	for index, rank := range wordRanks {
 		words[index] = r.plan.vocabulary.wordAtRank(rank)
 	}
-	rows, err := r.database.Pool.Query(ctx, `
+	type hit struct {
+		word string
+		docs int
+	}
+	var hits []hit
+	if r.searchItems {
+		counts, err := r.database.SearchItemsDocumentsMatching(ctx, words)
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
+		for index, word := range words {
+			hits = append(hits, hit{word: word, docs: counts[index]})
+		}
+	} else {
+		rows, err := r.database.Pool.Query(ctx, `
 		with latest as (
 			select distinct on (artifact_id) artifact_id, search
 			from artifact_versions order by artifact_id, number desc
@@ -246,19 +265,16 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))
 		from unnest($1::text[]) as w (word)
 	`, words)
-	if err != nil {
-		return fmt.Errorf("count the candidate words: %w", err)
-	}
-	type hit struct {
-		word string
-		docs int
-	}
-	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
-		var found hit
-		return found, row.Scan(&found.word, &found.docs)
-	})
-	if err != nil {
-		return fmt.Errorf("count the candidate words: %w", err)
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
+		hits, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
+			var found hit
+			return found, row.Scan(&found.word, &found.docs)
+		})
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
 	// The rare word is the one closest to search's per-arm limit from below: a word no document

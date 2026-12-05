@@ -125,10 +125,9 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	// spec's doc_settlements_pending row with its seed and then arms the settlement
 	// (docs.Service.ScheduleSettlement, after the test server's 20 ms settle window), which appends
 	// any event it writes (an artifact.version, an ask's) in the transaction that deletes that row.
-	// What else a create leaves running past its answer, its project's search term statistics
-	// (ensureSearchTermStats), appends none. So once no pending row is left, every event of the
-	// setup committed before the relay's start reads the log (firstRelayCursor) and LISTENs: none
-	// stands above its first cursor, and none of their notifications reaches it.
+	// So once no pending row is left, every event of the setup committed before the relay's start
+	// reads the log (firstRelayCursor) and LISTENs: none stands above its first cursor, and none of
+	// their notifications reaches it.
 	awaitNoSettlementPending(t, database)
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,8 +23,9 @@ import (
 // every document for the search table again, RunBlockIndexReconciliation would reindex every
 // document, RunTaskProgressReconciliation would count every issue again,
 // RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
-// RunSearchItemsWorker would write the search table's row of every item. A before-and-after
-// measurement taken across that churn would be two readings of two data sets.
+// RunSearchItemsIndex would build the search table's term statistics and take every seeded
+// event again. A before-and-after measurement taken across that churn would be two readings of
+// two data sets.
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
@@ -44,6 +46,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
+			return err
+		}
+		if err := r.settleSearchItemsStatistics(ctx); err != nil {
 			return err
 		}
 	}
@@ -74,13 +79,14 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 }
 
 // settleSearchItems drains search_items_queue, which 20261201082432's triggers filled with a row
-// for each item the seed wrote and each write to one, into search_items, with the server's own
-// batch (store.DrainSearchItemsQueue): until a batch takes fewer rows than a full one
-// (store.SearchItemsQueueBatch), as the server's worker drains it. So the search table holds the
-// row of every searchable item, as the server's batch reads and writes it, and a server started
-// on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
-// made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
+// for each item the seed wrote and each write to one, into search_items, with the batch of the
+// release before's worker (store.DrainSearchItemsQueue), which reads and writes each item's row
+// from the live tables as this build's worker does: until a batch takes fewer rows than a full
+// one (store.SearchItemsQueueBatch). So the search table holds the row of every searchable item,
+// and a server started on the seeded database finds the queue empty. That batch moves no term
+// statistics, which settleSearchItemsStatistics then builds. The fill finds nothing either: the
+// migration that made the fill's record ran on the empty database, which holds no searchable
+// item, and recorded the fill done (20261201082431).
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -99,6 +105,45 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// settleSearchItemsStatistics leaves the search table's term statistics and its worker's cursor
+// as a server's worker leaves them once caught up, after the queue's drain (settleSearchItems),
+// whose batch, the release before's, moves no statistics: it runs the fill to its end
+// (store.FillSearchItems, done already on a database whose migration found no item, so a read of
+// its record), builds every project's statistics from the table (store.RebuildSearchItemsTerms,
+// each project in the order searchTermStatsProjects reads them), and moves the worker's cursor to
+// the event log's safe horizon (store.MoveSearchItemsCursorToHorizon): nothing writes while the
+// seed settles, so every seeded event's write is in the table, and a server started on the
+// seeded database takes none of them again and builds no project's statistics. A schema without
+// the cursor (store.SearchItemsCursorPresent, 20261202123349), one migrated from a release before
+// that migration, has no statistics to settle.
+func (r *seedRun) settleSearchItemsStatistics(ctx context.Context) error {
+	present, err := r.database.SearchItemsCursorPresent(ctx)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	started := time.Now()
+	if _, err := r.database.FillSearchItems(ctx); err != nil {
+		return fmt.Errorf("run the search items fill: %w", err)
+	}
+	projects, err := searchTermStatsProjects(ctx, r.database.Pool)
+	if err != nil {
+		return fmt.Errorf("list the projects whose search table statistics to build: %w", err)
+	}
+	for _, project := range projects {
+		if err := r.database.RebuildSearchItemsTerms(ctx, project); err != nil {
+			return err
+		}
+	}
+	if err := r.database.MoveSearchItemsCursorToHorizon(ctx, events.NewHorizon(r.database.Pool)); err != nil {
+		return err
+	}
+	fmt.Fprintf(r.out, "  search table statistics of %d projects in %s\n", len(projects), time.Since(started).Round(time.Millisecond))
+	return nil
 }
 
 // owedWorkCounts is five of the counts that must all be zero for the data set to be settled: the
@@ -159,7 +204,7 @@ const staleExcerptCountsBeforeFreshness = `
 	       0`
 
 // searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
-// which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
+// which a server's worker would read its item for and write (api.RunSearchItemsIndex). It is a
 // statement of its own rather than a count of owedWorkCounts because a schema migrated from the
 // release before has no such table (seedRun.searchItems), and a statement that names a table that
 // is not there fails whole.

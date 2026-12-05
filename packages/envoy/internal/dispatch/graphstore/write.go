@@ -40,10 +40,16 @@ func causeOf(column string) string {
 
 // Write writes every node and appends every tuple inside the caller's transaction, at once: its
 // statements as one batch of their own (QueueWrite). It is for a writer with no write phase to
-// queue them on: a backfill, a seed, a delivery's settle.
+// queue them on: a backfill, a seed, a delivery's settle. Where nodes hold an item's node
+// (itemNode), it first reads once in tx whether the schema holds the table of the search table's
+// marks (itemsMarkable), and the append marks no item on a schema that does not.
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
+	markItems, err := itemsMarkable(ctx, tx, nodes)
+	if err != nil {
+		return err
+	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueWrite(b, nodes, tuples)
+		queueWrite(b, nodes, tuples, markItems)
 		return nil
 	})
 }
@@ -72,6 +78,12 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // QueueBuilt), so a node or a writer that cannot be encoded fails Send rather than this call,
 // which therefore answers nothing.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
+	queueWrite(b, nodes, tuples, true)
+}
+
+// queueWrite is QueueWrite, whose append marks the items whose node's visibility alone the node
+// write moved where markItems says so (appending.markItems).
+func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, markItems bool) {
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -79,6 +91,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 	queueNodes(b, nodes, mark, len(tuples), func(index int) Tuple { return tuples[index] })
 	queueAppend(b, appending{
 		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
+		markItems: markItems,
 	})
 }
 
@@ -169,11 +182,12 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 }
 
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
-// each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
-// nodes, and the tuples read for a base attribute the writer states itself, are read when the
-// write phase sends the statements, so the writer does not change them after this call, and a
-// node that cannot be encoded fails Send rather than this call, which answers nothing
-// (QueueWrite).
+// each it makes or moves left marked for the append QueueCaused queues. It appends nothing, and
+// marks no item for the search table: that append does, from the mark this leaves on each row
+// (queueVisibilityMarks). The nodes, and the tuples read for a base attribute the writer states
+// itself, are read when the write phase sends the statements, so the writer does not change them
+// after this call, and a node that cannot be encoded fails Send rather than this call, which
+// answers nothing (QueueWrite).
 func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
@@ -182,9 +196,15 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 
 // Caused is QueueCaused run at once, as a batch of its own, for a writer with no write phase. Its
 // error is the batch's: a statement that fails, or a tuple that cannot be encoded, fails Send.
+// Like Write, it first reads whether its append can mark an item (itemsMarkable), where the
+// write's nodes hold an item's node.
 func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
+	markItems, err := itemsMarkable(ctx, tx, write.Nodes)
+	if err != nil {
+		return err
+	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueCaused(b, write, event)
+		queueCaused(b, write, event, markItems)
 		return nil
 	})
 }
@@ -203,13 +223,21 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // The nodes are not written again: the statement moves the event onto the rows already written,
 // over their addresses, as it reads what the node write left on each. Writing them again would pay
 // a second node write per node for one column, and the upsert's own guard would refuse it, since
-// nothing else about the node moved.
+// nothing else about the node moved. Before it, the `keyword` mark of each item whose node the
+// node write gave another visibility alone is queued (queueVisibilityMarks), read off the same
+// marks while the rows still carry them.
 //
 // Each tuple is stated under event as the append binds it, read from write where it stands when
 // the write phase sends the statements, rather than copied here: a version's block index holds a
 // tuple a block. The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
+	queueCaused(b, write, event, true)
+}
+
+// queueCaused is QueueCaused, whose append marks the items whose node's visibility alone the node
+// write moved where markItems says so (appending.markItems).
+func queueCaused(b *store.WriteBatch, write Uncaused, event int64, markItems bool) {
 	legacy := event
 	queueAppend(b, appending{
 		tuples: len(write.Tuples),
@@ -223,7 +251,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 			return tuple
 		},
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
-		cause: &event, sentinel: write.sentinel, appended: write.appended,
+		cause: &event, sentinel: write.sentinel, appended: write.appended, markItems: markItems,
 	})
 }
 
@@ -517,6 +545,80 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	})
 }
 
+// queueVisibilityMarks queues, before the append that moves a node write's nodes onto their cause
+// (queueAppend), the `keyword` mark of each item whose node the node write's move gave another
+// visibility and left at its state (store.QueueSearchItemNodeMarks, over the marks
+// visibilityMovedMarks names): a change of who may read an issue, a document, a comment, an ask or
+// a message and of nothing else of it, which no event of the item's records, so that the search
+// table's worker, whose term statistics count no item reserved for its author, reads the item
+// again (store.MarkSearchItem). It reads the mark the node write left on each row, which the rows
+// carry until that append moves them off it, whether the append follows the node write at once
+// (QueueWrite) or after the event that causes it (QueueNodes, then QueueCaused). A node the write
+// made carries its state in its mark (markMade) and is marked by nothing here: the write that
+// makes an item appends the item's own event. A write that holds no item's node (itemNode), such
+// as a version's block index, queues nothing. No write of this build moves an item node's
+// visibility alone; the mark is there for the write that will.
+func queueVisibilityMarks(b *store.WriteBatch, nodes []Node, mark int64) {
+	var kinds, ids []string
+	for _, node := range nodes {
+		if itemNode(node) {
+			kinds = append(kinds, node.Kind)
+			ids = append(ids, node.ID)
+		}
+	}
+	if len(kinds) == 0 {
+		return
+	}
+	store.QueueSearchItemNodeMarks(b, kinds, ids, visibilityMovedMarks(mark))
+}
+
+// itemNode is whether a write of node can move the visibility of a searchable item alone
+// (queueVisibilityMarks): node is an issue's, a document's, a comment's, an ask's or a message's,
+// and the write does not restate it, since a node the write restates keeps its row's visibility.
+func itemNode(node Node) bool {
+	if node.Restates {
+		return false
+	}
+	switch node.Kind {
+	case KindIssue, KindArtifact, KindComment, KindAsk, KindMessage:
+		return true
+	}
+	return false
+}
+
+// itemsMarkable is whether the append of a write of nodes run at once in tx (Write, Caused) marks
+// the items whose node's visibility alone its node write moved (appending.markItems). A write of
+// no item's node (itemNode) has none to mark and reads nothing. Any other reads once in tx
+// whether the schema holds the table of those marks (store.SearchUpkeepMarksPresent): a store
+// left by a release before 20261202123348 holds none, and a backfill this build runs to reproduce
+// such a store (graphcensus.BackfillBeforeAskNodes, through Caused) writes item nodes there. A
+// batch is prepared whole before any of it runs, so the mark's statement would fail it there
+// whatever rows it would mark, and nothing there reads a mark: the search table's fill reads every
+// item from the live tables once its migrations run. A write queued on its caller's batch
+// (QueueWrite, QueueCaused) reads no catalogue and always marks: a request's or a worker's write
+// phase runs after this build's boot migrated past 20261202123348, and the backfill queues that
+// way only nodes it restates (refs.CommentWrite), which mark nothing.
+func itemsMarkable(ctx context.Context, tx pgx.Tx, nodes []Node) (bool, error) {
+	if !slices.ContainsFunc(nodes, itemNode) {
+		return false, nil
+	}
+	return store.SearchUpkeepMarksPresent(ctx, tx)
+}
+
+// visibilityMovedMarks is each source_event the node write of mark leaves on a row whose
+// visibility it moved and whose state it did not (markSQL): mark with each set of attributes that
+// holds markVisibility and not markState. A row carries one of them exactly where markedBy holds
+// of mark and markAttributes holds the visibility and not the state.
+func visibilityMovedMarks(mark int64) []int64 {
+	marks := make([]int64, 0, markSpan/4)
+	for attributes := int64(0); attributes < markSpan; attributes++ {
+		if attributes&markVisibility != 0 && attributes&markState == 0 {
+			marks = append(marks, -(mark*markSpan + attributes))
+		}
+	}
+	return marks
+}
+
 // fillsProject and movesParties are whether the move gives a row the project it does not hold
 // yet, and the parties it holds otherwise or not at all, read as writtenVisibility is.
 const (
@@ -567,6 +669,11 @@ type appending struct {
 	sentinel bool
 	// appended, where Counting set it, counts the tuples the append appends (queueAppend).
 	appended *int64
+	// markItems says the append first marks each item whose node the node write gave another
+	// visibility alone (queueVisibilityMarks): always for a write queued on a write phase
+	// (QueueWrite, QueueCaused), and for one run at once (Write, Caused) where itemsMarkable says
+	// the schema holds the table of those marks.
+	markItems bool
 }
 
 // queueAppend queues the statement that appends a write's tuples and moves its nodes onto their
@@ -577,7 +684,9 @@ type appending struct {
 // the node write marked set at its cause, with, where sentinel says so, every node still at the
 // sentinel. The rows the move reads are the ones the node write already locked, so the statement
 // takes no node row the write did not hold before, and it reads the marks as its own snapshot
-// holds them, before its own move.
+// holds them, before its own move. Where markItems says so, the statement that marks the items
+// whose node's visibility alone the node write moved comes first (queueVisibilityMarks), as it
+// reads those same marks.
 //
 // Neither the read of the marks nor the move joins the nodes it was handed to graph_nodes: each
 // node probes its own row through graph_nodes' primary key, in a subquery behind an offset 0 the
@@ -608,6 +717,9 @@ type appending struct {
 func queueAppend(b *store.WriteBatch, write appending) {
 	if write.tuples == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
 		return
+	}
+	if write.markItems && write.mark != 0 {
+		queueVisibilityMarks(b, write.nodes, write.mark)
 	}
 	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
 	nodes := write.nodes

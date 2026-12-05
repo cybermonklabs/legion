@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,11 @@ import (
 // version through a lateral join over artifact_versions, whose search column has no index and
 // can have none.
 const documentSearchIndex = "document_search_vector"
+
+// searchItemsSearchIndex is the GIN index over search_items.search (migration 20261202203343),
+// which the related-item check's keyword legs read in place of each table's own index
+// (relatedKeywordMatches): the check's statements reach the documents through it.
+const searchItemsSearchIndex = "search_items_search"
 
 const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
@@ -67,6 +73,16 @@ type documentSearchStatement struct {
 	unscored bool
 	holds    []string
 	lacks    []string
+	// index is the GIN index the plan assertion holds the statement's keyword match to:
+	// document_search's (documentSearchIndex) where it is empty, and the search table's
+	// (searchItemsSearchIndex) for the related-item check's statements, whose keyword legs read
+	// that table.
+	index string
+}
+
+// matchIndex is the index the plan assertion holds the statement to (documentSearchStatement.index).
+func (s documentSearchStatement) matchIndex() string {
+	return cmp.Or(s.index, documentSearchIndex)
 }
 
 // oracleArgs is the arguments this statement's oracle is run with.
@@ -77,13 +93,21 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential every statement of this build binds last
-// (refs.VisibilityArg): these reads act for a credential that proves no author, which is what a
-// read of a corpus holding no author-private node answers for anyone. Search's own two
-// statements take it from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen is the acting credential every statement of this build binds after its own
+// parameters (refs.VisibilityArg): these reads act for a credential that proves no author, which
+// is what a read of a corpus holding no author-private node answers for anyone. Search's own two
+// statements take it from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them. Main's statements bind it last of all.
 func documentSearchSeen() []any {
 	return []any{refs.VisibilityArg(model.Actor{})}
+}
+
+// documentSearchReader is what this build's statements bind last: the acting credential
+// (documentSearchSeen) and the reader's projects after it (searchSees), here every project's
+// (everyProject), since these reads are about no project access. Main's statements bind no
+// reader's projects, so their oracles take documentSearchSeen alone.
+func documentSearchReader() []any {
+	return append(documentSearchSeen(), everyProjectArgument)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -176,8 +200,10 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-
 	processAllPending(t, database, embedder)
+	// The related-item check's keyword legs read the search table, which no test server's worker
+	// keeps: the writes above, the bulk's included, are taken into it here.
+	indexRelatedItems(t, database)
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
@@ -200,7 +226,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
+	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProject}
 	searchArguments := searchQueryArguments(subject)
 	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
@@ -227,36 +253,45 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			// statement does, so it takes the statement's own arguments rather than main's eight.
 			oracle:    mainAt4975SearchQueryMeaningScoped,
 			arguments: searchMeaningArguments,
-			sorted:    true,
-			unscored:  true,
-			holds:     documents,
+			// main's binds no reader's projects, the last of the statement's own.
+			oracleArguments: searchMeaningArguments[:len(searchMeaningArguments)-1],
+			sorted:          true,
+			unscored:        true,
+			holds:           documents,
 		},
 		{
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
 			oracle:          mainRelatedKeywordQuery,
-			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
+			arguments:       slices.Concat(relatedKeyword, documentSearchReader()),
 			oracleArguments: relatedKeyword,
 			holds:           documents,
+			index:           searchItemsSearchIndex,
 		},
 		{
-			name:      "the related-item check's meaning stage",
-			statement: relatedMeaningScopedQuery,
-			oracle:    mainAt4975RelatedMeaningScopedQuery,
-			arguments: slices.Concat(relatedMeaning, documentSearchSeen()),
-			holds:     documents,
+			name:            "the related-item check's meaning stage",
+			statement:       relatedMeaningScopedQuery,
+			oracle:          mainAt4975RelatedMeaningScopedQuery,
+			arguments:       slices.Concat(relatedMeaning, documentSearchReader()),
+			oracleArguments: slices.Concat(relatedMeaning, documentSearchSeen()),
+			holds:           documents,
+			index:           searchItemsSearchIndex,
 		},
 		{
-			name:      "the related-terms probe",
-			statement: relatedProbeSQL,
-			oracle:    mainRelatedProbeSQL,
-			arguments: []any{f.project, probeLexemes, "", (*string)(nil)},
+			name:            "the related-terms probe",
+			statement:       relatedProbeSQL,
+			oracle:          mainRelatedProbeSQL,
+			arguments:       []any{f.project, probeLexemes, "", (*string)(nil), everyProjectArgument},
+			oracleArguments: []any{f.project, probeLexemes, "", (*string)(nil)},
 			// The probe declares no order, so its answer is a set.
 			sorted: true,
 			// Only documents hold documentSearchDocumentWord, so answering it is the document
-			// arm's own work; documentSearchOldWord is in an old version alone.
+			// rows' own work; documentSearchOldWord is in an old version alone.
 			holds: []string{documentSearchWord, documentSearchDocumentWord},
 			lacks: []string{documentSearchOldWord},
+			// The probe matches each lexeme against the search table (relatedProbeSQL), as the
+			// related-item check's statements do, so it is held to that table's GIN index.
+			index: searchItemsSearchIndex,
 		},
 	}
 }
@@ -300,26 +335,31 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 		{
 			name:      "the related-item check's keyword stage, excluding its own issue",
 			statement: relatedKeywordExcludingQuery,
-			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
+			arguments: slices.Concat(keyword, owners, documentSearchReader()),
+			index:     searchItemsSearchIndex,
 		},
 		{
 			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
 			// project (relatedMeaningStatementFor).
 			name:      "the related-item check's meaning stage, excluding its own issue",
 			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			arguments: slices.Concat(meaning, owners, documentSearchReader()),
+			index:     searchItemsSearchIndex,
 		},
 	}
 }
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
 // read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
+// to move off a table no index can serve. The related-item check's statements and the
+// related-terms probe match their keywords against the search table instead
+// (relatedKeywordMatches, relatedProbeSQL), so they are held to its GIN index
+// (searchItemsSearchIndex) in the same way. Naming the index is the assertion, not merely
+// the absence of a sequential scan - a scan can carry an index condition on a column its index
+// does not lead with and still read the whole index - so the scan's condition is held to the
+// index's own first key column too. Sequential scans are off for the plan: a fixture this small
+// is read faster whole than through any index, so this says the statement's shape permits the
+// index scan, which is the claim under test.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
@@ -332,7 +372,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	for _, statement := range slices.Concat(fixture.statements(), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+			firstKeys.RequireIndexKeyed(t, plan, statement.matchIndex(), statement.name, explaintest.CondRequired)
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
 					statement.name, strings.Join(matched, ", "), plan)
