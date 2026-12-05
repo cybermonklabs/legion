@@ -29,10 +29,6 @@
  * registering it on the editor's shared remark processor cannot change what the editor writes.
  */
 
-import type { Root } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
-import type { Transformer } from "unified";
-
 type MdastNode = {
   type: string;
   url?: string;
@@ -151,14 +147,10 @@ function hoist(node: MdastNode): void {
   if (children !== null) node.children = children;
 }
 
-/** remark transformer — every parse seam registers it; `stringify` never runs it. */
+/** remark transformer — every parse registers it, through the parse list (./remark-plugins.ts);
+ *  `stringify` never runs it. */
 export function remarkHoistNestedLinks() {
   return (tree: MdastNode) => {
     hoist(tree);
   };
 }
-
-export const libraryRemarkNestedLinksPlugin = $remark(
-  "remarkHoistNestedLinks",
-  () => remarkHoistNestedLinks as () => Transformer<Root, Root>
-);
