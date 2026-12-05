@@ -434,7 +434,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-0.5 py-1">
+      <div className="flex flex-col gap-1 py-1">
         <div className="flex items-center gap-2">
           {check}
           <RowKindIcon type={rowType(row)} />
@@ -452,11 +452,15 @@ function ShortRowFrame({
             The priority's column is as wide as "P0", its widest entry - an inherited priority
             says where it comes from in its name alone - and the urgency's as wide as
             "Blocking". A list grouped by priority draws no priority tag at all
-            (`RowPriorityTag`), and the column goes with it. */}
+            (`RowPriorityTag`), and the column goes with it. Each box of the line is centred on
+            it, the issue's 16 px status icon and the 20 px tag with the words, so the line is
+            20 px whatever marks the row wears: set on the words' baseline, the icon's foot stood
+            on it and pushed the line to 22 px, 24 px beside the tag. The 4 px between the two
+            lines is the design's smallest step (Part 3, 15.1). */}
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">
           {handled === undefined ? (
             <div
-              className="flex min-w-0 flex-1 basis-40 items-baseline gap-2"
+              className="flex min-w-0 flex-1 basis-40 items-center gap-2"
               data-inbox-row-context=""
             >
               {groupedBy === "priority" ? null : (
@@ -471,7 +475,7 @@ function ShortRowFrame({
             </div>
           ) : (
             <div
-              className="flex min-w-0 flex-1 basis-40 items-baseline gap-2 text-xs"
+              className="flex min-w-0 flex-1 basis-40 items-center gap-2 text-xs"
               data-inbox-row-context=""
             >
               <span
@@ -644,7 +648,8 @@ function AskShortRow({
  *  always, and on any other only while the reader's hand is on it, or where the device has no
  *  hover, so a list of rows draws no copy icon on every one of them while staying one press away
  *  under a finger and from the keyboard (the design's Part 5, 21.2 rule 8; the Inbox list's
- *  item 6). */
+ *  item 6). It is a control of the design language, 28 px tall and 36 px below 768 px
+ *  (`look="design"`), as the row's Dismiss is. */
 function RowCopyReference({
   route,
   selected,
@@ -654,7 +659,7 @@ function RowCopyReference({
 }): ReactNode {
   return (
     <span className={`inline-flex ${selected ? "" : ROW_HAND_REVEAL}`} data-row-copy="">
-      <CopyRefButton route={route} />
+      <CopyRefButton look="design" route={route} />
     </span>
   );
 }
@@ -695,7 +700,7 @@ function ThreadShortRow({
           {reference === undefined ? null : (
             <RowCopyReference route={reference} selected={selected} />
           )}
-          <DismissControl shown={selected} thread={thread} />
+          <DismissControl look="design" shown={selected} thread={thread} />
         </>
       }
       age={<Timestamp at={handled?.at ?? rowLastActivityAt(row)} />}

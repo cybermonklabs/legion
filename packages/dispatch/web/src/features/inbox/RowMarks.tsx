@@ -95,7 +95,7 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-sm px-1 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`inline-flex h-5 shrink-0 items-center rounded-sm px-1 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-priority={`P${level}`}
       {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
     >

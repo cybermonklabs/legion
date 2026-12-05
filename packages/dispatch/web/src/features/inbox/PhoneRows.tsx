@@ -97,10 +97,16 @@ function PhoneRowFrame({
           {author === null ? (
             <span className="min-w-0 grow truncate text-sm font-semibold">You</span>
           ) : (
+            // The name cuts inside its own run, so the state mark before it stays whole: cut
+            // as one run with the mark, the name and the mark drew 12 px past the box at
+            // 390 px (the audit of boxes, the design's Part 5, 22.3). The cut run gives the
+            // whole name back as its tooltip (rule 4).
             <AgentName
               actor={author}
               className="min-w-0 grow truncate text-sm font-semibold"
               kind="static"
+              oneLine
+              oneLineTitle
               unnamedAs={ASK_CARD_WORDS.unnamed_agent}
             />
           )}

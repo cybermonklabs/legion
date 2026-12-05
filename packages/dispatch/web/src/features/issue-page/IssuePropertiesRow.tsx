@@ -97,7 +97,7 @@ export function IssuePropertiesRow({
       className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
           ? "mt-3 pb-2 max-md:gap-x-3"
-          : `border-b px-4 pt-1 pb-2 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pt-0.5 min-[761px]:pb-2 ${pageLineBorder}`
+          : `border-b px-4 pt-1 pb-2 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pb-2 ${pageLineBorder}`
       } ${pageMutedText}`}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
     >

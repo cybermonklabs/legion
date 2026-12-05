@@ -2100,7 +2100,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // label's room is no padding off the spacing scale.
     "ApprovalSteps step name": "text-xs font-medium leading-7 max-md:leading-9 text-ink-muted",
     "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
+      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-1 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
     // Both actions are ghost controls at the design language's one control height: the sidebar
