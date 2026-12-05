@@ -215,7 +215,10 @@ export class EditorUndoManager extends Y.UndoManager {
     super(fragment, {
       trackedOrigins: new Set([ySyncPluginKey]),
       deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-      captureTransaction: (tr) => tr.meta.get("addToHistory") !== false,
+      // Unmarked sync writes are repairs. Native Undo/Redo use this manager as their origin.
+      captureTransaction: (tr) =>
+        tr.meta.get("addToHistory") !== false &&
+        (tr.origin !== ySyncPluginKey || tr.meta.has("addToHistory")),
     });
     // The progressive write path is live before yUndoPlugin can use the complete mapping.
     liveUndoManagers.set(view, this);

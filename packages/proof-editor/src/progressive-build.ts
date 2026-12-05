@@ -383,9 +383,8 @@ export async function buildTheDocumentInBatches({
    *  The batches' blocks are disjoint; a block converted again on purpose - one another person
    *  changed - replaces the stale entries with its own. */
   const convert = (blocks: readonly Block[]): Fragment =>
-    ydoc.transact((tr) => {
-      // Conversion can remove a block the schema refuses. That repair is never reader history.
-      tr.meta.set("addToHistory", false);
+    ydoc.transact(() => {
+      // Match native repairs: ySyncPluginKey origin without addToHistory metadata.
       const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
       for (const [type, node] of made.mapping) meta.mapping.set(type, node);
       return made.doc.content;

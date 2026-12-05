@@ -112,7 +112,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     The manager keeps its document observers when a plugin view is replaced, and releases them on editor teardown.
     The constructor creates it when the first editable batch becomes live, or at adoption for an empty document.
     The same manager captures progressive writes and remains active when the binding adopts the document.
-    Progressive conversion repairs are non-history, and nested derived writes use the initiating edit's history flag.
+    Progressive conversion repairs keep `ySyncPluginKey` as origin without `addToHistory` metadata, matching y-prosemirror's native repairs.
+    The manager ignores those repairs but captures its own native Undo/Redo transactions.
+    Nested derived writes keep the initiating edit's history flag, including false for an explicit non-history reader edit.
     The constructor puts the collab plugins before other plugin views.
     Its direct `keydown` and `beforeinput` handlers route shared Undo and Redo without replacing the ask key guard.
     Shared structural moves use operational history entries in the same manager as native text Undo and Redo.
