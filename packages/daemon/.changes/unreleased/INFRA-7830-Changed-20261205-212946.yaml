@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The store's migration runner (`internal/store`'s `apply`) reports each migration it applies to
+  Envoy's `migrationtime` observer once the migration's transaction ends. No production process
+  sets an observer, so a migration there pays one atomic load and a nil check, reads nothing more
+  and allocates nothing. The daemon's test helpers that create, drop or migrate a Postgres
+  database, and a scratch Dispatch's first start in `internal/daemon`'s tests, each record a span
+  through Envoy's `testdbcost`, which writes nothing unless `DATABASE_COST_DIR` or `RUNNER_TEMP`
+  is set.
+
+  The store's migration tests no longer apply migrations 1 to N to each empty database.
+  `migrateThrough`'s first call on a store that `emptyStore` made, while its database holds no
+  relation, replaces the database with a file copy of a template migrated through N, under the
+  same name. A test binary builds one template for each version its tests ask for, each from the
+  nearest one below it, and drops them all when its run ends. In CI's `daemon-go` leg 2 the store
+  package's test binary took 168.5 s in place of 211.5 s. Each figure is the slower of two runs of
+  one side, and both sides merged their heads into one `main` commit.
+time: 2026-12-05T21:29:46Z
+custom:
+  Issue: INFRA-7830

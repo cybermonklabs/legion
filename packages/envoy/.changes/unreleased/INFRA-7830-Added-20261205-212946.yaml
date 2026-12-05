@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Two public packages record what the Go tests' databases cost, for CI's reader of
+  `database-cost.md`. `migrationtime` holds one observer of the migrations a process applies, and
+  `pgmigrate`'s `Exec` and `ExecNonTransactional` report each migration they take on to it. No
+  production process sets an observer, so there a migration pays one atomic load and a nil check,
+  allocates nothing and sends no statement. `testdbcost` writes one JSON line for each create,
+  drop, rename, migration and seed that a test helper makes, and for each reading of a Postgres
+  server that a test starts itself, into a file of the test binary's own. It writes only where
+  `DATABASE_COST_DIR` or `RUNNER_TEMP` is set: with neither set it writes no file and sets no
+  observer. A line holds no URL, password or error text. Its command `pg-counters`
+  (`testdbcost/pgcounters`) prints the checkpoint counters of each Postgres server that the
+  environment variables it is given name, and CI's Go test wrapper runs it before and after each
+  test binary that names a server.
+time: 2026-12-05T21:29:46Z
+custom:
+  Issue: INFRA-7830

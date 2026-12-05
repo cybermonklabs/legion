@@ -1334,6 +1334,15 @@ connections, and each test that calls `OpenFilled` gets a clone of it, statistic
 `MainEager(m, filled...)` makes each filled template its `TestMain` names before the tests too;
 any other is made by the first test that asks for it.
 
+`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables no list test reads.
+The build names each trigger it pauses and never runs `disable trigger user`, so the BEFORE triggers that compute columns the tests read (`issues_search` and `artifacts_ref_key`) stay on.
+The six write tables other than `issues` and `artifacts`.
+The corpus keeps the rows and computed columns the list tests read.
+The build turns the six on again before `settleSpeedCorpus`, so every clone holds each trigger the migrations made, on.
+`listCorpus.hold` fails each test that reads the corpus when the corpus holds a row that one of the six writes, a computed column that is empty or stale, or a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
+`.github/scripts/list_corpus_census.py --before <path> --after <path>` compares the counts of the census line (`listCorpus.String`) that the runs of two heads logged, and fails on each count that differs or that the after side does not log.
+It prints the heap and TOAST page counts without comparing them: those counts differed between two runs of the same build.
+
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of
 its own (`pool_max_conns`), which it keeps. pgx sizes a pool with no size of its own at the greater
 of 4 and the machine's CPU count, so on a large machine one test could ask for more connections
@@ -1359,28 +1368,49 @@ that needs another size names it in the DSN or sets MaxConns itself. `testpool` 
 package of the Envoy module, which the daemon imports through its replace, and imports only pgx
 and the standard library: Envoy's `internal/testpg` imports testcontainers.
 
-Every test helper that creates, drops, renames, migrates or seeds a Postgres database, and every
-test that starts a Postgres server of its own, records one JSON span through Envoy's public
-standard-library-only `packages/envoy/testdbcost` package (imported by the daemon module too, like
-`testpool`). Each place that applies one migration (`packages/envoy/internal/pgmigrate`'s `Exec`
-and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`) reports the migration
-through `packages/envoy/migrationtime`, whose package-level observer is nil in production (one
-atomic load and nil check, zero allocations, no statement sent); when `DATABASE_COST_DIR` (or
-`RUNNER_TEMP`, writing to `$RUNNER_TEMP/go-test-events/database-cost`) is set, `testdbcost`'s
-`init` installs the observer and writes one `<GO_CPU_PARENT or none>-<pid>.jsonl` file per test
-binary. With neither variable set, `testdbcost` writes nothing and records no observer. A test
-that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of
-`DATABASE_COST_DIR` alone: Divert gives the test a directory of its own and, when the test ends,
-appends what was written there to the binary's file, so a shared template the test happened to make
-first stays in the record. Each
-module's `internal/textcheck` inventories (`TestEveryCreatedDatabaseIsRecorded`,
-`TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`,
-`TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and in Envoy
-`TestEverySharedSeedIsTimed`) fail when a database site, migration runner, shared seed or
-test-started server omits its span or `ServerReading`. In CI, `GO_CPU_PG_COUNTERS` points
-`.github/scripts/go-cpu-exec.py` at the `packages/envoy/testdbcost/pgcounters` binary to read each
-server's checkpoint counters before and after every wrapped test binary, and
-`.github/scripts/database_cost.py` collects those artifacts into `database-cost.md`.
+Every test helper that creates, drops, renames, migrates or seeds a Postgres database records that work as one span of `packages/envoy/testdbcost`.
+It is a public package of the Envoy module that imports the standard library and `packages/envoy/migrationtime` alone, so the daemon module's tests import it as they import `testpool`.
+The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory, or else where `RUNNER_TEMP` is set, under `$RUNNER_TEMP/go-test-events/database-cost`.
+With neither set, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
+A span sends no statement to any server.
+Use constant helper labels and generated database names in spans, never a URL, DSN, host, password or error text.
+A key, an attribute's name or a text value that holds `://` or `@` is written as `refused`.
+Each test binary appends to a file of its own, `<GO_CPU_PARENT or none>-<pid>.jsonl`.
+A binary that starts with the directory set writes an `open` line there before any test runs, and sets the `migrationtime` observer.
+
+Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
+A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false.
+No production process sets an observer.
+There a migration costs one atomic load and a nil check, allocates nothing and sends no statement, which `TestReportingAMigrationWithNoObserverAllocatesNothing` holds in `pgmigrate` and in the daemon's store.
+A test binary that records spans writes each migration it applies as a `migrate` span of key `store`, whoever applies it.
+A migration that a test applies by its own code, which no store reports, goes through `testdbcost.Migration`.
+A test that starts a Postgres server of its own reads that server's checkpoint counters right after the server starts and again right before the test stops it (each module's `testdb.ServerReading`), so the databases the test makes there are put on that server.
+
+A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
+Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
+Like `t.Setenv`, Divert is not for a parallel test.
+Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
+
+A scratch Dispatch that a daemon test starts runs `cmd/dispatch`, a program that links no `testdbcost`, so the migrations of its boot write no span.
+Its first start (`scratchDispatch.start` in `packages/daemon/internal/daemon`) records one span of the test process instead: kind `migrate`, key `daemon scratch dispatch` and `process=child`, from just before the launch until `GET /api/v1` answers 200.
+The span holds the child's boot, its migration of the empty database included.
+A restart records no span, and `TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone` holds both.
+`.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
+
+In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ("The CPU time of each test binary", below).
+For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters from both readings in the binary's row.
+Those counters belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
+So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
+The checkpoints it does add up are the ones the spans request: two for each create that copies a database, and one for each drop that succeeds and ends a database's lifetime.
+
+`database_cost.py` has four commands.
+`collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
+`report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
+A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
+`check` takes a side as evidence only when it holds two distinct CI attempts of one commit.
+`kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
+It fails on a lost occurrence, a new skip or failure, or a changed result.
+The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.
 
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
@@ -1835,8 +1865,10 @@ gotestsum makes the file new, so `<name>` is a name that no other go test run of
 The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
-The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
-In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
+Each job that runs its Go test binaries through `.github/scripts/go-cpu-exec.py` (the next section) also keeps the wrapper's rows in the artifact's directory `cpu/`, and the spans of `packages/envoy/testdbcost` in `database-cost/`.
+The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also run the step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
+So the upload of such a job can find a file even where no go test kept events.
+In each such job the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
 
 A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
 No check refuses a step that does not; the reviewer of the pull request holds that line.
@@ -1851,17 +1883,21 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 
 ## The CPU time of each test binary
 
-Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
+Each `go test` and `go run` of the CI jobs that run a database-using Go package runs its binary through `.github/scripts/go-cpu-exec.py`, which the job's `GOFLAGS` names as go's `-exec`.
+On a runner, `pi-legion`'s `label-texts.sh` runs each of its test binaries through the wrapper itself.
+`.github/ci-notes/ci.md`, "The CPU time of each envoy-go test binary", lists the jobs.
 The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
-The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
-The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
-`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the Go jobs of `envoy-go` keep the runner's facts in `cpu/runner/`.
+An `envoy-go` job's artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
+`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`, and database cost spans in `database-cost/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
 `self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
 `go_pid` names the `go` process that started the wrapper, so the rows of one `go test` call share it.
 A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
+A row also holds the binary's own pid (`pid`), so a test binary's span file is `database-cost/<id>-<pid>.jsonl`: the wrapper gives a test binary its row's `id` as `GO_CPU_PARENT`.
+A test binary that runs its tests and whose environment names a Postgres server also gets `postgres`: for each server, its checkpoint counters before and after the binary, or the reason they were not read (the wrapper's header).
 
 A row is in one class, tested in this order:
 
@@ -1895,9 +1931,10 @@ The docstring in [`.github/scripts/go_cpu_record.py`](../.github/scripts/go_cpu_
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
+`postgres` names the variables that name each server, never their values.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
-`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
+No workflow file of these jobs uses a `secrets.` context.
 
 ## A test asserts no count of work a broker may repeat
 

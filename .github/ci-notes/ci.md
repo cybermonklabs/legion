@@ -3775,37 +3775,31 @@ The `alone` job normally takes only the idle measurements so the sampler does no
 
 ## The CPU time of each envoy-go test binary
 
-Every CI job that runs a database-using Go package (`envoy-go`, `envoy-go-race`,
-`envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `broker-multiprocess`,
-`dispatch-memory`, `dispatch-multiprocess`, `dispatch-two-builds`, `daemon-go`,
-`step-models-chain`, and `pi-legion`'s `label-texts.sh`) runs its Go test binaries through
-`.github/scripts/go-cpu-exec.py` so that each binary's package, wall seconds, user and system CPU
-seconds, pid, and (when `GO_CPU_PG_COUNTERS` names the built `packages/envoy/testdbcost/pgcounters`
-binary) Postgres checkpoint counters before and after the binary are recorded in one JSON row.
+Every CI job that runs a database-using Go package (`envoy-go`, `envoy-go-race`, `envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `broker-multiprocess`, `dispatch-memory`, `dispatch-multiprocess`, `dispatch-two-builds`, `daemon-go`, `step-models-chain` and `pi-legion`) runs its Go test binaries through `.github/scripts/go-cpu-exec.py`.
+The wrapper writes one JSON row for each binary: its package's directory, its pid, its wall seconds, its user and system CPU seconds and, for a test binary whose environment names a Postgres server, that server's checkpoint counters before and after the binary.
 
-Each job's workflow-level or job-level `env:` sets GOFLAGS to
-`-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` (and `pi-legion`'s `label-texts.sh`
-passes the same `-exec` when compiling/running its three daemon test binaries). go applies a GOFLAGS
-entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each
-binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it
-(go-cpu.test.sh's W12 holds this of go test, go run, go vet and go list). So that one line reaches
-every go test of those jobs, among them those the skip counter runs
-(`packages/envoy/scripts/database-skips.sh`), those the store-form count runs
-(`packages/envoy/scripts/backend-count.sh`) and those the skip counter's own test runs
-(`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the pins of
-`.github/ci-gates/envoy-go.py` and the hashes `.github/scripts/audited_scripts.py` keeps of the
-audited scripts stay as they are. The wrapper runs the binary unchanged, writes one JSON row for it
-into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did; its header says what it
-passes on and what a row holds. When `GO_CPU_PG_COUNTERS` is set, the wrapper runs `pg-counters`
-before and after each `.test` binary whose environment names any Postgres test database URL
-variable (`DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`,
-`DISPATCH_BENCH_DATABASE_URL`, `LEGION_E2E_PG_DSN`), passing only the variable names (never URLs)
-and recording the before/after `pg_stat_checkpointer` (PostgreSQL 17+) or `pg_stat_bgwriter`
-(PostgreSQL 16) counters under `postgres` in the row, or a fixed `unread` reason on failure.
-`database-skips.test.sh` sets GOFLAGS itself at its call sites, each replacing the job's, so it
-puts the job's `-exec=` entry first in each of them, keeps `GO_CPU_DIR` at the job's directory, and
-writes each control case's events and `testdbcost` spans under
-`$RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/`.
+Each job's workflow-level or job-level `env:` sets GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`.
+`pi-legion` sets no GOFLAGS: where `LABEL_TEXTS_EVENTS` is set, `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each daemon test binary through `go tool test2json` and the wrapper itself, and `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` sets that variable on a runner.
+go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds this of go test, go run, go vet and go list).
+So that one line reaches every go test of those jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the pins of `.github/ci-gates/envoy-go.py` and the hashes `.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are.
+The wrapper runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
+Its header says what it passes on and what a row holds.
+
+Each job builds `pg-counters` from `packages/envoy/testdbcost/pgcounters` into `$RUNNER_TEMP/pg-counters` before its tests, in its step `Build pg-counters for <job>`.
+The wrapper runs the first of `$GO_CPU_PG_COUNTERS` and `$RUNNER_TEMP/pg-counters` that is an executable file.
+`database-skips.test.sh` sets `GO_CPU_PG_COUNTERS` to the job's copy where it is unset, because it hands each case a `RUNNER_TEMP` of its own.
+The wrapper reads a binary's servers only for a `.test` binary that runs its tests (its arguments hold no `-test.list`) and whose environment sets one or more of `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN` and `DISPATCH_BENCH_DATABASE_URL`.
+It gives `pg-counters` the names of the variables that are set, never their values.
+It reads once before it starts the binary and, where that reading read a server, once more after it reaps the binary.
+The row's `postgres` then holds, for each server, the counters of both readings, from `pg_stat_checkpointer` on PostgreSQL 17 and later or from the checkpoint columns of `pg_stat_bgwriter` on PostgreSQL 16, or the fixed reason a reading was not taken (`unread`).
+A reading never changes the binary's run, its exit or its output.
+
+The counters belong to the server, and every binary that runs on that server at the same time moves them.
+So a row's two readings give what the server did during the binary's window, not what the binary did.
+`.github/scripts/database_cost.py` lists them beside the number of the job's other binaries whose windows on that server overlap, and adds no two binaries' readings together.
+
+`database-skips.test.sh` sets GOFLAGS itself at its call sites, each replacing the job's, so it puts the job's `-exec=` entry first in each of them and keeps `GO_CPU_DIR` at the job's directory.
+It writes each control case's events and `testdbcost` spans under `$RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/`.
 
 The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
 It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
@@ -3817,7 +3811,8 @@ The grant is the job's, not the file's.
 In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
 Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
 
-Two steps around each job's tests print what the rows add up to:
+In the Go jobs of `.github/workflows/ci-job-envoy-go.yaml`, two steps around the tests print what the rows add up to.
+The other jobs that run the wrapper run neither, so their `cpu/` holds the rows alone:
 
 - "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
   the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
