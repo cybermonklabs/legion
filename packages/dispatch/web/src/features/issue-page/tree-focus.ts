@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import { focusOnDocument } from "../shell/roving";
 import type { Preset } from "./page-words";
@@ -128,9 +128,13 @@ export function takesOpeningFocus(element: Element): boolean {
  * (`abortOnReaderAct`) or the focus leaving the row, so a row the reader moves to later, or comes
  * back to, places itself as before. The focus is read as the row takes it, by a listener added as
  * the row is laid out, which is before the stage's observer of the view's drawing gives it.
+ *
+ * Kept in a ref, which the row reads each time it would place itself, and not in state, so taking
+ * it or losing it renders nothing: the reader's first act is often the press of a view control,
+ * and a state drew the row that held the opening focus again in that press, before its click.
  */
-export function useOpeningFocus(row: RefObject<HTMLElement | null>): boolean {
-  const [opening, setOpening] = useState(false);
+export function useOpeningFocus(row: RefObject<HTMLElement | null>): RefObject<boolean> {
+  const opening = useRef(false);
   useLayoutEffect(() => {
     const element = row.current;
     if (element === null) return;
@@ -138,13 +142,15 @@ export function useOpeningFocus(row: RefObject<HTMLElement | null>): boolean {
     const taken = () => {
       if (!takesOpeningFocus(element)) return;
       acts?.abort();
-      acts = abortOnReaderAct(() => setOpening(false));
-      setOpening(true);
+      acts = abortOnReaderAct(() => {
+        opening.current = false;
+      });
+      opening.current = true;
     };
     const left = (event: FocusEvent) => {
       if (event.relatedTarget instanceof Node && element.contains(event.relatedTarget)) return;
       acts?.abort();
-      setOpening(false);
+      opening.current = false;
     };
     element.addEventListener("focusin", taken);
     element.addEventListener("focusout", left);

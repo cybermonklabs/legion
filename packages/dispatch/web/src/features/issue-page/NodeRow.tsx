@@ -569,6 +569,8 @@ export const NODE_ROW_LAYOUT = {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
+ * Given as a function, it is called each time the row would be placed, for a reason that changes
+ * with no render (`useViewRowOnScreen`'s opening focus).
  *
  * `afterPlacing` is a view's own placing step, run on the row each time the rule has placed it,
  * as it takes the focus and as it grows, and never while a press is held: a view whose own
@@ -586,7 +588,7 @@ export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
   focused: boolean,
   below: number = BELOW_WHAT_STAYS,
-  placesItself = true,
+  placesItself: boolean | (() => boolean) = true,
   afterPlacing?: (element: HTMLElement) => void
 ): () => void {
   const pressed = useRef(false);
@@ -613,7 +615,8 @@ export function useRowOnScreen(
       if (element.contains(control)) clearOfHeldActs(element, control);
     };
     const place = () => {
-      if (!placing.current) return;
+      const places = placing.current;
+      if (!(typeof places === "function" ? places() : places)) return;
       if (pressed.current) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
@@ -649,7 +652,7 @@ export function useViewRowOnScreen(
   placesItself = true
 ): () => void {
   const opening = useOpeningFocus(row);
-  return useRowOnScreen(row, focused, undefined, placesItself && !opening);
+  return useRowOnScreen(row, focused, undefined, () => placesItself && !opening.current);
 }
 
 /** How far below what stays a row that lay under it is placed, as `bringOnScreen` places a

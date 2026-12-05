@@ -215,8 +215,9 @@ function PlacingView(): ReactNode {
 // not place itself on screen, as the outline's first row the page opens on does not, so a first
 // row below the window's foot leaves the page where it stood; on `main` it scrolled a cold load of
 // the Spec view at 390 px 232 px down. A row the reader moves to after their first act places
-// itself as before.
-test("a view's opening row does not place itself on screen, and a row the reader moves to does", async () => {
+// itself as before, and so does the opening row once the reader comes back to it: its opening
+// focus ended with that act, though nothing was drawn again as it did (`useOpeningFocus`).
+test("a view's opening row does not place itself on screen, and a row the reader moves to or comes back to does", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
   const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
   const view = render(
@@ -242,6 +243,13 @@ test("a view's opening row does not place itself on screen, and a row the reader
     expect(
       scrollBy,
       "the row the reader moved to did not place itself on screen"
+    ).toHaveBeenCalled();
+    scrollBy.mockClear();
+    act(() => rows[0]?.focus());
+    expect(document.activeElement).toBe(rows[0]);
+    expect(
+      scrollBy,
+      "the opening row the reader came back to did not place itself on screen"
     ).toHaveBeenCalled();
   } finally {
     view.unmount();
