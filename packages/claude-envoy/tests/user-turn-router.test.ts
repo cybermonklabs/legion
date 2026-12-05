@@ -768,8 +768,8 @@ async function recordedConfigRows(): Promise<readonly ModConfigRow[]> {
   return recorded.answers["config.list"]
 }
 
-/** The models that session's `model` row offers, as the live view's picker names them. */
-const OFFERED = [
+/** The models that session's `model` row offers, as its options name them. */
+const OFFERED_OPTIONS = [
   "default",
   "sonnet",
   "opus",
@@ -780,20 +780,23 @@ const OFFERED = [
   "opus[1m]",
   "fable[1m]",
   "opusplan",
-].map((model) => `anthropic/${model}`)
+]
+
+/** The same models as the live view's picker names them. */
+const OFFERED = OFFERED_OPTIONS.map((model) => `anthropic/${model}`)
 
 /** What Claude Code 2.1.310's `/model probe-missing-model` printed in a `claude -p` session
  *  through a Legion pod's model gateway, measured for LINUX-2789: it changed nothing. */
 const PROBE_REFUSED =
   "API error: 403 The requested model 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed"
 
-/** Whether `body` answers a `/model <name>` as refused, naming the model, `said` and every model
- *  the session offers, and never saying the pick is in force. */
-function refusesPick(body: string | undefined, name: string, said: string): void {
+/** Expects `body` to answer a `/model <name>` as refused, naming the model, `said` and the models
+ *  the session offers, in the picker's order, and never saying the pick is in force. */
+function expectRefusedPick(body: string | undefined, name: string, said: string): void {
   expect(body).toStartWith("/model was not run: ")
   expect(body).toContain(`anthropic/${name}`)
   expect(body).toContain(said)
-  for (const model of OFFERED) expect(body).toContain(model)
+  expect(body).toContain(`The models this session offers: ${OFFERED.join(", ")}.`)
   expect(body).not.toContain(modelPicked(`anthropic/${name}`))
 }
 
@@ -818,7 +821,7 @@ test("a pane's pick Claude Code did not set is answered refused, naming why and 
 
     expect(mod.madeOf("command.run")).toEqual([{ command: "model", args: "probe-missing-model" }])
     expect(session.order[0]).toBe("refresh")
-    refusesPick(session.replies[0]?.body, "probe-missing-model", PROBE_REFUSED)
+    expectRefusedPick(session.replies[0]?.body, "probe-missing-model", PROBE_REFUSED)
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -851,7 +854,7 @@ test("a pane's pick Claude Code set, a listed model or a full id, is answered na
 // models the row lists: Claude Code 2.1.310 denies any other value with the list it takes.
 test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
-  const denied = `takes one of: ${OFFERED.map((model) => model.slice("anthropic/".length)).join(", ")}`
+  const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
   const mod = fakeMod({ "config.set": () => ({ deny: denied }), "config.list": () => rows })
   const session = await harness({
     link: mod.link,
@@ -862,7 +865,7 @@ test("a terminal session's pick its /config row denied is answered refused, nami
     await waitFor(async () => session.replies.length === 1, "the pick's reply")
 
     expect(mod.madeOf("config.set")).toEqual([{ key: "model", value: "probe-missing-model" }])
-    refusesPick(session.replies[0]?.body, "probe-missing-model", denied)
+    expectRefusedPick(session.replies[0]?.body, "probe-missing-model", denied)
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }

@@ -97,12 +97,12 @@ export function modelPicked(model: string): string {
 function modelNotSet(
   model: string,
   said: string,
-  offered: readonly string[] | { readonly unread: string },
+  offered: readonly string[] | { readonly error: string },
 ): string {
   const why = said.trim().replace(/[.!?\u2026]+$/u, "")
   const models =
-    "unread" in offered
-      ? `The models this session offers could not be read (${offered.unread}).`
+    "error" in offered
+      ? `The models this session offers could not be read (${offered.error}).`
       : offered.length === 0
         ? "This session lists no model to pick."
         : `The models this session offers: ${offered.join(", ")}.`
@@ -471,9 +471,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * Which names a session can use is Claude Code's to say, and it says so before any turn, so a
    * pick is answered as set only when Claude Code set it, and otherwise with what it said and
    * the models the session offers, read then so the list is the live view's picker
-   * (`modelNotSet`): the person's next turn runs on the model the session had. A name sent to a
-   * pane that could not use it was answered as set (LINUX-2789), where the run's own answer is
-   * what says so.
+   * (`modelNotSet`): the person's next turn runs on the model the session had.
    */
   const pickModel = async (value: string): Promise<string> => {
     const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
@@ -496,7 +494,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A list that could not be read is named so, and the refusal still goes out.
     const offered = await session
       .listConfig()
-      .then(listedModels, (error: unknown) => ({ unread: messageFor(error) }))
+      .then(listedModels, (error: unknown) => ({ error: messageFor(error) }))
     throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
   }
 
