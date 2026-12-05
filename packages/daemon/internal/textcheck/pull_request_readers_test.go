@@ -108,7 +108,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestTheStartReadReadsTheOpenPullRequestOfEachTask"},
-	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequest"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "P8",
+	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequests"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "P8",
 		test: "TestARepositoryCorrectionMovesEachTasksPullRequest"},
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewedPullRequest"}: {reads: []string{"MergePullRequestRow", "MergePullRequestRow", "TaskPullRequestRows"}, class: itsAgent, part: "P8",
 		test: "TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast"},

@@ -2442,7 +2442,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
-	issue, pulls, err := w.recordWithPullRequest(ctx, key, launch)
+	issue, pulls, err := w.recordWithPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
 	}
@@ -2476,10 +2476,9 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	return read, nil
 }
 
-// recordWithPullRequest reads the issue and, for a corrected issue's launch, all its pull
-// request rows in the same transaction. Only open pull requests on a repository the issue
-// no longer works are shown to the agent.
-func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string, withPull bool) (*record.Issue, []record.PullRequest, error) {
+// recordWithPullRequests reads the issue and, for a corrected issue's launch, all its pull
+// request rows in the same transaction.
+func (w *workflowRuntime) recordWithPullRequests(ctx context.Context, key string, withPull bool) (*record.Issue, []record.PullRequest, error) {
 	var issue *record.Issue
 	var pulls []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
