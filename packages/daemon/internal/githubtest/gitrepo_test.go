@@ -125,13 +125,17 @@ const capturePrefix = "legion-capture/20261128T185413Z"
 // captures in the order GitHub was sent them (README.md there), on a fake of the captured
 // repository whose branches stand as GitHub's did: a and c each add one path with two contents, b
 // adds another path, and d stays at main. In each answer the fake gives the capture's status, and
-// the capture's value in each field a caller reads: the status and the two counts of a compare,
-// the message of a refusal, the state, branches and repository of a pull request, the reason of a
-// 422 that refuses the open of one (errors[].message), and no body for a 204. The fake makes
-// commits of its own and numbers its own pull requests, so a SHA and a number are read as the
-// relation the capture shows: a create names the SHA the request gave, a merge names the base's
-// new head, whose parents are the base's and the head's heads before it, in that order, and a pull
-// request names the commits its branches stand at and the number its open gave it.
+// the capture's value in each field the test compares: the `status`, `ahead_by` and `behind_by` of
+// a compare; the `message` of a 404, a 409 and the 422 of the create of a ref that exists; the
+// `message`, `errors` (errors[].message says why), `documentation_url` and `status` of a 422 that
+// refuses the open of a pull request; of a pull request its `state`, `title`, `draft`, `merged`,
+// `merged_at` and the branch of each end, of an opened or a listed one also its `body`,
+// `closed_at` and the label and repository of each end, and of the opened one its
+// `merge_commit_sha`; and no body for a 204. The fake makes commits of its own and numbers its own
+// pull requests, so a SHA and a number are read as the relation the capture shows: a create names
+// the SHA the request gave, a merge names the base's new head, whose parents are the base's and
+// the head's heads before it, in that order, and a pull request names the commits its branches
+// stand at and the number its open gave it. The closed one names a time in its `closed_at`.
 func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	g := GitRepository(t, "sjawhar", "legion-smoke", "main")
 	api := serveRepo(t, g) + "/repos/sjawhar/legion-smoke"
