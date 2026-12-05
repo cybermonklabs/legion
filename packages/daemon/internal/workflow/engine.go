@@ -655,19 +655,43 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
 	}
-	// A todo written on a held root whose tree does not linger releases the hold
-	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
-	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
-	// root that lingers or stands done is re-admitted there at a new generation, and a root held
-	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
-	// its new generation. A held child is untouched, and comes back through ReenterChild below.
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
-		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
+	// A todo written on a root whose tree does not linger releases its hold (releaseHeldRoot): the
+	// root's own, where it stands held, and that of each held or stopped task of its run's plan
+	// (record.HeldTasks), whatever another task keeps the root standing in, since a task held or
+	// stopped beside another task's retro or merge leaves the root standing there unheld and the
+	// todo still names it (record.HoldTaskStopped). Its test is the complement of admission's own,
+	// by construction and not by a reader's care: both ask record.Issue.Readmittable, so the two can
+	// never both fire. A root that lingers or stands done is re-admitted there at a new generation,
+	// and a root held from a phase stands at neither, which keeps the park and un-park of a
+	// lingering root on its new generation. A held child is untouched, and comes back through
+	// ReenterChild below.
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() {
+		holds, err := e.rootHolds(ctx, tx, *issue)
+		if err != nil || holds {
+			if err == nil {
+				err = e.releaseHeldRoot(ctx, tx, *issue, fact)
+			}
+			return intake.Result{}, err
+		}
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+// rootHolds says whether root, a root a todo was written on, holds a hold that todo releases
+// (releaseHeldRoot): it stands held, or a task of its run's plan stands held or stopped
+// (record.HeldTasks) while another task keeps it standing in a phase of its own.
+func (e *Engine) rootHolds(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	if root.Phase == phase.Held && root.Hold != nil {
+		return true, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return false, err
+	}
+	return len(record.HeldTasks(root, stored)) > 0, nil
 }
 
 // releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
@@ -713,7 +737,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // them (StartHeldRetro), and finds the board at it only once this row has put it back.
 //
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
-// (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names no
+// (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together; where another
+// task runs, it stands unheld in that task's phase and its held and stopped tasks still hold holds of
+// their own (dispatchIssue's rootHolds), which the todo releases alike. The todo names no
 // task, so each of them is released, in task id order, on the copy of the root read for it, by the
 // rule above, as the one task of a plan of one is released: each copy read as observed, and each
 // after the first read again from the record the release before it wrote, the observation with it
@@ -1738,9 +1764,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// The failure is of the step the role runs (scopeOfRoleOn), whatever the plan's count of tasks:
-	// the copy of the issue read for that step's task, which stands in that task's own phase and
-	// hold. A role that runs no step of the plan and stands at no held or stopped one is read on the
+	// The failure is of the claim's own step (scopeOfRoleOn), whatever the plan's count of tasks:
+	// the step of the task whose work the claim holds or was given (fact.Task), which two tasks'
+	// steps of the role share the claim of, else the step the role runs; the copy of the issue read
+	// for that step's task, which stands in that task's own phase and hold. So the failure of the
+	// claim of one task's step holds that task, and not another task's held step of the role before
+	// it. A role that runs no step of the plan and stands at no held or stopped one is read on the
 	// task that stands where the issue stands (scopeOfRoleOn's standingScopeOn), whose phase the role
 	// works or not. A failure that reaches no task, while several tasks merge, is of a role that
 	// works no act of any task: it holds nothing, and the architect is told so. The plan is read
@@ -1749,7 +1778,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	s, ok, err := scopeOfRoleOn(*issue, stored, fact.Role)
+	s, ok, err := scopeOfRoleOn(*issue, stored, fact.Role, fact.Task)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2882,19 +2911,21 @@ func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact int
 // role. A restart that asks for a new session (`--fresh-session`) says so on the start it
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
 // above can leave a session discarded for a restart that never happened. An issue its plan holds
-// is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the role
-// runs, or of the held or stopped task whose step is the role's, read for that step's task, so the
-// restart releases and starts that task alone; a role that runs no step of the plan and stands at
-// no held or stopped one is read on the task that stands where the issue stands, whose phase the
-// role works or not. scopeOfRole reads all three on one read of the plan, the last through
-// standingScopeOn. A role whose restart reaches no task, while several tasks merge, runs no act of
-// any task, and is refused PHASE_NOT_RESTARTED as a role that does not work the issue's phase is.
+// is refused as the architect's retry is (planHoldRefusal). The phase is that of the claim's own
+// step: of the task whose work the claim holds or was given (fact.Task), which two tasks' steps of
+// the role share the claim of, else of the step the role runs, or of the held or stopped task whose
+// step is the role's, read for that step's task, so the restart releases and starts that task
+// alone; a role that runs no step of the plan and stands at no held or stopped one is read on the
+// task that stands where the issue stands, whose phase the role works or not. scopeOfRole reads all
+// of these on one read of the plan, the last through standingScopeOn. A role whose restart reaches
+// no task, while several tasks merge, runs no act of any task, and is refused PHASE_NOT_RESTARTED as
+// a role that does not work the issue's phase is.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
+	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Task)
 	if err != nil {
 		return intake.Result{}, err
 	}

@@ -144,7 +144,10 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // RetroHeldParents is every issue of issues in the workflow held before its retro
 // (HoldForChildren), in key order: the parents whose open Dispatch children and resting roots
 // ReadLineFacts reads, and whose three holds it puts together (LineFacts.RetroHolds), which the
-// held word children_before_retro names (HeldReasonOf). A pass with none reads nothing for them.
+// held word children_before_retro names (HeldReasonOf). A pass with none reads nothing for them. It
+// reads the issue's own hold, not each task's: a task held before its retro beside another task's
+// retro or merge is judged once the issue stands held for its children again, since until then the
+// issue's head is accepted and a child beneath it is held for that other task's merge (Accepted).
 func RetroHeldParents(issues []Issue) []string {
 	var keys []string
 	for _, issue := range issues {

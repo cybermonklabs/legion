@@ -394,7 +394,10 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     which a restart or the return from the children moves back into its phase, and not
 //     admitted, which RoleFor names the tree's architect for and which comes before any working
 //     phase of the member, so its first phase's holder takes its baseline at that phase's start
-//     (workflow's Engine.enter);
+//     (workflow's Engine.enter); an agent of a running step is weighed on that step instead of the
+//     member's held: it holds no news where that step's own hold holds it (Issue.HoldsStep), and
+//     takes it where none does, so a task's retro beside another task's hold is told while the
+//     member stands held, and a held step beside another task's step of the member's phase is not;
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
@@ -456,7 +459,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 			})
 			other := len(items) < owedAll
 			owes := len(items) > 0 || (!heldBack && told.OpeningOwed)
-			if why := untold(member, facts.Merged[member.Key], heldBack, owes, other); why != "" {
+			if why := untold(member, weighed, facts.Merged[member.Key], heldBack, owes, other); why != "" {
 				if reason == "" {
 					reason = why
 				}
@@ -481,25 +484,28 @@ func OwedNews(facts NewsFacts) TreeNews {
 }
 
 // newsRecord is one record OwedNews weighs a member on (newsRecords): the agent whose news it is
-// (MemberNews.Agent) and the record that agent is weighed on.
+// (MemberNews.Agent), the record that agent is weighed on, and the running step of member that agent
+// runs (step), where it runs one (runs), which says whether its holder takes the news (untold).
 type newsRecord struct {
 	agent claim.Agent
 	told  DesignTold
+	step  RunningStep
+	runs  bool
 }
 
 // newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
 // each of member's running steps (Issue.Running, RunningStep.Agent), each agent once, in task id
-// order, a held step's and an architect's step's among them, so a member held or in accepting is
-// named by the record of the agent of the step it holds; and, for a member that runs no step, every
-// holder record of the issue folded into one (foldedTold), under the issue's own record's agent
-// (""), which says why it is owed nothing (untold): each credit raised the record of the agent it
-// went to, and each write of the opening reached the record of the agent it was written for, so no
-// one of them holds what the issue took.
+// order, with that step, a held step's and an architect's step's among them, so a member held or in
+// accepting is named by the record of the agent of the step it holds; and, for a member that runs no
+// step, every holder record of the issue folded into one (foldedTold), under the issue's own record's
+// agent (""), which says why it is owed nothing (untold): each credit raised the record of the agent
+// it went to, and each write of the opening reached the record of the agent it was written for, so
+// no one of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
 		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.Agent }) {
-			records = append(records, newsRecord{agent: step.Agent, told: ToldRow(told, member.Key, AudienceHolder, step.Agent)})
+			records = append(records, newsRecord{agent: step.Agent, told: ToldRow(told, member.Key, AudienceHolder, step.Agent), step: step, runs: true})
 		}
 	}
 	if len(records) == 0 {
@@ -539,14 +545,18 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 	return folded
 }
 
-// untold is why OwedNews owes member nothing, the first of the reasons that holds (UntoldReason),
-// or "" where member is owed news: owes says its holder has not taken some approved version that
-// concerns it, or its row owes the opening while the gate stands open, and other that it has not
-// taken one that does not concern it. Every phase no holder works is named before the last case
-// (done, admitted, awaiting_person, held, awaiting_children; admitted is the tree architect's,
-// which holds no member's phase), so the role check there only keeps a phase the record never
-// holds from being owed.
-func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
+// untold is why OwedNews owes member nothing on weighed, one of its records (newsRecords), the first
+// of the reasons that holds (UntoldReason), or "" where that record's agent is owed news: owes says
+// its holder has not taken some approved version that concerns it, or its row owes the opening while
+// the gate stands open, and other that it has not taken one that does not concern it. Every phase no
+// holder works is named before the last case (done, admitted, awaiting_person, held,
+// awaiting_children; admitted is the tree architect's, which holds no member's phase), so the role
+// check there only keeps a phase the record never holds from being owed. The agent of a running step
+// is held by that step's own hold alone (Issue.HoldsStep): a step of one task whose retro runs beside
+// another task's hold takes the news while the member stands held, and a held step beside another
+// task's step in the member's own phase takes none; the folded record of a member that runs no step
+// is held where the member stands held.
+func untold(member Issue, weighed newsRecord, merged, heldBack, owes, other bool) UntoldReason {
 	switch {
 	case !owes && other:
 		return UntoldNotConcerned
@@ -562,11 +572,11 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldAdmitted
 	case member.Phase == phase.AwaitingPerson:
 		return UntoldAwaitingPerson
-	case member.Phase == phase.Held:
+	case weighed.runs && member.HoldsStep(weighed.step), !weighed.runs && member.Phase == phase.Held:
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || member.WorkerAt(member.Phase) == "":
+	case heldBack || !weighed.runs && member.WorkerAt(member.Phase) == "":
 		return UntoldHeldBack
 	}
 	return ""

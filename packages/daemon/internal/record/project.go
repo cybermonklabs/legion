@@ -251,6 +251,15 @@ func AcceptedPhase(p phase.Phase) bool {
 // (HeldUnderAccepted, AcceptedPhase), leave that child out of the wait (OpenBeneath), and start its
 // retro and merge without the child's work.
 //
+// Of a plan of several tasks it reads the issue's standing and not each task's hold
+// (PlanTask.HoldReason), on purpose: a task held before its retro beside another task's retro or
+// merge leaves the issue standing in that phase, whose head the daemon has accepted, so a child that
+// opens beneath is held at admitted for that other task's merge (children first); and the held
+// task's retro is judged and started only once no task keeps the issue in retro or merging and the
+// issue stands held for its children again (RetroHeldParents, workflow's StartHeldRetro), when that
+// child is no longer held and counts in its wait. Read per task, the child would be let in under the
+// other task's merge, or left out of the held task's wait.
+//
 // Every rule of the acceptance order asks this predicate, through the nearest accepted ancestor
 // (AcceptedAncestor): the waiting line's hold (HeldUnderAccepted), the doors' refusal (api's
 // CHILD_UNDER_ACCEPTED_PARENT, AcceptedAncestorIn) and the wait a merged issue's close keeps

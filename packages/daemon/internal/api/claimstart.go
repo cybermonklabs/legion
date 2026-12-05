@@ -80,7 +80,8 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 //     whether the issue itself stands held or another of its tasks runs; where none or two or more
 //     are, it names none, and the workflow judges it as an owner's retry that names none;
 //   - an issue standing in that worker's own phase has that phase started again
-//     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
+//     (intake.RestartPhase), on the step of the task whose work the claim holds or was given
+//     (intake.ClaimTask). It is where an operator's stop leaves an issue, since a stop is no
 //     death and holds nothing, and where a failure the workflow could not hold leaves one.
 //
 // Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
@@ -139,7 +140,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if heldOfRole {
 		working = held.From
 	}
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh})
+	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Task: intake.ClaimTask(c)})
 	if heldOfRole || recorded.Phase == phase.Held {
 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task}
 	}

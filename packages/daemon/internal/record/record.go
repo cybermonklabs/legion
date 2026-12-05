@@ -1312,18 +1312,32 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 	return roles
 }
 
-// WorkerAt is the role that works the issue at p: the role of its first running step there
-// (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
-// there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
-// other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
-// the plan names, or none.
+// WorkerAt is the role that works the issue at p: the role of the running step there of the task
+// a copy of the issue is read for (ViewTask), else of the first running step there that no hold holds
+// (HoldsStep), else of the first one there, held, in task id order, and phase.RoleFor's role of p
+// where no step runs there. So a merge forward held for the pull request of one task (MergeForwardWorker,
+// on that task's copy) reaches that task's own step, and on the issue itself the step whose work goes
+// on, never another task's held step of another role before it; an issue whose every step at p is
+// held, a held issue of one task among them, is worked by its first, as before tasks. Outside step
+// that is phase.RoleFor's role of p either way, since a running step at any other phase is that
+// phase's role's (RunningStep.Role), and at step it is the role of the step the plan names, or none.
 func (i Issue) WorkerAt(p phase.Phase) claim.Role {
+	var first, open claim.Role
 	for _, step := range i.Running {
-		if step.Phase == p {
+		switch {
+		case step.Phase != p:
+			continue
+		case i.ViewTask != "" && step.Task == i.ViewTask:
 			return step.Role
 		}
+		if first == "" {
+			first = step.Role
+		}
+		if open == "" && !i.HoldsStep(step) {
+			open = step.Role
+		}
 	}
-	return phase.RoleFor(p)
+	return cmp.Or(open, first, phase.RoleFor(p))
 }
 
 // roleAt is the one rule for the role that works a task's place standing in the phase p, where

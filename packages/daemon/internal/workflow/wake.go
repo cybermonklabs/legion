@@ -696,12 +696,18 @@ func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role 
 	return roles
 }
 
-// taskAtAcceptance says whether a step of task of issue (ownSteps, every step of issue for task "")
-// stands at its owner's acceptance: a running step of issue in accepting (record.Issue.RunningAt),
-// which is the architect's, while neither the issue's hold nor its own task's
-// (record.RunningStep.Held) holds it.
+// taskAtAcceptance says whether task of issue stands at its owner's acceptance, the architect's
+// step: whether it works the issue at accepting by the one rule of a task's work at a phase
+// (record.Issue.TaskWorksAt: a running step of task in accepting that no hold holds, its own task's
+// or the issue's from accepting, record.Issue.HoldsStep), and for task "" whether any running step
+// in accepting is so (record.Issue.RunningAt): an issue of one task, a run with no plan rows and a
+// pull request on a branch no one task holds. A hold the issue stands in from another phase, for
+// another task's step, holds no acceptance.
 func taskAtAcceptance(issue record.Issue, task string) bool {
-	return issue.Hold == nil && slices.ContainsFunc(ownSteps(issue.RunningAt(phase.Accepting), task), func(step record.RunningStep) bool { return !step.Held })
+	if task != "" {
+		return issue.TaskWorksAt(task, phase.Accepting)
+	}
+	return slices.ContainsFunc(issue.RunningAt(phase.Accepting), func(step record.RunningStep) bool { return !issue.HoldsStep(step) })
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the

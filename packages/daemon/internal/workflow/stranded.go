@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -77,8 +78,9 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
-//     issue is the phase its hold is from, or of the step a stop of its task ended
-//     (record.Store.StoppedStep), held there with its issue. Only a start
+//     issue is the phase its hold is from, or of the step a stop of a task of its run ended
+//     (StoppedStepRoles), whatever the issue's own hold; the claim's own step of its role, the one
+//     of the task whose work it holds (strandedStep), says which phase its start names. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
@@ -193,7 +195,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
-	stopped := map[string]stoppedStep{}
+	stopped := map[string][]claim.Role{}
 	for _, c := range claims {
 		if !mayStrand(c) {
 			continue
@@ -242,20 +244,14 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
 				continue
 			}
-			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
+			at, works, err := strandedStep(ctx, tx, s, issue, c, entries[record.PhaseRole{Issue: c.Issue, Role: c.Role}], stopped)
 			if err != nil {
 				return nil, err
 			}
 			if !works {
 				continue
 			}
-			// The start that would wake a worker of a running step names the phase its step runs
-			// as, and a held issue's or a held task's start the phase the issue stands in, as for a
-			// stopped task's step.
-			current = issue.Phase
-			if issue.Hold == nil && !step.Held && step.Phase != "" {
-				current = step.Phase
-			}
+			current = at
 		default:
 			continue
 		}
@@ -302,35 +298,49 @@ func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.Ph
 	return err == nil && worker == c.Token
 }
 
-// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
-// record.Store.StoppedStep answers it.
-type stoppedStep struct {
-	step record.RunningStep
-	ok   bool
-}
-
-// strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
-// a running step of the role (record.Issue.Running), held or not, the first in task id order, and
-// where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
-// s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
-// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
-// made once whatever number of its claims asks it.
-func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
-	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
-	if step, ok := openStepIn(issue.Running, role); ok {
-		return step, true, nil
-	}
-	read, seen := stopped[issue.Key]
-	if !seen {
-		step, ok, err := s.StoppedStep(ctx, tx, issue)
-		if err != nil {
-			return record.RunningStep{}, false, err
+// strandedStep is the phase the start that would wake c, the worker of its role's step on issue,
+// names, and whether c works a step of issue at all (Stranded). Its step is the claim's own: each
+// role of an issue works on one claim, which two tasks' steps of that role share, so it is the
+// running step of c's role (record.Issue.Running, held or not) of the task whose work c holds or was
+// given (intake.ClaimTask), else of the task its role's row runs (entry, record.PhaseEntry.StepTask),
+// and only where neither names a running step of the role the first such step in task id order. That
+// start names the phase the step runs as where no hold holds the step (record.Issue.HoldsStep), and
+// the phase the issue stands in where one does, as a held task's start does; so a claim whose start
+// of one task's retro is queued beside another task's held step is no stranded claim. Where no step of
+// the role runs, the step of the role a stop of a task ended, which is no running step, is c's
+// (StoppedStepRoles: each stopped task of the run's plan, whatever the issue's own hold, read in tx on
+// s), and its start names the phase the issue stands in. stopped holds that read by issue key, so
+// each issue's is made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim, entry record.PhaseEntry,
+	stopped map[string][]claim.Role) (phase.Phase, bool, error) {
+	task := cmp.Or(intake.ClaimTask(c), entry.StepTask)
+	var step record.RunningStep
+	found := false
+	for _, running := range issue.Running {
+		if running.Role != c.Role {
+			continue
 		}
-		read = stoppedStep{step: step, ok: ok}
-		stopped[issue.Key] = read
+		if task != "" && running.Task == task {
+			step, found = running, true
+			break
+		}
+		if !found {
+			step, found = running, true
+		}
 	}
-	if !read.ok || read.step.Role != role {
-		return record.RunningStep{}, false, nil
+	if found {
+		if issue.HoldsStep(step) {
+			return issue.Phase, true, nil
+		}
+		return step.Phase, true, nil
 	}
-	return read.step, true, nil
+	roles, seen := stopped[issue.Key]
+	if !seen {
+		var err error
+		if roles, err = StoppedStepRoles(ctx, s, tx, issue); err != nil {
+			return "", false, err
+		}
+		stopped[issue.Key] = roles
+	}
+	return issue.Phase, slices.Contains(roles, c.Role), nil
 }

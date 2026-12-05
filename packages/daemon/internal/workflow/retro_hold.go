@@ -221,7 +221,11 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // whose holds its own facts show changed or gone (admit's childrenWaits), because the end of a hold
 // over a Dispatch child, a child closed, moved to icebox or moved out from under the parent, never
 // released or not, and the start of one, change the daemon's mirror of Dispatch alone, which no
-// settle of the engine reads.
+// settle of the engine reads. A task held before its retro beside another task's running retro or
+// merge waits for that task to leave both, as the issue's standing says (record.Accepted,
+// record.RetroHeldParents): the issue's head is accepted until then and a child beneath it is held at
+// admitted for that task's merge, so the held task's retro starts once the issue stands held for its
+// children, with every such child counted in its wait.
 //
 // The hold is cleared and parent stands in its retro, where its task already stands ({retro 0},
 // moveTask at the hold). The retro's Dispatch status is queued through Engine.status, since the

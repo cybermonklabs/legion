@@ -688,7 +688,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
 // implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
 // asks the implementer when it needs it. A role named twice, the implementer holding the step, is
-// told once, and a task where no step works names no worker of a step (addressRoles). told is what
+// told once, and a task where no step works names no worker of a step (addressRoles). The worker of
+// that task's held step, and of its stopped one, is told on purpose, though neither takes work
+// (record.Issue.TakesWork): the hold and the stop each keep that worker's session with the task's
+// work in it, for the owner's retry or the task's start again, so the checks of its own pull request
+// are its to read, and no step of another task is told. told is what
 // the settlement standing for the head said before this one (settledView), so a second settlement
 // of the same head that leaves the same conclusions tells nobody again, and so does a settlement
 // that stands for no head. Linger holds a member of a closed tree where it stood

@@ -52,11 +52,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{
 		"TestProjectShowsARootsArchitectHandshake", "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
+	// The step each agent of a member runs, judged by HoldsStep, beside the member's own standing
+	// for a member that runs none.
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
-		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
+		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken", "TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep"}},
 	{file: "internal/record/design_news.go", fn: "newsRecords"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachAgentWhatItHasNotTaken", "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken",
-		"TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents"}},
+		"TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents", "TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep"}},
 	{file: "internal/record/news_holders.go", fn: "NewsClaims.HoldsRecord"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
@@ -69,9 +71,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	// The step at a phase of the task a copy is read for, else the first one no hold holds.
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
-		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
+		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven", "TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep",
+		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	// The running steps of one task at one phase, judged by HoldsStep: the one rule of whether a task's
@@ -134,20 +138,25 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestASettlementTellsTheRoleOfTheStepAStopEnded",
 		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
 	// The readers that turn a fact into a task's scope: the step of a completion's agent
-	// (completionScope), the step of a worker's move back (backwardScope), the first running step
-	// of the role for a fact that names no agent (scopeOfRoleOn), and the open step of the role a
-	// promotion starts (PromotedScope, OpenStepsOf).
+	// (completionScope), the step of a worker's move back (backwardScope), the claim's own step of a
+	// fact of a role's claim, the step of the task whose work the claim holds, else the first running
+	// step of the role (scopeOfRoleOn), and the open step of the role a promotion starts
+	// (PromotedScope, OpenStepsOf).
 	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{
 		"TestACompletionOfAPhaseTheWaitStoppedIsRefused", "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}: {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
 	{file: "internal/workflow/scope.go", fn: "scopeOfRoleOn"}: {calls: 1, tests: []string{
 		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn",
-		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask"}},
+		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask",
+		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{"TestAPromotionStartsEachRunningStepOfAMember"}},
 	{file: "internal/workflow/task_copy.go", fn: "nameStartBranch"}: {calls: 1, tests: []string{
 		"TestAStartOfATaskNamesItsBranch", "TestAStartOfAStepThePlanDoesNotRunIsRefused"}},
+	// The claim's own step of its role, the step of the task whose work it holds, judged by
+	// HoldsStep.
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},
+		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake",
+		"TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 	{file: "internal/workflow/wake.go", fn: "OpenRoleSteps"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
@@ -159,11 +168,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// ownSteps), every step of the issue where no one task holds the branch.
 	{file: "internal/workflow/wake.go", fn: "settlementWakeRoles"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
-	// The owner's acceptance the settled pull request's task stands at, which a CI settlement wakes its
-	// owner for; any task's, where no one task holds the pull request's branch.
+	// The owner's acceptance the settled pull request's task stands at, by the one rule of a task's
+	// work at a phase (TaskWorksAt), which a CI settlement wakes its owner for; any task's that no hold
+	// holds, where no one task holds the pull request's branch.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
-		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone", "TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

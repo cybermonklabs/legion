@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots, the phases rows and the queued
-// supervise rows Stranded reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the phases rows, the queued supervise
+// rows and the plans Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
@@ -27,6 +27,7 @@ type strandedStore struct {
 	entries       map[record.PhaseRole]record.PhaseEntry
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
+	plans         map[string]*record.StoredPlan
 	roleRunCalls  int
 	roleRunsCalls int
 }
@@ -49,6 +50,12 @@ func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) 
 // holds: no step a stop ended.
 func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (record.RunningStep, bool, error) {
 	return record.RunningStep{}, false, nil
+}
+
+// Plan is the fixture's plan of the run of key (plans), none where it gives none: a run with no
+// plan rows, as every issue of a fixture that names no plan is.
+func (s *strandedStore) Plan(_ context.Context, _ pgx.Tx, key string, _ uint64) (*record.StoredPlan, error) {
+	return s.plans[key], nil
 }
 
 // PhaseEntries is the fixture's phases rows; a fixture that gives none has issues with no plan

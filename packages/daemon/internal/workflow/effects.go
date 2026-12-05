@@ -720,8 +720,11 @@ func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScop
 }
 
 // agentBusyIn returns the act of another task that occupies agent. An act whose start waits
-// for children does not occupy its agent (record.StartHeldByChildren). Both waitForAgent and
-// handOn read this rule.
+// for children does not occupy its agent (record.StartHeldByChildren). A held act occupies its agent
+// on purpose, though it takes no work (record.Issue.TakesWork): the agent's session keeps the held
+// act's work until the owner's retry resumes it there, and another task's act started on that agent
+// meanwhile would take the session from it; a stopped task's act is no running step, so it frees
+// its agent. Both waitForAgent and handOn read this rule.
 func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agent claim.Agent, task string) (record.RunningStep, bool) {
 	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
 		return step.Agent == agent && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)

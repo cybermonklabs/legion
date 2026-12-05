@@ -241,6 +241,12 @@ func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return TaskScope{}, false, err
 	}
+	return e.standingScopeWith(ctx, issue, stored)
+}
+
+// standingScopeWith is standingScope on stored, the plan of issue's run the caller read
+// (standingScopeOn), which logs where it reaches no task.
+func (e *Engine) standingScopeWith(ctx context.Context, issue record.Issue, stored *record.StoredPlan) (TaskScope, bool, error) {
 	s, ok, err := standingScopeOn(issue, stored)
 	if err == nil && !ok {
 		e.logNoTask(ctx, issue, "no task stands at the issue's phase")
@@ -412,46 +418,71 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	return s, nil
 }
 
-// scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names no
-// claim (intake.ClaimFailed, intake.RestartPhase), read in tx (scopeOfRoleOn).
-func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, bool, error) {
+// scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names the
+// claim by its role (intake.ClaimFailed, intake.RestartPhase), with task the plan task of the step
+// whose work that claim holds or was given ("" for none, intake.ClaimTask), read in tx
+// (scopeOfRoleOn).
+func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, task string) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return TaskScope{}, false, err
 	}
-	return scopeOfRoleOn(issue, stored, role)
+	return scopeOfRoleOn(issue, stored, role, task)
 }
 
-// scopeOfRoleOn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none):
-// the task of the first running step of role (record.Issue.Running, a held step among them, in
-// task id order), else the first held or stopped task whose step at its place is role's
-// (Walk.endingRole, at the phase its copy's hold is from, record.StandsAt: the copy of a held or
-// stopped task stands held), since a stopped task's step is no running step. Where role runs no
-// step of the plan and stands at no held or stopped one, the fact is read on the task that stands
-// where the issue stands (standingScopeOn, on stored), whose phase the role works or not. A run
-// with no plan rows is its issue. ok is false where none of these reaches a task while several
-// tasks merge.
-func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool, error) {
+// scopeOfRoleOn is scopeOfRole on stored, the plan of issue's run the caller read (nil for none).
+// Each role of an issue works on one claim, which two tasks' steps of that role share, so a fact of
+// that claim is of the claim's own step: where the fact names task, the task whose work the claim
+// holds or was given, that task's scope where it runs a step of role (record.Issue.Running, a held
+// step among them) or stands held or stopped at one (heldOrStoppedOf), never another task's step of
+// the role before it, held or not. Otherwise, for a fact that names no task (one built before the
+// field, or of a claim that names none) or names one that stands at no step of role, as before:
+// the task of the first running step of role (a held step among them, in task id order), else the
+// first held or stopped task whose step at its place is role's (Walk.endingRole, at the phase its
+// copy's hold is from, record.StandsAt: the copy of a held or stopped task stands held), since a
+// stopped task's step is no running step. Where role runs no step of the plan and stands at no held
+// or stopped one, the fact is read on the task that stands where the issue stands
+// (standingScopeOn, on stored), whose phase the role works or not. A run with no plan rows is its
+// issue. ok is false where none of these reaches a task while several tasks merge.
+func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, role claim.Role, task string) (TaskScope, bool, error) {
 	if stored == nil {
 		return noPlanScope(issue), true, nil
 	}
+	first := ""
 	for _, step := range issue.Running {
-		if step.Role == role {
+		if step.Role != role {
+			continue
+		}
+		if task == "" || step.Task == task {
 			return scopeOrStanding(issue, stored, step.Task)
 		}
+		if first == "" {
+			first = step.Task
+		}
 	}
-	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
+	if task != "" {
+		if s, ok := heldOrStoppedOf(issue, stored, role, task); ok {
+			return s, true, nil
+		}
+	}
+	if first != "" {
+		return scopeOrStanding(issue, stored, first)
+	}
+	if s, ok := heldOrStoppedOf(issue, stored, role, ""); ok {
 		return s, true, nil
 	}
 	return standingScopeOn(issue, stored)
 }
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
-// step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRoleOn, completionScope). ok is false
-// where no such task stands.
-func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
+// step at its place is role's (Walk.endingRole), first in task id order, and task's alone where
+// task names one: a stopped task's step is no running step, so a fact of role reaches it here
+// (scopeOfRoleOn, completionScope). ok is false where no such task stands.
+func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, task string) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
+		if task != "" && s.walk.Task != task {
+			continue
+		}
 		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
 			return s, true
 		}
@@ -542,7 +573,7 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
+		if s, ok := heldOrStoppedOf(issue, stored, fact.Role, ""); ok {
 			return s, true, nil
 		}
 		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {

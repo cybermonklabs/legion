@@ -1679,10 +1679,16 @@ func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
 // claim in a new session rather than resuming the one it recorded (supervise's RequestRetry). It
 // rides the fact so that the session is forgotten inside the retry decision itself, which means a
 // restart the workflow refuses leaves the claim's session where the operator still has it.
+//
+// Task is the plan task of the step whose work the retried claim holds or was given (ClaimTask):
+// two tasks' steps of one role share the role's one claim, so the restart reaches that claim's own
+// step rather than the role's first step (workflow's scopeOfRoleOn). It is "" for a claim that
+// names none, and the restart is then read by the role alone, as before the field.
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
 	FreshSession bool
+	Task         string `json:",omitempty"`
 }
 
 func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
@@ -2010,6 +2016,12 @@ type ClaimFailed struct {
 	// OpenedAt names a pending check look if there is one, otherwise the check the claim serves.
 	// A fact with no opening keeps the release-before reading.
 	OpenedAt time.Time `json:",omitzero"`
+	// Task is the plan task of the step whose work the failed claim holds or was given
+	// (ClaimTask): two tasks' steps of one role share the role's one claim, so the failure is of
+	// that claim's own step and holds its task, not the role's first step (workflow's
+	// scopeOfRoleOn). It is "" for a claim that names none and for a fact built before the field,
+	// which the workflow reads by the role alone, as before.
+	Task string `json:",omitempty"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2035,7 +2047,23 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, Task: ClaimTask(c)}
+}
+
+// ClaimTask is the plan task of the step whose work c holds or was given: the plan task of its
+// pending task (supervise.Delivery.PlanTask), which a failure leaves in place, else that of the
+// start its launch was raised for (supervise.Claim.Start), which a failed or refused launch keeps.
+// It is "" for a claim that names none: a claim of a run with no plan rows, one whose task an
+// earlier release queued, and one whose process ran past its start and holds no task. Each role of
+// an issue works on one claim, which two tasks' steps of that role share, so this is what names the
+// claim's own step to a fact that carries its role (ClaimFailed.Task, RestartPhase.Task), and the
+// one reading of it: the failure's builder (ClaimFailedOf), the operator's restart (api's
+// restartWorkedPhase) and the stranded report (workflow's Stranded).
+func ClaimTask(c supervise.Claim) string {
+	if c.Pending != nil && c.Pending.PlanTask != "" {
+		return c.Pending.PlanTask
+	}
+	return c.Start.PlanTask
 }
 
 // SessionLost is a claim that forgot its recorded session: its worker now runs a fresh agent that
