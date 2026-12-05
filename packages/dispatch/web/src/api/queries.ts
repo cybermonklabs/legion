@@ -503,9 +503,20 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
 /** One page of an advances listing, `ISSUE_PAGE_ROWS` issues from `offset`
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`): what the paged read and the whole read
  *  a page at a time each ask for. The production probe's test builds the first page through it,
- *  so the probe sends the request this page sends. */
+ *  so the probe sends the request this page sends, and the lab's check c-paged-page sends it
+ *  beside `listAll` as the page sends its first page (`listall_spans` in
+ *  `e2e/acceptance/lib.sh`). */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean, offset: number) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
+ *  (`listAll`, `issues-table-actions.ts`), the read a table read in pages swaps to. The lab's
+ *  check c-paged-page imports it to time it where the app calls it (`listall_spans` in
+ *  `e2e/acceptance/lib.sh`), and to hold that it sends exactly `main`'s single request
+ *  (`listall_check`). */
+export const everyAdvancesIssue = (listing: AdvancesListing) =>
+  api.listIssues(advancesIssuesParams(listing));
 
 /** The first page of an advances listing, which a table read in pages (`readsInPages`) draws
  *  while its whole read (`advancesIssuesQuery`) is out. It is an infinite read of that one page,

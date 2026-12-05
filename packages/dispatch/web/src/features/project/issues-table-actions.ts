@@ -10,7 +10,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
+import { advancesIssuesQuery, everyAdvancesIssue, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
@@ -243,7 +243,7 @@ export function useIssueTableActions({
   const listAll = () =>
     "project" in listing
       ? api.listIssues({ project: listing.project })
-      : api.listIssues(advancesIssuesParams(listing));
+      : everyAdvancesIssue(listing);
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
     actionWriteBegins(actionPress.current);

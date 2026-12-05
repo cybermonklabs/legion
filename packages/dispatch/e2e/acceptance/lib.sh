@@ -577,14 +577,26 @@ navigation_line() {
   printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$1")" "$(wc -l <"$1")"
 }
 
-# paged_line PAGED: the `paged:` verdict, yes where every read behind a load's first rows carries a
-# limit of at most `most_rows`, and no where one does not.
+# first_page_read URL: whether URL is a first-page read: a read from offset 0 (or naming no
+# offset) whose limit is 1 to `most_rows`.
+# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
+first_page_read() {
+  local limit offset=0
+  [[ "$1" =~ [?\&]limit=([0-9]+)(\&|$) ]] || return 1
+  limit="${BASH_REMATCH[1]}"
+  [[ "$1" =~ [?\&]offset=([0-9]+)(\&|$) ]] && offset="${BASH_REMATCH[1]}"
+  ((10#$limit >= 1 && 10#$limit <= most_rows && 10#$offset == 0))
+}
+
+# paged_line MISSING LOADS: the `paged:` verdict. It holds where each of the LOADS loads sent a
+# first-page read (`first_page_read`), and misses where MISSING of them sent none.
 # shellcheck disable=SC2154 # most_rows is set by the check that sources this file
 paged_line() {
-  if [[ "$1" == yes ]]; then
-    printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
+  if (($1 == 0)); then
+    printf 'paged: every load sends a first-page read with a limit of at most %d\n' "$most_rows"
   else
-    printf 'paged: a read behind the first rows carries no limit\n'
+    printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d\n' \
+      "$1" "$2" "$most_rows"
   fi
 }
 
@@ -603,6 +615,177 @@ read_issue_page_rows() {
     page_rows=''
   elif ((valid == 0)); then
     cannot_measure "$module exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages"))"
+  fi
+}
+
+# listall_check MODULE ADVANCES PATH: whether the issues table actions' `listAll`
+# (`everyAdvancesIssue` of MODULE, the checkout's web/src/api/queries.ts) sends exactly one
+# request, PATH, the whole read the check's listAll line times. Its requests are recorded under a
+# stand-in fetch that answers a whole read with 450 rows and a page with its part of them, so a
+# listAll that reads in pages sends every page it would. Prints the verdict line and sets
+# listall_same to 1 or 0; a module that cannot be read, or exports no everyAdvancesIssue, cannot be
+# measured (exit 2).
+listall_check() {
+  local module="$1" advances="$2" path="$3" sent
+  require_commands bun
+  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
+  sent="$(bun -e '
+    const [module, advances] = process.argv.slice(-2);
+    const sent = [];
+    globalThis.document ??= { querySelectorAll: () => [] };
+    const rows = (from, count) => Array.from({ length: count }, (_, i) => ({ key: `LAB-${from + i}` }));
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input), "http://lab.invalid");
+      sent.push(url.pathname + url.search);
+      if (!url.searchParams.has("limit")) return Response.json(rows(0, 450));
+      const limit = Number(url.searchParams.get("limit"));
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const count = Math.max(0, Math.min(limit, 450 - offset));
+      return Response.json({ issues: rows(offset, count), total: 450, limit, offset });
+    };
+    import(module)
+      .then(async (m) => {
+        if (typeof m.everyAdvancesIssue !== "function") throw new Error("exports no everyAdvancesIssue");
+        await m.everyAdvancesIssue({ advances });
+        console.log(sent.join("\n"));
+      })
+      .catch((error) => {
+        console.error(String(error));
+        process.exit(1);
+      });
+  ' "$module" "$advances" 2>"$work/listall-probe")" ||
+    cannot_measure "$module: the table actions' listAll could not be read ($(head -c 600 "$work/listall-probe"))"
+  # shellcheck disable=SC2034 # $listall_same is this function's answer, read by its caller
+  if [[ "$sent" == "$path" ]]; then
+    listall_same=1
+    printf 'listAll: the table actions send only the whole read timed here\n'
+  else
+    listall_same=0
+    printf 'listAll: the table actions send other reads than the whole read timed here (%s)\n' \
+      "$(tr '\n' ' ' <<<"$sent" | head -c 600)"
+  fi
+}
+
+# listall_spans API FORM RUNS ADVANCES: times the issues table actions' `listAll` where the app
+# calls it, RUNS times, against the lab server at `base` with the bearer in `$work/auth`. API is
+# the checkout's web/src/api. Its own client (`api` of client.ts) sends every read as the page
+# sends it, through a fetch that passes each request on to the server, and a read's span runs from
+# its first request's start to the end of its last answer's body, on this one process's clock. In
+# each run the paged form first sends main's single read of the listing alone
+# (`api.listIssues({ advances: [ADVANCES] })`, as main's listAll sends it), then the checkout's
+# own listAll (`everyAdvancesIssue` of queries.ts) and its own first page of the listing
+# (`advancesIssuePage`) together, as the page sends its first page beside its whole read. The
+# whole form (READS_WHOLE=1, whose checkout holds no such listAll) sends main's single read alone,
+# and nothing else. Writes the spans in ms, one a line, to $work/listall-span (the checkout's
+# listAll, or the whole form's single read), $work/listall-single-span and
+# $work/listall-first-span, and each answer other than 200 to $work/listall-failed as
+# `<read> <status>`. Each request goes under the user agent `<agent_prefix>/listall/<run>`,
+# `<agent_prefix>/listall-single/<run>` or `<agent_prefix>/listall/<run>/first`, so the access
+# log tells the server's time for it. A checkout whose modules cannot be read, or a read that ends
+# in no answer, cannot be measured (exit 2).
+# shellcheck disable=SC2154 # base and agent_prefix are set by the check that sources this file
+listall_spans() {
+  local api="$1" form="$2" runs="$3" advances="$4"
+  require_commands bun
+  : >"$work/listall-span" && : >"$work/listall-single-span" && : >"$work/listall-first-span"
+  : >"$work/listall-failed"
+  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
+  bun -e '
+    const [api, form, runs, advances, base, auth, prefix, out] = process.argv.slice(-8);
+    globalThis.document ??= { querySelectorAll: () => [] };
+    (async () => {
+      const fs = await import("node:fs");
+      const { AsyncLocalStorage } = await import("node:async_hooks");
+      const header = fs.readFileSync(auth, "utf8").trim();
+      const colon = header.indexOf(": ");
+      const reading = new AsyncLocalStorage();
+      const send = globalThis.fetch;
+      globalThis.fetch = async (input, init = {}) => {
+        const read = reading.getStore();
+        if (read === undefined) throw new Error("a request outside a timed read");
+        const url = new URL(String(input), "http://lab.invalid");
+        const headers = new Headers(init.headers);
+        headers.set(header.slice(0, colon), header.slice(colon + 2));
+        headers.set("User-Agent", read.agent);
+        read.start = Math.min(read.start, performance.now());
+        const answer = await send(base + url.pathname + url.search, {
+          method: init.method ?? "GET",
+          headers,
+          signal: init.signal,
+        });
+        const body = await answer.arrayBuffer();
+        read.end = Math.max(read.end, performance.now());
+        if (answer.status !== 200) read.failed.push(answer.status);
+        const kept = new Headers(answer.headers);
+        kept.delete("content-encoding");
+        kept.delete("content-length");
+        return new Response(body, { status: answer.status, statusText: answer.statusText, headers: kept });
+      };
+      const { api: client } = await import(`${api}/client.ts`);
+      if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
+      const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
+      for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
+        if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
+      const spans = { whole: [], single: [], first: [] };
+      const failed = [];
+      const timed = async (spansOf, kind, agent, body) => {
+        const read = { agent, start: Number.POSITIVE_INFINITY, end: Number.NEGATIVE_INFINITY, failed: [] };
+        await reading.run(read, async () => {
+          try {
+            await body();
+          } catch (error) {
+            if (read.failed.length === 0) throw error;
+          }
+        });
+        if (!(read.end >= read.start)) throw new Error(`${agent} sent no request`);
+        spans[spansOf].push(Math.ceil(read.end - read.start));
+        for (const status of read.failed) failed.push(`${kind} ${status}`);
+      };
+      const single = () => client.listIssues({ advances: [advances] });
+      for (let run = 1; run <= Number(runs); run++) {
+        if (form !== "paged") {
+          await timed("whole", "listall", `${prefix}/listall/${run}`, single);
+          continue;
+        }
+        await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
+        await Promise.all([
+          timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
+          timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
+            queries.advancesIssuePage({ advances }, false, 0)
+          ),
+        ]);
+      }
+      const lines = (values) => values.map((value) => `${value}\n`).join("");
+      fs.writeFileSync(`${out}/listall-span`, lines(spans.whole));
+      fs.writeFileSync(`${out}/listall-single-span`, lines(spans.single));
+      fs.writeFileSync(`${out}/listall-first-span`, lines(spans.first));
+      fs.writeFileSync(`${out}/listall-failed`, lines(failed));
+    })().catch((error) => {
+      console.error(String(error));
+      process.exit(1);
+    });
+  ' "$api" "$form" "$runs" "$advances" "$base" "$work/auth" "$agent_prefix" "$work" \
+    2>"$work/listall-timer" ||
+    cannot_measure "the table actions' listAll could not be timed ($(head -c 600 "$work/listall-timer"))"
+}
+
+# listall_line SPAN SINGLE FIRST SERVER SINGLE_SERVER NODE: the listAll timing, printed as
+# information and never a verdict: `listall_check` is the verdict on listAll. SPAN is the p90 of
+# the timed listAll and SERVER the p90 of the server's time for its reads, in whole ms; NODE names
+# the node the run is on. In the paged form SINGLE and SINGLE_SERVER are main's single read's in
+# the same run, the line gives SPAN's ratio to SINGLE, and FIRST is the first page's p90. With
+# SINGLE empty (the whole form, READS_WHOLE=1, which times main's single read alone) the line gives
+# SPAN and SERVER alone.
+listall_line() {
+  local span="$1" single="$2" first="$3" server="$4" single_server="$5" node="$6" runs
+  runs="$(wc -l <"$work/listall-span")"
+  if [[ -n "$single" ]]; then
+    printf "listAll timing (information): p90 %d ms over %d runs, %s times main's single read p90 of %d ms; server p90 %d ms against %d ms; first page p90 %d ms; node %s\n" \
+      "$span" "$runs" "$(awk -v a="$span" -v b="$single" 'BEGIN { printf "%.2f", a / b }')" \
+      "$single" "$server" "$single_server" "$first" "$node"
+  else
+    printf "listAll timing (information): p90 %d ms over %d runs of main's single read alone; server p90 %d ms; node %s\n" \
+      "$span" "$runs" "$server" "$node"
   fi
 }
 

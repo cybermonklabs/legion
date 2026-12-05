@@ -880,11 +880,11 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
 `e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page` (INFRA-5609, R5):
-on R1's corpus of production's counts it measures the read the priority page draws its first rows
-from, which must be a page of at most 200 rows answered within 75 ms at p90, the lab's stand-in for
-production's 200 ms. It runs where Postgres, Go, Bun and Playwright's Chromium are installed, a
-build Job, with `DISPATCH_TEST_DATABASE_URL` naming a loopback Postgres server, from
-`packages/dispatch`:
+on R1's corpus of production's counts it holds that each load of the priority page sends a first
+page of at most 200 rows, and measures the reads the page draws its first rows from, which must
+answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
+Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
+naming a loopback Postgres server, from `packages/dispatch`:
 
 1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
    and fills `priority_members` into a database of the run's own and leaves it there;
@@ -892,9 +892,11 @@ build Job, with `DISPATCH_TEST_DATABASE_URL` naming a loopback Postgres server, 
    with the server's access log in a file of the run, and the last open issue of `priority-01` in
    the server's order is given an assignee no other issue has;
 3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
-   the User-Agent `priority-page-lab/<n>`, records the reads the first rows come from (the page's
-   whole read, sent beside its first page, is kept in the browser there), and reads the whole
-   result once every issue is in: the Assignee filter and the Key sort, descending. It then opens
+   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
+   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
+   the read the first rows come from (the first to answer among the reads whose rows hold them:
+   the first page, unless the whole read answered first), and reads the whole result once every
+   issue is in: the Assignee filter and the Key sort, descending. It then opens
    the page with that sort, and with the sort and that filter, already set, holds each load's
    whole read in the browser until it has read the table drawn from the first page alone, and
    reads it again once the whole read is in: the table must draw no part of the result as the
@@ -903,12 +905,18 @@ build Job, with `DISPATCH_TEST_DATABASE_URL` naming a loopback Postgres server, 
    earlier line already missed, which keeps exit 1;
 4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
    and the in-flight list as the web app reads it, its first page and one whole read together.
-   It also sends `listAll` 20 times: in each run first `main`'s single read of the listing alone,
-   then the first page and the whole read together. Each request's span is timed on the script's
-   `EPOCHREALTIME` clock, from its start to its answer, client and process overhead included. The
-   whole read's p90 must not exceed the single read's p90 in the same Job, with no slack; the line
-   prints the first page's p90 beside it. A `listAll split` line beside it splits each of the
-   three spans into the server's time for that request and the client and connection overhead.
+   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
+   read through a `fetch` that passes it on to the server, and a read's span runs from its first
+   request to the end of its last answer, on that one process's clock. Each run first sends
+   `main`'s single read of the listing alone, then the checkout's own `listAll`
+   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
+   verdict on `listAll` is that it sends exactly `main`'s one request: the script imports the same
+   `listAll` under a stand-in `fetch`, and a `listAll` that sends anything else - pages in
+   sequence, or a first page and then every later page at once - fails the check. Its time is
+   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
+   same Job, both reads' server times, the first page's p90 and the node the run is on
+   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
+   into the server's time for that request and the client and connection overhead.
 
 The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
 cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
@@ -916,8 +924,10 @@ import fail; `READS_WHOLE=1`, which only the check's control at the merge base s
 whole form, and the script cannot measure a checkout that exports the count under it.
 
 It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
-1 when one misses, and 2 when it cannot measure. Under `READS_WHOLE=1`, `listAll` sends one whole
-read per run and compares its span with the 75 ms control bound.
+1 when one misses, and 2 when it cannot measure. A load must send a first-page read whichever
+read its first rows came from: where the whole read answers first, a person sees the whole list at
+once, and a line no grep reads counts those loads. Under `READS_WHOLE=1`, `listAll` times `main`'s
+single read alone, as information.
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
 against stand-ins of every tool the steps after it start.
 

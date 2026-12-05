@@ -8,12 +8,14 @@
  *  fresh contexts, one at a time, each signed in as alice with `User-Agent: priority-page-lab/<n>`.
  *  For each load it records:
  *  - `sent`: each read of the priority's work (`GET /api/v1/issues?advances=<id>`) the page sent,
- *    in order. Where the page reads in pages, its whole read (the read naming no `limit`) never
- *    leaves the browser, and every other issue list read, the sidebar's pinned issues, is answered
- *    with none, so the access log's issue list lines of the load's user agent are exactly these
- *    reads, in this order, and the script reads their `elapsed_ms` by their place;
- *  - `behind`: the places in `sent` of the reads whose rows the table's first rows are, the rows
- *    drawn when the first row shows; with no row within 30 s, every read sent;
+ *    in order: the first page and the whole read beside it, both let through to the server, each
+ *    under the load's user agent followed by `/<place>`, and every other issue list read, the
+ *    sidebar's pinned issues, answered with none, so the script finds each read's `elapsed_ms` in
+ *    the access log by its own user agent;
+ *  - `behind`: the places in `sent` of the reads whose rows the table's first rows are: the read
+ *    whose answer came first, by the browser's clock, among those whose rows hold the rows drawn
+ *    when the first row shows (the first page, unless the whole read answered first); with no row
+ *    within 30 s, every read sent;
  *  - `firstRowMs`: the time from navigation to the first row shown, by this process's clock.
  *
  *  One more context (`priority-page-lab/whole`) opens the page as it opens, on the open issues,
@@ -72,7 +74,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     const page = await context.newPage();
     const sent: Request[] = [];
     const answers = new Map<Request, Promise<string[]>>();
-    await holdToFirstRowReads(page, priority, sent, process.env.READS_WHOLE !== "1");
+    await holdToFirstRowReads(page, priority, sent);
     page.on("response", (response) => {
       if (!isIssueList(response.url())) return;
       answers.set(
@@ -90,11 +92,23 @@ test("the priority page's first rows, the reads behind them, and the whole resul
       firstRowMs = null;
     }
     const shown = new Set(firstRowMs === null ? [] : await drawnKeys(page));
-    const behind: number[] = [];
+    // The first rows come from the read whose answer the page had first among those whose rows
+    // hold them: the first page, unless the whole read answered before it. Each answer's end is
+    // its request's start plus its response's end, both by the browser's own clock.
+    const holding: { index: number; end: number }[] = [];
     for (const [index, request] of sent.entries()) {
       const keys = (await answers.get(request)) ?? [];
-      if (firstRowMs === null || keys.some((key) => shown.has(key))) behind.push(index);
+      if (firstRowMs !== null && !keys.some((key) => shown.has(key))) continue;
+      const { startTime, responseEnd } = request.timing();
+      holding.push({
+        index,
+        end: responseEnd < 0 ? Number.POSITIVE_INFINITY : startTime + responseEnd,
+      });
     }
+    const firstEnd = Math.min(...holding.map(({ end }) => end));
+    const behind = holding
+      .filter(({ end }) => firstRowMs === null || end === firstEnd)
+      .map(({ index }) => index);
     recorded.push({ agent, sent: sent.map((request) => request.url()), behind, firstRowMs });
     await context.close();
   }
