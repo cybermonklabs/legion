@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -438,7 +439,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
@@ -453,8 +455,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	if retired {
-		// The request's own line names the page's build (web_build).
-		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		// web_build, the build the page named, is clipped as the request's own line clips it.
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
