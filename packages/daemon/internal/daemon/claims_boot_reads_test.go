@@ -226,10 +226,16 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 
 // A retired claim is retried after a restart through the machine the boot's one read of every
 // claim of the project restored: over the project's history of 10,000 retired claims of other
-// issues and trees, more than ten pages' worth, the restarted daemon's store, traced, sends one
-// statement of every claim of the project (store.EveryClaimOfProject) for the supervisor's restore
-// and no page of them (store.ClaimsPage); the operator's retry of the retired claim answers 200
-// and resumes the session the claim recorded, not a fresh one (R1 of dispatch://INFRA-7786,
+// issues and trees, more than ten pages' worth, the restarted daemon's store, traced until the
+// boot's stranded report has finished (overrides.strandedReported), sends one statement of every
+// claim of the project (store.EveryClaimOfProject) outside the report's transaction, the
+// supervisor's restore, one inside it, the report's own (store.EveryClaimOfProjectTx, as
+// TestTheStrandedReportReadsTheProjectsClaimsInOneStatement holds), and no page of them
+// (store.ClaimsPage). The two have one text, so the trace tells them apart by the transaction each
+// was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
+// restore's read only (store.ReadOnly). The report runs beside the API, so the trace is read once
+// it has finished, not once /healthz answers. The operator's retry of the retired claim answers
+// 200 and resumes the session the claim recorded, not a fresh one (R1 of dispatch://INFRA-7786,
 // cd-daemon).
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
@@ -256,10 +262,28 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	trace := &claimsTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.storeTracer = trace
+	reported := strandedReportDone(&o)
 	restarted := startDaemon(t, cfg, o)
+	testwait.Receive(t, "the restarted daemon's stranded report", reported)
 	reads := claimsReads(t, trace.since(0))
-	if every := countReads(reads, "internal/store Store.EveryClaimOfProject 1"); every != 1 {
-		t.Errorf("the boot read every claim of the project in %d statements, want one, the supervisor's restore", every)
+	// The stranded report's transaction is repeatable read and read only (reportStranded), and
+	// pgx begins it with this statement (pgx.TxOptions).
+	const reportBegin = "begin isolation level repeatable read read only"
+	restore, report := 0, 0
+	for _, read := range reads {
+		switch {
+		case !read.is("internal/store Store.EveryClaimOfProject 1"):
+		case read.Begin == reportBegin:
+			report++
+		default:
+			restore++
+		}
+	}
+	if restore != 1 {
+		t.Errorf("the boot read every claim of the project in %d statements outside the stranded report's transaction, want one, the supervisor's restore", restore)
+	}
+	if report != 1 {
+		t.Errorf("the stranded report read every claim of the project in %d statements, want one", report)
 	}
 	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
 		t.Errorf("the boot read %d pages of the project's claims, want none", pages)

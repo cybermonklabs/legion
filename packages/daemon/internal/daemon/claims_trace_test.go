@@ -27,18 +27,40 @@ import (
 type claimsTrace struct {
 	mu   sync.Mutex
 	sent []tracedStatement
+	// begun is the begin statement of the transaction open on each connection, by the PID of its
+	// backend.
+	begun map[uint32]string
 }
 
 // tracedStatement is one statement a traced pool sent.
 type tracedStatement struct {
 	SQL  string
 	Args []any
+	// PID is the backend of the connection the statement was sent on (pgconn.PgConn.PID).
+	PID uint32
+	// Begin is the begin statement of the transaction the statement was sent in, the last begin
+	// sent on its connection before it (a begin is its own), and empty where the connection was
+	// in no transaction. pgx sends a transaction's begin as a statement of its own
+	// (pgx.Conn.BeginTx), so the tracer sees it.
+	Begin string
 }
 
-func (c *claimsTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sent = append(c.sent, tracedStatement{SQL: data.SQL, Args: slices.Clone(data.Args)})
+	pid := conn.PgConn().PID()
+	if c.begun == nil {
+		c.begun = map[uint32]string{}
+	}
+	// The connection's status is the server's as it answered the last statement: idle, it is in
+	// no transaction, whatever begin it sent before.
+	if conn.PgConn().TxStatus() == 'I' {
+		delete(c.begun, pid)
+	}
+	if data.SQL == "begin" || strings.HasPrefix(data.SQL, "begin ") {
+		c.begun[pid] = data.SQL
+	}
+	c.sent = append(c.sent, tracedStatement{SQL: data.SQL, Args: slices.Clone(data.Args), PID: pid, Begin: c.begun[pid]})
 	return ctx
 }
 
