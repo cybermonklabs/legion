@@ -78,6 +78,7 @@ import {
   ContextChip,
   ConversationHeader,
   MoveButton,
+  StopSquare,
   useConversationBoxRow,
   useLevelMenu,
 } from "../going/RunControls";
@@ -1900,7 +1901,7 @@ function PaletteDialog({
               main={
                 working
                   ? {
-                      icon: <span aria-hidden="true" className="size-2.5 rounded-sm bg-current" />,
+                      icon: <StopSquare />,
                       label: "Stop",
                       onPress: asking.stop,
                     }

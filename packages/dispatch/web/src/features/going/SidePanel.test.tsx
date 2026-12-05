@@ -141,7 +141,7 @@ test("a click on an issue on the page makes it the box's chip and the context of
     renderPanel({ page: <span data-dispatch-ref="/issues/CORE-7">Track the comet</span> });
     const chip = screen.getByTestId("going-box-chip");
     const box = screen.getByRole("textbox", { name: "Ask the command bar" });
-    // The chip stands inside the box's frame, at the left of the words, as it does in the bar.
+    // The chip stands inside the box's frame, at the left of the words.
     expect(chip.parentElement).toBe(box.parentElement);
     expect(chip.nextElementSibling).toBe(box);
     expect(chip).toHaveTextContent("CORE-1");

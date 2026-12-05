@@ -112,14 +112,14 @@ function chipWords(
  * every navigation. It has the header, the conversation and the box of the bar (state 2), and no
  * search list; its header has "Open over the page", which moves it back, and its × closes it. Its
  * box asks with the page as the context, and a click on the page that opens or selects an item
- * makes that item the chip and the context of the next request. The box is the bar's: the mode
- * control, the context chip inside the box's frame, Stop while the run works, the plan card's
- * keys while a plan waits, and words sent during a run held until it ends. A link in the panel,
- * such as an item's chip in an answer, opens its item in the page with the router, and the panel
- * stays, with the conversation, and its box names the item the page then shows as the context of
- * the next request. Esc in the panel puts the focus on the page and the panel stays, except that
- * Esc in its empty box while a run works stops the run (R10); Ctrl-K brings the conversation
- * back over the page.
+ * makes that item the chip and the context of the next request. The box is the bar's - the mode
+ * control, Stop while the run works, the plan card's keys while a plan waits, and words sent
+ * during a run held until it ends - but holds the context chip inside its frame. A link in the
+ * panel, such as an item's chip in an answer, opens its item in the page with the router, and the
+ * panel stays, with the conversation, and its box names the item the page then shows as the
+ * context of the next request. Esc in the panel puts the focus on the page and the panel stays,
+ * except that Esc in its empty box while a run works stops the run (R10); Ctrl-K brings the
+ * conversation back over the page.
  *
  * Where the shell says where the room for a widened panel starts (`wideInset`, from `wideInsetOf`:
  * the edge of the navigation beside the page, or under the shell's top bar across the whole width

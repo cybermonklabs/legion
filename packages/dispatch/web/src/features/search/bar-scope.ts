@@ -8,7 +8,7 @@
  *
  * This is not the project chip of the filters the bar's Filter trigger adds to its row of
  * controls, which narrows the search and carries its own `Remove Project INFRA filter` control:
- * that chip says which items are searched, this one, inside the box on its left, says what the
+ * that chip says which items are searched, this one, under the bar's controls, says what the
  * bar acts on, and only the filter chip can be removed.
  */
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";

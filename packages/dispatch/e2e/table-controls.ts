@@ -126,7 +126,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.columnFilter,
     CONTROL.dataTable,
   ],
-  // The bar's mode menu (Fast, Standard and Deep) is the shared display menu, beside its box.
+  // The bar's mode menu (Fast, Standard and Deep) is the shared display menu, after its Filter.
   "search bar": [
     CONTROL.controlRow,
     CONTROL.searchBox,

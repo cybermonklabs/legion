@@ -46,16 +46,17 @@ const LEVELS: readonly {
   { label: "Deep", level: "deep", use: "big changes and reports; can take minutes" },
 ];
 
-/** What the mode menu says on hover: what a mode sets, and from when. */
+/** What the mode menu says on hover where it draws the mode's name: what a mode sets, and from
+ *  when. */
 const LEVEL_HINT = "How much work the next run may do. A change applies from the next message.";
 
 /**
  * The mode menu (design v3, state 12): a trigger that names how much work the next run may do by
  * the mode that is on, "Standard", and the shared display menu of the three modes, each with one
  * line on what it is for (`DisplayMenu`), as the props of that menu. A change applies from the
- * next message, as the trigger's hover says. The menu is one pick that a choice ends
- * (`closeOnChoice`): Enter, Space, Down and Up open it on the mode that is on, and the arrows
- * choose in it as in any radio group; a choice puts the cursor back in the box
+ * next message, as the trigger's hover says where it draws the mode's name. The menu is one pick
+ * that a choice ends (`closeOnChoice`): Enter, Space, Down and Up open it on the mode that is on,
+ * and the arrows choose in it as in any radio group; a choice puts the cursor back in the box
  * (`focusConversationBox`), else leaves it on the trigger; Escape closes it and gives the focus
  * back to the trigger, and leaves the bar and the panel open. The menu stands over the page, so a
  * frame that cuts off what overflows it never cuts it. The bar hands these props to its control
@@ -505,6 +506,12 @@ export function BoxFrame({
   );
 }
 
+/** The stop square that Stop draws before its word: the panel's Stop and the bar's main action
+ *  while the run works. */
+export function StopSquare(): ReactNode {
+  return <span aria-hidden="true" className="size-2.5 rounded-sm bg-current" />;
+}
+
 /**
  * The row of the panel's box (design v3, states 10 and 12): the mode control at its left, the box
  * itself (`box`, its `BoxFrame` with the context chip), and Stop at its right while the run works;
@@ -538,7 +545,7 @@ export function BoxRow({
             onClick={onStop}
             type="button"
           >
-            <span aria-hidden="true" className="size-2.5 rounded-sm bg-current" />
+            <StopSquare />
             Stop
           </button>
         ) : null}

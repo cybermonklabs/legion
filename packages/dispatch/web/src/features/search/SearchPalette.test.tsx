@@ -1028,8 +1028,8 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
   });
   const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
   const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
-  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2): no
-  // header line above the box says it.
+  // What the bar acts on is the chip under its controls, and the chip's title says it (spec R2):
+  // no header line above the box says it.
   const chip = () => screen.getByTestId("going-box-chip").getAttribute("title");
 
   try {
@@ -1088,8 +1088,8 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
   window.getSelection()?.addRange(caret);
   const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
   const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
-  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2): no
-  // header line above the box says it.
+  // What the bar acts on is the chip under its controls, and the chip's title says it (spec R2):
+  // no header line above the box says it.
   const chip = () => screen.getByTestId("going-box-chip").getAttribute("title");
 
   try {
@@ -3037,7 +3037,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 
 // The bar before Enter (design v3, state 1): with the box empty it lists Continue on a
 // conversation of the last hour, then Recent, at most 5 items, then the page's actions, as main
-// lists them; the chip sits in the box on its left, and Backspace in the empty box widens it; a
+// lists them; the chip stands under the bar, and Backspace in the empty box widens it; a
 // key or an exact title ranks above the line on top, so Enter opens it (R2); and the foot holds
 // the keys of the highlighted row alone.
 
