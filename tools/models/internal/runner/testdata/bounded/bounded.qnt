@@ -16,6 +16,8 @@ module bounded {
 
   val noThree = x != 3
   temporal neverThree = always(noThree)
+  // TLC from inductiveInit: staying never reaches 3, so this holds, where step breaks it.
+  temporal neverThreeStaying = always(noThree)
 
   // Apalache, from inductiveInit: one step of step reaches 3, no step reaches nothing, stay never.
   val noThreeInOneStep = noThree

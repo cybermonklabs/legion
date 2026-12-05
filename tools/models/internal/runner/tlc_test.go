@@ -77,7 +77,7 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 		t.Fatalf("transpiles: %d, want one for every check of the entry", len(transpiles))
 	}
 	c := transpiles[0]
-	if want := []string{"/quint", "compile", "--target=tlaplus", "--main", "main", "--invariant", "true", "--apalache-version", "0.62.4"}; !slices.Equal(c.Args[:len(want)], want) ||
+	if want := []string{"/quint", "compile", "--target=tlaplus", "--main", "main", "--init", "init", "--step", "step", "--invariant", "true", "--apalache-version", "0.62.4"}; !slices.Equal(c.Args[:len(want)], want) ||
 		!strings.HasPrefix(c.Args[len(want)], "--server-endpoint=localhost:") || !slices.Equal(c.Args[len(want)+1:], []string{"--verbosity=0", filepath.Join(c.Dir, "model.qnt")}) {
 		t.Fatalf("transpile: %v", c.Args)
 	}

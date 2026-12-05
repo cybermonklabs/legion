@@ -17,10 +17,13 @@ type searchBatch struct {
 	elapsed      *time.Duration
 	settled      string
 	held         time.Duration // A combined hold run's own checker time, without the transpile it ran.
+	group        int           // The selector group of a combined hold run's holds.
 	completed    bool          // Its call completed, though a row may have no result: a witness no trace reached.
 }
 
+// holdBatch runs the holds of one selector group together, in one run of their entry.
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
+	q = q.forProperty(props[0])
 	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--invariants"}, props), tlc: holdCheck(props)}, "hold", "")
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
@@ -81,11 +84,22 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	if needs == nil {
 		needs = func(manifest.Property) (<-chan struct{}, func() bool) { return nil, nil }
 	}
-	var holds, witnesses []manifest.Property
+	// A combined hold run checks the holds of one entry from one initializer and step, so the holds
+	// share a run only within such a selector group. A hold that Apalache checks runs alone.
+	var holds [][]manifest.Property
+	var witnesses []manifest.Property
+	grouped := func(p manifest.Property) bool { return p.Kind == "hold" && !p.Temporal && !q.byApalache(p) }
 	for _, p := range props {
 		switch {
-		case p.Kind == "hold" && !p.Temporal:
-			holds = append(holds, p)
+		case grouped(p):
+			entry := q.bounds.Entry(q.model.Quint, q.stage, p)
+			i := slices.IndexFunc(holds, func(group []manifest.Property) bool {
+				return q.bounds.Entry(q.model.Quint, q.stage, group[0]).Same(entry)
+			})
+			if i < 0 {
+				i, holds = len(holds), append(holds, nil)
+			}
+			holds[i] = append(holds[i], p)
 		case searchKind(p) == "witness":
 			witnesses = append(witnesses, p)
 		}
@@ -94,19 +108,29 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	groupedHolds := len(holds) != 0 && !q.unavailable()
 	groupedWitnesses := len(witnesses) != 0 && !q.tlc()
 	if groupedHolds {
-		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.holdBatch(ctx, tree, holds, follows) })
+		for i, group := range holds {
+			tasks = append(tasks, func(ctx context.Context) searchBatch {
+				batch := q.holdBatch(ctx, tree, group, follows)
+				batch.group = i
+				return batch
+			})
+		}
 	}
 	if groupedWitnesses {
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.witnessBatch(ctx, tree, witnesses) })
 	}
 	one := func(ctx context.Context, p manifest.Property) searchBatch {
 		row := q.one(ctx, tree, p, searchKind(p), manifest.Fault{}, !q.tlc() && p.Kind != "hold")
-		return searchBatch{rows: []report.Row{row}, kind: searchKind(p), elapsed: row.Elapsed}
+		batch := searchBatch{rows: []report.Row{row}, kind: searchKind(p), elapsed: row.Elapsed}
+		if q.byApalache(p) {
+			batch.limits = q.forProperty(p).limits
+		}
+		return batch
 	}
 	var waiting []func(context.Context) searchBatch
 	var waits []<-chan struct{}
 	for _, p := range props {
-		if groupedHolds && p.Kind == "hold" && !p.Temporal || groupedWitnesses && searchKind(p) == "witness" {
+		if groupedHolds && grouped(p) || groupedWitnesses && searchKind(p) == "witness" {
 			continue
 		}
 		if wait, needed := needs(p); wait != nil {
@@ -144,7 +168,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	rows := make(map[string]report.Row, len(props))
 	var faultRows []report.Row
 	settled := make(map[string]bool)
-	var held time.Duration
+	held := map[int]time.Duration{}
 	collect := func(_ int, batch searchBatch, used report.Usage) {
 		q.time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed, used)
 		for _, row := range batch.rows {
@@ -157,7 +181,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		if batch.settled != "" {
 			settled[batch.settled] = true
 		}
-		held += batch.held
+		held[batch.group] += batch.held
 	}
 	// finish gives a row the form the stage records: a simulated sample TLC follows is deferred
 	// where it missed, and a simulated pass that only TLC can end awaits it.
@@ -203,7 +227,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	}
 	rerun := func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }
 	if q.tlc() && len(unresolved) != 0 {
-		rerun = q.holdReruns(unresolved, held, one)
+		rerun = q.holdReruns(unresolved, holds, held, one)
 	}
 	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return publish(rerun(ctx, i)) }, unfinished, collect)
 	for _, p := range props {
@@ -228,20 +252,32 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	return rows
 }
 
-// holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns share
-// evenly what the combined run left of the hold bound, so the hold runs together stay within the
-// one hold bound that the deep budget and the Job deadline count, and no rerun's bound depends on
-// how long another took.
-func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
-	share := max(0, (parseBound(q.timeout("hold", ""))-held)/time.Duration(len(holds))).Truncate(time.Millisecond)
+// holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns of a
+// selector group share evenly what that group's combined run left of the hold bound, so each
+// group's hold runs together stay within the one hold bound that the deep budget and the Job
+// deadline count for it, and no rerun's bound depends on how long another took.
+func (q *search) holdReruns(holds []manifest.Property, groups [][]manifest.Property, held map[int]time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
+	bound := parseBound(q.timeout("hold", ""))
+	shares := make([]time.Duration, len(holds))
+	for g, group := range groups {
+		var undecided []int
+		for i, p := range holds {
+			if slices.ContainsFunc(group, func(member manifest.Property) bool { return member.Name == p.Name }) {
+				undecided = append(undecided, i)
+			}
+		}
+		for _, i := range undecided {
+			shares[i] = max(0, (bound-held[g])/time.Duration(len(undecided))).Truncate(time.Millisecond)
+		}
+	}
 	return func(ctx context.Context, i int) searchBatch {
-		p := holds[i]
+		p, share := holds[i], shares[i]
 		p.Timeout = share.String()
 		var batch searchBatch
 		if share > 0 {
 			batch = one(ctx, p)
 		} else {
-			batch = searchBatch{kind: "hold", rows: []report.Row{q.row(p.Name, "hold", p.Timeout, noResult("no time was left of the hold bound"))}}
+			batch = searchBatch{kind: "hold", rows: []report.Row{q.forProperty(p).row(p.Name, "hold", p.Timeout, noResult("no time was left of the hold bound"))}}
 		}
 		if v := &batch.rows[0].Verdict; v.Status == verdict.NoResult {
 			v.Detail = "after a combined hold violation, " + v.Detail
