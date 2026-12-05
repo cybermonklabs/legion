@@ -83,7 +83,8 @@ on:
 # draft is marked ready, and on the merge queue's group). The one event here carries the pull
 # request, so its number is the whole key.
 concurrency:
-  group: pr-title-${{ github.event.pull_request.number }}
+  # INFRA-7988 capture only: one group per run, so no edit's run replaces another's.
+  group: capture-${{ github.run_id }}
   cancel-in-progress: false
 
 # The job clones the repository for check-pr-text.sh, which reads through GitHub's GraphQL API the
