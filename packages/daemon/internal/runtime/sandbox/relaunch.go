@@ -733,6 +733,9 @@ func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
 //     the pod reads the issue's
 //     workspace first (launcherWorkspaceWork): any launcher connected and authenticated for that
 //     pod that says it reads a workspace, whatever the bindings of the other roles say. The read
+//     leaves out the merged heads the launch's spec carries (runtime.SpawnSpec.MergedHeads) and
+//     their ancestors, so the daemon is not told it took a merged pull request's final head as
+//     work. The read
 //     runs under the pod's launch turn, which it does not take: no turn voids it, and the launch
 //     waits for nothing else. A read with no such launcher fails, and the daemon is told so. A pod
 //     that is not live (live false) has no process in it to read, and no read is made.
@@ -770,7 +773,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		taken.Err = errors.New("the pod is not live, so no process in it can read the workspace")
 		return taken
 	}
-	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), false)
+	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), false, l.spec.MergedHeads)
 	return taken
 }
 

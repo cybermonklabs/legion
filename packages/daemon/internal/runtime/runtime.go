@@ -687,32 +687,41 @@ type IssueVolumeReader interface {
 // clone of its own, which holds none of that workspace's work, so a read through the reviewer is
 // made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
 // nothing of the work; the one thing it writes is jj's snapshot of the working copy
-// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
+// (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
+// the issue's record names (internal/store's MergedHeads), which the read leaves out with their
+// ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
+// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working copy
+// left on it would otherwise read as work. More heads than shimwire.MaxWorkspaceWorkMergedHeads, or
+// a head that is not a commit id, is the read's error, never an answer of no work; a read given no
+// head counts as it did before the heads. A runtime whose processes share no workspace implements
+// nothing here.
 type WorkspaceWorkReader interface {
-	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
+	WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
 // process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
 // allHeads asks instead for the read of a disk a project's pause holds unused
 // (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
-// an error.
+// an error. Either read leaves out mergedHeads and their ancestors, as WorkspaceWorkReader's does.
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
-// (internal/runtime/sandbox's launchTaken). The pod read
+// (internal/runtime/sandbox's launchTaken), with the heads its spec carries
+// (SpawnSpec.MergedHeads). The pod read
 // is the one the runtime holds for the issue now; a pod with no launcher
 // that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are
 // each an error, never an answer of no work. A runtime whose processes run in no pod implements
 // nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
 // PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds. A commit with no change and no description is no work, and
+// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
+// ancestor of one. A commit with no change and no description is no work, and
 // neither is a commit a fetch left visible or a side head that no working copy and no bookmark
 // reaches (workspace.WorkRevset says why).
 type WorkspaceWork struct {
@@ -730,6 +739,12 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
+	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads),
+	// which it left out with their ancestors, nil for a read sent none. The daemon sets them on a
+	// read that succeeded, from the heads it sent (internal/daemon's readIssueWorkspace and
+	// readPodWorkspace), so a line that names what the read found names the heads it was weighed
+	// against too (declineReason and workspaceRead.attrs); no reader sets them.
+	MergedHeads []string
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
@@ -978,7 +993,13 @@ func (k Known) Validate() error {
 // its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
 // model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code.
+// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
+// requests that the issue's record names at the launch (internal/daemon's specs reads them from
+// internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
+// pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
+// workspace-taken notice names no merged head as work the replacement took; nil where the record
+// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
+// so under any other, tmux's among them, which replaces no pod, a launch carries none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1002,6 +1023,7 @@ type SpawnSpec struct {
 	Backend           Backend
 	ReviewHead        string
 	Model             string
+	MergedHeads       []string
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
