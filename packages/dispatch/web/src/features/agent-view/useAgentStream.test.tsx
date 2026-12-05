@@ -1,18 +1,16 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import type {
-  AgentStreamConversationFrame,
-  AgentStreamFrame,
-  AgentStreamHistoryPage,
-  AgentStreamReplay,
-  AgentStreamReplayNeededFrame,
+import {
+  AGENT_STREAM_TRANSCRIPT_SEQ,
+  type AgentStreamConversationFrame,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type AgentStreamReplay,
+  type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
-import { agentStreamFramesSubject } from "@legion/contracts/agent-stream";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
-import { AgentStreamPublisher } from "../../../../../pi-shared/src/agent-stream";
 
 import {
   errorFrame,
@@ -291,88 +289,70 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();
   act(() => socket.open());
-  const subject = agentStreamFramesSubject(PLANNER);
-  const pending: unknown[] = [];
-  const flushFrames = () => {
-    for (const frame of pending.splice(0)) liveFrame(socket, PLANNER, frame);
-  };
-  const nativeTurn = (timestamp: number) => ({
-    content: [{ text: `t${timestamp}`, type: "text" }],
-    role: "assistant",
-    timestamp,
-  });
-  const transcript = [nativeTurn(1), nativeTurn(2)];
-  const startPublisher = (now: number, hasEarlier: boolean) => {
-    const publisher = new AgentStreamPublisher({
-      now: () => now,
-      publish: (_subject, payload) => pending.push(JSON.parse(payload)),
-    });
-    publisher.setConversation(subject, "same chain");
-    publisher.attachHistory(
-      PLANNER,
-      {
-        read: () => ({ messages: transcript, withMessageBodies: (use) => use(async (row) => row) }),
-      },
-      () => hasEarlier
-    );
-    return publisher;
-  };
-
-  const first = startPublisher(1_000, false);
-  first.restore(transcript);
-  first.noteViewer();
-  first.publishState(subject);
+  const initialChain = chain("same chain", 10);
+  const initialNotice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 11, v: 1 };
   responder(socket, PLANNER, true);
-  const initial = first.replay(PLANNER);
-  expect(pending).toContainEqual({ kind: "replay-needed", seq: initial.unwatchedThrough, v: 1 });
-  replay(socket, PLANNER, initial);
-  flushFrames(); // The relay forwards its explicit replay before queued frames.
+  replay(socket, PLANNER, {
+    conversation: initialChain,
+    earlier: null,
+    frames: [turn("t1", 1, 12), turn("t2", 2, 13)],
+    unwatchedThrough: initialNotice.seq,
+  });
+  // The relay forwards the explicit replay before the queued frames.
+  liveFrame(socket, PLANNER, initialChain);
+  liveFrame(socket, PLANNER, initialNotice);
   expect(socket.subscribes()).toHaveLength(1);
   expect(result.current.replays).toBe(1);
 
-  const second = startPublisher(2_000, true);
-  const missed = nativeTurn(3);
-  transcript.push(missed);
-  second.record(subject, missed, false);
-  expect(pending).toEqual([]);
-
-  // The new ring is empty. The only record of t3 is in the native transcript.
-  const third = startPublisher(3_000, true);
-  third.noteViewer();
-  third.publishState(subject);
-  expect(third.replay(PLANNER).frames).toEqual([]);
-  flushFrames(); // The already-open relay only sent a watch, not a replay request.
+  // A process wrote t3 while unwatched and exited. Its replacement's first watch
+  // announces state to the already open relay, which did not ask for a replay.
+  const restartedChain = chain(initialChain.id, 100);
+  const restartedNotice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 101, v: 1 };
+  liveFrame(socket, PLANNER, restartedChain);
+  expect(socket.subscribes()).toHaveLength(1);
+  liveFrame(socket, PLANNER, restartedNotice);
   expect(socket.subscribes()).toHaveLength(2);
 
-  const newest = nativeTurn(4);
-  transcript.push(newest);
-  third.record(subject, newest, false);
+  const newest = turn("t4", 4, 102);
   responder(socket, PLANNER, true);
-  flushFrames(); // The new subscription can forward t4 after its first request times out.
-  expect(result.current.history.gaps).toEqual([{ beforeMessageId: "a4", kind: "waiting" }]);
+  liveFrame(socket, PLANNER, newest);
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t4"]);
+  expect(result.current.history.gaps).toEqual([{ beforeMessageId: "t4", kind: "waiting" }]);
 
-  const recovered = third.replay(PLANNER);
-  expect(recovered.unwatchedThrough ?? 0).toBeGreaterThan(initial.unwatchedThrough ?? 0);
-  replay(socket, PLANNER, recovered);
+  const beforeT4 = "before t4";
+  replay(socket, PLANNER, {
+    conversation: restartedChain,
+    earlier: beforeT4,
+    frames: [newest],
+    unwatchedThrough: restartedNotice.seq,
+  });
   expect(socket.subscribes()).toHaveLength(2);
   expect(result.current.replays).toBe(2);
-  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["a1", "a2", "a4"]);
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t4"]);
   const gap = result.current.history.gaps[0];
-  expect(gap).toMatchObject({ beforeMessageId: "a4", disabled: false, kind: "gap" });
+  expect(gap).toMatchObject({ beforeMessageId: "t4", disabled: false, kind: "gap" });
   if (gap?.kind !== "gap") throw new Error("expected an inline history control");
 
-  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (session, before) => {
-    const page = await third.history(session, before);
-    if (page === undefined) throw new Error("expected a page from the current publisher");
-    return page;
-  });
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [
+      turn("t1", 1, AGENT_STREAM_TRANSCRIPT_SEQ),
+      turn("t2", 2, AGENT_STREAM_TRANSCRIPT_SEQ),
+      turn("t3", 3, AGENT_STREAM_TRANSCRIPT_SEQ),
+    ],
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  } satisfies AgentStreamHistoryPage);
   try {
     await act(() => gap.load());
+    expect(read.mock.calls.map(([session, before]) => [session, before])).toEqual([
+      [PLANNER, beforeT4],
+    ]);
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
-      "a1",
-      "a2",
-      "a3",
-      "a4",
+      "t1",
+      "t2",
+      "t3",
+      "t4",
     ]);
     expect(result.current.history.gaps).toEqual([]);
   } finally {

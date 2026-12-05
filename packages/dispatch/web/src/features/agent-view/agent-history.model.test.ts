@@ -808,9 +808,8 @@ for (const witness of witnesses) {
       expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(true);
     }
     if ("finalTurns" in witness) {
-      expect(state.mount?.actual.conversation.messages.map(({ id }) => id)).toEqual(
-        witness.finalTurns
-      );
+      const turnIds = state.mount?.actual.conversation.messages.map(({ id }) => id);
+      expect(turnIds).toEqual([...witness.finalTurns]);
     }
     if ("gapBefore" in witness) {
       const gap = view && select(view, witness.gapBefore);
