@@ -641,7 +641,7 @@ where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`).
 `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not
 reach here. This project's argument is that nothing publishes its flaky rows. The job that
 runs it (.github/workflows/dispatch-browser.yaml's multiprocess job) writes no blob report,
-and the merge job that reports the run's flake rate reads the shard and alone legs' blobs
+and the report action that publishes the run's flake rate reads the shard and alone legs' blobs
 alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Its test-results upload is `if: failure()`, so a retried row would leave no trace either. With
 no retry the job stays what it has always been: a failed row fails it, the upload runs, and

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One shard leg of the Dispatch browser suite: the stacks' binaries, the lane's projects, the
-# Playwright run over this leg's share of their row time, the row count the merge job reads,
+# Playwright run over this leg's share of their row time, the row count this leg's own check and
+# the report job read,
 # and the memory and CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
@@ -36,7 +37,9 @@
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
 #   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
-# (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
+# (shard ${{ matrix.shard }} of ${{ strategy.job-total }})"; the leg's later steps "Check this
+# leg's own blob report and row lists" and "Compare the shard legs' row ids"
+# (.github/scripts/dispatch-browser-leg-check.sh) read what it writes.
 set -euo pipefail
 
 usage() {
@@ -69,7 +72,7 @@ export TMPDIR="$RUNNER_TEMP"
 # (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
 # The two directories this step's output is sorted into, each of them one artifact
-# below: the leg's report, which the merge job reads, and the record of what the run
+# below: the leg's report, which its own check and the report job read, and the record of what the run
 # left behind. One directory per artifact because only the first line of a multi-line
 # `path:` is translated into the container's own filesystem - the step below says what
 # that cost when it was not done.
@@ -93,16 +96,16 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
+# The blob report this leg hands its own check and the report job. Its name carries the leg, so
+# the legs' reports keep their own names when the report action downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-shard-$shard.zip"
 # Where e2e/shard-reporter.ts writes this leg's two row lists, shard-<N>.selection.jsonl and
-# shard-<N>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as it
-# carries the row count written below. The merge job's reading one holds the legs' lists
-# against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
-# selection that no leg ran or that two ran; the row count cannot, since it counts only what the
-# legs ran.
+# shard-<N>.ran.jsonl: the rows/ directory the blob upload carries beside the blob report, as it
+# carries the row count written below, and which the leg also uploads alone as its rows artifact.
+# Each leg's step "Compare the shard legs' row ids" holds the legs' lists against each other
+# (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the selection that no leg
+# ran or that two ran; the row count cannot, since it counts only what the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # The lane's projects, named rather than left to the config, and the one place each
 # lane's list is written. An unknown lane ends the step here rather than running the
@@ -111,7 +114,7 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 #
 # `stub` and `stub-phone` are in the pull-request and full lanes: a stubbed row is a
 # row of this suite like any other, and it runs here rather than in a leg of its own so
-# that neither the leg capture of the merge job's readings nor its row accounting has
+# that neither the leg capture of the report's readings nor its row accounting has
 # to learn a new name.
 # They start no harness of their own either - this run starts one stack per worker
 # already, for the real-stack rows beside them - and the config starts their static
@@ -234,7 +237,7 @@ rm -f "$RUNNER_TEMP/suite-status"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
 kill "$sampler" 2>/dev/null || true
-# The row count this leg printed, for the merge job's first reading. It travels beside
+# The row count this leg printed, for its own check and the report's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
   tail -n 1 > "$RUNNER_TEMP/leg-report/rows/shard-$shard.txt"

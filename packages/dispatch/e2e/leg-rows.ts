@@ -1,14 +1,17 @@
-/** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
- *  merge job of .github/workflows/dispatch-browser.yaml makes over the row lists each shard leg
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
+/** Whether the legs of a sharded run ran each row of their selection exactly once: the check
+ *  each shard and alone leg of .github/workflows/dispatch-browser.yaml makes at its step "Compare
+ *  the shard legs' row ids" (`.github/scripts/dispatch-browser-leg-check.sh rows`) over the row
+ *  lists each shard leg writes (`e2e/shard-reporter.ts`), the one the report job's reading one
+ *  makes over the same lists (`.github/scripts/dispatch-browser-reading-rows.sh`), and the one
+ *  `e2e/__tests__/shard-split.test.ts` makes over its listings.
  *
- * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
- * the rows the merged report holds, and both count only what the legs ran: a file that no leg
- * kept is missing from both, and a file two legs kept is in both twice, so the counts agree and
- * the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no leg
- * ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can see
- * it is the selection itself, which every leg reads whole before it keeps its own part
+ * Why it is needed beside the row counts. Each leg's own check compares the rows it printed with
+ * the rows its blob report holds, and the report job compares the rows the legs printed with the
+ * rows the merged report holds, and all of those count only what the legs ran: a file that no leg
+ * kept is missing from both sides, and a file two legs kept is in both twice, so the counts agree
+ * and the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no
+ * leg ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can
+ * see it is the selection itself, which every leg reads whole before it keeps its own part
  * (`preprocess`), against the rows each leg was given to run (`onBegin`).
  *
  * A row is any string that names it the same way in both lists: the reporter writes
@@ -27,7 +30,8 @@ const shownAtMost = 10;
 
 /** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
  *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
+ *  spelling for both lists, which the reporter writes and the legs' comparison step and the
+ *  report job read. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }
@@ -51,9 +55,9 @@ function named(entries: readonly string[]): string {
 }
 
 /** Every fault of the legs' lists, each a sentence naming the rows and legs it is about; none
- *  when every leg read the same selection and each of its rows ran on exactly one leg. `show`
- *  turns a row into what a reader reads. No legs at all is a fault: a check that read nothing has
- *  not passed. */
+ *  when every leg read the same selection and each of its rows ran on exactly one leg, once.
+ *  `show` turns a row into what a reader reads. No legs at all is a fault: a check that read
+ *  nothing has not passed. */
 export function legRowFaults(
   legs: readonly LegRows[],
   show: (row: string) => string = (row) => row
@@ -91,6 +95,24 @@ export function legRowFaults(
     faults.push(
       `${onTwo.length} rows ran on more than one leg: ` +
         named(onTwo.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
+    );
+  }
+  // The checks above read each leg's list as a set, so a row one leg lists twice, and no other
+  // leg lists, passes them: this one names it with that leg.
+  const repeatedOnOne = legs
+    .flatMap(({ leg, ran }) => {
+      const seen = new Set<string>();
+      const repeated = new Set<string>();
+      for (const row of ran) (seen.has(row) ? repeated : seen).add(row);
+      return [...repeated].map((row): [string, string] => [row, leg]);
+    })
+    .sort(([rowA, legA], [rowB, legB]) =>
+      rowA === rowB ? (legA < legB ? -1 : 1) : rowA < rowB ? -1 : 1
+    );
+  if (repeatedOnOne.length > 0) {
+    faults.push(
+      `${repeatedOnOne.length} rows ran more than once on one leg: ` +
+        named(repeatedOnOne.map(([row, on]) => `${show(row)} (on ${on})`))
     );
   }
   const outside = [...ranOn.keys()].filter((row) => !selection.has(row)).sort();

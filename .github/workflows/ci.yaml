@@ -81,7 +81,10 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
+      "dispatch-browser-pr-report",
+      "dispatch-browser-report",
       "dispatch-references",
+      "dispatch-references-report",
       "pr-title",
       "private-names"
     ]
@@ -92,9 +95,6 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # The limits of the steps each event runs sum to 44 on a pull request and an approval's call,
-    # 41 on a merge group, 40 on the release comparison, 35 on a schedule and a dispatch of main,
-    # and 34 on a request or a refusal (.github/scripts/ci_router_outputs.py --step-limits).
     # why: .github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own
     timeout-minutes: 40
     env:
@@ -106,7 +106,7 @@ jobs:
       checks: write
       pull-requests: read
     outputs:
-      # why, for each output below with a hold term: .github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
+      # why: .github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}
       test: ${{ steps.scope.outputs.test && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.test || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
@@ -121,10 +121,6 @@ jobs:
       private_names_port: ${{ steps.scope.outputs.private_names_port && 'true' || steps.filter.outputs.private_names_port }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
       sessions_script: ${{ steps.scope.outputs.sessions_script && 'true' || steps.filter.outputs.sessions_script }}
-      # The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list
-      # of the filters that matched, out of which each harness step and the guides' layout step
-      # read their own; `all` on a run that selects every job, on a request and when the filters
-      # fell open, but never on a refused request.
       # why: .github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates
       matched_filters: ${{ steps.scope.outputs.matched_filters || !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
@@ -206,8 +202,6 @@ jobs:
         id: schedule
         timeout-minutes: 1
         run: '[ "$GITHUB_EVENT_NAME" != schedule ] || echo every_job=true >> "$GITHUB_OUTPUT"'
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -257,8 +251,6 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The base's filters as the push of that commit to main computed them, which the generation
-      # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - if: github.event.merge_group.base_sha || steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -299,8 +291,7 @@ jobs:
           FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
         run: .github/scripts/lane-verdicts.py
 
-  # Reads the whole tree, so it runs on every non-draft run, also when `changes` failed; on a
-  # dispatch only after `changes` succeeded, and on a request only when it names lint.
+  # why: .github/ci-notes/ci-job-lint.md#when-it-runs
   lint:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"lint"'))) }}
@@ -315,13 +306,10 @@ jobs:
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
 
-  # Runs on every non-draft run, also when `changes` failed; on a dispatch only after `changes`
-  # succeeded, and on a request only when it names priority-conflicts.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"priority-conflicts"'))) }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -333,8 +321,6 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
-      # the ci-ok-report action, so the .github cone is the whole checkout it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -511,8 +497,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The shared test fixtures package has no build: nothing imports it at run time, and its
-  # consumers read its sources through the workspace.
+  # why: .github/ci-notes/ci-job-test-fixtures.md#no-build
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -547,8 +532,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The secrets broker's TypeScript client, which packages/envoy-client's broker credential
-  # imports. It has no build: its consumers read its sources through the workspace.
+  # why: .github/ci-notes/ci-job-broker-client.md#no-build
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -676,6 +660,84 @@ jobs:
     with:
       lane: references
       job: dispatch-references
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-browser-report:
+    needs: [changes, dispatch-browser]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"dispatch-browser-report"'))) && needs.dispatch-browser.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-browser-pr-report:
+    needs: [changes, dispatch-browser-pr]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"dispatch-browser-pr-report"'))) && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser-pr
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-references-report:
+    needs: [changes, dispatch-references]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"dispatch-references-report"'))) && needs.dispatch-references.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-references
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-references
 
   claude-envoy:
     needs: changes
@@ -967,8 +1029,6 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The worker image's pull-request build: worker-image.yaml builds the head and publishes its
-  # sha- tag only. Main's image builds are release.yaml's call of the same workflow.
   worker-image:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -1020,7 +1080,6 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && !needs.changes.outputs.requested_jobs) }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1100,7 +1159,6 @@ jobs:
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1178,10 +1236,7 @@ jobs:
       - browser-image
       - merge-window-image
     if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
-    # hold does not), with four over for the checkout, the two refusals and the classes' read.
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

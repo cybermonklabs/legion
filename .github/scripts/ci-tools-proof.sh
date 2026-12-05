@@ -1328,9 +1328,9 @@ installed_bun() {
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
 # left none is a job whose every reading of bun passes and whose first bunx fails, which is the
-# lint, test, ci-caches and docs-site jobs of .github/workflows/ci.yaml and the merge-reports
-# step of .github/workflows/dispatch-browser.yaml — during the very outage this proof exists to
-# survive.
+# lint, test, ci-caches and docs-site jobs of .github/workflows/ci.yaml and the merge step of
+# .github/actions/dispatch-browser-report/action.yml — during the very outage this proof exists
+# to survive.
 # A version alone would catch neither half of it: a bunx that is not there answers no version
 # at all rather than a wrong one, and a bunx that resolves to some other Bun answers one of its
 # own, so this reads three things — that a bunx is on this job's PATH, that it answers
