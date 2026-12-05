@@ -2313,6 +2313,13 @@ type Machine struct {
 	// daemon starts the stuck clocks the previous one left stopped before it places a launch
 	// (internal/daemon's run).
 	queueTold bool
+	// parkedWake is what the line of a dropped wake needs after the wake itself is gone: the kind
+	// of the last wake of this claim that began to wait in the pacing, the queue it joined, the
+	// due time it was given there and the moment it joined (wakeQueued). The end of a decision
+	// that took such a wake off the machine with no let-out writes that line from it
+	// (tellWakeQueue), which is every drop in one place rather than a line at each of the eight
+	// paths that drop a wake. Memory only, as the wake is.
+	parkedWake parkedWake
 	// pluginRelaunch is the intent of the stale-plugin relaunch this machine is raising: the
 	// contract that relaunch is made for and the wake kind its launch waits under
 	// (pluginIntent, markPluginRelaunch), and nil whenever the launch being raised is not one.

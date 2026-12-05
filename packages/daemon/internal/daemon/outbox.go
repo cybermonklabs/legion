@@ -2357,7 +2357,8 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	pace := r.supervisor.deps.WakePace
 	fields := append([]any{"claim", string(architect)},
 		supervise.WakeRanFields(supervise.WakeCatchUp, true, notice.PacedAt.Sub(notice.PacedFrom),
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, false, pace.Rate, pace.Burst)...)
+			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, false, pace.Rate, pace.Burst,
+			time.Time{})...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 

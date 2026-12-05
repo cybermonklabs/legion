@@ -320,9 +320,16 @@ func (pl *Place) Mark() bool {
 }
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,
-// the pending turn plus one interval for each turn the share rule, played over the queues as they
-// stand, gives ahead of it. It holds while the queues stand and the pace is exact; a Join, a Mark,
-// a Leave, the jitter or a late timer moves it. A place that left estimates the zero time.
+// the pending turn plus what one turn of the limiter costs for each turn the share rule, played
+// over the queues as they stand, gives ahead of it. A turn costs the limiter's own pace, jitter
+// and all (Limiter.Pace), because the estimate is read by an operator as the moment a role
+// starts: counting the interval alone made every due time of a wave about a third early, so each
+// read of a waiting wake moved its due time later again with nothing in the daemon having
+// changed (dispatch://INFRA-8048).
+//
+// It holds while the queues stand; a Join, a Mark, a Leave or a late timer moves it, and each of
+// those is a move the daemon logs where it makes it (supervise's placeFor, markMessage,
+// dropWake). A place that left estimates the zero time.
 func (pl *Place) Estimate() time.Time {
 	p := pl.pacer
 	p.mu.Lock()
@@ -334,7 +341,27 @@ func (pl *Place) Estimate() time.Time {
 	if !ok {
 		return time.Time{}
 	}
-	return p.pending.Add(time.Duration(n) * p.limiter.Interval())
+	return p.pending.Add(time.Duration(n) * p.limiter.Pace())
+}
+
+// TurnsAhead is how many turns the share rule, over the queues as they stand, lets out before
+// this place, and false for a place that no longer waits. It is what an estimate is made of, and
+// the daemon writes it in the line it logs where a wake begins to wait, so a reader of that line
+// sees the line the wake is in rather than a moment alone (supervise's wakeQueued).
+func (pl *Place) TurnsAhead() (int, bool) {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ahead(pl)
+}
+
+// Lengths is how many places each queue holds now, First then Second. The daemon writes both in
+// the line of a wake that begins to wait and in the line of one let out, so that two readings of
+// one wake say whether the wait grew because the queues did (supervise's wakeQueued, wakeRan).
+func (p *Pacer) Lengths() (first, second int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.queues[First]), len(p.queues[Second])
 }
 
 // Before reports whether this waiting place would be let out before other under the share rule

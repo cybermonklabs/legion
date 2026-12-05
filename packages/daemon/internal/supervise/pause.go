@@ -277,6 +277,7 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 		m.wakeLetOut(let.At)
 		return m.runWake(ctx, waiting, true)
 	}
+	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
 	return m.waitOnMachine(ctx, waiting)
 }
 
@@ -467,6 +468,25 @@ func (m *Machine) tellWakeQueue() {
 			m.deps.WakeQueued(m.claim.Token, m.claim.Issue, m.claim.Role)
 		}
 	case !queued && m.queueTold:
+		m.wakeDropped()
 		m.wakeLetOut(m.deps.Clock.Now())
 	}
+}
+
+// wakeDropped writes the line of a wait that ends with no let-out: the pacing held a launch of
+// this claim, the decision now ending took that launch off the machine, and the due time an
+// operator or a state read was last given for it will never come (tellWakeQueue, wakeQueued).
+// The event this decision handles is the cause, named by its type, which is what tells a dropped
+// wake of an operator's retry from one of a stop, a suspension, a repoint or a report that found
+// the process running. It is written at the one place every drop passes rather than at each of
+// them, so a path added later cannot drop a wake in silence (dispatch://INFRA-8048 R2).
+func (m *Machine) wakeDropped() {
+	parked := m.parkedWake
+	if parked.due.IsZero() {
+		return
+	}
+	m.parkedWake = parkedWake{}
+	m.log.Info("supervise: the launch waiting for its turn in the wake pacing was dropped; the due time it was given will not come",
+		"kind", parked.kind, "queue", parked.queue.String(), "due", parked.due,
+		"waited", m.deps.Clock.Now().Sub(parked.joined), "cause", fmt.Sprintf("%T", m.Deciding()))
 }
