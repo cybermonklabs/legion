@@ -17,6 +17,7 @@ import {
   moveTheBox,
   placeInView,
   putTheBoxAt,
+  putThePageAtItsStart,
   scrollportHeight,
   scrollportTop,
   thePageLeftItThere,
@@ -625,6 +626,38 @@ test("a transcript written to its end is recorded where the box clamped it", () 
     expect(thePageLeftItThere(box)).toBe(true);
   } finally {
     box.remove();
+  }
+});
+
+// A view of the new issue page opens at the page's top in the commit that draws it
+// (`slots/stage.tsx`'s `useOpensAtTop`), and a reading of `window.scrollY` there lays out, in
+// Blink, the render that commit has just drawn. So the page is put at its start by a write to
+// (0, 0), which no engine lays out a page already there for, with no reading before it or after.
+test("the page put at its start reads where it stands neither from down the page nor from its start, and says the page put it there", () => {
+  const root = document.documentElement;
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  let reads = 0;
+  Object.defineProperty(window, "scrollY", {
+    configurable: true,
+    get: () => {
+      reads += 1;
+      return root.scrollTop;
+    },
+  });
+  try {
+    root.scrollTop = 900;
+    putThePageAtItsStart();
+    expect(reads, "the page put at its start from 900 px down read where it stood").toBe(0);
+    expect(root.scrollTop).toBe(0);
+
+    putThePageAtItsStart();
+    expect(reads, "the page put at its start from its start read where it stood").toBe(0);
+    expect(root.scrollTop).toBe(0);
+    expect(thePageLeftItThere(null)).toBe(true);
+  } finally {
+    if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+    else Object.defineProperty(window, "scrollY", scrollY);
+    root.scrollTop = 0;
   }
 });
 

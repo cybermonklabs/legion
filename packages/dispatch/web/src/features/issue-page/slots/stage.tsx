@@ -10,7 +10,7 @@ import {
 import { useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { putTheBoxAt } from "../../doc/readers-place";
+import { putThePageAtItsStart } from "../../doc/readers-place";
 import { focusOnDocument } from "../../shell/roving";
 import { ThreeThingsAbove } from "../contents-frame";
 import { DocumentStages } from "../document-stage";
@@ -352,11 +352,16 @@ export function ViewStage({
  * before the browser paints. The window kept the place of what the stage drew before:
  * Conversation scrolled 900 px down left Spec 784 px down at 390 px, as far down as the shorter
  * view let the page stand. `opens` is read as the stage is first drawn alone.
+ *
+ * It reads no place to do so: a reading of the window lays out, in Blink, the render this commit
+ * has just drawn, in the commit of every press that turns a view on. It writes the page's start
+ * instead, 0 px down and 0 px across as a load opens it, which needs no layout and leaves a page
+ * already there where it is (`putThePageAtItsStart`).
  */
 function useOpensAtTop(opens: boolean): void {
   const atTop = useRef(opens);
   useLayoutEffect(() => {
-    if (atTop.current) putTheBoxAt(null, 0);
+    if (atTop.current) putThePageAtItsStart();
   }, []);
 }
 
