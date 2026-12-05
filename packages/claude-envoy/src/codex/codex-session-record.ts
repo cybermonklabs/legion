@@ -524,16 +524,16 @@ export function recordOfProcess(record: CodexSessionRecord, pid: number): boolea
  */
 export function sharedAppServer(pid: number): boolean {
   const argv = commandLine(pid)
-  return argv !== undefined && SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+  return argv !== undefined && namesSharedAppServer(argv)
 }
 
 /**
  * Whether the shared app server `pid`, which started at `started`, has exited. Only a read that
  * shows it answers `exited`: the pid answers ESRCH, a start read names another start, or a command
- * line read no longer names the shared app server (a dead, unreaped process's is empty). A read
- * that fails while the pid still answers is `unknown`, never `exited`: the standby deletes its
- * threads' registrations once the app server exited, and one it deleted while the app server ran
- * would take a loaded thread off the Agents page.
+ * line read no longer names the shared app server (a dead, unreaped Linux process's is empty). A
+ * read that fails while the pid still answers is `unknown`, never `exited`: the standby deletes
+ * its threads' registrations once the app server exited, and one it deleted while the app server
+ * ran would take a loaded thread off the Agents page.
  */
 export function sharedAppServerExit(
   pid: number,
@@ -548,7 +548,7 @@ export function sharedAppServerExit(
   if (now !== started) return "exited"
   const argv = commandLine(pid)
   if (argv === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
-  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "") ? "running" : "exited"
+  return namesSharedAppServer(argv) ? "running" : "exited"
 }
 
 /** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else `ps`'s (no /proc); undefined where
@@ -576,6 +576,11 @@ function noSuchProcess(pid: number): boolean {
  *  and 0.170.0's terminal start) and `agents` (`codex agents --no-daemon` runs the app server inside
  *  its own process, 0.170.0). */
 const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
+
+/** Whether a `codex` process's arguments name one of `SHARED_SUBCOMMANDS`. */
+function namesSharedAppServer(argv: readonly string[]): boolean {
+  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+}
 
 /** The options of `codex` that take a value as the next argument (`codex --help`, 0.154.0). */
 const VALUE_OPTIONS = new Set([
