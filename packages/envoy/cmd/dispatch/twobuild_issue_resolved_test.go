@@ -50,12 +50,23 @@ import (
 // past the greatest key the store held when the fill could begin, the census reads zero
 // differences (fillWhilePreviousWrites).
 //
+// Last, the rollback and the roll forward after it. A rollback runs the release before alone over
+// this tree's schema, which keeps the migrations and so the triggers: both processes of this build
+// stop, and the previous build restarts alone, as its pods do. Through it the test sets an issue's
+// own priority and repository, moves an issue down the chain, attaches an issue to components,
+// makes an issue, and takes the attachment off, and after each write the census reads zero
+// differences, with no process of this build running to write the table. Then a new process of
+// this build starts, as the roll forward starts it: both fills' records read done, so it runs no
+// fill, and its first listing keeps that answer for its life. A value no source holds moves its
+// answer and not a walking process's, and its listings answer the walk's bytes. It prints the
+// line `c-resolved-rollback: the previous build (<commit>) restarted alone …` that the check of
+// that name reads.
+//
 // Its control is this tree's migrations with 20261205103101 creating no trigger on
 // issue_components: the previous build's attachment of the root leaves the chain's three issues
 // without their owner, and the census refuses it with one difference in each direction for each
 // of the three, `census: issue_resolved REFUSED (6 difference(s))`.
 func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
-	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	resolved := builds.startCurrent(t, nil)
@@ -109,16 +120,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 
 	// The two processes send the two texts: a value the table holds and no source does answers
 	// c's priority in the resolved listing alone.
-	if _, err := builds.database.Pool.Exec(ctx, `update issue_resolved set priority = 3, priority_source = $1 where issue_key = $2`, a, c); err != nil {
-		t.Fatalf("write a value no source holds into issue_resolved: %v", err)
-	}
-	if read := readStoredAndWalked(t, resolved, walking, listing, "the test wrote a value no source holds"); read.stored == read.walked {
-		t.Fatalf("with a priority in issue_resolved and in no source, GET %s answers the same from both processes of the %s, so neither the resolved read nor the walk is shown:\n%.800s",
-			listing, builds.currentName(), read.stored)
-	}
-	if _, err := builds.database.Pool.Exec(ctx, `select public.issue_resolved_recompute(array[$1::text], false)`, c); err != nil {
-		t.Fatalf("recompute %s's row: %v", c, err)
-	}
+	requireTheTwoTexts(t, builds, resolved, walking, listing, c, a)
 
 	write(patchIssue(a, map[string]any{"repo": "acme/" + strings.ToLower(project), "priority": 2}))
 	check("the previous build sets a repository and a priority on " + a)
@@ -162,6 +164,67 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		if read := readStoredAndWalked(t, resolved, walking, path, "the fill"); read.stored != read.walked {
 			t.Errorf("after the fill, GET %s over issue_resolved answers %d bytes, want the walk's %d byte for byte", path, len(read.stored), len(read.walked))
 		}
+	}
+
+	// The rollback: no process of this build runs, and the previous build restarts alone over this
+	// tree's schema and writes each kind of source change. Each write fires the triggers in that
+	// build's own transaction, the table's only writer while this build is gone.
+	stop(t, resolved)
+	stop(t, walking)
+	stop(t, previous)
+	previous = builds.startPrevious(t, nil)
+	rolledBack := []struct {
+		what  string
+		write sourceWrite
+	}{
+		{"sets " + c + "'s own priority and repository", patchIssue(c, map[string]any{"priority": 1, "repo": "acme/rolled-back-" + strings.ToLower(project)})},
+		{"moves " + d + " down under " + n, moveUnder(d, n)},
+		{"attaches " + c + " to no component", patchIssue(c, map[string]any{"components": map[string]any{"mode": "none", "reason": "Attached while this build was rolled back"}})},
+		{"makes an issue under " + d, newIssue(project, "A child made while this build was rolled back", d)},
+		{"takes " + c + "'s attachment off", patchIssue(c, map[string]any{"components": map[string]any{"mode": "inherit"}})},
+	}
+	for _, w := range rolledBack {
+		write(w.write)
+		requireIssueResolvedEqualTheWalk(t, builds, "the previous build alone "+w.what)
+	}
+
+	// The roll forward: a new process of this build. Both fills' records read done, so its boot
+	// runs no fill, and this first listing reads both records done, which it keeps for its life.
+	rolled := builds.startCurrent(t, nil)
+	getJSON(t, rolled, listing, nil)
+	walkingAgain, _, againID := startWalkingBeside(t, builds, "issue_resolved_fill", listing, issueResolvedFillDone)
+	requireTheTwoTexts(t, builds, rolled, walkingAgain, listing, n, a)
+	requireIssueResolvedEqualTheWalk(t, builds, "the roll forward")
+	answered := make([]int, 0, 2)
+	for _, path := range []string{listing, paged} {
+		read := readStoredAndWalked(t, rolled, walkingAgain, path, "the roll forward")
+		if read.stored != read.walked {
+			t.Fatalf("after the roll forward, GET %s over issue_resolved answers %d bytes, want the walk's %d byte for byte:\n%.800s\nwant\n%.800s",
+				path, len(read.stored), len(read.walked), read.stored, read.walked)
+		}
+		answered = append(answered, len(read.stored))
+	}
+	requirePreviousListingAnswers(t, builds, previous, walkingAgain, "/api/v1/issues?project="+project, "the roll forward")
+	t.Logf("c-resolved-rollback: the previous build (%s) restarted alone and made %d writes with no process of the %s running, after each of which issue_resolved was the walk; a new process of the %s then read both fills done at its first listing, and its listing over issue_resolved answers the walk's %d bytes, and its page %d bytes, beside a process that walks while transaction %s holds its fill back",
+		shortCommit(builds.build.commit), len(rolledBack), builds.currentName(), builds.currentName(), answered[0], answered[1], againID)
+}
+
+// requireTheTwoTexts fails the test unless resolved reads issue_resolved and walking walks: a
+// priority written into issue's row of issue_resolved from source, which no source holds, moves
+// resolved's answer to path and not walking's. It then recomputes the row, which takes the value
+// back out.
+func requireTheTwoTexts(t *testing.T, builds *twoBuilds, resolved, walking *dispatchProcess, path, issue, source string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := builds.database.Pool.Exec(ctx, `update issue_resolved set priority = 3, priority_source = $1 where issue_key = $2`, source, issue); err != nil {
+		t.Fatalf("write a value no source holds into issue_resolved: %v", err)
+	}
+	if read := readStoredAndWalked(t, resolved, walking, path, "the test wrote a value no source holds"); read.stored == read.walked {
+		t.Fatalf("with a priority in issue_resolved and in no source, GET %s answers the same from both processes of the %s, so neither the resolved read nor the walk is shown:\n%.800s",
+			path, builds.currentName(), read.stored)
+	}
+	if _, err := builds.database.Pool.Exec(ctx, `select public.issue_resolved_recompute(array[$1::text], false)`, issue); err != nil {
+		t.Fatalf("recompute %s's row: %v", issue, err)
 	}
 }
 

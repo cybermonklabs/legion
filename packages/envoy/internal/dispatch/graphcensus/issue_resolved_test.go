@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,10 @@ func execResolved(t *testing.T, database *store.Store, what, sql string, argumen
 // the root takes the root's values and whose issue 33 below takes none and reads its repository
 // walk too deep, and then the same chain shortened; a two-issue cycle and a self-loop, then broken.
 // An event append's update of issues fires no trigger (it commits under REPEATABLE READ), while a
-// priority write under REPEATABLE READ is refused naming READ COMMITTED.
+// priority write under REPEATABLE READ is refused naming READ COMMITTED. Last, the two writes no
+// route makes and a direct write can: an attachment's row moved to another issue (the trigger on
+// an update of issue_components.issue_key), and an issue's delete, which takes the issue's row
+// (issue_resolved's key, on delete cascade) and leaves the rows of the issues above it.
 func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,6 +208,75 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("commit a priority write under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
 	}
 	requireIssueResolvedEqual(t, database, "after the refused REPEATABLE READ priority write")
+
+	// 10. An attachment's row moved to another issue: the root's row moved to the child makes the
+	// child the owner of its subtree and leaves the root with none.
+	execResolved(t, database, "move the root's attachment to the child", `update issue_components set issue_key = $1 where issue_key = $2`, child, root)
+	requireIssueResolvedEqual(t, database, "after the root's attachment moved to the child")
+	requireResolved(t, database, "after the root's attachment moved to the child", leaf, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: child})
+	requireResolved(t, database, "after the root's attachment moved to the child", root, resolvedRow{repo: "acme/res-root", priority: "1"})
+
+	// 11. An issue's delete takes its row and leaves the rows of the issues above it.
+	execResolved(t, database, "delete the leaf", `delete from issues where key = $1`, leaf)
+	requireIssueResolvedEqual(t, database, "after the leaf's delete")
+	if row := readResolvedRow(t, database, leaf); row.present {
+		t.Fatalf("after the leaf's delete: issue_resolved holds %s's row %+v, want none", leaf, row)
+	}
+	requireResolved(t, database, "after the leaf's delete", grandchild, resolvedRow{repo: "acme/res-root", priority: "1", source: root, owner: child})
+}
+
+// TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk holds CensusIssueResolved, the oracle
+// of every test of issue_resolved in this package and of the two-build suite's, to refusing a table
+// that is not the walks, and to naming each row that differs with its own side's values. A priority
+// written into a row and held by no source is a difference in each direction: the table's row with
+// the written priority and the walk's with the priority the chain resolves. A row taken out of the
+// table is a difference of the walk alone. A census that read no difference whatever the table held
+// would let each of those tests pass over a projection that its triggers no longer keep.
+func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedPriorityProject(t, database, "RCEN")
+	root := insertPriorityIssue(t, database, "RCEN", 1, nil)
+	child := insertPriorityIssue(t, database, "RCEN", 2, &root)
+	execResolved(t, database, "set the root's repository and priority", `update issues set repo = 'acme/rcen', priority = 1 where key = $1`, root)
+	requireIssueResolvedEqual(t, database, "after the root's repository and priority")
+
+	census := func(stage string) (*IssueResolvedReport, string) {
+		t.Helper()
+		report, err := CensusIssueResolved(ctx, database)
+		if err != nil {
+			t.Fatalf("%s: take the census: %v", stage, err)
+		}
+		var lines strings.Builder
+		report.Write(&lines)
+		return report, lines.String()
+	}
+	walked := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "1", PrioritySource: root}
+
+	const written = "after a priority no source holds is written into the child's row"
+	execResolved(t, database, "write a priority no source holds into the child's row", `update issue_resolved set priority = 3, priority_source = null where issue_key = $1`, child)
+	report, lines := census(written)
+	stored := IssueResolvedRow{IssueKey: child, Repo: "acme/rcen", Priority: "3"}
+	if report.Equal() || report.OnlyInTable != 1 || report.OnlyInWalk != 1 ||
+		!slices.Equal(report.ReportedOnlyInTable, []IssueResolvedRow{stored}) ||
+		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
+		!strings.Contains(lines, "census: issue_resolved REFUSED (2 difference(s))\n") {
+		t.Fatalf("%s, the census reads:\n%swant it to refuse with the table's row %+v and the walk's %+v", written, lines, stored, walked)
+	}
+	t.Logf("%s:\n%s", written, lines)
+	execResolved(t, database, "recompute the child's row", `select public.issue_resolved_recompute(array[$1::text], false)`, child)
+	requireIssueResolvedEqual(t, database, "after the child's row is recomputed")
+
+	const removed = "after the child's row is taken out of the table"
+	execResolved(t, database, "take the child's row out of the table", `delete from issue_resolved where issue_key = $1`, child)
+	report, lines = census(removed)
+	if report.Equal() || report.OnlyInTable != 0 || report.OnlyInWalk != 1 ||
+		!slices.Equal(report.ReportedOnlyInWalk, []IssueResolvedRow{walked}) ||
+		!strings.Contains(lines, "census: issue_resolved REFUSED (1 difference(s))\n") {
+		t.Fatalf("%s, the census reads:\n%swant it to refuse with the walk's row %+v alone", removed, lines, walked)
+	}
+	t.Logf("%s:\n%s", removed, lines)
 }
 
 // TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk: two concurrent transactions, one moving Y
