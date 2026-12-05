@@ -689,10 +689,11 @@ func (d *consumerDrop) count() int {
 }
 
 // insertParagraph is the edit that appends one paragraph to a document: a new version that changes
-// no block. A paragraph is no node the Spec query takes, so under R14 Dispatch carries an approval
-// of the version before it to the version of a spec this edit writes; a proof that needs a version
-// of a spec the person has not approved changes a requirement's words (amendRequirement) or the
-// memo's (memoSpec) instead.
+// no block. A paragraph is no node the Spec query takes, so on a converted issue the version of a
+// spec this edit writes keeps the record and digest of the version before it, and an approval of
+// that version stands by its unchanged digest: Dispatch's fill reports it current, and nothing is
+// carried (dispatch://INFRA-1253 R14). A proof that needs a version of a spec the person has not
+// approved changes a requirement's words (amendRequirement) or the memo's (memoSpec) instead.
 func insertParagraph(text string) map[string]string {
 	return insertAtEnd(text + "\n")
 }

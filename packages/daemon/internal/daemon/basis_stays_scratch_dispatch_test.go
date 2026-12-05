@@ -229,9 +229,12 @@ func (r *personHandoverRig) firstReads(run basisRun) stepReads {
 }
 
 // stays holds key's step to want after act, as k3's negative control reads it: the state and the
-// stored row name the same step open at the version registered with its basis, the root stands
-// in the same phase, the whole catch-up its architect would read is the same, and its architect
-// was told nothing: no notice, and no catch-up but those the proof's own reads composed.
+// stored row name the same step as want read it (open at the version registered with its basis,
+// or, once Dispatch's verdict ended that basis, closed as basisEnded read it), the root stands in
+// the same phase, the whole catch-up its architect would read is the same, and its architect was
+// told nothing more: no notice, and no catch-up but those the proof's own reads composed. The row
+// is compared with its own verdict marked as want's where a later read of Dispatch marked the
+// same verdict again (sameVerdictLater).
 func (r *personHandoverRig) stays(act, key string, want stepReads) {
 	t := r.t
 	t.Helper()
@@ -239,7 +242,7 @@ func (r *personHandoverRig) stays(act, key string, want stepReads) {
 	switch {
 	case got.stepJSON != want.stepJSON:
 		t.Fatalf("%s: the state serves %s's spec step %s, want it as it stood: %s", act, key, got.stepJSON, want.stepJSON)
-	case got.rowJSON != want.rowJSON:
+	case encodeRead(t, key, sameVerdictLater(got.row, want.row)) != want.rowJSON:
 		t.Fatalf("%s: the daemon stores %s's spec row %s, want it as it stood: %s", act, key, got.rowJSON, want.rowJSON)
 	case got.phase != want.phase:
 		t.Fatalf("%s: %s stands at %s, want %s: no act on the ancestor moves it", act, key, got.phase, want.phase)
@@ -253,6 +256,91 @@ func (r *personHandoverRig) stays(act, key string, want stepReads) {
 	}
 	t.Logf("%s: %s stays at %s with its spec step %s; its whole catch-up as it stood (decided %q, kept %s); %d catch-up(s) queued before this read, none but the proof's own",
 		act, key, got.phase, got.stepJSON, got.caught.CatchUp.Decided, encodeRead(t, key, got.caught.CatchUp.Kept), got.queued)
+}
+
+// sameVerdictLater is got, a spec row read after want, with its verdict's mark set back to want's
+// where got's verdict is want's own (the same version, answer and digest) marked again no earlier
+// than want's; any other row is got as it is. The rig's issues are born converted, so Dispatch
+// sends digest_owed (dispatch://INFRA-1253 R14), and in the daemon's hash mode every read of
+// Dispatch that owes no digest gives its verdict at the latest version, marked at the issue's
+// sequence the read found and the read's own time (intake.ReadApproval); the row takes a verdict of
+// the same version under a later mark (classify's verdictTaken, "Two verdicts of one version are
+// ordered by their marks", dispatch://INFRA-6065 R3). So each later read that finds the root's
+// approval as it stood, such as the gate seed's after the registration's, marks the same verdict
+// again. The mark only orders the facts of one version (verdictTaken, verdictAfterReviews); no
+// reader decides a standing or tells anything from it, so a step whose verdict was marked again
+// stays.
+func sameVerdictLater(got, want record.DesignGate) record.DesignGate {
+	if got.Verdict == nil || want.Verdict == nil {
+		return got
+	}
+	held, read := *want.Verdict, *got.Verdict
+	if read.Version != held.Version || read.Current != held.Current || read.Digest != held.Digest || held.Mark.After(read.Mark) {
+		return got
+	}
+	read.Mark = held.Mark
+	got.Verdict = &read
+	return got
+}
+
+// basisEnded is what k3 reads of run's root once act wrote version of P's primary document, a
+// version P's approval does not cover, in place of stays: the rig's issues are born converted, so
+// Dispatch's fill reports P's approval not current for a version whose spec record moved
+// (dispatch://INFRA-1253 R14), and in the daemon's hash mode that verdict ends the basis R's step
+// stood open on (dispatch://INFRA-6065 R5), as W10 of TestHashGateFollowsDispatchApprovalVerdict
+// (internal/workflow) reads it. It must find R's step closed on R's own document with no basis in
+// the state, the row and the catch-up; the row still resting on P, its basis moved once more than
+// at base; R where it stood; no catch-up but the proof's own; and the notices queued for R's
+// architect those of base and one basis-ended more, which names no actor, since the verdict is
+// Dispatch's and no person's, and names Dispatch's verdict on that version of P. It answers the
+// read, which every later read of the run is held to (stays).
+func (r *personHandoverRig) basisEnded(act string, run basisRun, version int, base stepReads) stepReads {
+	t := r.t
+	t.Helper()
+	root, parent := run.root.Key, run.parent.Key
+	settled(t, r.d, fmt.Sprintf("end the basis of %s on Dispatch's verdict on version %d of %s", root, version, parent), func(s api.State) bool {
+		return stepOf(s, root).Status != api.GatedStepOpenOnBasis
+	})
+	got := r.stepReads(root, base.own)
+	if step := got.step; step.Basis != nil || step.ArtifactID != run.root.PrimaryArtifactID || step.Status == api.GatedStepApproved ||
+		step.Status == api.GatedStepOpenOnBasis || step.Status == api.GatedStepPendingOnBasis {
+		t.Fatalf("%s: the state serves %s's spec step %s, want it closed on its own document with no basis: Dispatch's verdict on version %d of %s ended the basis (INFRA-6065 R5)",
+			act, root, got.stepJSON, version, parent)
+	}
+	if row := got.row; record.GateOpen(row) || row.Basis != nil || row.ArtifactID != run.root.PrimaryArtifactID || !slices.Equal(row.RestsOn, []string{parent}) ||
+		row.BasisMoves != base.row.BasisMoves+1 {
+		t.Fatalf("%s: the daemon stores %s's spec row %s, want it closed on its own document with no basis, still resting on %s, its basis moved %d times",
+			act, root, got.rowJSON, parent, base.row.BasisMoves+1)
+	}
+	if got.phase != base.phase {
+		t.Fatalf("%s: %s stands at %s, want %s: a closed step moves no phase back", act, root, got.phase, base.phase)
+	}
+	if caught := catchUpGate(t, got.caught); caught.Open || caught.Pending || caught.Basis != nil || caught.Artifact != run.root.PrimaryArtifactID {
+		t.Fatalf("%s: the catch-up of %s's architect states its spec step %+v (basis %+v), want it closed on its own document with no basis", act, root, caught, caught.Basis)
+	}
+	if len(got.foreign) > 0 {
+		t.Fatalf("%s: the daemon queued the catch-ups %q for %s's architect since the last read, want none but the proof's own (rows %v)", act, got.foreign, root, base.own.ids)
+	}
+	// The digest of the version names it (endOpenBasis); a read of P's document that came before
+	// the digest was applied would name it as the latest version, and ends the basis the same way.
+	verdicts := []string{
+		fmt.Sprintf("Dispatch's verdict on version %d of the primary document of %s (dispatch://%s/spec) is that the approval that stood for its version %d no longer stands.",
+			version, parent, parent, run.basisVersion),
+		fmt.Sprintf("Dispatch reports that the approval of the primary document of %s (dispatch://%s/spec) that stood for its version %d does not stand for its latest version %d.",
+			parent, parent, run.basisVersion, version),
+	}
+	ended := r.notices(root, "basis-ended")
+	if len(ended) != 1 || ended[0].Ref != "dispatch://"+parent+"/spec" || ended[0].Version != run.basisVersion || ended[0].Actor != "" || ended[0].Role != claim.RoleArchitect ||
+		!slices.ContainsFunc(verdicts, func(verdict string) bool { return strings.Contains(ended[0].Reason, verdict) }) {
+		t.Fatalf("%s: the basis-ended notices of %s = %+v, want one to its architect on version %d of dispatch://%s/spec with no actor, naming one of %q",
+			act, root, ended, run.basisVersion, parent, verdicts)
+	}
+	if count := len(base.notices); len(got.notices) != count+1 || !slices.Equal(got.notices[:count], base.notices) || !strings.HasPrefix(got.notices[count], "basis-ended: ") {
+		t.Fatalf("%s: the notices queued for %s's architect = %q, want those that stood (%q) and the basis-ended notice alone", act, root, got.notices, base.notices)
+	}
+	t.Logf("%s: Dispatch's verdict on version %d of %s ended the basis of %s, which stands at %s with its spec step %s, told once as basis-ended with no actor",
+		act, version, parent, root, got.phase, got.stepJSON)
+	return got
 }
 
 // launches counts the launches the runtime made of token.
@@ -508,20 +596,29 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 }
 
 // k3 (dispatch://INFRA-3320, R3 and R2). A step that rests on an ancestor's approval behaves as an
-// approved step of the root's own document, and nothing done to the ancestor's document moves it.
-// Each run opens R's step on P's approval as k1 does, reads R's step in the state and in the
-// daemon's row, R's phase, R's whole catch-up, the catch-ups and the other notices queued for R's
-// architect, and holds every read after each act to its first read (stays), which must find the
-// step open on P's approval at the version registered (firstReads); the person then approves P
+// approved step of the root's own document, and nothing done to the ancestor's document moves it
+// but Dispatch's verdict that the ancestor's approval no longer stands. The rig's issues are born
+// converted, so Dispatch judges P's approval by the digest of P's spec record (dispatch://INFRA-1253
+// R14), and the daemon, in hash mode, ends the basis on a verdict that the approval does not stand
+// (dispatch://INFRA-6065 R5). Each run opens R's step on P's approval as k1 does, reads R's step in
+// the state and in the daemon's row, R's phase, R's whole catch-up, the catch-ups and the other
+// notices queued for R's architect, and holds every read after each act to its first read (stays),
+// which must find the step open on P's approval at the version registered (firstReads), or, once
+// such a verdict ended the basis, to the read of that end (basisEnded); the person then approves P
 // again and the reads are held once more.
 //
 //  1. P is labelled and in progress, recorded by no tree. The registration's gate seed is held back
-//     (outboxHold) while the person writes a new version of P's primary document and asks for
-//     changes on it; the seed then runs, and the daemon restarts on the same store.
-//  2. P holds an open approval request of a newer version when the daemon starts again.
-//  3. P is itself a live Legion root whose own gate names P's document: a new version closes P's
-//     own gate, the person's changes request on it reaches P's architect, and the approval opens
-//     it again, while R's step stays.
+//     (outboxHold) while the person writes a new version of P's primary document that P's approval
+//     covers and asks for changes on it; the seed then runs, and the daemon restarts on the same
+//     store.
+//  2. P holds an open approval request of a newer version when the daemon starts again. That
+//     version is one P's approval does not cover, so Dispatch's verdict on it ends R's basis
+//     (basisEnded), and the restart with the request open and the person's approval of the newer
+//     version leave R's step as that end left it.
+//  3. P is itself a live Legion root whose own gate names P's document: a new version that P's
+//     approval does not cover closes P's own gate and, on the same verdict, ends R's basis
+//     (basisEnded); the person's changes request on it reaches P's architect, and the approval opens
+//     P's gate again, while R's step stays as the end left it.
 //  4. R holds the person's approval of v2 of its own document when its step opens at v4 on the
 //     basis, and that approval's event is delivered again: its fact applied again under an id of
 //     its own (applyAsTheDaemon), since the consumer answers a redelivery under the event's own id
@@ -545,12 +642,14 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 	r.boot()
 
-	// 1. The held seed, P's new version and the changes request on it, the seed, the restart. A
-	// paragraph's version of P would carry the person's approval (R14), so each new version of P in
-	// runs 1 to 3 adds words to P3, and the person has approved none of them.
+	// 1. The held seed, P's new version and the changes request on it, the seed, the restart. P's
+	// new version adds a paragraph, which is no node the spec query takes: its record and digest are
+	// those of the version the person approved, so Dispatch's fill reports P's approval current for
+	// it with no review written (dispatch://INFRA-1253 R14), and in the daemon's hash mode a verdict
+	// that the approval stands leaves R's step where it stood (dispatch://INFRA-6065 R5).
 	one := r.openRun(held, []string{"Kestrel nest monitor", "Raptor habitat survey"}, stayingOptions{holdSeed: true})
 	base := r.firstReads(one)
-	newer := r.editAs(one.parent.PrimaryArtifactID, asPerson, amendRequirement("p3", "The survey adds the northern ridge."))
+	newer := r.editAs(one.parent.PrimaryArtifactID, asPerson, insertParagraph("The survey adds the northern ridge."))
 	r.quiet(one.parent.Key)
 	r.stays(fmt.Sprintf("run 1, the person's version %d of P's primary document, the seed still due", newer), one.root.Key, base)
 	r.requestChanges(one.parent.PrimaryArtifactID, "Name the ridge's access road.")
@@ -573,25 +672,34 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	r.quiet(one.parent.Key)
 	r.stays("run 1, the person's approval of P again", one.root.Key, base)
 
-	// 2. P's open approval request when the daemon starts again.
+	// 2. P's open approval request when the daemon starts again. Dispatch opens no request on a
+	// document whose approval stands, so P's newer version adds words to P3: Dispatch's fill
+	// reports P's approval not current for it (dispatch://INFRA-1253 R14), and in the daemon's hash
+	// mode that verdict ends R's basis (dispatch://INFRA-6065 R5, basisEnded). Every later read of
+	// the run is held to that end.
 	two := r.openRun(held, []string{"Lantern festival lighting", "Riverside carnival logistics"}, stayingOptions{})
 	base = r.firstReads(two)
 	requested := r.editDocument(two.parent.PrimaryArtifactID, amendRequirement("p3", "The carnival moves upstream."))
 	ask := r.requestApproval(two.parent.PrimaryArtifactID, "The carnival moves upstream.")
 	r.quiet(two.parent.Key)
-	r.stays(fmt.Sprintf("run 2, P's version %d and its approval request %s", requested, ask), two.root.Key, base)
+	ended := r.basisEnded(fmt.Sprintf("run 2, P's version %d and its approval request %s", requested, ask), two, requested, base)
 	r.restart()
 	r.dispatchRowsDone(two.root.Key)
 	r.quiet(two.root.Key, two.parent.Key)
 	if open := slices.ContainsFunc(r.asks(two.parent.Key), func(a scratchAsk) bool { return a.ID == ask && a.State == "open" }); !open {
 		t.Fatalf("the approval request %s of %s is not open when the daemon starts again: %+v", ask, two.parent.Key, r.asks(two.parent.Key))
 	}
-	r.stays("run 2, the daemon started again while P's approval request is open", two.root.Key, base)
+	// The restart and the approval of the newer version leave the end as it stood: R's row names
+	// no basis, so no event of P's document reaches it (dispatch://INFRA-6065 R5).
+	r.stays("run 2, the daemon started again while P's approval request is open", two.root.Key, ended)
 	r.approve(two.parent.PrimaryArtifactID)
 	r.quiet(two.parent.Key)
-	r.stays("run 2, the person's approval of P's newer version", two.root.Key, base)
+	r.stays("run 2, the person's approval of P's newer version", two.root.Key, ended)
 
-	// 3. P a live Legion root whose own gate names P's document.
+	// 3. P a live Legion root whose own gate names P's document. P's new version adds words to P3,
+	// so Dispatch's verdict that P's approval does not stand for it (dispatch://INFRA-1253 R14)
+	// closes P's own gate and, in the daemon's hash mode, ends R's basis on the same verdict
+	// (dispatch://INFRA-6065 R5, basisEnded). Every later read of the run is held to that end.
 	three := r.openRun(held, []string{"Orchard irrigation timer", "Valley water allocation"}, stayingOptions{live: true})
 	base = r.firstReads(three)
 	closed := r.editDocument(three.parent.PrimaryArtifactID, amendRequirement("p3", "The allocation counts the wells."))
@@ -600,19 +708,21 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 		step := stepOf(s, three.parent.Key)
 		return step.Status == api.GatedStepWaiting && step.CurrentVersion == closed
 	})
-	r.stays(fmt.Sprintf("run 3, version %d of P, which closes P's own gate", closed), three.root.Key, base)
+	ended = r.basisEnded(fmt.Sprintf("run 3, version %d of P, which closes P's own gate", closed), three, closed, base)
 	r.requestChanges(three.parent.PrimaryArtifactID, "Count the springs too.")
 	r.quiet(three.parent.Key)
 	testwait.Eventually(t, "the architect of "+three.parent.Key+" to be told the changes request on its own document", func() bool {
 		return len(r.notices(three.parent.Key, "design-changes-requested")) == 1
 	})
-	r.stays(fmt.Sprintf("run 3, the person's changes request on version %d of P, told to P's architect", closed), three.root.Key, base)
+	// P's changes request and approval move P's own gate alone: R's row names no basis, so no
+	// event of P's document reaches it (dispatch://INFRA-6065 R5).
+	r.stays(fmt.Sprintf("run 3, the person's changes request on version %d of P, told to P's architect", closed), three.root.Key, ended)
 	r.approve(three.parent.PrimaryArtifactID)
 	r.quiet(three.parent.Key)
 	settled(t, r.d, "open the gate of "+three.parent.Key+" on the person's approval", func(s api.State) bool {
 		return stepOf(s, three.parent.Key).Status == api.GatedStepApproved
 	})
-	r.stays("run 3, the person's approval of P again, which opens P's own gate", three.root.Key, base)
+	r.stays("run 3, the person's approval of P again, which opens P's own gate", three.root.Key, ended)
 
 	// 4. R holding the person's approval of v2, open at v4, and that approval delivered again.
 	four := r.openRun(held, []string{"Telescope mirror polisher", "Observatory dome renovation"}, stayingOptions{approvedV2: true})
@@ -1290,7 +1400,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 
 	// Each act that ends the wait, and the maker of the act the end names: the person, a session,
 	// or nobody where the daemon's read of Dispatch or its own move ended it (workflow's
-	// judgeBasisRead and endPendingBasis).
+	// judgeBasisRead and endPendingBasis), or where Dispatch's digest did: a version of R's own
+	// document owes its digest on a converted issue (dispatch://INFRA-1253 R14), and in the
+	// daemon's hash mode the digest that settles it ends the wait (dispatch://INFRA-6065 R5), its
+	// actor Dispatch's fill and no person (workflow's applyArtifact).
 	for _, tc := range []struct {
 		name  string
 		names []string
@@ -1314,7 +1427,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"P set done", []string{"Snowplow route planner", "Winter roads programme"}, "user:smoke", func(run pendingRun) {
 			r.setStatus(run.parent.Key, "done")
 		}},
-		{"a new version of R's own document", []string{"Streetlight dimmer schedule", "Municipal lighting retrofit"}, "user:smoke", func(run pendingRun) {
+		// R's new version owes its digest, so the end waits for Dispatch's artifact.digest of it
+		// (dispatch://INFRA-1253 R14), which ends the wait in the daemon's hash mode and names no
+		// actor (dispatch://INFRA-6065 R5; W12c of TestHashGateFollowsDispatchApprovalVerdict).
+		{"a new version of R's own document", []string{"Streetlight dimmer schedule", "Municipal lighting retrofit"}, "", func(run pendingRun) {
 			r.editDocument(run.root.PrimaryArtifactID, insertParagraph("The dimmer skips holidays."))
 		}},
 		{"P losing the legion label", []string{"Pothole report triage", "Pavement repair initiative"}, "", func(run pendingRun) {
