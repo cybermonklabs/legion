@@ -1341,6 +1341,25 @@ that needs another size names it in the DSN or sets MaxConns itself. `testpool` 
 package of the Envoy module, which the daemon imports through its replace, and imports only pgx
 and the standard library: Envoy's `internal/testpg` imports testcontainers.
 
+Every test helper that creates, drops, renames, migrates or seeds a Postgres database, and every
+test that starts a Postgres server of its own, records one JSON span through Envoy's public
+standard-library-only `packages/envoy/testdbcost` package (imported by the daemon module too, like
+`testpool`). Each place that applies one migration (`packages/envoy/internal/pgmigrate`'s `Exec`
+and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`) reports the migration
+through `packages/envoy/migrationtime`, whose package-level observer is nil in production (one
+atomic load and nil check, zero allocations, no statement sent); when `DATABASE_COST_DIR` (or
+`RUNNER_TEMP`, writing to `$RUNNER_TEMP/go-test-events/database-cost`) is set, `testdbcost`'s
+`init` installs the observer and writes one `<GO_CPU_PARENT or none>-<pid>.jsonl` file per test
+binary. With neither variable set, `testdbcost` writes nothing and records no observer. Each
+module's `internal/textcheck` inventories (`TestEveryCreatedDatabaseIsRecorded`,
+`TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`,
+`TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and in Envoy
+`TestEverySharedSeedIsTimed`) fail when a database site, migration runner, shared seed or
+test-started server omits its span or `ServerReading`. In CI, `GO_CPU_PG_COUNTERS` points
+`.github/scripts/go-cpu-exec.py` at the `packages/envoy/testdbcost/pgcounters` binary to read each
+server's checkpoint counters before and after every wrapped test binary, and
+`.github/scripts/database_cost.py` collects those artifacts into `database-cost.md`.
+
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
