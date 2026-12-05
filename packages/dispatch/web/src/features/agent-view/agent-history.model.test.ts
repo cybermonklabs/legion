@@ -593,9 +593,17 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
   return run.fail("unknown event");
 }
 
-// Each fixed trace must also be reached by the exhaustive walk for that host.
+// The exhaustive walk also reaches each fixed trace within its event bound.
 const witnesses = [
-  // Put the alternate-cursor case first so it also diagnoses the reviewed reducer on its own.
+  ...[1, MAX_TURNS].map((pageSize) => ({
+    events:
+      "connect tail,restart empty,write,press top,answer tail,auto t3 transient,drop +1,connect tail,press top",
+    lastRead: { gapBefore: "t3" as const, gapEnd: 3, topEnd: 2 },
+    name: `R7 the top's own cursor proves adjacency (page size=${pageSize})`,
+    outcome: pageSize === 1 ? "press top duplicate" : "press top page",
+    pageSize,
+    provedBefore: 3,
+  })),
   {
     events:
       "connect tail,drop +1,connect tail,restart empty,press top,answer tail,press top,press top",
@@ -789,10 +797,21 @@ for (const witness of witnesses) {
     const run = newRun(trace);
     let state = start(true, witness.pageSize, "initialTurns" in witness ? witness.initialTurns : 2);
     let view = inspect(state, run);
-    for (const event of witness.events.split(",")) {
+    const events = witness.events.split(",");
+    for (const [index, event] of events.entries()) {
       trace.push(event);
       const action = [...actions(state, view)].find((candidate) => actionName(candidate) === event);
       if (action === undefined) return run.fail(`witness event not enabled: ${event}`);
+      if ("lastRead" in witness && index === events.length - 1) {
+        const { gapBefore, gapEnd, topEnd } = witness.lastRead;
+        expect(view?.top).toMatchObject({
+          read: { cursor: { before: cursor(state.host, topEnd) }, kind: "top" },
+        });
+        expect(view && select(view, gapBefore)).toMatchObject({
+          read: { cursor: { before: cursor(state.host, gapEnd) }, kind: "gap" },
+        });
+        expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(false);
+      }
       state = step(state, action, view, run);
       view = inspect(state, run);
       if (
@@ -866,6 +885,7 @@ for (const [pageable, pageSize, count] of [
               ("initialTurns" in witness ? witness.initialTurns : 2) === count
           )
           .map(({ name, events }) => ({ name, path: events.split(",") }))
+          .filter(({ path }) => path.length <= MAX_EVENTS)
       : [];
     interface Branch {
       state: State;

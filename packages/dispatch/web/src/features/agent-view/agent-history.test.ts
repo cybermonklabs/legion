@@ -305,7 +305,7 @@ test("a cursorless replay leaves an earlier pageable gap's cursor intact", () =>
     undefined
   );
   expect(next.history.loadingGap).toBeUndefined();
-  expect(next.history.top).toEqual({ before: "top", kind: "page", replay: 1 });
+  expect(next.history.top).toEqual({ before: "top", beforeTurnId: "t1", kind: "page", replay: 1 });
   expect(next.history.gaps[0]).toBe(firstGap);
   expect(next.history.gaps[1]).toMatchObject({
     kind: "unavailable",
@@ -434,7 +434,9 @@ test.each([
     expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2"]);
     expect(filled.history.gaps).toEqual([]);
     expect(filled.history.top).toEqual(
-      earlier === null ? { kind: "start" } : { before: earlier, kind: "page", replay: 2 }
+      earlier === null
+        ? { kind: "start" }
+        : { before: earlier, beforeTurnId: "t1", kind: "page", replay: 2 }
     );
   }
 });
@@ -564,7 +566,12 @@ test("the top distinguishes unsupported, probing, retrying, loading and the star
 
   const failure = rejectHistoryPage(available.history, read, false, 2);
   expect(failure.resubscribe).toBe(false);
-  expect(failure.history.top).toEqual({ before: "before t2", kind: "error", replay: 2 });
+  expect(failure.history.top).toEqual({
+    before: "before t2",
+    beforeTurnId: "t2",
+    kind: "error",
+    replay: 2,
+  });
   const next = acceptHistoryPage(paging, read, [turn(1)], undefined, 2);
   expect(next.history.top).toEqual({ kind: "start" });
   expect(next.conversation.historyMessages).toEqual(new Set(["t1"]));
@@ -593,7 +600,12 @@ test("an interrupted top retry returns to a plain page and a new failure shows a
   );
   expect(replayed.history.top).toEqual(top);
   const rejected = rejectHistoryPage(replayed.history, { cursor: top, kind: "top" }, false, 2);
-  expect(rejected.history.top).toEqual({ before: "before t2", kind: "error", replay: 2 });
+  expect(rejected.history.top).toEqual({
+    before: "before t2",
+    beforeTurnId: "t2",
+    kind: "error",
+    replay: 2,
+  });
 });
 
 function liveBeforeFirstReplay(...turns: number[]) {
@@ -853,6 +865,24 @@ test("a refreshed top walk closes a gap still using the previous host's cursor",
   const joined = acceptHistoryPage(duplicate, next, [turn(2)], "new before t2", 3);
   expect(joined.conversation.messages).toBe(duplicate.conversation.messages);
   expect(joined.history.gaps).toEqual([]);
+});
+
+test("an inline tail is still unpositioned when the page only reaches the older turn", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1), turn(2)], null, 1, true, undefined);
+  const pending = acceptHistoryReplay(initial, [], "before t3", 2, true, undefined);
+  const conversation = applyFrame(pending.conversation, turn(3));
+  const history = anchorPendingGap(pending.history, conversation);
+  const gap = firstPageableGap(history);
+  expect(gap.beforeTurnId).toBeUndefined();
+
+  const lowerOnly = acceptHistoryPage(
+    { conversation, history },
+    { cursor: gap, kind: "gap" },
+    [turn(2)],
+    "before t2",
+    2
+  );
+  expect(lowerOnly.history.gaps).toEqual([{ ...gap, error: true }]);
 });
 
 test("a refreshed inline walk preserves gaps when its tail page is newer than both", () => {
