@@ -79,12 +79,13 @@ func (p TextVersionParts) Whole() string {
 // stored vector holds the same lexemes as the whole one, so it answers a query's words alone, the
 // query's querytree with each phrase operator made & (lexemes, & and |), as the whole one does: a
 // search at a past time matches match_search by the words alone through the index
-// (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query. The mark
-// and av.search are each read by a unique key in the select list, as deleted_at is, so a statement
-// that never reads search reads neither, and one that reads it for only some rows (those the index
-// matched, say) reads them for those rows alone. The mark, its row and the vector it names are
-// read in one statement's snapshot, and the pass writes a narrowed row and its mark in one
-// statement, so a read sees a row whole and unmarked or narrowed and marked.
+// (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query, unless
+// its querytree is T, which it tests on search with no index read. The mark and av.search are
+// each read by a unique key in the select list, as deleted_at is, so a statement that never reads
+// search reads neither, and one that reads it for only some rows (those the index matched, say)
+// reads them for those rows alone. The mark, its row and the vector it names are read in one
+// statement's snapshot, and the pass writes a narrowed row and its mark in one statement, so a
+// read sees a row whole and unmarked or narrowed and marked.
 //
 // A mark counts only while its fill_token is the token of the fill's cursor row
 // (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar

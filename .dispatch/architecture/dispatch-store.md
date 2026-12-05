@@ -76,7 +76,7 @@ It reads the cursor row's token once in each statement, an uncorrelated scalar s
 It reads the mark and `av.search` each by a unique key in its select list, as it reads `deleted_at`, so a statement that never reads `search` reads neither.
 Its last column, `match_search`, is the vector the row stores, which the GIN index `search_text_versions_search` holds.
 A narrowed row's stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as its whole vector does.
-So a search at a past time matches `match_search` through the index by the query's words alone (`api.searchAsOfQueryWords`), and rechecks and ranks on `search`.
+So a search at a past time matches `match_search` through the index by the query's words alone (`api.searchAsOfQueryWords`), and rechecks and ranks on `search`, unless its querytree is T, which it tests on `search` with no index read.
 A change of a stored `artifact_versions.search` changes the `search` the relation answers for each `'version'` row that names it, whether it is an update of the version's `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger.
 Each first sweep of the pass logs at ERROR the rows marked `'version'` whose spec vector is gone or changed size since the pass compared them.
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message.
