@@ -2007,17 +2007,26 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue
 	return nil
 }
 
+// SessionClaimsTree reads the claims that record session, through claims_session (the digest
+// md5(session) is its key, and `session <> ''` its predicate), and asks whether one stands in tree;
+// `session = $2` keeps the answer exact where two sessions shared a digest.
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
-	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where tree = $1 and session = $2 and session <> '')", tree, session).Scan(&claims); err != nil {
+	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1)",
+		tree, session).Scan(&claims); err != nil {
 		return false, fmt.Errorf("read the claims of session %s in %s: %w", session, tree, err)
 	}
 	return claims, nil
 }
 
+// ArchitectIssueOfSession reads the architect claim of tree that records session, through
+// claims_session as SessionClaimsTree does. Where two architect claims of the tree record the
+// session, the root's architect answers, then the lowest token in byte order.
 func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error) {
 	var issue string
-	err := tx.QueryRow(ctx, "select issue from claims where tree = $1 and session = $2 and role = $3 and session <> ''", tree, session, string(claim.RoleArchitect)).Scan(&issue)
+	err := tx.QueryRow(ctx, `select issue from claims where md5(session) = md5($2) and session = $2 and session <> ''
+		and tree = $1 and role = $3 order by (issue = tree) desc, token collate "C" limit 1`,
+		tree, session, string(claim.RoleArchitect)).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -2030,18 +2039,18 @@ func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree,
 // SessionOfTree reads both halves in one statement, a case that asks the current half first and
 // the left half only where the current one finds no claim: PostgreSQL evaluates a case's branches
 // in order, where a select list of two exists would compute both. The current half is
-// SessionClaimsTree's read, the tree's claims by claims_tree. The left half joins the tree's claims
+// SessionClaimsTree's read, the claims of the session by claims_session. The left half joins the tree's claims
 // to their holds of the name, each under the claim's own project, so it needs no project argument.
-// Neither half may scan a table whole: claims has no index on session, and claim_sessions holds
-// every name each claim of every project sharing the database recorded, so the statement reads by
-// claims_tree, claim_sessions' primary key and claims' own.
+// Neither half may scan a table whole: claim_sessions holds every name each claim of every project
+// sharing the database recorded, so the statement reads by claims_session, claims_tree,
+// claim_sessions' primary key and claims' own.
 func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	if session == "" {
 		return false, nil
 	}
 	var ofTree bool
 	if err := tx.QueryRow(ctx, `select case
-		when exists (select 1 from claims where tree = $1 and session = $2 and session <> '') then true
+		when exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1) then true
 		when exists (select 1 from claims
 			join claim_sessions held on held.project = claims.project and held.kind = 'session' and held.name = $2
 			where claims.tree = $1 and held.claim = claims.token and claims.session <> $2) then true
@@ -2076,16 +2085,20 @@ func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session
 	return found, true, nil
 }
 
-// ProjectClaims reads the claims of one project as the quiet measure reads them, in one
-// statement and no order: the five columns TreeClaim holds, for every claim of the project that
-// stands on an issue. The two step columns are nullable — a claim whose agent has made no call
-// has no step_at, one whose agent has begun no turn has no turn_started_at — and each reads back
-// as the zero time, which moves no tree (QuietTrees).
+// ProjectClaims reads the claims of the named issues of one project as the quiet measure reads
+// them, in one statement through claims_issue and no order: the five columns TreeClaim holds. The
+// two step columns are nullable — a claim whose agent has made no call has no step_at, one whose
+// agent has begun no turn has no turn_started_at — and each reads back as the zero time, which
+// moves no tree (QuietTrees). No issue named reads nothing and sends no statement.
 //
 // project is the claim project token, the spelling `claims.project` holds, which the caller
 // converts to (the interface's own doc).
-func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error) {
-	rows, err := tx.Query(ctx, "select token, issue, state, step_at, turn_started_at from claims where project = $1 and issue <> ''", project)
+func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, "select token, issue, state, step_at, turn_started_at from claims where issue = any($1) and project = $2",
+		issues, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
 	}
@@ -2141,26 +2154,53 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 //
 // project is the claim project token, the spelling `claims.project` holds, which the caller
 // converts to (the interface's own doc).
+//
+// The statement reads the slot holders' claims once, through claims_issue, in a materialized
+// common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
+// of a role with no claim probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
-	rows, err := tx.Query(ctx, `with starts as (
+	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)"),
+		project, string(OutboxKindSupervise))
+}
+
+// HolderClaimsOfIssue is HolderClaims' statement for the one issue: its claims, through
+// claims_issue, and its start-only roles, where it holds a slot, and nothing where it holds none.
+func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error) {
+	return holderClaims(ctx, tx, holderClaimsStatement("o.issue = $3 and exists (select 1 from slots where issue = $3)",
+		"c.issue = $3 and exists (select 1 from slots where issue = $3)"), project, string(OutboxKindSupervise), issue)
+}
+
+// holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
+// reads (over outbox o) and heldOf the issues whose claims it reads (over claims c).
+func holderClaimsStatement(startsOf, heldOf string) string {
+	return `with starts as (
 			select o.issue, coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
-				and o.issue in (select issue from slots)
-			group by 1, 2)
-		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
-			coalesce(d.queued_at, c.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null,
-			case when c.state = 'failed' then c.failed_at else c.stopped_at end
-		from claims c left join pending_task_deliveries d on d.claim_token = c.token
-		left join starts s on s.issue = c.issue and s.role = c.role
-		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.role = c.role
+				and ` + startsOf + `
+			group by 1, 2),
+		held as materialized (
+			select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
+				c.handshake_queued_at, case when c.state = 'failed' then c.failed_at else c.stopped_at end as stopped
+			from claims c
+			where c.project = $1 and ` + heldOf + `)
+		select h.token, h.issue, h.role, h.tree, h.state, h.suspended_by, h.last_turn_start, h.last_turn_end,
+			coalesce(d.queued_at, h.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null, h.stopped
+		from held h left join pending_task_deliveries d on d.claim_token = h.token
+		left join starts s on s.issue = h.issue and s.role = h.role
+		left join pod_resumes r on r.project = $1 and r.issue = h.issue and r.role = h.role
 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
-		where c.project = $1 and c.issue in (select issue from slots)
 		union all
 		select '', s.issue, s.role, '', '', '', null, null, null, s.queued_at, null, false, null
 		from starts s
-		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
-		project, string(OutboxKindSupervise))
+		where not exists (select 1 from held h where h.issue = s.issue and h.role = s.role)`
+}
+
+// holderClaims runs statement, one of holderClaimsStatement's, binding args ($1 the claim project
+// token, $2 the supervise outbox kind), and reads its holder claims, never nil.
+func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any) ([]HolderClaim, error) {
+	project := args[0]
+	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 	}
@@ -2566,12 +2606,17 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 	return trees, rows.Err()
 }
 
-func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, trees []string) (map[string]uint64, error) {
+// ArchitectLaunches reads the root architect claims of the named roots through claims_issue, so it
+// reads no claim of those roots' children. Where two claim projects hold a root architect claim
+// of one root, as an operator's spawn can make, the claim of project, the reading daemon's own
+// claim project, answers, then the lowest token in byte order.
+func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]uint64, error) {
 	if len(trees) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select tree, generation from claims
-		where role = $1 and issue = tree and tree = any($2::text[])`, string(claim.RoleArchitect), trees)
+	rows, err := tx.Query(ctx, `select distinct on (tree) tree, generation from claims
+		where role = $1 and issue = any($2::text[]) and tree = issue
+		order by tree, (project = $3) desc, token collate "C"`, string(claim.RoleArchitect), trees, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the launches of the architects of %v: %w", trees, err)
 	}
@@ -2591,10 +2636,14 @@ func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, trees []str
 	return launches, nil
 }
 
-func (s *Postgres) ArchitectServed(ctx context.Context, tx pgx.Tx, tree string) (uint64, int64, error) {
+// ArchitectServed reads the root architect claim of tree through claims_issue. Where two claim
+// projects hold one, the claim of project, the reading daemon's own claim project, answers, then
+// the lowest token in byte order.
+func (s *Postgres) ArchitectServed(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, int64, error) {
 	var served, entry int64
 	err := tx.QueryRow(ctx, `select serving_generation, served_entry from claims
-		where role = $1 and issue = $2 and tree = $2`, string(claim.RoleArchitect), tree).Scan(&served, &entry)
+		where role = $1 and issue = $2 and tree = $2 order by (project = $3) desc, token collate "C" limit 1`,
+		string(claim.RoleArchitect), tree, project).Scan(&served, &entry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil
 	}

@@ -571,6 +571,20 @@ func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 	return ghrepo.Repository{}, false
 }
 
+// provisionedIssue is the exact issue key the workspace-init container of spec names (--issue),
+// which the runtime wrote there from the launch's issue (issuePod.initContainers), and false for
+// a pod spec that names none: the controller's pod and a repository cache provision no issue. It
+// is the key a claim of the pod's issue holds, where the pod's issue label holds it shortened and
+// hashed past 63 characters (labelValue).
+func provisionedIssue(spec corev1.PodSpec) (string, bool) {
+	for _, c := range spec.InitContainers {
+		if at := slices.Index(c.Command, "--issue"); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) && c.Command[at+1] != "" {
+			return c.Command[at+1], true
+		}
+	}
+	return "", false
+}
+
 // fetchRepositoryName is the repository pod's fetch container names (fetchRepository) as
 // `<owner>/<name>`, and "" for a pod whose fetch names none that parses: an unknown, which its one
 // reader, PodRepository, answers as no name at all.

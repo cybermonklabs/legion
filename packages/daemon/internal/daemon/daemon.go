@@ -2514,11 +2514,14 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	claims, err := st.Claims(boot)
+	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
+	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
+	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
+	// whatever the project's size.
+	claims, err := st.EveryClaimOfProject(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
-	claims = ofProject(claims, p.project)
 	reports, err := st.CapabilityReports(boot)
 	if err != nil {
 		return nil, err
@@ -3404,10 +3407,11 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
-// suspended or retired since boot as they are, not as the boot read them.
+// suspended or retired since boot as they are, not as the boot read them. It reads the live claims
+// alone (store.LiveClaims): the runtime is told of every claim that is not retired (knownClaims).
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
 			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
 		}
@@ -3440,9 +3444,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
 // (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
 // (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that
-// already reads every claim, rather than running a timer of their own; its minute is far below
+// already reads the claims, rather than running a timer of their own; its minute is far below
 // the smallest backstop bound a configuration can hold, and far below the floor under
-// `worker_silence_minutes`.
+// `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -3452,7 +3456,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -3467,6 +3471,48 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)
 	}
+}
+
+// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: the
+// project's live claims, read through claims_live (store.LiveClaims), and, for each machine the
+// supervisor holds when that read returns whose token the read does not hold, an entry for that
+// token with the identity its machine publishes (project, tree, issue, role, generation) and the
+// state retired, carrying no step and no activity of its own, all in token byte order.
+//
+// A token the read does not hold was retired at the read, or made after it, so the list holds
+// what the read of every claim of the project held on main, with retired rows the supervisor's
+// machines stand for: the orphan reconciliation knows every claim that is not retired
+// (knownClaims), the plugin refresh and the replacement recovery judge each token by its machine
+// as it stands when they run (refreshStalePlugins, finishReplacements), and the stall backstop and
+// the silence pass judge each claim by its listed state, so they pass a machine-only entry over as
+// they pass over a retired row. A claim retired at the read and retried during the reconciliation
+// is refreshed in that sweep, as main's read of every claim made it. The differences from main
+// are of timing and order alone: a claim made while the read runs can be in the list a sweep
+// early, and the list is in byte order where main's was in the database collation's.
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+	live, err := s.supervisor.LiveClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	machines := s.supervisor.supervised()
+	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
+	for _, c := range live {
+		listed[c.Token] = struct{}{}
+	}
+	claims := live
+	for _, m := range machines {
+		published := m.View().Claim
+		if _, held := listed[published.Token]; held {
+			continue
+		}
+		listed[published.Token] = struct{}{}
+		claims = append(claims, supervise.Claim{
+			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+		})
+	}
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims, nil
 }
 
 // halt begins the stop, once. It sets when the stop and the API's drain must end by (stopBy,
@@ -4383,11 +4429,12 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	// The whole state shows the claims of every issue the daemon records, so it reads every claim
+	// of the project, in one statement through claims_project (store.EveryClaimOfProjectTx).
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims = ofProject(claims, s.projectToken)
 	records := projectRecords{Store: s.records, project: s.project}
 	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against
 	// (dispatch://INFRA-3759); a source a test builds by hand reads the wall clock.
@@ -4551,11 +4598,10 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims = ofProject(claims, s.projectToken)
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
@@ -4644,7 +4690,7 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs
 // pods, and nil under any other (api's Options.CallerPod).
-func callerPodOf(rt runtime.Runtime) func(netip.Addr) (string, bool) {
+func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
 	if pods, ok := rt.(*sandbox.Runtime); ok {
 		return pods.PodAt
 	}

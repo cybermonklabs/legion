@@ -76,11 +76,10 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 func reportStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time, log *slog.Logger) {
 	var stranded []supervise.Claim
 	if err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		claims, err := st.ClaimsTx(ctx, tx)
+		claims, err := st.EveryClaimOfProjectTx(ctx, tx, projectToken)
 		if err != nil {
 			return err
 		}
-		claims = ofProject(claims, projectToken)
 		now := clock().UTC()
 		resumes, err := strandedReleaseWakes(ctx, st, tx, projectToken, claims, now)
 		if err != nil {

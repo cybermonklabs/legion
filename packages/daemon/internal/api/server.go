@@ -146,12 +146,14 @@ type Options struct {
 	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
 	// what a deployment that configures no `worker_backends` runs.
 	Backend func(role claim.Role) runtime.Backend
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
-	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
-	CallerPod func(addr netip.Addr) (string, bool)
+	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
+	// with its uid and the issue or the controller whose claims can name it, and false for an
+	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
+	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
+	// the issue is what a writer with no snapshot of its own reads those claims by
+	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
+	// as this contract writes it.
+	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
 	// true from that moment on, and never again false of itself (the daemon's servingLatch). It
@@ -391,7 +393,7 @@ type server struct {
 	stateBound  time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
-	callerPod   func(addr netip.Addr) (string, bool)
+	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)

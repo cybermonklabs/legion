@@ -122,23 +122,29 @@ func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placeme
 	// A daemon that does not know its callers' pods serves every caller the body this contract
 	// writes, and scans nothing for it: under runtime tmux that is every request of every pane
 	// and of `legion state`.
-	if s.callerPod == nil {
-		return ownBody()
-	}
-	caller, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return ownBody()
-	}
-	pod, inPod := s.callerPod(caller.Addr().Unmap())
+	pod, inPod := s.podOfCaller(r)
 	if !inPod {
 		return ownBody()
 	}
-	lowest, highest, recorded := podContracts(claims, pod)
+	lowest, highest, recorded := podContracts(claims, pod.UID)
 	if lowest == 0 {
 		return ownBody()
 	}
 	restore, strip := s.servedContracts(r, lowest, highest, recorded)
-	return placement{restore: restore, strip: strip, pod: pod, contract: highest}
+	return placement{restore: restore, strip: strip, pod: pod.UID, contract: highest}
+}
+
+// podOfCaller is the runtime's pod at r's address (Options.CallerPod), and false for a daemon that
+// knows no caller's pod and for a caller in no pod of the project.
+func (s *server) podOfCaller(r *http.Request) (runtime.CallerPod, bool) {
+	if s.callerPod == nil {
+		return runtime.CallerPod{}, false
+	}
+	caller, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return runtime.CallerPod{}, false
+	}
+	return s.callerPod(caller.Addr().Unmap())
 }
 
 // servedContracts is the pair lowest and highest are served at, the four edges of contractsFor
@@ -2646,16 +2652,19 @@ func placedByPod(id AnswerID, body any) bool {
 	}
 }
 
-// placingClaims is the project's claims, read for a writer that answers from no snapshot of its
-// own: writeAnswer's, for an answer placedByPod names, and readsTheStopAsAFailure's. A caller that
-// states no contract is placed by its pod there as on the state.
+// placingClaims is the claims that can place the caller, read for a writer that answers from no
+// snapshot of its own: writeAnswer's, for an answer placedByPod names, and
+// readsTheStopAsAFailure's. A caller that states no contract is placed by its pod there as on the
+// state.
 //
-// It reads the store only where the reading can place the caller. It answers nil, and reads
-// nothing, for a daemon that knows no caller's pod (Options.CallerPod is nil, as under the tmux
-// runtime), for a caller that states its contract (pluginContractHeader), whom its header alone
-// places, and for a server with no supervisor to read from. A read that fails is logged and
-// answers nil too, which serves this daemon's own body, as a caller with no claims is served
-// (contractsFor).
+// It reads the store only where the reading can place the caller, and only the claims that can
+// name the caller's pod (podContracts): the claims of its pod's issue, in any state, for an issue
+// pod, and the controller's claim for the controller's pod. It answers nil, and reads nothing, for
+// a daemon that knows no caller's pod (Options.CallerPod is nil, as under the tmux runtime), for a
+// caller that states its contract (pluginContractHeader), whom its header alone places, for a
+// caller in no pod of the project, for a pod that names no claim (a repository cache), and for a
+// server with no supervisor to read from. A read that fails is logged and answers nil too, which
+// serves this daemon's own body, as a caller with no claims is served (contractsFor).
 func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 	if s.callerPod == nil || s.supervisor == nil {
 		return nil
@@ -2663,12 +2672,33 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 	if _, stated := statedContract(r); stated {
 		return nil
 	}
-	claims, err := s.supervisor.Claims(r.Context())
+	pod, inPod := s.podOfCaller(r)
+	if !inPod {
+		return nil
+	}
+	claims, err := s.claimsOfPod(r.Context(), pod)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims that place the caller of an answer")
 		return nil
 	}
 	return claims
+}
+
+// claimsOfPod is the claims that can name pod: its issue's claims in any state for an issue pod
+// (a retired claim can keep the locator of its pod), the controller's claim for the controller's
+// pod, and none for a pod of neither kind.
+func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supervise.Claim, error) {
+	switch {
+	case pod.Issue != "":
+		return s.supervisor.IssueClaims(ctx, pod.Issue)
+	case pod.Controller:
+		c, found, err := s.supervisor.ReadClaim(ctx, claim.ControllerToken(s.project))
+		if err != nil || !found {
+			return nil, err
+		}
+		return []supervise.Claim{c}, nil
+	}
+	return nil, nil
 }
 
 // writeAnswerFrom is writeAnswer with the claims that place the caller handed in: the state and

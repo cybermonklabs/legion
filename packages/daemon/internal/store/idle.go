@@ -210,7 +210,7 @@ func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) 
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select distinct issue from claims
-			where project = $1 and state not in ('failed', 'retired', 'suspended') and issue <> '' order by issue`, project)
+			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
 		if err != nil {
 			return err
 		}

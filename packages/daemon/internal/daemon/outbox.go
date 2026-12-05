@@ -6033,7 +6033,7 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 // (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
 // told.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
-	claims, err := r.supervisor.Claims(ctx)
+	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
