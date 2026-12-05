@@ -211,6 +211,7 @@ import { requirementBlockId } from "./issue-layout-seed-text";
 import {
   closeDetails,
   contentsPane,
+  expectRowsDrawn,
   gotoIssue,
   issuePage,
   openDetails,
@@ -4989,6 +4990,15 @@ test("A28 a cold load of Conversation or a filter, its reads still out, draws th
           release();
         }
         await expectLoadSettled(traffic);
+        // The record is read once the page has drawn its rows, as `openView` waits for them: the
+        // outline draws them in chunks after the reads (`useRowChunks.ts`), each chunk a frame the
+        // recorder keeps, so a record read while they still came never stood still for two reads
+        // a poll apart (Jobs e2e-rows-c4qh6 at `b5bb2770` and e2e-rows-jvhgd at `beb4d3f7`).
+        await expect(
+          viewRow(page).locator("a, button").first(),
+          `${where}: the view row drew no control once the reads answered`
+        ).toBeVisible({ timeout: SEED_ROWS_MS });
+        await expectRowsDrawn(page, SEED_ROWS_MS);
         const record = await viewRowRecord(page);
         const frames = framesAfterTypeface(record);
         const released = record.marks.find((mark) => mark.label === "released")?.at ?? 0;
