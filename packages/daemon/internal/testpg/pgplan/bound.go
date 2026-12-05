@@ -9,9 +9,9 @@ import (
 
 // Scan is what one scan of the relation may read: the index it reads through, the key columns its
 // index condition must hold an equality on (`col = ...` or `col = ANY (...)`, an expression key
-// written as it is, `md5(session)`), a column whose range the condition may hold beside them (the
-// operator's page, `token >`), and the most rows of the relation one such scan reads, its loops
-// summed.
+// written as it is, `md5(session)`), a column whose range the condition must hold beside them
+// where it is named (the operator's page, `token >`), and the most rows of the relation one such
+// scan reads, its loops summed.
 type Scan struct {
 	Index string
 	Key   []string
@@ -84,17 +84,14 @@ func breachesOf(t testing.TB, statement *Statement, measured Measurement, relati
 				fail("reads %s with no equality on %s: %s", scan.Index, column, scan)
 			}
 		}
+		if matched.Range != "" && !rangeOn(scan.IndexCond, matched.Range) {
+			fail("reads %s with no range on %s: %s", scan.Index, matched.Range, scan)
+		}
 		allowed += matched.Rows
 	}
 	for _, lossy := range LossyScans(t, measured.Plan, relation) {
 		fail("reads %s through a lossy bitmap (%v lossy blocks, %v rows removed by recheck a loop): %s",
 			relation, lossy.LossyBlocks, lossy.RowsRemovedByIndexRecheck, lossy)
-	}
-	if measured.Uncounted {
-		if bound.SeqRows == 0 {
-			fail("ran in parallel beside other backends, uncounted")
-		}
-		return failures
 	}
 	allowed += bound.Allowance
 	if measured.RowsRead > allowed {
@@ -126,6 +123,14 @@ func equalityOn(cond, column string) bool {
 	} else {
 		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?\s*=[^=]`
 	}
+	return regexp.MustCompile(pattern).MatchString(cond)
+}
+
+// rangeOn reports whether cond, an index condition as the plan writes it, holds a range on column:
+// `column > ...`, `>=`, `<` or `<=`, the column qualified or not, and cast or not
+// (`(token)::text > ...`).
+func rangeOn(cond, column string) bool {
+	pattern := `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\s*(?:>=?|<=|<[^>=])`
 	return regexp.MustCompile(pattern).MatchString(cond)
 }
 

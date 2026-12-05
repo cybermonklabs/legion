@@ -900,15 +900,24 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 				}
 				answer = encoded
 			}
-			var out bytes.Buffer
-			if err := printClaims(&out, answer); err != nil {
-				t.Fatalf("print the listing: %v", err)
-			}
-			if out.String() != testCase.want+"\n" {
-				t.Fatalf("the listing is %q, want %q", out.String(), testCase.want+"\n")
+			if listing := listingOf(t, answer); listing != testCase.want+"\n" {
+				t.Fatalf("the listing is %q, want %q", listing, testCase.want+"\n")
 			}
 		})
 	}
+}
+
+// listingOf is what `legion claims list` prints for answer, a page that holds every claim: decoded
+// as the command decodes each page (decodeAnswer), then written as one listing (writeClaims).
+func listingOf(t *testing.T, answer []byte) string {
+	t.Helper()
+	var list api.OperatorClaims
+	if err := decodeAnswer(answer, &list); err != nil {
+		t.Fatalf("decode the daemon's answer: %v", err)
+	}
+	var out bytes.Buffer
+	writeClaims(&out, list)
+	return out.String()
 }
 
 // The head a worker reports when it answers an update round is an agent's own string, which
@@ -1382,16 +1391,13 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - -\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - -\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 }
 
@@ -1428,22 +1434,19 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	quoted := strconv.Quote(sentence)
 	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + "\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + "\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 
 	forged := list.Claims[0]
 	forged.LeakCheckCause = sentence + "\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - - -"
-	out.Reset()
+	var out bytes.Buffer
 	writeClaimLine(&out, forged)
 	if rows := strings.Count(out.String(), "\n"); rows != 1 {
 		t.Fatalf("one claim printed %d rows: %q", rows, out.String())

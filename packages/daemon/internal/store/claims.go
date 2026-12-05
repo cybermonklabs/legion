@@ -243,7 +243,7 @@ func (s *Store) PutClaimStep(ctx context.Context, token claim.Token, step superv
 // ClaimStep is the step record of one claim: what the daemon last saw that claim's agent do, as
 // the store holds it (PutClaimStep). It is the read behind every operator answer about one claim
 // (internal/api's operatorAnswer), where reading every claim to serve one would be the whole
-// table; the listing of them all reads them with their claims (Claims).
+// table; the listing of them all reads them with their claims (claimSelect, scanClaim).
 //
 // A token no claim holds answers the zero record, which says the daemon has seen nothing of that
 // agent — the same answer a claim that has neither begun a turn nor made a call gives, and the
@@ -1099,9 +1099,10 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 	return running, nil
 }
 
-// HasLegacySandboxClaims is a raw JSON census used before Claims unmarshals locators. A legacy
-// per-claim Sandbox locator lacks podUid/container/generation, so the normal strict locator
-// decoder would refuse first without naming the layout migration that is needed.
+// HasLegacySandboxClaims is a raw JSON census used before the daemon start's read of every claim
+// (EveryClaimOfProject, scanClaim) decodes locators. A legacy per-claim Sandbox locator lacks
+// podUid/container/generation, so the normal strict locator decoder would refuse first without
+// naming the layout migration that is needed.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1130,10 +1131,10 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
-// ReadClaim is the claim of token with its pending delivery, read as Claims reads each claim at a
-// daemon start (claimSelect, scanClaim), and false with no error where no row holds token: the
-// read a machine makes after a claim write the store refused, to build itself again over the row
-// the store holds (supervise.Store.ReadClaim).
+// ReadClaim is the claim of token with its pending delivery, read as EveryClaimOfProject reads each
+// claim at a daemon start (claimSelect, scanClaim), and false with no error where no row holds
+// token: the read a machine makes after a claim write the store refused, to build itself again
+// over the row the store holds (supervise.Store.ReadClaim).
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
@@ -1143,8 +1144,8 @@ func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Cla
 }
 
 // claimWhere is the one claim, with its pending delivery, that the condition where holds for with
-// arg as its $1, read in a read-only transaction as Claims reads each claim (claimSelect,
-// scanClaim), and false with no error where no row does.
+// arg as its $1, read in a read-only transaction as EveryClaimOfProject reads each claim
+// (claimSelect, scanClaim), and false with no error where no row does.
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
 	var c supervise.Claim
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1586,7 +1587,7 @@ func roundRepositoryColumns(c supervise.Claim) (repository, round string) {
 // of the claim leaves both standing through the end of the round they were written with and the
 // open of the next, and this release recorded no repository for that next round's pod. A
 // name written with round that is no repository is an error rather than no repository, as a
-// locator that does not validate is (Claims): the daemon writes only a name it parsed, so such a
+// locator that does not validate is (scanClaim): the daemon writes only a name it parsed, so such a
 // value is a row somebody edited, and read as none it would send the roles of a gone pod to the
 // issue branch at origin, which is not where their work is.
 func roundRepositoryOf(repository, written, round string) (ghrepo.Repository, error) {

@@ -2008,8 +2008,8 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue
 }
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
-// md5(session) is its key, and `session <> ”` its predicate), and asks whether one stands in tree;
-// `session = $2` keeps the answer exact where two sessions shared a digest.
+// md5(session) is its key, and a session that is not empty its predicate), and asks whether one
+// stands in tree; `session = $2` keeps the answer exact where two sessions shared a digest.
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1)",

@@ -142,28 +142,31 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	}
 	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
 	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
-	// one configured role, which needs no stored holder.
+	// one configured role, which needs no stored holder. The pods are listed once, for that read and
+	// for the walk that refreshes them.
+	pods := r.pods.GetStore().List()
 	var issues []string
-	for _, obj := range r.pods.GetStore().List() {
+	for _, obj := range pods {
 		pod := obj.(*corev1.Pod)
-		if phase := pod.Status.Phase; (phase != corev1.PodPending && phase != corev1.PodRunning) || pod.DeletionTimestamp != nil {
+		if !refreshable(pod) {
 			continue
 		}
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned && !slices.Contains(issues, issue) {
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
 			issues = append(issues, issue)
 		}
 	}
-	holders, holdersErr := r.slotHolders(ctx, issues)
+	slices.Sort(issues)
+	holders, holdersErr := r.slotHolders(ctx, slices.Compact(issues))
 	if holdersErr != nil {
 		r.log.Warn("sandbox runtime: github credential refresh cannot read the stored claims; issue pods keep their tokens until the next tick", "err", holdersErr)
 	}
-	for _, obj := range r.pods.GetStore().List() {
+	for _, obj := range pods {
 		pod := obj.(*corev1.Pod)
-		kind, err := podKindOf(pod.Labels)
-		if err != nil {
+		if !refreshable(pod) {
 			continue
 		}
-		if phase := pod.Status.Phase; (phase != corev1.PodPending && phase != corev1.PodRunning) || pod.DeletionTimestamp != nil {
+		kind, err := podKindOf(pod.Labels)
+		if err != nil {
 			continue
 		}
 		owner := metav1.GetControllerOf(pod)
@@ -196,6 +199,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			return readCacheToken(repo, cache, bootToken)
 		})
 	}
+}
+
+// refreshable is whether the GitHub credential refresh walks pod: it is Pending or Running, and
+// not being deleted.
+func refreshable(pod *corev1.Pod) bool {
+	phase := pod.Status.Phase
+	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,

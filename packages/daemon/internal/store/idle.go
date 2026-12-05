@@ -376,9 +376,10 @@ var errReleaseInOpenTransaction = errors.New("an idle release opens its own tran
 // the unowned release and the left-pod close: it reads issue's idle view in one read-only,
 // repeatable-read snapshot that takes no advisory lock, and hands it to decide. Where that
 // decision writes no rows by the rules below, it answers false and opens no write transaction:
-// nearly every tick finds a pod that is working, or one whose idle period has not passed, and on
-// main each of those candidates took the global fact lock (treelifecycle.Serialize) for nothing. A
-// snapshot that says "keep" is not read again: a change after it is acted on at the next tick.
+// nearly every tick finds a pod that is working, or one whose idle period has not passed, and
+// before dispatch://INFRA-7786 each of those candidates took the global fact lock
+// (treelifecycle.Serialize) for nothing. A snapshot that says "keep" is not read again: a change
+// after it is acted on at the next tick.
 //
 // Where the first decision writes rows, it opens one write transaction, takes
 // treelifecycle.Serialize, reads the view again, so it sees each commit before the lock (a pause
@@ -410,10 +411,10 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
 	writes, err := idleMarkWrites(issue, view, mark)
-	if err != nil || !writes {
-		if err != nil {
-			return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
-		}
+	if err != nil {
+		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
+	}
+	if !writes {
 		return false, nil
 	}
 	var wrote bool
@@ -487,118 +488,107 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 
 // releaseIdleIssueTx is ReleaseIdleIssueTx's body, with records the idle view's record reader.
 func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
-	var marked bool
-	err := func() error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
-		view, err := readIdleView(ctx, tx, project, issue, records)
-		if err != nil {
-			return err
-		}
-		mark, err := decide(view)
-		if err != nil || len(mark.Rows) == 0 {
-			return err
-		}
-		if mark.Close {
-			if view.Releasing || view.Paused {
-				return nil
-			}
-			for _, row := range mark.Rows {
-				if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
-					return err
-				}
-			}
-			marked = true
-			return nil
-		}
-		if mark.Role == "" && !mark.SuspendsNoRole {
-			return fmt.Errorf("the release of %s names no role and is not a release that suspends none", issue)
-		}
-		if view.Releasing || view.Paused {
-			return nil
-		}
-		var first, boundary, last int64
+	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+		return false, err
+	}
+	view, err := readIdleView(ctx, tx, project, issue, records)
+	if err != nil {
+		return false, err
+	}
+	mark, err := decide(view)
+	if err != nil {
+		return false, err
+	}
+	writes, err := idleMarkWrites(issue, view, mark)
+	if err != nil || !writes {
+		return false, err
+	}
+	if mark.Close {
 		for _, row := range mark.Rows {
-			id, err := insertOutboxRow(ctx, tx, project, issue, row)
-			if err != nil {
-				return err
-			}
-			if first == 0 {
-				first = id
-			}
-			last = id
-			if row.Boundary {
-				boundary = id
+			if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
+				return false, err
 			}
 		}
-		if boundary == 0 {
-			return fmt.Errorf("the release of %s named no boundary row", issue)
+		return true, nil
+	}
+	var first, boundary, last int64
+	for _, row := range mark.Rows {
+		id, err := insertOutboxRow(ctx, tx, project, issue, row)
+		if err != nil {
+			return false, err
 		}
-		// The newest start row and the newest turn of the pod's claims (pods.IdleView.NewestTurnStart):
-		// a start row above the one or a turn after the other is the pod given work since this mark
-		// (releaseOvertaken). The turn is the supervisor's own stamp (claims.last_turn_start), so the
-		// two compare on one clock; null where no claim has had a turn.
-		var started int64
-		for _, c := range view.Claims {
-			started = max(started, c.LastStartRow)
+		if first == 0 {
+			first = id
 		}
-		var turned *time.Time
-		if newest := view.NewestTurnStart(); !newest.IsZero() {
-			turned = &newest
+		last = id
+		if row.Boundary {
+			boundary = id
 		}
-		// The newest wake this pod has had: a wake recorded above it is one this release never
-		// saw. It cancels the release, unless it is a wake of a role this release has since
-		// recorded as `released` (releaseOvertaken).
-		var wake int64
-		if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from pod_resumes where project = $1 and issue = $2`,
-			project, issue).Scan(&wake); err != nil {
-			return fmt.Errorf("read the newest wake of %s: %w", issue, err)
-		}
-		// The kind is the rule that decided this release, and the role is the one whose shim the
-		// check reads the workspace through: a release that suspends no role has none, and leaves the column
-		// empty, which is the one spelling the table's check takes beside that kind.
-		kind, role := releaseKindIdle, string(mark.Role)
-		if mark.SuspendsNoRole {
-			kind, role = releaseKindUnowned, ""
-		}
-		// The mark starts with no teardown noted (TeardownNotReached), written here because the
-		// column's default is TeardownReached, the note of every mark an earlier release writes.
-		if _, err := tx.Exec(ctx, `insert into issue_releases
+	}
+	if boundary == 0 {
+		return false, fmt.Errorf("the release of %s named no boundary row", issue)
+	}
+	// The newest start row and the newest turn of the pod's claims (pods.IdleView.NewestTurnStart):
+	// a start row above the one or a turn after the other is the pod given work since this mark
+	// (releaseOvertaken). The turn is the supervisor's own stamp (claims.last_turn_start), so the
+	// two compare on one clock; null where no claim has had a turn.
+	var started int64
+	for _, c := range view.Claims {
+		started = max(started, c.LastStartRow)
+	}
+	var turned *time.Time
+	if newest := view.NewestTurnStart(); !newest.IsZero() {
+		turned = &newest
+	}
+	// The newest wake this pod has had: a wake recorded above it is one this release never
+	// saw. It cancels the release, unless it is a wake of a role this release has since
+	// recorded as `released` (releaseOvertaken).
+	var wake int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from pod_resumes where project = $1 and issue = $2`,
+		project, issue).Scan(&wake); err != nil {
+		return false, fmt.Errorf("read the newest wake of %s: %w", issue, err)
+	}
+	// The kind is the rule that decided this release, and the role is the one whose shim the
+	// check reads the workspace through: a release that suspends no role has none, and leaves the column
+	// empty, which is the one spelling the table's check takes beside that kind.
+	kind, role := releaseKindIdle, string(mark.Role)
+	if mark.SuspendsNoRole {
+		kind, role = releaseKindUnowned, ""
+	}
+	// The mark starts with no teardown noted (TeardownNotReached), written here because the
+	// column's default is TeardownReached, the note of every mark an earlier release writes.
+	if _, err := tx.Exec(ctx, `insert into issue_releases
 			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)`,
-			project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
-			string(TeardownNotReached)); err != nil {
-			return fmt.Errorf("mark the release of %s: %w", issue, err)
+		project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
+		string(TeardownNotReached)); err != nil {
+		return false, fmt.Errorf("mark the release of %s: %w", issue, err)
+	}
+	// The pod this release stops is gone, so a resume of it still open — a wake whose pod
+	// came back and whose role took no turn the daemon saw — belongs to that pod and not to
+	// the next one. Closing them here, in the transaction that marks the release, is what
+	// lets the next wake of each role take its own (store's TakePodWake, one open resume per
+	// role).
+	//
+	// A release that suspends no role is no wake's to end, so it closes none. It stops a pod
+	// whose every claim is failed, retired or suspended, which is a pod no wake of this issue
+	// is waiting on: a claim an earlier release left `released` is waiting for the pod that
+	// release took, not for this one, and its resume is the record of that wait. Closing it
+	// here would stamp that release woken and never turned up, and charge it from its own
+	// moment to every later read — the distortion the records exist to remove, moved onto the
+	// row beside it. internal/daemon's
+	// TestAnIssueWithNoLiveClaimHasItsSandboxReleased/"the pod holding a claim an earlier
+	// release left released" is what holds this, and the teardown's own reading in that
+	// package's outbox arms no backstop here for the same reason. A resume this release
+	// leaves open is closed by the next wake of its role, which reads that this release was
+	// recorded, or gave up on its record, after that wake was taken (store's
+	// ClosePodGoneResume, the workflow's wakeReleased).
+	if !mark.SuspendsNoRole {
+		if err := CloseOpenResumes(ctx, tx, project, issue); err != nil {
+			return false, err
 		}
-		// The pod this release stops is gone, so a resume of it still open — a wake whose pod
-		// came back and whose role took no turn the daemon saw — belongs to that pod and not to
-		// the next one. Closing them here, in the transaction that marks the release, is what
-		// lets the next wake of each role take its own (store's TakePodWake, one open resume per
-		// role).
-		//
-		// A release that suspends no role is no wake's to end, so it closes none. It stops a pod
-		// whose every claim is failed, retired or suspended, which is a pod no wake of this issue
-		// is waiting on: a claim an earlier release left `released` is waiting for the pod that
-		// release took, not for this one, and its resume is the record of that wait. Closing it
-		// here would stamp that release woken and never turned up, and charge it from its own
-		// moment to every later read — the distortion the records exist to remove, moved onto the
-		// row beside it. internal/daemon's
-		// TestAnIssueWithNoLiveClaimHasItsSandboxReleased/"the pod holding a claim an earlier
-		// release left released" is what holds this, and the teardown's own reading in that
-		// package's outbox arms no backstop here for the same reason. A resume this release
-		// leaves open is closed by the next wake of its role, which reads that this release was
-		// recorded, or gave up on its record, after that wake was taken (store's
-		// ClosePodGoneResume, the workflow's wakeReleased).
-		if !mark.SuspendsNoRole {
-			if err := CloseOpenResumes(ctx, tx, project, issue); err != nil {
-				return err
-			}
-		}
-		marked = true
-		return nil
-	}()
-	return marked, err
+	}
+	return true, nil
 }
 
 // insertOutboxRow queues one outbox row of project, encoded by the caller, and answers the id the

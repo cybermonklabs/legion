@@ -237,16 +237,6 @@ func ParallelNodes(t testing.TB, plan json.RawMessage) []Node {
 	return gathers
 }
 
-// WorkersLaunched is the workers plan's Gather and Gather Merge nodes launched, summed.
-func WorkersLaunched(t testing.TB, plan json.RawMessage) int64 {
-	t.Helper()
-	var workers float64
-	for _, gather := range ParallelNodes(t, plan) {
-		workers += gather.WorkersLaunched
-	}
-	return int64(workers)
-}
-
 // ConflictArbiters is the Conflict Arbiter Indexes of each ModifyTable node of plan that inserts
 // with `on conflict`, in the order the plan lists them.
 func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {

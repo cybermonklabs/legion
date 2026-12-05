@@ -221,19 +221,7 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
 // dispatch://INFRA-3759).
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
-	if err != nil || paused {
-		return nil, err
-	}
-	issues, slots, facts, err := a.reread(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
-	if err != nil {
-		return nil, err
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.readArchitectStalls(ctx, tx, "")
 	if err != nil || len(stalls) == 0 {
 		return nil, err
 	}
@@ -251,22 +239,7 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 // so the record reads no claim of another slot holder. A root's arms come from its own architect
 // alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
 func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
-	if err != nil || paused {
-		return nil, err
-	}
-	issues, slots, facts, err := a.reread(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	if root := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == key }); root < 0 || !claim.IsTreeRoot(key, issues[root].Tree) {
-		return nil, nil
-	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, key)
-	if err != nil {
-		return nil, err
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.readArchitectStalls(ctx, tx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +250,34 @@ func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key str
 		}
 	}
 	return arms, nil
+}
+
+// readArchitectStalls is the stall reading of ArchitectStallArms and ArchitectStallArmsOf: the
+// pause and its floor first (readStallFloor), and none while the project is paused, then the
+// project's records (reread), the slot holders (readSlotHolders) and the arms (architectStalls),
+// with no mark read. root, where it is not "", cuts the reading to that one root's architect, and
+// answers none, reading no holder, where the records hold no root of that key; "" reads every
+// root.
+func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root string) ([]architectStall, error) {
+	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err != nil || paused {
+		return nil, err
+	}
+	issues, slots, facts, err := a.reread(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if root != "" {
+		at := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == root })
+		if at < 0 || !claim.IsTreeRoot(root, issues[at].Tree) {
+			return nil, nil
+		}
+	}
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, root)
+	if err != nil {
+		return nil, err
+	}
+	return a.architectStalls(ctx, tx, read, facts, floor, nil)
 }
 
 // wakeStalledArchitects wakes the project's controller once for each of stalls no mark has told

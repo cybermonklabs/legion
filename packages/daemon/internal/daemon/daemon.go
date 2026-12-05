@@ -3476,22 +3476,20 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 	}
 }
 
-// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: the
-// project's live claims, read through claims_live (store.LiveClaims), and, for each machine the
-// supervisor holds when that read returns whose token the read does not hold, an entry for that
-// token with the identity its machine publishes (project, tree, issue, role, generation) and the
-// state retired, carrying no step and no activity of its own, all in token byte order.
+// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
+// claim live at the read, through claims_live (store.LiveClaims), and a retired entry for each
+// machine the supervisor holds when that read returns whose token the read lacks, carrying the
+// identity its machine publishes (project, tree, issue, role, generation) and no step and no
+// activity of its own, all in token byte order.
 //
-// A token the read does not hold was retired at the read, or made after it, so the list holds
-// what the read of every claim of the project held on main, with retired rows the supervisor's
-// machines stand for: the orphan reconciliation knows every claim that is not retired
-// (knownClaims), the plugin refresh and the replacement recovery judge each token by its machine
-// as it stands when they run (refreshStalePlugins, finishReplacements), and the stall backstop and
-// the silence pass judge each claim by its listed state, so they pass a machine-only entry over as
-// they pass over a retired row. A claim retired at the read and retried during the reconciliation
-// is refreshed in that sweep, as main's read of every claim made it. The differences from main
-// are of timing and order alone: a claim made while the read runs can be in the list a sweep
-// early, and the list is in byte order where main's was in the database collation's.
+// A token the read lacks was retired at the read, or made after it, so a claim made during the
+// read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
+// that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
+// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), and
+// the stall backstop and the silence pass judge each claim by its listed state, so they pass a
+// machine-only entry over as they pass over a retired claim. A claim retired at the read and
+// retried during the reconciliation is refreshed in that same sweep: the list names its token,
+// and the refresh judges it by its machine.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
@@ -3502,9 +3500,11 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 	for _, c := range live {
 		listed[c.Token] = struct{}{}
 	}
-	claims := live
+	// The read lacks at least the machines past its own count, so the list grows by that many
+	// entries at once.
+	claims := slices.Grow(live, max(0, len(machines)-len(live)))
 	for _, m := range machines {
-		published := m.View().Claim
+		published := m.Published()
 		if _, held := listed[published.Token]; held {
 			continue
 		}
@@ -4593,8 +4593,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 // what the entry's slot and line come from; the members' claims are what its tree's quiet
 // measure counts, by each member's record, so a child carried into the tree keeps the claims of
 // the tree it left in the count. Its slot state reads key's own holder claims
-// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and its architect
-// stall arms key's own architect (architectStallsOf).
+// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
+// tree's root, its architect stall arms key's own architect
+// (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.
 //
 // The claims it answers beside the state are the ones that place caller, a caller in a pod that
 // states no contract: the claims of the pod's issue in any state, or the controller's claim for
@@ -4644,7 +4645,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if !shown {
 		return state, nil, nil
 	}
-	if s.architectStalls != nil {
+	if s.architectStalls != nil && claim.IsTreeRoot(key, view.Tree) {
 		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
 			return api.State{}, nil, err
 		}

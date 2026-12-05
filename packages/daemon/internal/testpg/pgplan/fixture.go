@@ -96,9 +96,5 @@ from generate_series(1, 1000) as n, (select case when k = 0 then 'other' when k 
 	from generate_series(0, 29) as k) as p (project);
 analyze claims`
 
-// The counts of ProjectFixture.
-const (
-	// ProjectLegion is its claims of project legion, ProjectLive the live ones among them.
-	ProjectLegion = 2500
-	ProjectLive   = 200
-)
+// ProjectLegion is ProjectFixture's claims of project legion.
+const ProjectLegion = 2500

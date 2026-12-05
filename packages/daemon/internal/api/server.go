@@ -982,10 +982,8 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var caller *runtime.CallerPod
-	if _, stated := statedContract(r); !stated {
-		if pod, inPod := s.podOfCaller(r); inPod {
-			caller = &pod
-		}
+	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
+		caller = &pod
 	}
 	state, claims, ok := s.recordState(w, r, key, caller)
 	if !ok {

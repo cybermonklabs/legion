@@ -149,6 +149,16 @@ func (s *server) podOfCaller(r *http.Request) (runtime.CallerPod, bool) {
 	return s.callerPod(caller.Addr().Unmap())
 }
 
+// podOfUnstatedCaller is the pod of a caller that states no contract (statedContract), which its
+// pod places, and false for a caller that states its contract, whom its header alone places, and
+// wherever podOfCaller answers false.
+func (s *server) podOfUnstatedCaller(r *http.Request) (runtime.CallerPod, bool) {
+	if _, stated := statedContract(r); stated {
+		return runtime.CallerPod{}, false
+	}
+	return s.podOfCaller(r)
+}
+
 // servedContracts is the pair lowest and highest are served at, the four edges of contractsFor
 // applied, and the one log line each of the outer two writes. recorded is the claim the lowest
 // was read from, and empty for a caller that stated its contract itself, which no claim answers
@@ -475,7 +485,8 @@ func movedAt(moved []bool, rows, place int) []bool {
 // row of standIns, applied from that table before the bands, and the log records none.
 //
 // The claims a caller's contract was read from are the state's own snapshot's, because the body
-// is: a claim and the state it was projected into cannot come from two moments (store.ClaimsTx).
+// is: a claim and the state it was projected into cannot come from two moments
+// (store.Store.EveryClaimOfProjectTx).
 // A state whose claims the source could not read is no state at all — its claim views are built
 // from them — so the route refuses it before this runs, and no readable state is left whose
 // caller's contract is unknown.
@@ -2668,13 +2679,10 @@ func placedByPod(id AnswerID, body any) bool {
 // server with no supervisor to read from. A read that fails is logged and answers nil too, which
 // serves this daemon's own body, as a caller with no claims is served (contractsFor).
 func (s *server) placingClaims(r *http.Request) []supervise.Claim {
-	if s.callerPod == nil || s.supervisor == nil {
+	if s.supervisor == nil {
 		return nil
 	}
-	if _, stated := statedContract(r); stated {
-		return nil
-	}
-	pod, inPod := s.podOfCaller(r)
+	pod, inPod := s.podOfUnstatedCaller(r)
 	if !inPod {
 		return nil
 	}

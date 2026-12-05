@@ -133,6 +133,64 @@ func TestClaimsListPagesToTheEnd(t *testing.T) {
 	}
 }
 
+// `legion claims list --json` writes what the daemon served, read leniently: a member this binary
+// does not know, on a claim, on the sweep's record or on the answer itself, is written as it came
+// rather than refused. One page that names no next is written byte for byte, its spacing included;
+// where pages follow, the answer is one object holding every page's claims as served and the first
+// page's sweep record, with no next. The plain listing still refuses a member it does not know.
+func TestClaimsListJSONWritesWhatTheDaemonServed(t *testing.T) {
+	t.Parallel()
+	const architect, implementer = "legion-legion-legion-208-architect", "legion-legion-legion-209-implementer"
+	onePage := `{"claims": [{"token":"` + architect + `","state":"ready","shiny":{"new":[1, 2]}}],` +
+		` "pod_update_rounds":{"swept":true,"later":"x"}, "also_new":true}` + "\n"
+	firstPage := `{"claims":[{"token":"` + architect + `","shiny":1}],"pod_update_rounds":{"swept":true,"later":"first"},` +
+		`"next":"` + architect + `"}` + "\n"
+	secondPage := `{"claims":[{"token":"` + implementer + `","shiny":2}],"pod_update_rounds":{"swept":false,"later":"second"}}` + "\n"
+	for _, testCase := range []struct {
+		name string
+		// pages is each page the daemon serves, by the `after` that asks for it.
+		pages map[string]string
+		want  string
+	}{
+		{name: "one page", pages: map[string]string{"": onePage}, want: onePage},
+		{
+			name:  "two pages",
+			pages: map[string]string{"": firstPage, architect: secondPage},
+			want: `{"claims":[{"token":"` + architect + `","shiny":1},{"token":"` + implementer + `","shiny":2}],` +
+				`"pod_update_rounds":{"swept":true,"later":"first"}}` + "\n",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, ok := testCase.pages[r.URL.Query().Get("after")]
+				if r.Method != http.MethodGet || r.URL.Path != claimsRoute || !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(page))
+			}))
+			t.Cleanup(server.Close)
+			parsed, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out, errb := claimsAgainst(t, parsed.Port(), "list", "--json")
+			if code != 0 || errb != "" {
+				t.Fatalf("list --json exited %d; stderr %q", code, errb)
+			}
+			if out != testCase.want {
+				t.Errorf("list --json wrote\n%s\nwant\n%s", out, testCase.want)
+			}
+			code, out, errb = claimsAgainst(t, parsed.Port(), "list")
+			if code != 1 || out != "" || !strings.Contains(errb, `unknown field "shiny"`) {
+				t.Errorf("list exited %d, stdout %q, stderr %q; want 1 and the member it does not know refused", code, out, errb)
+			}
+		})
+	}
+}
+
 // `legion claims retry --failed` reads the list to its end and retries each failed claim of every
 // page; against a daemon that ignores the parameters, one request and the same retries.
 func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {

@@ -36,10 +36,10 @@ const (
 	pauseAtPodAddr = "10.1.24.7"
 )
 
-// pausePodClaims is the project's claims as the daemon's Supervisor.Claims answers them: the pod
-// at statePodAddr, whose plugin records the contract before pauseContract (podClaims, with its
-// claim of a third pod at this daemon's contract), and the pod at pauseAtPodAddr, whose plugin
-// records pauseContract.
+// pausePodClaims is the project's claims as the daemon's Supervisor.EveryClaimOfProject answers
+// them: the pod at statePodAddr, whose plugin records the contract before pauseContract (podClaims,
+// with its claim of a third pod at this daemon's contract), and the pod at pauseAtPodAddr, whose
+// plugin records pauseContract.
 func pausePodClaims() []supervise.Claim {
 	return append(podClaims(pauseContract-1),
 		claimInPod("legion-legion-legion-211-planner", pauseAtPodUID, pauseContract),

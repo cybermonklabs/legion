@@ -230,7 +230,8 @@ func TestALossyPlanFailsTheBoundAnEntryCountWouldPass(t *testing.T) {
 	}
 }
 
-// A scan whose condition does not hold its key's equality, or a sequential scan, breaks the bound.
+// A scan whose condition does not hold its key's equality, or the range its row names, or a
+// sequential scan, breaks the bound.
 func TestTheBoundHoldsEachScanToItsKey(t *testing.T) {
 	t.Parallel()
 	statement := &Statement{SQL: "seq", Measured: []Measurement{{Plan: captured(t, "seq-scan.out")}}}
@@ -249,6 +250,9 @@ func TestTheBoundHoldsEachScanToItsKey(t *testing.T) {
 	}
 	if breaches := Breaches(t, statement, "claims", Bound{Scans: []Scan{{Index: "claims_tree", Key: []string{"tree"}, Rows: 5}}}); len(breaches) == 0 {
 		t.Error("the bound passes a scan of an index its row does not name")
+	}
+	if breaches := Breaches(t, statement, "claims", Bound{Scans: []Scan{{Index: "claims_issue", Key: []string{"issue"}, Range: "token", Rows: 5}}}); len(breaches) == 0 {
+		t.Error("the bound passes a scan with no range on the column its row names")
 	}
 }
 
@@ -269,6 +273,30 @@ func TestEqualityOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 	} {
 		if got := equalityOn(c.cond, c.column); got != c.want {
 			t.Errorf("equalityOn(%q, %q) = %t, want %t", c.cond, c.column, got, c.want)
+		}
+	}
+}
+
+func TestRangeOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		cond, column string
+		want         bool
+	}{
+		// The operator's page through claims_project, generic and custom, as PostgreSQL 18 writes it.
+		{"((project = $1) AND (token > ($2)::text))", "token", true},
+		{`((project = 'legion'::text) AND (token > ''::text COLLATE "C"))`, "token", true},
+		{"((project = $1) AND ((token)::text > ($2)::text))", "token", true},
+		{"((c.project = $1) AND (c.token >= $2))", "token", true},
+		{"(token < $1)", "token", true},
+		{"(token <= $1)", "token", true},
+		{"(project = $1)", "token", false},
+		{"(token = $1)", "token", false},
+		{"(token <> $1)", "token", false},
+		{"(other_token > $1)", "token", false},
+	} {
+		if got := rangeOn(c.cond, c.column); got != c.want {
+			t.Errorf("rangeOn(%q, %q) = %t, want %t", c.cond, c.column, got, c.want)
 		}
 	}
 }

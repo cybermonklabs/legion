@@ -66,9 +66,10 @@ type Form int
 
 const (
 	// Generic is the plan a prepared statement settles on, which knows no value: the plan an index
-	// whose use depends on the value is lost in (AnalyzedGeneric).
+	// whose use depends on the value is lost in (envoy's explaintest.AnalyzedGenericPlan).
 	Generic Form = iota
-	// Custom is the plan PostgreSQL makes for the statement's own values (Analyzed).
+	// Custom is the plan PostgreSQL makes for the statement's own values (envoy's
+	// explaintest.AnalyzedPlan).
 	Custom
 )
 
@@ -85,10 +86,8 @@ type Measurement struct {
 	// Plan is the plan's one "Plan" node, analyzed with BUFFERS.
 	Plan json.RawMessage
 	// RowsRead and HeapRowsFetched are the counters' exact counts of the relation (the package
-	// comment). Uncounted is set where a parallel execution beside other backends could not be
-	// counted and the Meter was told to allow it (AllowUncountedParallel); both are then zero.
+	// comment).
 	RowsRead, HeapRowsFetched int64
-	Uncounted                 bool
 	// LeaderRowsRead is RowsRead as this backend's own transaction counters give it, without its
 	// workers' reads, which a parallel execution's RowsRead adds.
 	LeaderRowsRead int64
@@ -119,20 +118,15 @@ func WritesOn(open func(testing.TB) *pgxpool.Pool) Option {
 	return func(m *Meter) { m.writesOn = open }
 }
 
-// AllowUncountedParallel lets a parallel execution beside other backends stand uncounted, for a
-// statement whose bound is every row of the table and whose parallel scans of it are all
-// parallel-aware, which give each row to one process (a boot read of the whole database).
-func AllowUncountedParallel() Option {
-	return func(m *Meter) { m.uncountedParallel = true }
-}
-
 // Meter measures each statement that reads its relation. It is a pgx.QueryTracer: set it on a
 // pool's ConnConfig.Tracer before the pool connects, and build the store on that pool.
 type Meter struct {
-	t                 testing.TB
-	relation          string
-	writesOn          func(testing.TB) *pgxpool.Pool
-	uncountedParallel bool
+	t        testing.TB
+	relation string
+	writesOn func(testing.TB) *pgxpool.Pool
+	// readsPattern and writesPattern match a statement that reads the relation and one that
+	// writes it (reads, writes), compiled once in New.
+	readsPattern, writesPattern *regexp.Regexp
 
 	mu         sync.Mutex
 	measuring  bool
@@ -157,7 +151,12 @@ type sentStatement struct {
 
 // New is a Meter of relation for t.
 func New(t testing.TB, relation string, options ...Option) *Meter {
-	m := &Meter{t: t, relation: relation, nonHOT: map[string]int{}}
+	name := regexp.QuoteMeta(relation)
+	m := &Meter{
+		t: t, relation: relation, nonHOT: map[string]int{},
+		readsPattern:  regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + name + `\b`),
+		writesPattern: regexp.MustCompile(`(?is)(?:\binsert\s+into|\bdelete\s+from|\bupdate)\s+` + name + `\b`),
+	}
 	for _, option := range options {
 		option(m)
 	}
@@ -192,35 +191,12 @@ func (m *Meter) NonHOTWrites(token string) int {
 // update clause, a comma list of one, or the target of insert into. A longer name that begins with
 // the relation's (claim_sessions, claims_x) does not match.
 func (m *Meter) reads(sql string) bool {
-	return relationPattern(m.relation).MatchString(sql)
+	return m.readsPattern.MatchString(sql)
 }
 
 func (m *Meter) writes(sql string) bool {
-	return writePattern(m.relation).MatchString(sql)
+	return m.writesPattern.MatchString(sql)
 }
-
-var (
-	patternsMu sync.Mutex
-	patterns   = map[string][2]*regexp.Regexp{}
-)
-
-func patternsOf(relation string) [2]*regexp.Regexp {
-	patternsMu.Lock()
-	defer patternsMu.Unlock()
-	if found, ok := patterns[relation]; ok {
-		return found
-	}
-	name := regexp.QuoteMeta(relation)
-	found := [2]*regexp.Regexp{
-		regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + name + `\b`),
-		regexp.MustCompile(`(?is)(?:\binsert\s+into|\bdelete\s+from|\bupdate)\s+` + name + `\b`),
-	}
-	patterns[relation] = found
-	return found
-}
-
-func relationPattern(relation string) *regexp.Regexp { return patternsOf(relation)[0] }
-func writePattern(relation string) *regexp.Regexp    { return patternsOf(relation)[1] }
 
 // startsTransaction and endsTransaction match the statements that begin or end the store's
 // transaction, which bound what a write's measurement replays.
@@ -286,13 +262,7 @@ func (m *Meter) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, args []any) *pendingWrite {
 	pending := &pendingWrite{sql: sql, args: args, recordForwards: true}
 	switch {
-	case startsTransaction.MatchString(sql):
-		m.mu.Lock()
-		m.forwarded = nil
-		m.mu.Unlock()
-		pending.recordForwards = false
-		return pending
-	case endsTransaction.MatchString(sql) && !savepointCommand.MatchString(sql):
+	case startsTransaction.MatchString(sql), endsTransaction.MatchString(sql) && !savepointCommand.MatchString(sql):
 		m.mu.Lock()
 		m.forwarded = nil
 		m.mu.Unlock()
@@ -616,10 +586,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	measured.LeaderRowsRead = rows
 	if measured.Workers > 0 {
 		if !measured.Isolated {
-			if m.uncountedParallel {
-				measured.Uncounted = true
-				return measured, nil
-			}
 			return measured, fmt.Errorf("the execution launched %d workers while other backends were connected (%s), so its counts cannot be told from theirs",
 				measured.Workers, strings.Join(others, ", "))
 		}
