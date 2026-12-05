@@ -32,7 +32,7 @@ A file ending `.answer` or `.http` holds what `gh api -i` printed: the status li
 | | `artifact-ci-filters-47251097814.zip` | `gh api https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801827087/zip` |
 | F-m, the raw contents of a file at a commit | `contents-ci-tools-yaml-f3f6e061.txt` | `gh api -H 'Accept: application/vnd.github.raw' 'repos/cybermonklabs/legion/contents/.github/ci-tools.yaml?ref=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435'` |
 | | `contents-ci-probe-f3f6e061.answer` (HTTP 404) | `gh api -i -H 'Accept: application/vnd.github.raw' 'repos/cybermonklabs/legion/contents/.github/ci-probe?ref=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435'` |
-| F-n, a run a person cancelled | none | Not found: of the 50 runs of `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=50'`, the annotations of the first three cancelled jobs of each run hold no message that starts "The run was canceled by". CL4's text for it stays the prefix "The run was canceled". |
+| F-n, the service's whole-run cancellation prefix | `f-w-annotations-145801023542.json`, `f-w-annotations-145801023745.json` | The controlled F-w cancel below records `The run was canceled by @legion-implementer[bot].`. The earlier search of 50 cancelled runs found no human-cancel example among each run's first three cancelled jobs. |
 | F-p, a job displaced by a job-level concurrency group | none | Not found: of the 50 runs of `gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&status=cancelled&per_page=50'`, no `browser-image / build` job ended `cancelled` with an annotation that names `browser-image-`. Its cases use F-f's annotation with the group name changed, a stated mutation. |
 | F-r, a run re-run after its failure | `run-47327695112.json` | `gh api repos/cybermonklabs/legion/actions/runs/47327695112` |
 | | `run-47327695112-attempt-1.json` | `gh api repos/cybermonklabs/legion/actions/runs/47327695112/attempts/1` |
@@ -47,9 +47,24 @@ A file ending `.answer` or `.http` holds what `gh api -i` printed: the status li
 | | `f-q-job-145794028067.json` | `gh api repos/cybermonklabs/legion/actions/jobs/145794028067` |
 | | `f-q-annotations-145794028067.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/145794028067/annotations` |
 | | `f-q-job-145794028067.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145794028067/logs` |
+| F-q, corrected hosted-runner probe | `f-q-run-47561861623.json` | `gh api repos/cybermonklabs/legion/actions/runs/47561861623` |
+| | `f-q-job-145804728034.json` | `gh api repos/cybermonklabs/legion/actions/jobs/145804728034` |
+| | `f-q-annotations-145804728034.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/145804728034/annotations` |
+| | `f-q-job-145804728034.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145804728034/logs` |
+| F-w, first controlled pool-wait cancel | `f-w-run-47560694560.json` | `gh api repos/cybermonklabs/legion/actions/runs/47560694560` |
+| | `f-w-job-145801023542.json`, `f-w-job-145801023745.json` | `gh api repos/cybermonklabs/legion/actions/jobs/<job id>` for each job |
+| | `f-w-annotations-145801023542.json`, `f-w-annotations-145801023745.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/<job id>/annotations` for each job |
+| | `f-w-job-145801023542.log`, `f-w-job-145801023745.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job id>/logs` for each job |
 
 The first F-q capture recorded lost-runner form 2.
 Its only failure annotation is `The operation was canceled.`, no step concluded `failure`, and the log contains the runner's shutdown line.
 It also exposed a probe race: the script returned after signalling the listener, and the next step printed `after the probe` before shutdown reached the worker.
 This capture proves the classifier's input shape, not that the probe leaves subsequent steps undone.
-The probe must remain in its step after the signal, and a second capture must prove that correction.
+The corrected capture, run 47561861623 and job 145804728034, recorded form 2 again.
+The probe stayed in its step after the signal, and `After the probe` was skipped.
+The log contains no `after the probe` output.
+
+The first F-w capture used a plain shell call to the pool wait instead of production's `exec` call.
+Both jobs were in the wait step when `gh api --method POST repos/cybermonklabs/legion/actions/runs/47560694560/cancel` ran at 2026-12-05T20:02:13Z.
+Neither log contains a stopped-harness report or the early failed-count line.
+Both annotation lists identify a whole-run cancellation, so these raw jobs are CL4 witnesses, not CL7 positives.
