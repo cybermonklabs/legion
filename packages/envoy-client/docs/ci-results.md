@@ -118,7 +118,7 @@ and with `--json` alike).
 ## A run Dispatch reads
 
 `ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>`, a zip of the one
+of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
 file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
 itself, with its own GitHub App, once the run completes. It reads a push run of
 `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
