@@ -194,10 +194,11 @@ window, and set the matrix's measurements and budgets from the new reading by th
 leg that ends by itself above a lane's `slowest_seconds` is read the same way: it moves the
 slowest, and the budgets follow it, so a budget never rests on a margin its own window breaks.
 
-Many of the 31 runs above were pull-request runs, and a push to a pull request now starts no run:
-the workflow has no `pull_request` trigger ([below](#why-a-pull-request-starts-no-run)). A new
-reading comes from the weekly scheduled run on main, and from a run started by hand on a branch
-with `gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
+Of the 31 runs above, 26 were pull-request runs and 5 were started by hand, and a push to a pull
+request now starts no run: the workflow has no `pull_request` trigger
+([below](#why-a-pull-request-starts-no-run)). A new reading comes from the weekly scheduled run on
+main, and from a run started by hand on a branch with
+`gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
 workflow, the tool or either preload gets a run before its merge.
 
 ## Why a pull request starts no run
