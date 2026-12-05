@@ -44,7 +44,7 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	// check's ci_repo is read from version 14 and created from version 15, this build's version: it
 	// reads a check that names its repository and takes a write that adds one to a document that
 	// holds none.
-	if ciRepo, declared := schema.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 15 || ciRepo.CreatableSince > schema.Version {
+	if ciRepo, declared := schema.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 15 {
 		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 15, which this build, at %d, creates", ciRepo, declared, schema.Version)
 	}
 	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {

@@ -31,16 +31,15 @@ type ciRepoCreatedCheck struct {
 	} `json:"pass_stands"`
 }
 
-// ciRepoCreatedSubject is one subject of a check's pass_stands: the head it is at, its answer, and
-// the CI read at that head.
+// ciRepoCreatedSubject is one subject of a check's pass_stands: the head it is at and the CI read
+// at that head.
 type ciRepoCreatedSubject struct {
 	Basis struct {
 		Commit      string `json:"commit"`
 		PullRequest *int   `json:"pull_request"`
 		Repo        string `json:"repo"`
 	} `json:"basis"`
-	Answer string `json:"answer"`
-	CI     *struct {
+	CI *struct {
 		State  string `json:"state"`
 		Commit string `json:"commit"`
 		Repo   string `json:"repo"`

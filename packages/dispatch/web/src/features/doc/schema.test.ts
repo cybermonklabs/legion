@@ -119,19 +119,14 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(ciRepo).since);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["ci_repo"]);
-  expect(schemaCreatable(withoutCIRepo(compiledBlockSchema))).toBeLessThan(
-    versionsOf(ciRepo).since
-  );
-  expect(schemaCreatable(withoutCIRepo(compiledBlockSchema))).toBe(versionsOf(merges).since);
+  const compiledWithoutCIRepo = withoutCIRepo(compiledBlockSchema);
+  expect(schemaCreatable(compiledWithoutCIRepo)).toBeLessThan(versionsOf(ciRepo).since);
+  expect(schemaCreatable(compiledWithoutCIRepo)).toBe(versionsOf(merges).since);
   const newestFirst = ["merges", "owner", "parent"];
   const nextCreated = [owner, parent, subject];
   for (const [index, name] of newestFirst.entries()) {
     const creatable = schemaCreatable(
-      withoutAttributes(
-        withoutCIRepo(compiledBlockSchema),
-        "plan_task",
-        newestFirst.slice(0, index + 1)
-      )
+      withoutAttributes(compiledWithoutCIRepo, "plan_task", newestFirst.slice(0, index + 1))
     );
     expect(creatable).toBeLessThan(versionsOf(task.attributes[name]).since);
     expect(creatable).toBe(versionsOf(nextCreated[index]).since);
@@ -173,10 +168,9 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
   const next = raisedByOne(compiledBlockSchema);
   expect(schemaCreatable(next)).toBe(versionsOf(ciRepo).since);
   expect(schemaCreatable(withoutCIRepo(next))).toBe(versionsOf(planRole).since);
-  expect(schemaCreatable(withoutCIRepo(withoutTheNewBlocks(next)))).toBe(versionsOf(merges).since);
-  expect(schemaCreatable(withoutCIRepo(withoutTheNewBlocks(next)))).toBeLessThan(
-    versionsOf(planRole).since
-  );
+  const nextWithNeither = schemaCreatable(withoutCIRepo(withoutTheNewBlocks(next)));
+  expect(nextWithNeither).toBe(versionsOf(merges).since);
+  expect(nextWithNeither).toBeLessThan(versionsOf(planRole).since);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
