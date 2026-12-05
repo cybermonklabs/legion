@@ -588,7 +588,7 @@ func UnholdableNames(session, sessionFile string) []Hold {
 //
 // A name of the current session the store answered as this claim's is kept and not asked again
 // while the claim records that session: the enrollment that follows a registration asks nothing
-// more, forgetSession empties the cache (Machine.heldNames), and an operator's release takes out
+// more, forgetMemory empties the cache (Machine.heldNames), and an operator's release takes out
 // of it every name it frees (ReleaseNames). A refusal is asked again every time, because an
 // operator settles a name held for no claim by recording its rightful holder, and that claim's
 // next decision on this same machine must see it. A hold that would take the claim past
@@ -713,9 +713,8 @@ func IsSessionHeldElsewhere(err error) bool {
 	return errors.As(err, &held)
 }
 
-// mayForget is nil when the claim may clear the session it records (forgetSession, retry's fresh
-// session), and otherwise why not. A claim holding its session, or recording none, forgets as
-// before and asks nothing more (R9).
+// mayForget is nil when the claim may clear the session it records, and otherwise why not. A claim
+// holding its session, or recording none, forgets and asks nothing more.
 //
 // A claim that records a session it does not hold is the one the outbox withholds its role's
 // messages from (HoldsItsSession), and only while it records that session: once the session is
@@ -735,10 +734,7 @@ func IsSessionHeldElsewhere(err error) bool {
 // daemon, since a pod or pane stopped by hand is relaunched under the same id (Machine.died).
 //
 // The lookup is one bounded call (Timeouts.RPC) inside the decision, on a claim with no process,
-// so nothing else of this claim waits behind it but whoever asked: an operator's forget or
-// retry, the controller keeper's retry, a workflow start row's (review round 16 of #4220, #66),
-// or the project controller's own launch, whose replacement of a failing or an old session asks
-// it once (replaceEndedSession, else replaceAgedSession, dispatch://INFRA-2045 R1 and R3).
+// so nothing else of this claim waits behind it but whoever asked.
 func (m *Machine) mayForget(ctx context.Context, request string) error {
 	session := m.claim.Session
 	if session == "" {

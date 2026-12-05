@@ -320,8 +320,8 @@ type releaseDatabase struct {
 // check read the rows after it. It holds every upgrade to the same results, so a caller states
 // only its release: the upgrade applies what the database lacks and what is numbered after its
 // newest, records every embedded version once, leaves the newest embedded the store's version, and
-// leaves the outbox taking a queue_timeline_read row, the kind 20261203151000 inserts above every
-// release's newest.
+// leaves the outbox taking a queue_timeline_read row, the kind 20261203151000 inserts, which no
+// database here recorded.
 func upgradeFrom(t *testing.T, release releaseDatabase) {
 	t.Helper()
 	ctx := context.Background()
@@ -474,17 +474,19 @@ const mainsAppliedSequence = 20261121170714
 // publication's row stands. Main's database at 399b1872 holds a row of each of the forty kinds
 // its check admits, project_controller_publish of 20261201022639, close_read and
 // close_wait_publish of 20261201223437 and merge_read of 20261201223438 among them, and main's
-// database at 0f5434c8 holds a row of each of the forty-one kinds its outbox_kinds table admits,
-// task_branch among them: on both, every pending row stands through the upgrade. This branch's
-// database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
-// 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
-// 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
-// leaves the row as it was, running no step (migration_20261117034837_test.go). Its database at
-// dc73ab2f7f06 holds an experiment's draw as the release before 20261123165139 writes one, and the
-// upgrade leaves the row of no group, its plan the empty word (migration_20261123165139_test.go).
-// Its database at 8af2e555670f holds a ready claim and a failed one, each with a start failure, as
-// the release before 20261123212127 writes them, and the upgrade empties the ready claim's and
-// keeps the failed one's (migration_20261123212127_test.go).
+// databases at 0f5434c8 and at fd32b27c each hold a row of each of the forty-one kinds their
+// outbox_kinds table admits, task_branch among them: on all three, every pending row stands
+// through the upgrade. Main's newest at fd32b27c, 20261204000300_delivery_branch, stands above
+// 20261203151000, so that upgrade inserts queue_timeline_read below the newest version its
+// database recorded. This branch's database at 10e98a85ef53 holds a row of the copy of Dispatch's
+// issues as the release before 20261121170714 writes one, and the upgrade gives it applied_seq at
+// 0. Its database at 03ac783258da holds a phases row as the release before 20261117034837 writes
+// one, and the upgrade leaves the row as it was, running no step (migration_20261117034837_test.go).
+// Its database at dc73ab2f7f06 holds an experiment's draw as the release before 20261123165139
+// writes one, and the upgrade leaves the row of no group, its plan the empty word
+// (migration_20261123165139_test.go). Its database at 8af2e555670f holds a ready claim and a failed
+// one, each with a start failure, as the release before 20261123212127 writes them, and the upgrade
+// empties the ready claim's and keeps the failed one's (migration_20261123212127_test.go).
 //
 // Each database is built from the migrations numbered up to its own newest alone, less those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -510,6 +512,27 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			}
 		}
 	}
+	// queueTableKinds writes a row of each kind main's outbox_kinds table admits, and
+	// tableKindsStand reads main's newest of them after the upgrade: the seed and the check of a
+	// database main migrated through 20261203030347_outbox_kinds.
+	queueTableKinds := func(t *testing.T, store *Store) {
+		kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
+		if len(kinds) == 0 {
+			t.Fatal("main's outbox_kinds table holds no kind")
+		}
+		for _, kind := range kinds {
+			if err := queueRowOfKind(store, kind); err != nil {
+				t.Fatalf("queue the %s row main's outbox_kinds admits: %v", kind, err)
+			}
+		}
+		t.Logf("main's database holds a row of each of the %d kinds its outbox_kinds table admits", len(kinds))
+	}
+	tableKindsStand := func(t *testing.T, store *Store) {
+		const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read', 'task_branch') order by kind`
+		if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish", "task_branch"}; !slices.Equal(got, want) {
+			t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
+		}
+	}
 	// readmittedApprovalArtifactVersion is cybermonklabs/legion#3712's 20261122212816, the document
 	// a kept approval names (readmitted_approvals.artifact), which main recorded after dc18a1fed31c;
 	// no test file of its own declares it.
@@ -525,8 +548,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// after d8bc146d6044 numbered below controllerPublicationRevisionVersion.
 	const stackedCheckWaitsVersion = 20261130100000
 	// admitsBySignals is each migration of admission by signals below the newest of main's
-	// databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at 399b1872 and at 0f5434c8,
-	// none of which main recorded; 20261203151000 stands above them all.
+	// databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at 399b1872, at 0f5434c8 and at
+	// fd32b27c, none of which main recorded; 20261203151000 stands above them all but fd32b27c's.
 	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
 		signalDeadlinesVersion, signalSettingsVersion}
 	for _, release := range []releaseDatabase{
@@ -645,24 +668,15 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at 0f5434c8",
 			newest: migrations.OutboxKinds,
 			lacks:  admitsBySignals,
-			seed: func(t *testing.T, store *Store) {
-				kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
-				if len(kinds) == 0 {
-					t.Fatal("main's outbox_kinds table holds no kind")
-				}
-				for _, kind := range kinds {
-					if err := queueRowOfKind(store, kind); err != nil {
-						t.Fatalf("queue the %s row main's outbox_kinds admits: %v", kind, err)
-					}
-				}
-				t.Logf("main's database holds a row of each of the %d kinds its outbox_kinds table admits", len(kinds))
-			},
-			check: func(t *testing.T, store *Store) {
-				const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read', 'task_branch') order by kind`
-				if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish", "task_branch"}; !slices.Equal(got, want) {
-					t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
-				}
-			},
+			seed:   queueTableKinds,
+			check:  tableKindsStand,
+		},
+		{
+			name:   "main at fd32b27c",
+			newest: deliveryBranchVersion,
+			lacks:  append([]int{queueTimelineReadKindVersion}, admitsBySignals...),
+			seed:   queueTableKinds,
+			check:  tableKindsStand,
 		},
 		{
 			name:   "this branch at 10e98a85ef53",

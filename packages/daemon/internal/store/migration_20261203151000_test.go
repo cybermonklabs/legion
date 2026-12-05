@@ -78,11 +78,11 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 
 // A rollback of a store that the release that admits by signals migrated runs this release's seven
 // ways back in the order docs/kubernetes.md gives in "Rolling back the release that admits by
-// signals", its steps 1 to 7, and the two after them, 20261203085337_phase_step_key's and then
-// 20261203030347_outbox_kinds', in the order of that file's line for this release among its order
-// lines, the one that begins "A rollback of a store that the release that admits by signals
-// migrated" and names this test. After each chain 1 to k and the roll forward (Migrate), the
-// outbox must take a row of every lane kind (laneKinds) and every verifying kind
+// signals", its steps 1 to 7, and then the ways back of the releases below them, newest first,
+// through 20261203030347_outbox_kinds', in the order of that file's line for this release among
+// its order lines, the one that begins "A rollback of a store that the release that admits by
+// signals migrated" and names this test. After each chain 1 to k and the roll forward (Migrate),
+// the outbox must take a row of every lane kind (laneKinds) and every verifying kind
 // (verifyingOutboxKinds), with a row of every one of them queued before the chain.
 //
 // The two controls check what happens when 20261203151000's way back omits either statement:
@@ -105,8 +105,13 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{approvalAsksVersion, approvalAsksRelease},
 		{queueEventsVersion, queueEventsRelease},
 		{memoryKillsVersion, memoryKillsRelease},
-		// Going on past this release's seven ways back: the two releases below them, newest first,
-		// as docs/kubernetes.md's line for this release orders them.
+		// Going on past this release's seven ways back: the releases below them, newest first, as
+		// docs/kubernetes.md's line for this release orders them.
+		{deliveryBranchVersion, "the delivery branch's release"},
+		{waitedStartsVersion, waitedStartsRelease},
+		{stepWaitVersion, stepWaitRelease},
+		{taskHeldVersion, taskHeldRelease},
+		{claimSessionAgentVersion, claimSessionAgentRelease},
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
 	}

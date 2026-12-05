@@ -196,7 +196,7 @@ test("R2: the Pager takes its size from the page - compact and comfortable draw 
 
 test("R2: the SelectionBar takes its size from the page - compact and comfortable draw different classes", () => {
   const bar = (size: ControlSize) => (
-    <SelectionBar count={2} label="Selected rows" size={size}>
+    <SelectionBar count={2} label="Selected rows" marked={() => []} size={size}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
