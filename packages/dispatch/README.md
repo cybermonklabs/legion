@@ -910,8 +910,10 @@ the read each load's first rows came from. It takes the inputs, waits and resume
 `priority-list-production.sh` above, whose fleet and probe steps it shares through
 `e2e/acceptance/lib.sh`; it stops after 21 loads took over 1,000 ms for that read by the
 browser's clock, exits 1 over 200 ms at p90 or on a read with no `limit` of at most 200, and 2
-where the page shows the sign-in screen (`the page is not signed in with the bearer`). A look that
-replays a probe prints `paged: not read back`, since the access log keeps no query.
+where the page shows the sign-in screen (`the page is not signed in with the bearer`). The access
+log keeps no query, so the probe's last line carries the `paged:` verdict its browser saw as
+`PROBE_PAGED=yes` or `no` beside `PROBE_ID`, `PROBE_AT` and `PROBE_STOPPED`; a look that replays a
+probe takes all four and prints the same `paged:` line from `PROBE_PAGED`.
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and the browser run.
 

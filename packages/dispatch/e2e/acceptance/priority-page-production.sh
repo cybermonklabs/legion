@@ -7,10 +7,11 @@
 #
 # Inputs, as priority-list-production.sh takes them: DISPATCH_URL (the deployed Dispatch),
 # DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read here and never printed), MERGE_SHA
-# and LOGGING_PROJECT; from an earlier look FLEET_SINCE and FLEET_COMMIT, and PROBE_ID, PROBE_AT
-# and PROBE_STOPPED, all three or none, with which the look loads nothing and reads back that
-# probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets, turns each test of
-# a commit around and skips the three-hour wait. It runs where Playwright's Chromium is installed.
+# and LOGGING_PROJECT; from an earlier look FLEET_SINCE and FLEET_COMMIT, and PROBE_ID, PROBE_AT,
+# PROBE_STOPPED and PROBE_PAGED, all four or none, with which the look loads nothing and reads back
+# that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets, turns each
+# test of a commit around and skips the three-hour wait. It runs where Playwright's Chromium is
+# installed.
 #
 # A look: the fleet steps of lib.sh (`fleet_serves_merge`): /healthz's `fleet_commit` carries
 # MERGE_SHA and the fleet has served it for three hours; then the priority with the most issues
@@ -24,18 +25,20 @@
 #
 # Output: `priority <id>: <n> issues`; `navigation to the first row: p90 N ms over M loads`;
 # `paged: every read behind the first rows carries a limit of at most 200` or `paged: a read behind
-# the first rows carries no limit`; `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<none or
-# loads:n>`; and from the log `the first rows: p90 N ms over M loads, at most 200 ms` (only with
-# every line) or `…, over 200 ms`, or `the first rows: stopped after M loads, K of them over 200 ms
-# on the server`. A look that replays a probe reads no request's query, which the access log
-# leaves out, so it prints `paged: not read back`; the look that sent the probe printed it. A look
-# that waits ends on the line that names what the next look takes, as priority-list-production.sh's.
+# the first rows carries no limit`; `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<none or loads:n>
+# PROBE_PAGED=<yes or no>`; and from the log `the first rows: p90 N ms over M loads, at most 200 ms`
+# (only with every line) or `…, over 200 ms`, or `the first rows: stopped after M loads, K of them
+# over 200 ms on the server`. The access log keeps no request's query, so a look that replays a
+# probe cannot read whether its reads were paged: the probe carries the verdict its browser saw in
+# PROBE_PAGED, and the replay prints the same `paged:` line from it. A look that waits ends on the
+# line that names what the next look takes, as priority-list-production.sh's.
 #
 # Exit codes: 0 the first rows' read at most 200 ms and paged; 1 over 200 ms, a read with no limit
 # of at most 200, or a line whose status is not 200; 2 the look cannot measure (an input unset or
-# malformed, the page not signed in with the bearer, a browser run that fails, a load whose reads
-# are not one, a `gcloud logging read` that fails, no line of the probe after 10 minutes, a probe
-# id of another build); 3 a look that waits. Exit 1 comes before exit 3.
+# malformed, PROBE_PAGED other than yes or no or apart from the probe's other three values, the
+# page not signed in with the bearer, a browser run that fails, a load whose reads are not one, a
+# `gcloud logging read` that fails, no line of the probe after 10 minutes, a probe id of another
+# build); 3 a look that waits. Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -44,7 +47,8 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=<deployed Dispatch> DISPATCH_TOKEN=<agent bearer> MERGE_SHA=<merge commit> \
          LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time> FLEET_COMMIT=<commit>] \
-         [PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>] [BEFORE_DEPLOY=1] \
+         [PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value> PROBE_PAGED=<yes or no>] \
+         [BEFORE_DEPLOY=1] \
          priority-page-production.sh      (from packages/dispatch)
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; each time as
        this script prints one, YYYY-MM-DDTHH:MM:SSZ)
@@ -80,11 +84,30 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
+# paged_line: the `paged:` verdict, yes or no in `paged`, which the probe's browser run reads off
+# each load's requests and a look that replays the probe takes from PROBE_PAGED.
+paged_line() {
+  if [[ "$paged" == yes ]]; then
+    printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
+  else
+    printf 'paged: a read behind the first rows carries no limit\n'
+  fi
+}
+
+case "${PROBE_PAGED:-}" in
+  '' | yes | no) ;;
+  *) cannot_measure "PROBE_PAGED is $PROBE_PAGED, not yes or no, as the line that ends a look prints it" ;;
+esac
 probe_inputs
-paged=''
 if ((replay)); then
+  [[ -n "${PROBE_PAGED:-}" ]] ||
+    cannot_measure "PROBE_ID, PROBE_AT, PROBE_STOPPED and PROBE_PAGED come together, as the line that ends a look prints them"
   probe_replays
+  paged="$PROBE_PAGED"
+  paged_line
 else
+  [[ -z "${PROBE_PAGED:-}" ]] ||
+    cannot_measure "PROBE_PAGED comes with PROBE_ID, PROBE_AT and PROBE_STOPPED, as the line that ends a look prints them"
   fleet_serves_merge "$fleet_wait_s"
   readonly fleet
 
@@ -130,15 +153,14 @@ else
   if jq -e --argjson most "$most_rows" '.loads | all(.limits | all(. != null and . >= 1 and . <= $most))' \
     "$work/browser.json" >/dev/null; then
     paged=yes
-    printf 'paged: every read behind the first rows carries a limit of at most %d\n' "$most_rows"
   else
     paged=no
-    printf 'paged: a read behind the first rows carries no limit\n'
   fi
+  paged_line
   stopped="$(jq -r 'if .stopped == null then "none" else "loads:\(.stopped)" end' "$work/browser.json")"
-  printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' "$probe_id" "$probe_at" "$stopped"
+  printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s PROBE_PAGED=%s\n' "$probe_id" "$probe_at" "$stopped" "$paged"
 fi
-readonly probe_id probe_at probe_at_s stopped
+readonly probe_id probe_at probe_at_s stopped paged
 if [[ "$stopped" == none ]]; then sent=$reads_per_form; else sent=$((10#${stopped#*:})); fi
 readonly sent
 
@@ -182,8 +204,6 @@ done
 ((held > 0)) ||
   cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
 printf 'the log holds %d lines of probe %s, of the %d loads it sent\n' "$held" "$probe_id" "$sent"
-[[ -n "$paged" ]] ||
-  printf 'paged: not read back: a look that replays a probe reads no query, which the access log leaves out\n'
 
 failed=0 missing=0 restart=0
 over_bound() {
@@ -228,8 +248,8 @@ fi
 if ((missing)); then
   now_s="$(now)"
   if ((now_s < probe_at_s + log_window_s)); then
-    printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' \
-      "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped"
+    printf 'read again at or after %s with PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s PROBE_PAGED=%s\n' \
+      "$(stamp $((now_s + 600)))" "$probe_id" "$probe_at" "$stopped" "$paged"
   else
     printf 'the lines of probe %s the log lacks are lost: two hours have passed since PROBE_AT\n' "$probe_id"
     printf 'read again at or after %s with no PROBE_ID\n' "$(stamp $((now_s + 3600)))"

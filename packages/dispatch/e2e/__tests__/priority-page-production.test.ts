@@ -174,7 +174,10 @@ const passing = [
   /^paged: every read behind the first rows carries a limit of at most 200$/,
 ];
 
-const probeLine = /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+)$/;
+/** The line that ends a probe: its id, when it began, where it stopped, and the paged verdict its
+ *  browser saw, each a value the next look takes. */
+const probeLine =
+  /^PROBE_ID=([0-9a-f]{40}\/[0-9a-f]{16}) PROBE_AT=(\S+) PROBE_STOPPED=(\S+) PROBE_PAGED=(\S+)$/;
 
 test(
   "a fleet that does not carry the merge waits, and loads nothing",
@@ -223,6 +226,7 @@ test(
     expect(run.lines).toContain("the first rows: p90 180 ms over 200 loads, at most 200 ms");
     const probe = run.lines.map((text) => probeLine.exec(text)).find((found) => found !== null);
     expect(probe?.[3]).toBe("none");
+    expect(probe?.[4]).toBe("yes");
     // The browser run names each load by the probe's own id, and loads the largest priority.
     expect(run.bunx).toHaveLength(1);
     expect(run.bunx[0]).toStartWith(`priority-page-production/${probe?.[1]} largest-priority `);
@@ -241,6 +245,8 @@ test(
       });
       expect(run.code, said(run)).toBe(1);
       expect(run.lines).toContain("paged: a read behind the first rows carries no limit");
+      const probe = run.lines.map((text) => probeLine.exec(text)).find((found) => found !== null);
+      expect(probe?.[4]).toBe("no");
     }
   },
   rowLimit("short")
@@ -283,32 +289,99 @@ test(
       log: times(21, line(1500)),
     });
     expect(run.code, said(run)).toBe(1);
-    expect(run.lines.find((text) => probeLine.test(text))).toEndWith("PROBE_STOPPED=loads:21");
+    expect(run.lines.find((text) => probeLine.test(text))).toEndWith(
+      "PROBE_STOPPED=loads:21 PROBE_PAGED=yes"
+    );
     expect(run.lines).toContain("the first rows: p90 1500 ms over 21 loads, over 200 ms");
   },
   rowLimit("short")
 );
 
+/** The values of an earlier probe of the fleet's commit, ten minutes ago, as a replay takes them. */
+const replayed = () => ({
+  PROBE_ID: `${fleetSha}/0123456789abcdef`,
+  PROBE_AT: stamp(Math.floor(Date.now() / 1000) - 600),
+  PROBE_STOPPED: "none",
+});
+
 test(
-  "a look that replays a probe sends and loads nothing, and reads its lines back",
+  "a look that replays a probe sends and loads nothing, reads its lines back, and prints the paged verdict the probe carried",
   async () => {
-    const id = `${fleetSha}/0123456789abcdef`;
-    const at = stamp(Math.floor(Date.now() / 1000) - 600);
     const run = await look(
       "replay",
       { sendsNothing: true, log: distinct.map((ms) => line(ms)) },
-      { PROBE_ID: id, PROBE_AT: at, PROBE_STOPPED: "none" }
+      { ...replayed(), PROBE_PAGED: "yes" }
     );
     expect(run.code, said(run)).toBe(0);
     expect(run.curl).toEqual([]);
     expect(run.bunx).toEqual([]);
-    expect(run.lines).toContain("the first rows: p90 180 ms over 200 loads, at most 200 ms");
-    expect(run.lines).toContain(
-      "paged: not read back: a look that replays a probe reads no query, which the access log leaves out"
-    );
+    for (const pattern of passing)
+      expect(
+        run.lines.some((text) => pattern.test(text)),
+        said(run)
+      ).toBe(true);
   },
   rowLimit("short")
 );
+
+test(
+  "a replay of a probe whose reads were not paged prints that they carry no limit, and fails",
+  async () => {
+    const run = await look(
+      "replay unpaged",
+      { sendsNothing: true, log: distinct.map((ms) => line(ms)) },
+      { ...replayed(), PROBE_PAGED: "no" }
+    );
+    expect(run.code, said(run)).toBe(1);
+    expect(run.lines).toContain("paged: a read behind the first rows carries no limit");
+    expect(run.lines).toContain("the first rows: p90 180 ms over 200 loads, at most 200 ms");
+    expect(run.curl).toEqual([]);
+    expect(run.bunx).toEqual([]);
+  },
+  rowLimit("short")
+);
+
+// PROBE_PAGED is one of the probe's four values: a value the line that ends a look never prints,
+// one given without the other three, and the other three given without it, each cannot measure,
+// and the look sends and loads nothing.
+for (const [label, inputs, reason] of [
+  [
+    "a PROBE_PAGED other than yes or no",
+    { ...replayed(), PROBE_PAGED: "maybe" },
+    "PROBE_PAGED is maybe, not yes or no",
+  ],
+  [
+    "a PROBE_PAGED without PROBE_ID, PROBE_AT and PROBE_STOPPED",
+    { PROBE_PAGED: "yes" },
+    "PROBE_PAGED comes with PROBE_ID, PROBE_AT and PROBE_STOPPED",
+  ],
+  [
+    "a PROBE_PAGED with PROBE_ID alone",
+    { PROBE_ID: replayed().PROBE_ID, PROBE_PAGED: "yes" },
+    "PROBE_ID, PROBE_AT and PROBE_STOPPED come together",
+  ],
+  [
+    "PROBE_ID, PROBE_AT and PROBE_STOPPED without PROBE_PAGED",
+    replayed(),
+    "PROBE_ID, PROBE_AT, PROBE_STOPPED and PROBE_PAGED come together",
+  ],
+] as const) {
+  test(
+    `${label} cannot measure, and the look sends and loads nothing`,
+    async () => {
+      const run = await look(`refused ${label}`, { sendsNothing: true }, inputs);
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes(reason),
+          sent: run.curl.length + run.bunx.length,
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true, sent: 0 });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "lines the log lacks are read again every 30 s, and a look still lacking them waits for them",
@@ -322,7 +395,7 @@ test(
     expect(run.sleeps).toEqual(times(20, "30"));
     expect(run.lines).toContain("the first rows: 150 of the 200 loads sent are in the log");
     expect(run.lines.at(-1)).toMatch(
-      /^read again at or after \S+ with PROBE_ID=\S+ PROBE_AT=\S+ PROBE_STOPPED=none$/
+      /^read again at or after \S+ with PROBE_ID=\S+ PROBE_AT=\S+ PROBE_STOPPED=none PROBE_PAGED=yes$/
     );
   },
   rowLimit("short")
