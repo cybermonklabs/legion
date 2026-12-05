@@ -139,19 +139,20 @@ The same rule holds back every open pull request whose head saw none of this wor
 since it merged: such a head has no `private-names` row, and a required check with no row never
 passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ruleset requires the
 name and without it right after, lists the open pull requests into main whose ready,
-same-repository head carries no `private-names` check run and edits each body once (an HTML
-comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow and large-pr-label.yaml (whose job skips), not ci.yaml or pr-title.yaml, so no suite runs
-again and no pull request leaves the queue; but a body edit selects the edit job, which reports
-`pr-title`, not `private-names`, so it no longer gives the head a `private-names` row, which a
-change of the base into main does. It passes over a pull request on a `legion/<KEY>`
+same-repository head carries no `private-names` check run and that are not in the merge queue,
+which a change of base would take them out of, and changes each one's base, alone, to a branch
+it makes at main's tip and back to main. The return into main runs the scan job, and neither
+change runs ci.yaml. The change away runs pr-title.yaml on the merge into that branch, so the
+sweep then runs the edit job's repair helper on the head (the section on why the edit job holds
+`actions: write`). It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push that
-answers its review. An approved one is edited all the same: main keeps an approval across
+answers its review. An approved one is moved all the same: main keeps an approval across
 pushes (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its
 head before the merge. A tracked pull request approved after the sweep with no push since this
 workflow merged takes the check from a second run of the sweep, so the sweep is run again until
-its `--dry-run` would edit none. Its header says what it reads and when it stops.
+its `--dry-run` would move none. Its header says what it reads, how it restores a base and when
+it stops.
 
 The scan job skips a fork's pull request, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
