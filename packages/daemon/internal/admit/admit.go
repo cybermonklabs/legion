@@ -4585,7 +4585,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				send = raiseArchitectEntry
 			}
 		}
-		if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, entry.Entry) {
+		if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
 			continue
 		}
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.Generation, held.issue.Phase, c.State) {
@@ -4655,7 +4655,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 			row = record.PhaseRowOf(rows, held.role)
 		}
 		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Step: held.step, Row: row, Send: send,
-			Given: workflow.GivenEntry(run)})
+			Given: workflow.GivenEntry(run, held.role)})
 	}
 	return owed, nil
 }

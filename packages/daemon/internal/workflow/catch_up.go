@@ -378,7 +378,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	row := phaseRowIn(workers.rows, issue, scope.walk, role)
-	if OwedEntry(run, *root, row.Entry) {
+	if OwedEntry(run, *root, role, row.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, scope, role, row, &workers, startMarks{}); err != nil {
 			return err
 		}

@@ -220,18 +220,20 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The wake each claim's own view names, read from the one list the state names under
 	// `wakesWaiting`, so a claim view and that list report the same wake (api.ClaimWakes).
 	claimWakes := api.ClaimWakes(in.Wakes)
-	// The entry each claim was last queued a task of, by its token (supervise.Claim.GivenEntry),
-	// and beside it the claim's handshake of the last entry it was queued a task of
-	// (supervise.Claim.Handshake): the numbers and the two times an issue's view shows beside the
-	// entry its phases row names. An issue's view reads them off the claim of the worker on the
-	// role's step (record.WorkerClaim over the issue's phases rows): the claim the role's row names
-	// while that row runs a step of the issue's plan, and otherwise the role's own claim, which is
-	// the claim the admission pass weighs. Two claims can hold one role — the agent of a key on a
-	// step of another role, beside that role's own claim of an earlier version of the plan — so
-	// the issue and the role do not name the claim, and the worker's token does.
-	entries := make(map[claim.Token]claimEntry, len(in.Claims))
+	// The claim each token names (supervise.Claim), whose entry of a role it was last queued a task
+	// of (supervise.Claim.GivenEntryOf) and whose handshake of the last entry of its own role it
+	// was queued a task of (supervise.Claim.Handshake) are the numbers and the two times an issue's
+	// view shows beside the entry its phases row names. An issue's view reads them off the claim of
+	// the worker on the role's step (record.WorkerClaim over the issue's phases rows): the claim the
+	// role's row names while that row runs a step of the issue's plan, and otherwise the role's own
+	// claim, which is the claim the admission pass weighs. Two claims can hold one role — the agent
+	// of a key on a step of another role, beside that role's own claim of an earlier version of the
+	// plan — so the issue and the role do not name the claim, and the worker's token does; and one
+	// claim can work two roles, so the claim does not name the entry, and the role does
+	// (claimEntry).
+	claimsByToken := make(map[claim.Token]supervise.Claim, len(in.Claims))
 	for _, current := range in.Claims {
-		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
+		claimsByToken[current.Token] = current
 	}
 	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
 	// Dispatch project key); "" for a key that spells none, whose worker lookup then reaches no
@@ -396,7 +398,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			if err != nil {
 				return claimEntry{}
 			}
-			return entries[token]
+			held, found := claimsByToken[token]
+			if !found {
+				return claimEntry{}
+			}
+			return entryOf(held, role)
 		}
 		if role != "" {
 			var step record.RunningStep
@@ -1084,14 +1090,25 @@ func quietTrees(own []record.Issue, claims []supervise.Claim, now time.Time) map
 	return record.QuietTrees(own, record.TreeClaimsOf(claims), now)
 }
 
-// claimEntry is what one claim says of its entry: the entry it was last queued a task of
-// (supervise.Claim.GivenEntry), and its handshake of the last entry it was queued a task of
-// (supervise.Claim.Handshake), the zero handshake where it was queued none. The projection holds
-// one per claim, by its token, and reads the one of the claim that works a role's step
-// (record.WorkerClaim).
+// claimEntry is what one claim says of its entry of a role: the entry of that role it was last
+// queued a task of (supervise.Claim.GivenEntryOf), and its handshake of the last entry it was
+// queued a task of (supervise.Claim.Handshake), the zero handshake where it was queued none. The
+// projection reads the one of the claim that works a role's step (record.WorkerClaim), for that
+// step's role (entryOf).
 type claimEntry struct {
 	given     int64
 	handshake supervise.EntryHandshake
+}
+
+// entryOf is what c says of its entry of role (claimEntry). The handshake is the claim's own
+// role's (supervise.Claim.Handshake), so a role other than c's own reads none: entries are numbered
+// per role, and the times of the claim's own role's entry are no times of another's.
+func entryOf(c supervise.Claim, role claim.Role) claimEntry {
+	entry := claimEntry{given: c.GivenEntryOf(role)}
+	if supervise.OwnRole(c.Role, role) {
+		entry.handshake = c.Handshake
+	}
+	return entry
 }
 
 // handshakeTimes is the two times of the handshake h as the view of an issue at generation

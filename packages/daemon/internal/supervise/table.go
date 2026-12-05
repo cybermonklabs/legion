@@ -860,8 +860,15 @@ type RequestDeliver struct {
 	// task of no entry — an operator's own, and every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them) — names none, and leaves the entry the
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
-	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
+	// has already been queued a task of (Claim.GivenEntryOf, of Role below) queues nothing
+	// (queue).
 	Entry int64
+	// Role is the role of the step the task is of (record.SuperviseRequest.Role), whose entries
+	// Entry is numbered among. The claim weighs Entry against what it was given of that role
+	// alone (Claim.GivenEntryOf), since a claim whose agent works steps of two roles holds the
+	// entries of each apart (Claim.RoleEntries). "" names none, and is read as the claim's own
+	// role, as an operator's own task and the daemon's own are.
+	Role claim.Role
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
 	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row

@@ -223,8 +223,8 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	fact intake.WorkerSilent, now time.Time,
 ) error {
 	issue := s.issue
-	given := run.Claim.GivenEntry
-	behind := OwedEntry(run, root, row.Entry)
+	given := GivenEntry(run, fact.Role)
+	behind := OwedEntry(run, root, fact.Role, row.Entry)
 	if behind {
 		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, nil, startMarks{}); err != nil {
 			return err

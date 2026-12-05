@@ -719,9 +719,9 @@ func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, clai
 		case holder.Token == rootArchitect.Token:
 			told[key] = memberTelling{state: workflow.NewsYouAnswer}
 		case holder.Role == claim.RoleArchitect:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Entry), architect: holder.Issue.Key}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), architect: holder.Issue.Key}
 		default:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Entry)}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry)}
 		}
 	}
 	return told, nil

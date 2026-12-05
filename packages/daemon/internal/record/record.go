@@ -4739,11 +4739,20 @@ type RoleClaim struct {
 	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
 	// a claim that is not retired now, which is the only state that reader looks at.
 	RetiredAtWriteMark int64
-	// GivenEntry is the phase entry of the last task this claim was queued
+	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
+	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
+	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
+	Role claim.Role
+	// GivenEntry is the phase entry of the last task of the claim's own role this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
 	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it.
+	// row names — one owed that entry's work — from one already holding it, through
+	// GivenEntryOf.
 	GivenEntry int64
+	// RoleEntries is what the claim records of the entries of each other role whose step's task it
+	// was queued (supervise.Claim.RoleEntries, claims.role_entries), none for a claim that works
+	// its own role alone.
+	RoleEntries supervise.RoleEntries
 	// LastReady is when the claim's agent last said it could be prompted (supervise.Claim.LastReady,
 	// last_ready), and the zero time for a claim whose agent never has. The ready of every launch
 	// writes it, a relaunch's included (supervise's ready). Its readers are the first stall arm
@@ -4768,6 +4777,15 @@ type RoleClaim struct {
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
 	Pending   *supervise.Delivery
+}
+
+// GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
+// GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role
+// whose task it was never queued. Every reader that weighs a run's claim against a role's entry
+// reads it for that role, so a claim whose agent works steps of two roles is never weighed against
+// the other role's entry.
+func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
+	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
 // HeldForCyberPolicy is whether the claim is held for OpenAI's cyber-policy refusal, by the rule

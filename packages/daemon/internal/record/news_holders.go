@@ -441,11 +441,14 @@ func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHo
 }
 
 // RecordedClaimTakesNews is NewsClaimTakes over a claim as the record holds it (RoleClaim), nil
-// for a role the record holds no claim of, which takes no news.
-func RecordedClaimTakesNews(held *RoleClaim, entry int64) bool {
+// for a role the record holds no claim of, which takes no news. role is the role of the holder's
+// step, whose entry the claim's given entry of that same role is weighed against
+// (RoleClaim.GivenEntryOf): a claim whose agent works steps of two roles was given each role's
+// entries apart.
+func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool {
 	if held == nil {
 		return false
 	}
 	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntry, entry, held.State, holds)
+	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State, holds)
 }

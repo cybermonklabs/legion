@@ -3748,7 +3748,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// row's entry travels with it too, the number the start's own transaction raised on the
 		// role's phases row (record.PhaseRow.Entry): it is what the completion this task's turn
 		// reports is held to (intake.EntryFence), and what says a later row carrying the same
-		// entry queues no second task of it (supervise.Claim.GivenEntry). A start that hands
+		// entry queues no second task of it (supervise.Claim.GivenEntryOf). The row's role travels
+		// with the entry (supervise.RequestDeliver.Role), since entries are numbered per role and
+		// the claim weighs the entry against what it was given of that role alone: a keyed agent
+		// works the steps of two roles in one claim. A start that hands
 		// the role the work of the entry its row already names travels with the mark that
 		// says so (record.SuperviseRequest.ResendEntry), and the claim takes its task though
 		// it was given that entry. A check start's look and check instance travel the same way:
@@ -3814,7 +3817,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
-				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
+				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
 				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch}
@@ -3982,9 +3985,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// (supervise.Machine.EntryGiven): the claim was given that work, so the difference
 			// between the entry the role's phases row names and the entry its claim was given
 			// closes without a second task reaching the worker. Where the delivery that queued
-			// that task recorded the entry already — supervise's queue writes Claim.GivenEntry in
-			// the transaction that writes the delivery — EntryGiven leaves the number where it
-			// stands, since it only rises.
+			// that task recorded the entry already — supervise's queue writes the entry of the
+			// task's role in the transaction that writes the delivery — EntryGiven leaves the
+			// number where it stands, since it only rises. The task the claim holds is of this
+			// row's entry only where it is of this row's role too (supervise.Claim.HoldsEntryOf):
+			// a task of another role carrying the same number is no work of this row's entry.
 			//
 			// A start of a later entry, whose task the claim is still working, records nothing.
 			// That claim was given the earlier entry's work and no other, and recording this row's
@@ -4005,8 +4010,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			//
 			// The gave flag below stays false either way, since what it answers is whether the
 			// task was handed over (settleKept), not whether the entry was recorded.
-			if payload.Entry > 0 && held.Pending.Entry == payload.Entry {
-				if err := machine.EntryGiven(ctx, payload.Entry); err != nil {
+			if held.HoldsEntryOf(payload.Role, payload.Entry) {
+				if err := machine.EntryGiven(ctx, payload.Role, payload.Entry); err != nil {
 					return fmt.Errorf("record entry %d as given to claim %s: %w", payload.Entry, token, err)
 				}
 			}
@@ -5757,7 +5762,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 		if err != nil {
 			return startNews{}, false, err
 		}
-		if why := newsOnlyRefusal(machine, found, own.Entry); why != "" {
+		if why := newsOnlyRefusal(machine, found, payload.Role, own.Entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "why", why)
 			return startNews{}, true, nil

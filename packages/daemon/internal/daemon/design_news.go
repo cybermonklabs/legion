@@ -540,7 +540,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			starts = append(starts, owners[owner])
 		}
 		for _, start := range starts {
-			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Entry) {
+			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role, Generation: start.Issue.Generation, News: true}

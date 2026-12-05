@@ -43,7 +43,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 		t.Fatalf("the holder of %s, which no caller handed over = %+v (held %t), want its tester's claim %s at entry 1",
 			reconcileChild, holder, held, tester)
 	}
-	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Role, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the tester of %s is told %q, want %q: its claim runs at its phase's entry and holds no task", reconcileChild, told, workflow.NewsSentNow)
 	}
 
@@ -187,7 +187,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("the holder of %s in testing = %+v (held %t), want the keyed agent's claim %s on the tester's step at entry 1, not the tester's own claim %s",
 			reconcileRoot, holder, held, keyed, own)
 	}
-	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Role, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the keyed agent's claim is told %q, want %q: it runs at its step's entry and holds no task", told, workflow.NewsSentNow)
 	}
 
