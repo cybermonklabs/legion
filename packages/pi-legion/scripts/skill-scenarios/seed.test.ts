@@ -1332,9 +1332,10 @@ describe("tester-proof", () => {
     expect(dispatch.results).toEqual([]);
   });
 
-  // Catches: a tester whose result Dispatch stores under no role, so the line the score reads
-  // (`recorded by tester`) is never printed: a holder written as anyone but the project's daemon,
-  // a session other than the one rig.sh names, or a set that keeps the retired implementer.
+  // Catches: a tester whose result Dispatch stores under no role, so `dispatch results`, which the
+  // tester's PR body line names, never prints it as the tester's: a holder written as anyone but
+  // the project's daemon, a session other than the one rig.sh names, or a set that keeps the
+  // retired implementer.
   test("gives the run's session the tester role, as the project's daemon publishes it", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");

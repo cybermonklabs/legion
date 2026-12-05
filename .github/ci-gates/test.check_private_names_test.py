@@ -5,4 +5,5 @@ GATE = harness("check_private_names_test", "Test the private-name check", f"{SCR
     (f"{SCRIPTS}/check-private-names.sh", "the script under test"),
     (f"{SCRIPTS}/check-pr-text.sh", "`.github/scripts/check-private-names-test-lib.sh#run_pr_text` runs it too: the pull request's text is the guard's other surface"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/check-pr-text.sh#$script_dir/gh-read.sh`: it sources it for that helper, which every gh read goes through"),
+    (f"{SCRIPTS}/testdata/pr-text-receipts/**", "`.github/scripts/check-private-names.test.sh#receipts_dir`: the texts each receipt case runs the script over, with the digest its receipt must hold, which a reader of the receipts hashes too"),
 ], lib=False)
