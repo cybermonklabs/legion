@@ -195,9 +195,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
 actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores no
+Dispatch build: the earlier builds it runs are Bazel targets its tests hold (the two-build section
+below says how).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -567,25 +567,25 @@ It also holds the refusals, the three jobs' starts, and that no other gate tests
 ## A dispatch that names a previous build runs the two-build job alone
 
 `gh workflow run ci.yaml --ref <tag or branch> -f two-builds-previous=<commit or tag>` runs the
-dispatch-two-builds job alone, with that commit as its previous build in place of the newest
-legion-envoy-v* release in main's history. release-envoy-listener.yaml's release_publish
-dispatches it at each legion-envoy-v* tag it pushes, naming the release before that one
+dispatch-two-builds job alone, with that commit as its previous build in place of the release
+packages/envoy/scripts/dispatch-previous-build-commit.txt pins. release-envoy-listener.yaml's
+release_publish dispatches it at each legion-envoy-v* tag it pushes, naming the release before
+that one
 (.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed),
 so every release commit carries a run that paired it with the release before it. The deployment
 repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
 new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
-prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
-build".
+prints the earlier release's commit as PREVIOUS_COMMIT, in the environment of each step after
+"Pin the previous build the dispatch names".
 
 Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
 v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
 by its filter at 9 release commits, and at 3 more it passed beside an older release than the one
 before (its group's base predated that release's tag): legion-envoy-v35.50.0 beside v35.48.1,
 v35.51.0 beside v35.49.0, v35.42.0 beside v35.41.0. A dispatch at a release's commit without the
-input cannot pair it either: once the release is tagged it is the newest release in its own
-history, so `--previous-release`, the resolve the job runs without the input, names the release itself
-(workflow_dispatch run 46190613120 at legion-envoy-v35.53.0's commit 66566668d5 named 66566668d5),
-and a tag dispatch selects every job, about 100 of them, any of which can fail the run.
+input cannot pair it either: the pin at that commit names the release that was pinned when the
+commit merged, which need not be the release before it, and a tag dispatch selects every job,
+about 100 of them, any of which can fail the run.
 
 The changes job's scope step writes `two_builds_alone=true` and `every_job` empty on a
 `workflow_dispatch` that names the input. Every Bazel step and "Say what decided each slow suite on
@@ -598,11 +598,13 @@ main, whose `ci-ok` is the bypass check's and sets every other `ci-ok` on main's
 `every-job`, which asks for the opposite. `ci-router-outputs.test.sh` and `bazel/bazel-select.test.sh`
 hold all of this.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
-run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
---commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
-legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
-dispatch-two-builds-same admits no dispatch, so the run skips it.
+run. Its step "Pin the previous build the dispatch names" resolves it in the history the job
+fetched, refuses a commit outside the history of HEAD or older than legion-envoy-v30.11.0, prints
+the release tags at it, and writes the commit and the sha256 of GitHub's archive of it into the
+checkout's dispatch-previous-build-commit.txt before any Bazel command, so the previous build
+(//packages/envoy/scripts:dispatch_previous_build) and the tests that hold it run against that
+commit, under the key that commit's pin gives them. The `if:` of dispatch-two-builds-same admits
+no dispatch, so the run skips it.
 
 ## The commit a change is measured against
 
@@ -2785,36 +2787,34 @@ which is what a rolling release runs, and drives each build's CLI, stored docume
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
-legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
-(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
-which needs main's history and the release tags, and builds it from `git archive`. The job checks
-out its own commit alone and then fetches main and the release tags with their history but none
-of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
-the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
-2-minute budget in three merge groups that day (the workflow's comment has the numbers).
-The first-rollout row runs the first-rollout build instead, the newest release before the first
-that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
-resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
-it the same way.
-Each build is cached by its commit and the hash of the script that built it. The script removes
-the archive it built in (src/) once it has copied the parts out, since the test reads only those
-parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
-carried before left nothing out: actions/cache resolves its list with @actions/glob and
-`implicitDescendants: false`, so `<dir>` yields that one directory and tar archives it whole (a
-round trip of a `!` line under a listed directory kept every file it named: run 45722872215, job
-139585272669). The job restores each and
-saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds both on a push to
-main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
-ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
-request and merge group reads; its dispatch-builds-superseded job then deletes main's older
-entries of each build and every entry of it on any other ref. The job saved them itself before,
-in the scope of its run's own ref, where a merge group's entry is read by no later run and a pull
-request's by that pull request alone: on 2026-11-23 25 such entries held 12.2 GB of the
-repository's 25 GB cache and main held none, and on 2026-11-22 308 of 351 successful jobs built
-the previous release again (107 s at the median, against 11 s to restore it). A run that resolves
-a release main holds no entry of (one tagged minutes ago, or an older one a pull request's merge
-base still names) builds it. Each row's NATS runs in its own test process (internal/testnats), so the job
+each, and the earlier builds are built here first. Most rows run the previous build, the release
+packages/envoy/scripts/dispatch-previous-build-commit.txt pins, or the commit a dispatch names
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); the first-rollout row
+runs the first-rollout build instead, the newest release before the first that registers its
+schema numbers, which packages/envoy/scripts/dispatch-first-rollout-commit.txt pins.
+Each pin file holds the commit and the sha256 of GitHub's archive of it. Each release is a Bazel
+build target, //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build:
+the repository rule dispatch_release_source (bazel/dispatch/repositories.bzl) downloads the
+archive with that sha256, so Bazel's repository cache holds it, and the rule dispatch_build
+(bazel/dispatch/defs.bzl) runs build-dispatch-build.sh on it with the Go SDK and the Bun Bazel
+fetched, and declares the built directory as its output. Neither build holds the other's pin, so
+a new pin runs that build alone; neither carries no-cache, so a served build serves the tests
+that hold it. The tests hold their builds in their data: //packages/envoy/cmd/dispatch:dispatch_test
+under --config=twobuild both, the browser targets //packages/dispatch:e2e_cross_build_previous
+and :e2e_cross_build_first_rollout one each, and dispatch-browser's multiprocess target
+//packages/dispatch:e2e_multiprocess the previous build, which they read from their runfiles;
+nothing reaches them through --test_env. Which commit a pin may name is held where a pin is written:
+release-envoy-listener.yaml's release_publish pushes the branch release-pin/<tag>, which writes each
+release it tags into the previous pin and whose pull request the deployment's Legion controller opens
+(.github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-branch-that-pins-the-previous-dispatch-build),
+and a dispatch's pin step writes the commit
+it names; each refuses a commit older than legion-envoy-v30.11.0. The job checks out its own
+commit alone and then fetches main and the release tags with their history but none of their
+files (`--filter=blob:none`), which the pin step and the check of the first-rollout tag read: the
+whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its 2-minute
+budget in three merge groups that day (the workflow's comment has the numbers). That check fails
+when the tag legion-envoy-v30.20.2 names another commit than the first-rollout pin's.
+Each row's NATS runs in its own test process (internal/testnats), so the job
 needs no container runtime of its own. Then the browser half
 (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
@@ -2824,15 +2824,17 @@ a directory of its own beneath e2e/test-results, which a run empties when it sta
 (packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
 and the rows get a database of their own, since they truncate it. The called file's
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
-build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
-says why).
+build, under --config=twobuild-same, whose dispatch_test holds
+//packages/envoy/scripts:dispatch_head_build, the same rule's build of this tree's own files in
+place of a release's archive; it runs beside this job and not after it, on the runs its own `if:`
+admits (that job's comment says why).
 
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 dispatch-browser.yaml's multiprocess job does. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+The earlier builds are Bazel actions with caches of their own, so the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
@@ -2843,10 +2845,6 @@ go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, whi
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
-modules and the compiled dependencies match, while the tree's own packages, built from the
-script's `git archive` directory, compile again, since without -trimpath Go keys a package
-outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 

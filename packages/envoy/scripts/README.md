@@ -1808,44 +1808,48 @@ DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare
 
 ## build-dispatch-build.sh
 
-Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
-on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
+Builds one Dispatch build into a directory, for the two-build test (`cmd/dispatch/twobuild_*_test.go`,
+`go test -tags twobuild`), which runs it beside this tree on one Postgres and one NATS, and for the
+browser suite's cross-build run (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which
+drives one build's page against the other build's server. It is the one action of the Bazel rule
+`dispatch_build` (`bazel/dispatch/defs.bzl`), which builds three targets of this package:
+
+- `:dispatch_previous_build`, the release `dispatch-previous-build-commit.txt` pins;
+- `:dispatch_first_rollout_build`, the release `dispatch-first-rollout-commit.txt` pins;
+- `:dispatch_head_build`, this tree, from the files of it the target names.
+
+Each pin file holds a commit and the sha256 of GitHub's archive of it,
+`https://github.com/cybermonklabs/legion/archive/<commit>.tar.gz`, on two lines; Bazel downloads the
+archive with that sha256 (`dispatch_release_source`, `bazel/dispatch/repositories.bzl`), so its
+repository cache holds it. The script builds each part as the commit's own image build does:
 `bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
-with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+source's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
+with `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `-trimpath`, `-buildvcs=false` and
+`-ldflags "-X main.buildCommit=<commit>"`, the pin's commit, with the go and the Bun Bazel fetched;
+`bun run build:web` is stamped with the same commit (`DISPATCH_BUILD=<commit>`). So the output is a
+function of the inputs, and the remote cache serves it to the tests that hold it.
 
 ```bash
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+bazel build //packages/envoy/scripts:dispatch_previous_build
+bazel cquery --output=files //packages/envoy/scripts:dispatch_previous_build   # where it is
+bazel test --config=twobuild //packages/envoy/cmd/dispatch:dispatch_test       # the suite beside it
 ```
 
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
-`git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
-builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
-can run as the earlier side: that release carries migration 0117, from which two builds share one
-database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
-the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers. `<dir>` must be absent or empty, or already
-hold a complete build of the same commit, which the script leaves as it is. It then holds
-`envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
-`bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
-
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
-its cache of the build by before it builds.
-
-```bash
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
-```
+The script itself takes `(--archive <tar.gz> | --files <list>) --commit-file <file> --out <dir>`,
+with `--go <go>` and `--bun <bun>`, and reads no git history. The browser suite's retention walk
+(`packages/dispatch/e2e/tools/retention-pair.ts`) runs it too, on the `git archive` of each release
+it builds. Which commit a pin may name is held
+where a pin is written, by `.github/workflows/release-envoy-listener.yaml`'s pin step and by
+`.github/workflows/ci-job-dispatch-two-builds.yaml`'s step for a dispatch that names a previous
+build: no release older than `legion-envoy-v30.11.0`, the oldest build either test can run as the
+earlier side. That release carries migration 0117, from which two builds share one database, and
+migration 20261111210103, after which every project it creates must name a default assignee
+(`cmd/dispatch/README.md`, "Database migrations"); it serves on a socket handed to it, which the
+browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of its
+servers. `<dir>` must be absent or empty. It then holds `envoy-dispatch`, `web/` (the web app),
+`dispatch.js` (the `dispatch` command, run as `bun dispatch.js`), `pmdoc/testdata/corpus/`,
+`pmdoc/schema/blocks.json` and `text/testdata/` from the source, and `COMMIT`, the commit, written
+last. Point `DISPATCH_PREVIOUS_BUILD` at it to run the two-build test outside Bazel.
 
 ## Measuring the related-item check on a project's duplicates
 

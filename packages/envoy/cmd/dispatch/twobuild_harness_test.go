@@ -15,26 +15,33 @@
 // file is the harness every twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
-// DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
-// that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
-// runs another earlier build instead, the first-rollout build named by
-// DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
-// run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
+// DISPATCH_PREVIOUS_BUILD. Under Bazel's twobuild configuration the test target holds that build
+// (//packages/envoy/scripts:dispatch_previous_build, the release dispatch-previous-build-commit.txt
+// pins) and the variable names its runfiles path; a run outside Bazel names a directory. The suite
+// skips only when that variable is unset; a directory it names that lacks a part fails the suite,
+// naming the parts it lacks. One row of the transition file runs another earlier build instead,
+// the first-rollout build named by DISPATCH_FIRST_ROLLOUT_BUILD
+// (//packages/envoy/scripts:dispatch_first_rollout_build), on the same terms, and fails when that
+// build is of another commit than the one dispatch-first-rollout-commit.txt pins
+// (firstRolloutRelease). The current side is this tree: its server from cmdtest.Build, its CLI run
+// as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// polls, tens of seconds each. That job runs this suite under --config=twobuild, whose test target
+// holds the two earlier builds, and again under --config=twobuild-same, with this tree's own build
+// (//packages/envoy/scripts:dispatch_head_build) as the previous build.
 
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -57,15 +64,88 @@ const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 // runs as its earlier build.
 const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 
+// firstRolloutPin is the pin file of the first-rollout build, from this package's directory: the
+// commit of the release tagged legion-envoy-v30.20.2 and the sha256 of GitHub's archive of it, on
+// two lines. Bazel fetches the build's source with both (dispatch_release_source in
+// bazel/dispatch/repositories.bzl), the test target holds the file under the twobuild
+// configuration, and a run outside Bazel reads it in the checkout.
+var firstRolloutPin = filepath.Join("..", "..", "scripts", "dispatch-first-rollout-commit.txt")
+
+// pinnedCommit and pinnedSHA256 are the two lines of a pin file.
+var (
+	pinnedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pinnedSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// readPin answers the commit and the sha256 a pin file holds, or what is wrong with it.
+func readPin(path string) (commit, digest string, err error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", fmt.Errorf("read the pin file: %w", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("%s holds %d lines; a pin file holds two, the commit and then the sha256 of GitHub's archive of it", path, len(lines))
+	}
+	if !pinnedCommit.MatchString(lines[0]) {
+		return "", "", fmt.Errorf("the first line of %s is %q, not a commit of 40 lower-case hex", path, lines[0])
+	}
+	if !pinnedSHA256.MatchString(lines[1]) {
+		return "", "", fmt.Errorf("the second line of %s is %q, not a sha256 of 64 lower-case hex", path, lines[1])
+	}
+	return lines[0], lines[1], nil
+}
+
 // firstRolloutRelease is the commit of the first-rollout build, the release tagged
-// legion-envoy-v30.20.2. It is the newest release before the fleet columns (migration
-// 20261101030537_server_processes_schema), which legion-envoy-v30.21.0 is the first to carry and
-// to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
-// 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
-// lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
-// which that job gives the browser run against the first-rollout build.
-const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
+// legion-envoy-v30.20.2, as firstRolloutPin holds it. It is the newest release before the fleet
+// columns (migration 20261101030537_server_processes_schema), which legion-envoy-v30.21.0 is the
+// first to carry and to register its schema numbers in (cybermonklabs/legion#2461): a process of it
+// reads as version 0 in the fleet, which is the first rollout of those numbers. The tag is
+// lightweight, and a lightweight tag can be moved, so the pin is the commit. The same file gives
+// that commit to the first-rollout build itself, to DISPATCH_E2E_FIRST_ROLLOUT_COMMIT of the
+// browser run against it, and to the dispatch-two-builds job's check of the tag.
+func firstRolloutRelease(t *testing.T) string {
+	t.Helper()
+	commit, _, err := readPin(firstRolloutPin)
+	if err != nil {
+		t.Fatalf("the first-rollout pin: %v", err)
+	}
+	return commit
+}
+
+// TestTheFirstRolloutPinIsTheCommitAndTheSha256OfItsArchive reads the first-rollout pin as
+// firstRolloutRelease does, and holds readPin to refusing each other shape of the file by name,
+// so a pin the build could not fetch fails here, before a row needs the build.
+func TestTheFirstRolloutPinIsTheCommitAndTheSha256OfItsArchive(t *testing.T) {
+	commit, digest, err := readPin(firstRolloutPin)
+	if err != nil {
+		t.Fatalf("the first-rollout pin: %v", err)
+	}
+	if got := firstRolloutRelease(t); got != commit {
+		t.Fatalf("firstRolloutRelease is %s, and %s's first line is %s", got, firstRolloutPin, commit)
+	}
+	t.Logf("%s pins commit %s, whose archive's sha256 is %s", firstRolloutPin, commit, digest)
+
+	const commitLine, digestLine = "edb69e0d7588ec037847182e74a04a343a0664c9", "594432d0d08bfebbac98e10f9c8d50f9ff15bfcb0b7aa4058426ef47c8228540"
+	for _, refused := range []struct{ name, text, want string }{
+		{"the commit alone", commitLine + "\n", "holds 1 lines"},
+		{"a third line", commitLine + "\n" + digestLine + "\nlegion-envoy-v30.20.2\n", "holds 3 lines"},
+		{"a tag for the commit", "legion-envoy-v30.20.2\n" + digestLine + "\n", "not a commit of 40 lower-case hex"},
+		{"an upper-case sha256", commitLine + "\n" + strings.ToUpper(digestLine) + "\n", "not a sha256 of 64 lower-case hex"},
+		{"an empty file", "", "holds 1 lines"},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pin.txt")
+			if err := os.WriteFile(path, []byte(refused.text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := readPin(path)
+			if err == nil || !strings.Contains(err.Error(), refused.want) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("readPin(%q) = %v; want an error naming %s that says %q", refused.text, err, path, refused.want)
+			}
+		})
+	}
+}
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
@@ -93,34 +173,39 @@ type previousBuild struct {
 // DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openBuild(t, previousBuildVariable, "--previous-release")
+	return openBuild(t, previousBuildVariable, "//packages/envoy/scripts:dispatch_previous_build")
 }
 
 // openFirstRolloutBuild also fails the test when the build's COMMIT is another commit than
 // firstRolloutRelease, before any server starts.
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
-	buildArguments := "--commit " + firstRolloutRelease
-	build := openBuild(t, firstRolloutBuildVariable, buildArguments)
-	if build.commit != firstRolloutRelease {
-		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
+	const target = "//packages/envoy/scripts:dispatch_first_rollout_build"
+	build := openBuild(t, firstRolloutBuildVariable, target)
+	if release := firstRolloutRelease(t); build.commit != release {
+		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (%s). Build it again: bazel build %s.",
+			firstRolloutBuildVariable, build.dir, build.commit, release, firstRolloutPin, target)
 	}
 	return build
 }
 
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
+// openBuild reads the build the variable names: a directory, or under Bazel the build's runfiles
+// path ($(rlocationpath) of target, which the test target's env gives under the twobuild
+// configuration), which is relative and read under TEST_SRCDIR. It skips the test when the
+// variable is unset, naming the target that builds it, and fails it when the directory the
 // variable names lacks any part a row reads.
-func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
+func openBuild(t *testing.T, variable, target string) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
-		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
-			variable, buildArguments, variable)
+		t.Skipf("%s is unset. Run the suite with `bazel test --config=twobuild //packages/envoy/cmd/dispatch:dispatch_test`, whose target holds %s, or set %s to the directory `bazel build %s` writes.",
+			variable, target, variable, target)
 	}
 	if dir == "" {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
+	}
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(dir) {
+		dir = filepath.Join(runfiles, dir)
 	}
 	var missing []string
 	for _, part := range previousBuildParts {
@@ -137,8 +222,8 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		}
 	}
 	if len(missing) > 0 {
-		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
-			variable, dir, strings.Join(missing, ", "), buildArguments)
+		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again: bazel build %s.",
+			variable, dir, strings.Join(missing, ", "), target)
 	}
 	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {

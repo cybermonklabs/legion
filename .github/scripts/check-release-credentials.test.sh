@@ -2,7 +2,8 @@
 # Tests for `check-release-credentials.sh`: a job of the three release workflows or the image
 # candidate promoter that holds a
 # credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs the one push command (a release's push-tag);
+# the deploy key only in the env of a step that runs one of the push commands (a release's
+# push-tag, or push-pin, which pushes the branch that moves the two-build tests' previous build);
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
@@ -720,7 +721,7 @@ mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          pe
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin\$")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
@@ -1480,7 +1481,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
@@ -1767,5 +1768,31 @@ check "names the key in a job that runs dependency code, at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
+
+echo "case: the deploy key in the env of a step that runs the checkout's release-push.sh push-pin"
+# The pin step of release-envoy-listener.yaml's release_publish pushes the branch that moves the
+# two-build tests' previous build with the deploy key, beside git and curl: the key is allowed there
+# as in a push-tag step, and nothing else of the step's lines decides it.
+root=$(fixture publish-push-pin)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n          git commit -q -m pin\n          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "names no deploy key site" "$(is "$(contains "$out" 'names secrets.DEPLOY_KEY')" false)"
+
+echo "case: the deploy key in a step that runs push-pin through ./, which is no longer the checkout's"
+root=$(fixture publish-push-pin-dot-slash)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: ./.github/scripts/release-push.sh push-pin "$TAG"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the deploy key in the step" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Pin this release' env.DEPLOY_KEY; ")"
+
+echo "case: the deploy key in a step that runs another release-push.sh command named like a push"
+root=$(fixture publish-push-other)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pins "$TAG"\'\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the deploy key in the step" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Pin this release' env.DEPLOY_KEY; ")"
 
 summary "check-release-credentials.sh"

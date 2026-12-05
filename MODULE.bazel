@@ -81,3 +81,26 @@ tool_row_fixture(
     golden = "//tools/bazelci/pins:testdata/rows.golden.json",
     rows = "//tools/bazelci/pins:testdata/rows.yaml",
 )
+
+# The Dispatch releases the two-build tests run beside this tree (bazel/dispatch/repositories.bzl):
+# GitHub's archive of the commit each pin file names, held to the sha256 the same file names, which
+# //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build build.
+# dispatch_release_source_mismatch is the rule's own test's: a scratch pin whose sha256 the file
+# served in place of the archive does not have (//bazel/dispatch:source_digest_mismatch_test).
+dispatch_release_source = use_repo_rule("//bazel/dispatch:repositories.bzl", "dispatch_release_source")
+
+dispatch_release_source(
+    name = "dispatch_previous_source",
+    pin = "//packages/envoy/scripts:dispatch-previous-build-commit.txt",
+)
+
+dispatch_release_source(
+    name = "dispatch_first_rollout_source",
+    pin = "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+)
+
+dispatch_release_source(
+    name = "dispatch_release_source_mismatch",
+    archive = "//bazel/dispatch:testdata/archive.txt",
+    pin = "//bazel/dispatch:testdata/mismatch-pin.txt",
+)

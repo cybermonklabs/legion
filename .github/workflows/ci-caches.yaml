@@ -4,10 +4,8 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
-# Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
-# `all` alone.
+# `only: bazel`, the Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on
+# either choice, and every other job on `all` alone.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -16,15 +14,13 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
-          two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
-          Bazel fill alone (bazel-units,
+          all runs every job. bazel runs the Bazel fill alone (bazel-units,
           bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
           of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
           spec-check entries from main, as a merge group does, so the fill saves none of them on the
           branch.
         type: choice
-        options: [all, dispatch-builds, bazel]
+        options: [all, bazel]
         default: all
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
@@ -33,7 +29,7 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
+# Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
 # why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
@@ -845,131 +841,6 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
-  # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
-  dispatch-builds:
-    # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
-    # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
-    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
-    runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22); two misses at most per run.
-    timeout-minutes: 30
-    outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
-      previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
-      first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-    steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      - uses: ./.github/actions/setup-bun
-
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
-      - name: Resolve the previous build's commit
-        id: previous
-        run: |
-          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-      - id: dispatch-previous
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-          lookup-only: true
-
-      - name: Build the previous build
-        if: steps.dispatch-previous.outputs.cache-hit != 'true'
-        env:
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
-
-      - if: steps.dispatch-previous.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
-
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
-        id: first-rollout
-        run: |
-          commit=$(yq -r '.jobs["dispatch-two-builds"].env.FIRST_ROLLOUT_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets FIRST_ROLLOUT_COMMIT to '$commit', not a full commit sha"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-      - id: dispatch-first-rollout
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-first-rollout
-          key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
-          lookup-only: true
-
-      - name: Build the first-rollout build
-        if: steps.dispatch-first-rollout.outputs.cache-hit != 'true'
-        env:
-          FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
-          DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
-
-      - if: steps.dispatch-first-rollout.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-first-rollout
-          key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-
-  # The entries of the two Dispatch builds this repository keeps no more.
-  # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
-  dispatch-builds-superseded:
-    needs: dispatch-builds
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        build: [previous, first-rollout]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: write
-    steps:
-      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
-      # public, so the checkout needs no scope beyond the one the deletes need.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.dispatch-builds.outputs[matrix.build] != ''
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Delete this Dispatch build's entries older than main's, and every other ref's
-        if: needs.dispatch-builds.outputs[matrix.build] != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
-          REF: ${{ github.ref }}
-        run: .github/scripts/cache-superseded.sh build
-
   # The elan home airlock-lean restores, keyed on the content of the lean-toolchain the model names.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
@@ -1012,7 +883,6 @@ jobs:
   # architecture (matrix), read from the units the workflows write.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
-    if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -1038,7 +908,6 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units
-    if: inputs.only != 'dispatch-builds'
     strategy:
       fail-fast: false
       matrix:
@@ -1089,7 +958,7 @@ jobs:
   # repository cache if one platform of bazel-repository failed.
   bazel:
     needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && inputs.only != 'dispatch-builds' && needs.bazel-units.result == 'success' }}
+    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

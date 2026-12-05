@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The two-build tests' earlier Dispatch builds are Bazel targets with a declared output:
+  `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build` build
+  GitHub's archive of the commit `scripts/dispatch-previous-build-commit.txt` and
+  `scripts/dispatch-first-rollout-commit.txt` pin, each file holding the commit and the sha256 of
+  that archive, and `:dispatch_head_build` builds this tree's own files for
+  `--config=twobuild-same`. `scripts/build-dispatch-build.sh` is the one action of those targets: it
+  takes `(--archive <tar.gz> | --files <list>) --commit-file <file> --out <dir>`, reads no git
+  history, and builds with `GOTOOLCHAIN=local`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`,
+  so its output is a function of its inputs; `--previous-release`, `--commit` and `--resolve` are
+  gone. `go test -tags twobuild ./cmd/dispatch` under Bazel's `--config=twobuild` finds both
+  earlier builds in its runfiles, and outside Bazel still reads `DISPATCH_PREVIOUS_BUILD` and
+  `DISPATCH_FIRST_ROLLOUT_BUILD`; the first-rollout commit it holds a build to is the pin file's.
+time: 2026-12-05T23:00:00Z
+custom:
+    Issue: INFRA-7803

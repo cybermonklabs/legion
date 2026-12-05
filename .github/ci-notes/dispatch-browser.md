@@ -98,16 +98,16 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,048 s                21 min     18   2,409 s, 40 min 9 s         40, 9 s short
   alone            5 s        62 s    141 s                3 min      3   1,135 s, 18 min 55 s        18, 55 s short
-  multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
+  multiprocess     2 s        43 s    431 s                9 min     10   1,941 s, 32 min 21 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
+The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous release's build, //packages/envoy/scripts:dispatch_previous_build, which the target holds in its data and reads from its runfiles, and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
-Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
+Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 276 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 18 minutes, the least its legs' longest runs allow: a 17-minute bound cut a leg at 1,020 s, the legs run up to 1,048 s, and 21 minutes (the longest plus 15 per cent) is more than the hang guard its own section derives.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
@@ -285,9 +285,9 @@ bundle beside the SPA's sources. The artifact name carries no `github.run_attemp
 the [same reason as the binaries artifact](#why-the-binaries-artifacts-name-holds-no-run-attempt).
 
 It builds the one bundle every lane serves and no second one. The two-process job's two-builds
-step serves a B that is no build of this source: the previous release's web dist, which that job
-restores or builds itself
-(.github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-the-previous-build-and-builds-it-on-a-miss),
+step serves a B that is no build of this source: the previous release's web dist, which Bazel
+builds (//packages/envoy/scripts:dispatch_previous_build,
+.github/ci-notes/dispatch-browser.md#which-release-the-two-process-job-takes-as-the-previous-build),
 and every other two-process step serves this bundle from both processes. Until that step, the
 job built a second bundle of this source under another build id, read by its rows alone, so it
 built that one itself rather than taking it from here: an artifact of it would have been the same
@@ -1316,30 +1316,31 @@ and the placement counted at 1 s: 135 + 45 + 1 = 181 s for the steps without a b
 144795569993 (run 47255389186, main, 2026-12-04, 4 min 23 s whole) it took 47 s, beside 73 s
 for the dashboard step, 13 s for the sign-in step, 10 s for the install and 13 s for the pull.
 
-The job runs six steps more now: the fetch of main's history, the resolve, the restore and the
-build of the previous release, the retention tool and the two-builds step. The first four are the
-dispatch-two-builds job's steps of the same names, run the same way, so they count at that job's
-figures. Over its 13 jobs that concluded success in the 100 newest completed ci.yaml runs, read
-on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be read), the fetch
-took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
-at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
-two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
-release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
-above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
-Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
-that figure as well, and the rule in this file's head takes the measured maximum, so the 140 s
-stays while no run measures a miss above it.
+The job runs four steps more now: the fetch of main's history, the Bazel build of the previous
+release (//packages/envoy/scripts:dispatch_previous_build), the retention tool and the two-builds
+step. The fetch is the dispatch-two-builds job's step of the same name, run the same way, so it
+counts at that job's figures: over its 13 jobs that concluded success in the 100 newest completed
+ci.yaml runs, read on 2026-12-04 (created 05:17Z to 06:23Z; the jobs of one more run could not be
+read), it took at most 5 s, inside the 2 minutes its loop carries. The build of the previous
+release has no budget of its own, as the Bazel steps after it have none. Until it was a Bazel
+target, a script built that release on a miss of a cache entry: 0 or 1 s on the 11 of those runs
+whose restore hit, and 77 s and 84 s on the two that missed (jobs 144851068039 and 144852503953).
+A miss counts at 140 s, the build of one release (legion-envoy-v35.108.1) in a two-CPU pod on
+2026-12-04, which is above both misses and above the 107 s median of 2026-11-22. Run 47309483970
+(job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below that figure as
+well, and the rule in this file's head takes the measured maximum, so the 140 s stays while no run
+measures a miss above it.
 The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
 their own sections give.
 
-So the steps without a budget count at 135 + 1 + 1 + 3 + 140 = 280 s: every other step, the
-placement, the resolve, the restore and a missed build. The job is 2 + 2 + 2 + 3 + 4 + 2 + 5 +
-4 + 2 min - the fetch, the two downloads, the retention, the install, the connections, the
-two-builds, the dashboard and the sign-in steps - plus 280 s and 120 s, 32 min 40 s, rounded up
-to 33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
-are measurements of another machine, two CPUs against the runner's four. Each is above every CI
-reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
-measuring its step above it.
+So the steps without a budget count at 135 + 1 + 140 = 276 s: every other step, the placement and
+a missed build of the previous release. The job is 2 + 2 + 2 + 3 + 4 + 2 + 5 + 4 + 2 min - the
+fetch, the two downloads, the retention, the install, the connections, the two-builds, the
+dashboard and the sign-in steps - plus 276 s and 120 s, 32 min 36 s, rounded up to 33 minutes.
+The pod figures - the missed build, the retention walk and the two-builds rows - are measurements
+of another machine, two CPUs against the runner's four. Each is above every CI reading of its
+step, and the rule takes the measured maximum, so a CI run replaces one only by measuring its step
+above it.
 
 The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
 and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
@@ -1349,19 +1350,19 @@ the budget stays at 4 minutes.
 
 ## Why the two-process job fetches main's history and the release tags
 
-The bounded loop of the dispatch-two-builds jobs' step of the same name
+The bounded loop of the dispatch-two-builds job's step of the same name
 (.github/workflows/ci-job-dispatch-two-builds.yaml), one script both run,
-.github/scripts/fetch-main-history.sh (its test: fetch-main-history.test.sh), for the reason the comment
-above that job's checkout gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main,
-the legion-envoy-v* tags and the history that joins them to HEAD, and the checkout takes this
-commit alone. The step fetches main and the release tags with their history but no file contents
-(--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches a
-release's files only when a build reads them, which a restored build does not. The repository is
-public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s and
-the step 2 minutes, and between attempts it ends every git process and deletes the locks a killed
-git can leave, as that job's does. e2e/tools/retention-pair.ts reads the same history and tags
-(`git merge-base HEAD origin/main`). The fetch took at most 5 s in the dispatch-two-builds jobs
-the job budget's section counts.
+.github/scripts/fetch-main-history.sh (its test: fetch-main-history.test.sh), for the reason the
+comment above that job's checkout gives: the checkout takes this commit alone, and
+e2e/tools/retention-pair.ts reads origin/main, the legion-envoy-v* tags and the history that joins
+them to HEAD (`git merge-base HEAD origin/main`). The step fetches main and the release tags with
+their history but no file contents (--filter=blob:none, and --unshallow on the one-commit
+checkout), and git archive fetches a release's files only when the walk builds that release,
+which a pair with witnesses both ways never asks for. The repository is public, so the fetch
+needs no token and the checkout keeps none. Each attempt carries 30 s and the step 2 minutes, and
+between attempts it ends every git process and deletes the locks a killed git can leave, as that
+job's does. The fetch took at most 5 s in the dispatch-two-builds jobs the job budget's section
+counts.
 
 ## Why the two-process job restores go-envoy-test
 
@@ -1373,26 +1374,23 @@ go-browser-binaries entry, whose objects are `CGO_ENABLED=0` ones. It saves none
 
 ## Which release the two-process job takes as the previous build
 
-The newest legion-envoy-v* release in the history of `git merge-base HEAD origin/main`, the release
-production ran before this change, which `build-dispatch-build.sh --previous-release --resolve`
-prints without building it, so the restore after it can key the entry on its commit. It is the
-release the dispatch-two-builds job takes as its previous build on every run that names none. This
-job names no other: a dispatch that names another previous build runs the dispatch-two-builds job
-alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-
-## Why the two-process job restores the previous build, and builds it on a miss
-
-Restored only, under the key and the path the dispatch-two-builds job restores, written the same:
-.github/workflows/ci-caches.yaml's dispatch-builds job fills that entry in main's scope on each
-push to main and again once a release is tagged, and every pull request and merge group reads it
-(.github/ci-notes/ci-caches.md#the-two-dispatch-builds). check_cache_round_trip in
-.github/scripts/ci_workflow_rules.py holds this restore to that save as it holds that job's. A save
-here would land in the run's own ref, which no later run reads. The build step after it leaves a
-complete restored build as it is, and builds the release on a miss, a release tagged since the
-last push to main among them. Both stand after the go-envoy-test restore, since the build runs go
+The release packages/envoy/scripts/dispatch-previous-build-commit.txt pins, which
+release-envoy-listener.yaml's release_publish moves to each release it tags
+(.github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-branch-that-pins-the-previous-dispatch-build).
+It is the release the dispatch-two-builds job takes as its previous build on every run that names
+none, and the same Bazel target, //packages/envoy/scripts:dispatch_previous_build: GitHub's archive
+of the pinned commit, built by build-dispatch-build.sh with the Go SDK and the Bun Bazel fetched,
+or served by Bazel's cache, whose key holds the pin
+(.github/ci-notes/ci.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts).
+//packages/dispatch:e2e_multiprocess holds that target in its data and reads its `web/` from its
+runfiles, so a new pin runs the browser step again. The step "Build the previous release with
+Bazel" builds it before that step, so the retention step can read its `web/` and `COMMIT`; it
+stands after the go-envoy-test restore, as every step that runs go does
 (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
-The build's `web/` is the dist the two-builds step serves as B; the job runs neither the release's
-server nor its `dispatch` command, which the script builds with it, so a miss pays for those too.
+The job runs neither the release's server nor its `dispatch` command, which the build holds too,
+so a miss pays for those as well. This job names no other previous build: a dispatch that names
+another runs the dispatch-two-builds job alone
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 
 ## Why the two-process job builds contracts
 
@@ -1410,15 +1408,17 @@ packages/dispatch/e2e/tools/retention-pair.ts reads the pair the two-builds step
 tree's web/dist as A and the previous release's `web/` as B, file by file (e2e/two-builds-pair.ts).
 Where each holds a lazily loaded file the other does not hold with the same bytes, a witness each
 way, it builds nothing and its last line is empty. Otherwise it builds the release tags newest
-first, below B's own release, with build-dispatch-build.sh into $RUNNER_TEMP/dispatch-retention,
-and takes the first whose web dist holds witnesses both ways with A; its last line is then that
-build's directory. The step prints the tool's report and hands its last line to the two-builds
-step as DISPATCH_E2E_RETENTION_BUILD, so that step's retention rows roll over the build this step
-took and build nothing inside the browser step's budget, and where the line is empty they skip
-with the pair's verdict as their reason. A walk the tool cannot finish - a candidate whose build
-failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
-and the tool's stderr names each candidate it tried. It stands after the dashboard's placement,
-which it reads, and after the go-envoy-test restore, since a build it starts runs go.
+first, below B's own release, each from the `git archive` of its commit with
+build-dispatch-build.sh, into $RUNNER_TEMP/dispatch-retention, and takes the first whose web dist
+holds witnesses both ways with A; its last line is then that build's directory. The step prints
+the tool's report and hands its last line to the two-builds step as DISPATCH_E2E_RETENTION_BUILD,
+so that step's retention rows roll over the build this step took and build nothing inside the
+browser step's budget, and where the line is empty they skip with the pair's verdict as their
+reason. A walk the tool cannot finish - a candidate whose build failed, or none down to
+legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step, and the tool's stderr names
+each candidate it tried. It stands after the dashboard's placement, which it reads, after the
+Bazel build of the previous release, whose `web/` it reads as B, and after the go-envoy-test
+restore, since a build it starts runs go.
 
 The budget: the previous release paired with this tree measured witnesses both ways, so the tool
 built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in
@@ -1431,9 +1431,9 @@ step's measured maximum, and a run whose walk builds one measures the step.
 A build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
 (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and every chunk that imports the
 entry carries that stamp in its hash. build-dispatch-build.sh sets `DISPATCH_BUILD` to the commit
-it builds, so a release builds to the same bytes in the push to main that fills the cache, in this
-job on a miss, and in each candidate the tool builds, and none of them carries the stamp of the run
-that builds it, which A's dashboard carries (GITHUB_SHA). A release that reads the same sources as
+it builds, so a release builds to the same bytes in every Bazel build of its pin and in each
+candidate the tool builds, and none of them carries the stamp of the run that builds it, which A's
+dashboard carries (GITHUB_SHA). A release that reads the same sources as
 this tree therefore still pairs with A as two builds with witnesses both ways, and the tool builds
 nothing, on a hit and on a miss. That holds only while the stamp exists: a release and this tree
 with the same sources are one build once a change removes `__DISPATCH_BUILD__`, and the tool then
@@ -1501,7 +1501,8 @@ for four.
 
 Runs e2e/two-builds.multiprocess.e2e.ts alone, with Dispatch A serving this tree's web/dist and
 Dispatch B, on this tree's server, the previous release's web dist (DISPATCH_E2E_WEB_DIST_B, the
-`web/` of $RUNNER_TEMP/dispatch-previous). B is a release, never a second build of this tree.
+`web/` of //packages/envoy/scripts:dispatch_previous_build, which //packages/dispatch:e2e_multiprocess
+holds in its data). B is a release, never a second build of this tree.
 Before any row the spec reads the pair file by file and prints its verdict: one build, where the
 two dists hold the same files with the same bytes, or two builds, with each direction's witnesses.
 Its roll rows stop every process of one build through the stack's control

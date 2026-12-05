@@ -31,8 +31,7 @@ other's.
 
 ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
 it shares with ci.yaml's docs job. Nor the Bun cache: .github/actions/setup-bun reads and writes it
-on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
-entries it fills that are no Go family are in
+on main, and the workflows that run there call it. The entries it fills that are no Go family are in
 .github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
 
 ## When the workflow runs, and why it has no paths
@@ -42,21 +41,14 @@ hand, after a Go bump, a move of the Lean toolchain or an eviction. No `paths:`:
 on every push hold the build of many packages of a module and of the modules it imports, so nearly
 any change to Go code is theirs, and a push that changes none of it compiles nothing on the restored
 entry; the other keys hold a Go version, that toolchain file's hash, the hash of
-packages/envoy/go.sum, a Dispatch release's commit or, for go-envoy-infra, the hash of the infra
-workspace's module files, not a file list, so what the push touched decides nothing for them.
-
-A release is tagged minutes after its push to main (release-envoy-listener.yaml builds first), so
-the push's own fill resolves the release before it, and the pull requests and merge groups after the
-tag ask dispatch-two-builds for the new one. So that workflow's release_publish job, once it has
-tagged a release, dispatches ci-caches.yaml on main with `only: dispatch-builds`, which runs the
-dispatch-builds jobs alone: every other job's `if:` leaves that run out, since a release changes
-none of their keys.
+packages/envoy/go.sum or, for go-envoy-infra, the hash of the infra workspace's module files, not
+a file list, so what the push touched decides nothing for them.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository, bazel and bazel-superseded jobs.
 It fills a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
 Such a run must restore the go-*, elan, architecture-check and spec-check entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
-Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs carry `inputs.only != 'dispatch-builds'`, and the Dispatch build jobs `inputs.only != 'bazel'` beside their `github.ref == 'refs/heads/main'`.
+Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs run on either choice.
 envoy-infra-superseded calls no status function and needs envoy-infra, so it is skipped with it.
 
 ## One fill at a time per ref, and no cancellation
@@ -64,17 +56,15 @@ envoy-infra-superseded calls no status function and needs envoy-infra, so it is 
 One fill at a time per ref, and no cancellation: a cancelled run saves nothing, so cutting the running fill short would leave the caches where the fill before it left them, and the next fill would compile both commits' changes.
 One at a time also keeps a superseded job's deletes from meeting another fill's save.
 The default queue holds the newer run until this one ends, and a push after it replaces the one waiting, since the newer commit's fill holds what the waiting one's would.
-A dispatch-builds run has a group of its own, so it never replaces a waiting push fill, whose Go families it would not fill; it can run beside a push fill, and dispatch-builds-superseded deletes no main entry newer than the one it keeps, so neither run's deletes take the other's new entry.
-A bazel run has a group of its own for the same reason.
-It fills another branch, where no push fill runs; beside a push fill on main, bazel-superseded too deletes only the entries created before the one it keeps.
+A bazel run has a group of its own, so it never replaces a waiting push fill, whose Go families it would not fill.
+It fills another branch, where no push fill runs; beside a push fill on main, bazel-superseded deletes only the entries created before the one it keeps.
 
 ## Why the superseded jobs alone may delete entries
 
-Reading the tree and the caches is all ci-caches.yaml does but in four jobs: the cache scope needs
+Reading the tree and the caches is all ci-caches.yaml does but in three jobs: the cache scope needs
 no token scope of its own, and nothing in it reports a check or writes an artifact. The
-refill-superseded, envoy-infra-superseded, dispatch-builds-superseded and bazel-superseded jobs
-alone take `actions: write`, to delete the entries a fill replaced or this repository keeps no
-more, and build nothing.
+refill-superseded, envoy-infra-superseded and bazel-superseded jobs alone take `actions: write`, to
+delete the entries a fill replaced, and build nothing.
 
 ## The Go families, their readers and their runners
 
@@ -575,7 +565,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra and elan are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -622,11 +612,9 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
-earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's entry is
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
+One entry ci-caches.yaml fills is no Go family: the elan home the airlock-lean job restores, whose
+key is the content of the Lean toolchain the model names rather than a Go version. The changes
+job's entry is ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
 (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
 
 ## No entry holds the browsers or the browser suite's apt packages
@@ -689,7 +677,7 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
+those of envoy-infra-superseded and ci-caches-changes.yaml's
 superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
 ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
 .github/scripts). A cache key is text any build that saves on this ref chose, so the
@@ -750,46 +738,6 @@ own, so the token that may delete caches is in no job that builds code; cache-su
 it reads the keys. One leg per architecture of the fill, each keeping the key that architecture's
 leg saved, under the output names the envoy-infra job gives it; a leg whose architecture filled
 nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
-
-## The two Dispatch builds
-
-The two earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
-(.github/workflows/ci-job-dispatch-two-builds.yaml): the previous build, the newest legion-envoy-v*
-release in main's history, and the first-rollout build, the release that job pins by its commit
-(FIRST_ROLLOUT_COMMIT). That job restores each, builds it on a miss, and saves neither:
-ci-caches.yaml's dispatch-builds job fills both in main's scope, which every pull request and merge
-group reads. That job saved them itself before, in the scope of its run's own ref, where a merge
-group's entry is read by no later run and a pull request's by that pull request alone: on 2026-11-23
-25 such entries held 12.2 GB of the repository's cache and main held none, and on 2026-11-22 308 of
-351 successful dispatch-two-builds jobs built the previous release again (107 s at the median, 11 s
-to restore it). Each key is the key that job restores, from the same steps: the previous build's
-commit from build-dispatch-build.sh, the first-rollout commit from that job's own env, its one pin
-in CI, read by the fill rather than copied. Each is looked up first, so a run after which neither
-the newest release nor the script changed builds nothing. The dispatch-builds job runs on each push
-to main and again once release-envoy-listener.yaml has tagged a release (the `only` input,
-.github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths), so the release that
-pull requests and merge groups resolve after the tag is filled within minutes of it. The
-dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
-
-## What dispatch-builds-superseded deletes
-
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
-keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
-entry under the key dispatch-builds found or saved, and every main entry created after it, which a
-run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap
-a push's). It deletes the main entries created before it, of an older release or an older script,
-and every entry of that build, runner and architecture on any other ref, which only that ref's runs
-could read: the entries dispatch-two-builds saved in its runs' own refs before it stopped saving.
-That is a retention choice, not a proof that nothing reads them: a pull request whose merge base is
-older than main's newest release still resolves the older release, misses, and builds it (107 s at
-the median), as most runs did before. A run that is downloading a deleted entry at that moment gets
-a cache miss: actions/cache/restore warns and the job builds the release, slower but not failed.
-Main alone: dispatch-builds saves nothing on another branch. None is deleted unless the kept key is
-among main's entries and has the shape dispatch-builds gives it (the build, the runner's OS and
-architecture, the script's 64-hex hash, the 40-hex commit), from which the job's delete step takes
-the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
-of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh).
 
 ## The elan home
 
@@ -857,7 +805,7 @@ A job whose build needs an external repository the shared entry lacks downloads 
 `bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
 `bazel-repository` runs configured `--nobuild` analysis rather than `bazel fetch --all` (which pulls foreign-platform toolchains no Linux runner uses) or a union of the 48 disk legs' artifacts (which would upload and download ~9 GB of workflow artifacts on every push): `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps exactly what the platform needs.
 
-`bazel` needs both `bazel-units` and `bazel-repository` (with `!cancelled() && inputs.only != 'dispatch-builds' && needs.bazel-units.result == 'success'`), so on a cold branch fill or after a dependency bump all 48 disk legs restore this commit's shared repository cache instead of downloading the same archives in parallel; if one platform of `bazel-repository` fails, the disk legs still run on main's previous repository entry.
+`bazel` needs both `bazel-units` and `bazel-repository` (with `!cancelled() && needs.bazel-units.result == 'success'`), so on a cold branch fill or after a dependency bump all 48 disk legs restore this commit's shared repository cache instead of downloading the same archives in parallel; if one platform of `bazel-repository` fails, the disk legs still run on main's previous repository entry.
 `bazel-superseded` needs `bazel-units`, `bazel-repository` and `bazel`, and pipes the per-platform repository bases and per-job disk bases to `.github/scripts/cache-superseded.sh commit-batch bazel-`.
 For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates architectures; for the disk keys (`bazel-disk-<os>-<arch>-[<job>]`), the brackets stop one job's id from starting another's (such as `envoy-go` and `envoy-go-race`).
 

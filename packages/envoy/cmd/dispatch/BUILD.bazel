@@ -14,6 +14,38 @@ ALONE = [
     "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
 ]
 
+# Under the twobuild configuration, the earlier builds the twobuild suite runs beside this tree,
+# each the directory //packages/envoy/scripts's dispatch_build writes, held in the data and named
+# by its runfiles path in the variable the suite reads (twobuild_harness_test.go, openBuild):
+# the previous release and the first-rollout release, or under twobuild-same this tree's own build
+# as the previous build and no first-rollout build, whose row then skips. Both hold the
+# first-rollout pin, which firstRolloutRelease reads. The other configurations hold none of them.
+# keep
+_TWOBUILD_DATA = select({
+    "//packages/envoy/scripts:twobuild_head": [
+        "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+        "//packages/envoy/scripts:dispatch_head_build",
+    ],
+    "//packages/envoy/scripts:twobuild": [
+        "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+        "//packages/envoy/scripts:dispatch_first_rollout_build",
+        "//packages/envoy/scripts:dispatch_previous_build",
+    ],
+    "//conditions:default": [],
+})
+
+# keep
+_TWOBUILD_ENV = select({
+    "//packages/envoy/scripts:twobuild_head": {
+        "DISPATCH_PREVIOUS_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_head_build)",
+    },
+    "//packages/envoy/scripts:twobuild": {
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_first_rollout_build)",
+        "DISPATCH_PREVIOUS_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_build)",
+    },
+    "//conditions:default": {},
+})
+
 go_library(
     name = "dispatch_lib",
     srcs = [
@@ -244,8 +276,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
-    ],
+    ] + _TWOBUILD_DATA,  # keep
     embed = [":dispatch_lib"],
+    env = _TWOBUILD_ENV,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

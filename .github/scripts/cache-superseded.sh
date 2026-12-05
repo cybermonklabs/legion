@@ -24,14 +24,10 @@
 #                          files. Deletes every other entry of REF of the family whose key is KEEP
 #                          but for that hash, whatever its age: the same runner and Go, other
 #                          module files, the hashless key included.
-#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
-#                          the runner's OS and architecture, the script's 64-hex hash and the
-#                          40-hex commit. Deletes REF's entries of that build, OS and architecture
-#                          created before KEEP's, and every one of any other ref, whatever its age.
 #
-# Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
-# whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
-# ref's; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO for gh. None is
+# Its environment: KEEP (commit, hash); REF, the ref whose new entry is kept (github.ref), whose
+# entries alone it reads; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO
+# for gh. None is
 # deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode) is among
 # REF's entries, so a save that did not land leaves the old entries in place. A cache key is text
 # any build that saves on a ref chose, so no key is split or printed
@@ -47,9 +43,9 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | commit-batch:?* | hash:?* | build:) ;;
+  commit:?* | commit-batch:?* | hash:?*) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh commit-batch <prefix>" >&2
     exit 2
     ;;
 esac
@@ -133,21 +129,5 @@ case "$mode" in
        .[] | select(.ref == $ref and (.key | startswith($family)) and .key != $keep
                     and (.key | base) == ($keep | base)) | .id' <<<"$entries" |
       delete "$family" "which the new entry supersedes"
-    ;;
-  build)
-    if ! [[ $KEEP =~ ^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-[0-9a-f]{64}-[0-9a-f]{40}$ ]]; then
-      echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
-      exit 1
-    fi
-    # The build, OS and architecture: the key without its script hash and commit.
-    prefix=${KEEP%-*}
-    prefix=${prefix%-*}-
-    # Every ref's entries, newest first by GitHub's creation order; gh pages past 100 up to the
-    # limit, far above what one build holds.
-    entries=$(gh_wait_reset gh cache list --key "$prefix" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    kept "$entries" "$prefix" || exit 0
-    jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" \
-      "$INDEXED"' | select((.key | startswith($prefix)) and (.ref != $ref or $at > $kept)) | .id' \
-      <<<"$entries" | delete "$prefix" "which this repository keeps no more"
     ;;
 esac

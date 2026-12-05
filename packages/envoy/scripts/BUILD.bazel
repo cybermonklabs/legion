@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("//bazel/dispatch:defs.bzl", "dispatch_build")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -663,15 +665,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
-# backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# Files the step targets of //.github/ci/jobs read (the backend-count/database-skips/e2e-local step
+# scripts, and the files .github/scripts/check-ci-images.sh reads image references out of), and
+# the database URL helper the browser legs of //packages/dispatch and the docs site's build
+# (//docs/site:build) run.
 # keep
 exports_files(
     [
         "backend-count.sh",
-        "build-dispatch-build.sh",
         "corpus-copy.sh",
         "database-skips.sh",
         "dev-postgres.sh",
@@ -687,42 +688,140 @@ exports_files(
     ],
 )
 
-# Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
-# earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
-# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
-# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
-# build-dispatch-build.sh from the checkout, which builds the commit the unit names
-# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
-# the release tags) from a git archive of it, into the directory the unit names
-# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
-# already hold whole. Its one file
-# input is the script, which the job's _steps target holds too, so a change to it runs the whole
-# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
-# older than the checkout, and the build reads their trees out of git history, not the checkout's
-# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
-# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
-# target, holds instead. The job's unit runs these before the two-build tests that read the
-# directories.
-[
-    step_test(
-        name = name,
-        timeout = "eternal",
-        command = [
-            "packages/envoy/scripts/build-dispatch-build.sh",
-            "--commit",
-            "$${%s}" % commit,
-            "--out",
-            "$${%s}" % out,
-        ],
-        data = ["build-dispatch-build.sh"],
-        tags = [
-            "no-cache",
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
-    for name, commit, out in [
-        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD"),
-        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
-    ]
-]
+# The one action of the rule dispatch_build (bazel/dispatch/defs.bzl), the script that rule names;
+# dispatch-browser's multiprocess job runs it outside Bazel too, in its retention step
+# (//.github/ci/jobs:dispatch-browser_steps).
+# keep
+exports_files(
+    ["build-dispatch-build.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//bazel/dispatch:__pkg__",
+    ],
+)
+
+# The pin files. The first-rollout pin's commit is the one the two-build tests hold the
+# first-rollout build to: firstRolloutRelease in //packages/envoy/cmd/dispatch's
+# twobuild_harness_test.go, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT of
+# //packages/dispatch:e2e_cross_build_first_rollout. The steps of ci-job-dispatch-two-builds.yaml
+# check the first-rollout tag against it, and write a dispatched commit into the previous pin
+# (//.github/ci/jobs:dispatch-two-builds_steps).
+# keep
+exports_files(
+    ["dispatch-first-rollout-commit.txt"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["dispatch-previous-build-commit.txt"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Job dispatch-two-builds: the three Dispatch builds the two-build tests run beside this tree, each
+# the directory build-dispatch-build.sh writes (bazel/dispatch/defs.bzl), built by Bazel and held
+# by the tests that read it, so a cache hit on a build gives those tests their build. The previous
+# release is also B of the two-builds rows of dispatch-browser's multiprocess job
+# (//packages/dispatch:e2e_multiprocess).
+#
+# The previous release and the first-rollout release each build GitHub's archive of the commit its
+# own pin file names, with the sha256 that file holds (dispatch_release_source,
+# bazel/dispatch/repositories.bzl, in MODULE.bazel). Neither holds the other's pin, so a new pin
+# runs its own build alone. release-envoy-listener.yaml's release_publish pushes the branch
+# release-pin/<tag>, which moves the previous pin to each release it tags and whose pull request
+# the deployment's Legion controller opens; a dispatch of ci.yaml that names a previous build
+# writes that commit into the checkout's pin file before Bazel runs
+# (ci-job-dispatch-two-builds.yaml). The first-rollout pin stays at the release tagged
+# legion-envoy-v30.20.2.
+dispatch_build(
+    name = "dispatch_previous_build",
+    archive = "@dispatch_previous_source//:source.tar.gz",
+    pin = "dispatch-previous-build-commit.txt",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+dispatch_build(
+    name = "dispatch_first_rollout_build",
+    archive = "@dispatch_first_rollout_source//:source.tar.gz",
+    pin = "dispatch-first-rollout-commit.txt",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# This tree, built the same way from its own files, for dispatch-two-builds-same, which runs the
+# twobuild suite with this tree's build as the previous build (--config=twobuild-same). srcs are
+# what the build reads: the install's inputs (and the postinstall's
+# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
+# `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
+# root Go workspace, the dispatch command's bundle by packages/envoy-client's
+# build-dispatch-cli.sh, and pmdoc's corpus and block manifest and text's testdata, which it
+# copies. Its stamp is a commit no release carries, as the earlier build's commit the suite reads
+# back from the database (requireEarlierBuildFirst), the same in every run so the build's key is
+# its files'.
+dispatch_build(
+    name = "dispatch_head_build",
+    srcs = [
+        ":dispatch_head_go_srcs",
+        "//:bun_frozen_install_inputs",
+        "//:go_work",
+        "//packages/contracts:head_build_inputs",
+        "//packages/dispatch:build_inputs",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:head_build_inputs",
+        "//packages/envoy/internal/dispatch/text:head_build_inputs",
+    ],
+    stamp = "1148114811481148114811481148114811481148",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# The Go sources `go build ./cmd/dispatch` reads, for :dispatch_head_build.
+# keep
+go_srcs(
+    name = "dispatch_head_go_srcs",
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# Which build //packages/envoy/cmd/dispatch:dispatch_test runs as the previous build under the
+# twobuild configuration: the previous release (twobuild, with the first-rollout release beside
+# it), or this tree's own (twobuild_head, which .bazelrc's twobuild-same configuration sets).
+bool_flag(
+    name = "previous_is_head",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "twobuild",
+    flag_values = {"@rules_go//go/config:tags": "twobuild"},
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+config_setting(
+    name = "twobuild_head",
+    flag_values = {
+        ":previous_is_head": "true",
+        "@rules_go//go/config:tags": "twobuild",
+    },
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
