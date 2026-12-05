@@ -100,8 +100,6 @@ func footnoteRings(order []*Footnote) []footnoteRing {
 	return rings
 }
 
-// usesAll is each verb of each synonym group of which part uses each verb that whole uses, of the
-// groups that whole uses a verb of.
 func usesAll(whole, part ste.Verbs) ste.Verbs {
 	return whole.Groups() &^ (whole ^ part).Groups()
 }

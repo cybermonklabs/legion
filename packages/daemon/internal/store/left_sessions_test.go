@@ -89,7 +89,7 @@ func releasingStore(t *testing.T) (s *Store, told *[]releaseTell) {
 	return s, told
 }
 
-// forgotten is c as the machine's forgetSession leaves it: the session it recorded moved to the
+// forgotten is c as forgetStored leaves it: the session it recorded moved to the
 // record of the one it abandoned, and no session of its own.
 func forgotten(c supervise.Claim) supervise.Claim {
 	c.Abandoned = supervise.AbandonedSession{Session: c.Session, SessionFile: c.SessionFile, Why: "a fresh session", At: at(30)}
@@ -112,7 +112,7 @@ func releasedByPause(c supervise.Claim) supervise.Claim {
 // where the daemon wakes the issue's claim lane. Every claim write goes through putClaim, so each
 // of PutClaim, PutClaimAndDelivery, RetireDelivery, ReleaseHolds, AdmitClaim, PutClaimTx and
 // PutClaimAndDeliveryTx queues it for a write that moves the session — a fresh session that clears
-// it, as forgetSession does, and a new session registered over it — and none for a write that does
+// it, as forgetStored does, and a new session registered over it — and none for a write that does
 // not: a first registration that fills an empty session, the same session written again, a pause's
 // stop and a retirement that keep it, and an operator's release that marks the abandoned session
 // released.

@@ -261,10 +261,9 @@ func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values
 //
 //   - a stored secret and a google-login access token are one string, so they are the value
 //     slot's placeholder alone;
-//   - a GitHub profile whose github.value is token (gitHubValue, githubname.ValueToken), of a
-//     github-app or a github-installations source (policy.ServesGitHubTokens), is released as the
-//     one account's bare token, which is one string too, so it is the value slot's placeholder
-//     alone;
+//   - a GitHub profile whose github.value is token releases one account's bare token, and an
+//     app profile releases the App's JSON Web Token. Each is one string, so the session is
+//     given the value slot's placeholder alone;
 //   - a stored AWS key pair, whose way is sign (the aws kind), is the stored object re-emitted
 //     with each of its three credential fields replaced;
 //   - the installations object of a GitHub profile of either source, and an azure-login's minted
@@ -280,7 +279,7 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 	var split airlockSplit
 	var err error
 	switch {
-	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
+	case policy.ServesGitHubTokens(secretType) && (gitHubValue == githubname.ValueToken || gitHubValue == githubname.ValueApp):
 		return valueSplit(value), nil
 	case policy.ServesGitHubTokens(secretType):
 		split, err = githubAppSplit(value)
@@ -860,6 +859,9 @@ type AirlockSecret struct {
 	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
+	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
+	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	GitHubValue string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -940,7 +942,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if !recheck.IsZero() && (expires.IsZero() || expires.After(recheck)) {
 			expires = recheck
 		}
-		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Azure: released.split.azure}
+		value := AirlockSecret{
+			Slots: released.split.values, Expires: expires, Type: released.secretType,
+			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

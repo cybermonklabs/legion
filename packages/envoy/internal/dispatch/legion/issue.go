@@ -26,6 +26,22 @@ import (
 // state the board's cards show a role for.
 const claimWorking = "working"
 
+// Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
+// copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two are
+// separate constants in separate Go modules that have to be changed together, not one shared
+// value. The label also selects the issues whose spec and Verification writers are checked
+// (api/spec_writer.go), and, with DISPATCH_LEGION_STATUS_SCOPE on, the issues whose status a
+// credential needs the person scope or the legion-status scope to write (api/legion_status_scope.go).
+// The close of stale pull requests reads it to find the Legion tree above an issue (prclose).
+const Label = "legion"
+
+// LabelSQL is the match of one label, named label in the statement that splices it, with Label in
+// any ASCII case: lower(label) in the "C" collation, which folds only A-Z and so agrees with
+// strings.EqualFold for this label. Every SQL answer to "Legion runs" reads this one match (api's
+// walk up a chain and its labelled issues of a moved subtree, and prclose's Legion ancestor), so no
+// answer folds the case another way.
+const LabelSQL = `lower(label collate "C") = '` + Label + `'`
+
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
 // Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.

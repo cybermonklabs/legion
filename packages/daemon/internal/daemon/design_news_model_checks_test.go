@@ -277,7 +277,7 @@ func (m *newsModel) check() {
 		}
 		m.settleFinals(row, lagging)
 		for _, rec := range row.records {
-			m.checkRecord(row, rec, stored, told[toldKey{row.issue, row.audience, rec.agent}], lagging)
+			m.checkRecord(row, rec, stored, told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}], lagging)
 		}
 		ambiguous = lagging || ambiguous
 	}
