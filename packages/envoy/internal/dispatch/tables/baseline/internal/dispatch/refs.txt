@@ -81,11 +81,15 @@ place decl issueInheritingDescendantRowsStatement sites=1 writes=
 place decl issueRepositoryQuery sites=1 writes=
 place decl linksInQuery sites=1 writes=
 place decl linksOutQuery sites=1 writes=
+place decl markStaleDocumentStatement sites=1 writes=reference_excerpt_freshness,refs
 place decl owedBlockIndexDebtsFrom sites=1 writes=
 place decl pendingAskScopeQuery sites=1 writes=
 place decl pendingCommentScopeQuery sites=1 writes=
 place decl pendingMessageScopeQuery sites=1 writes=
+place decl queueRecordExcerptsStatement sites=1 writes=reference_excerpt_freshness,refs
+place decl recordExcerptsStatement sites=1 writes=reference_excerpt_freshness,refs
 place decl scopeSourcesQuery sites=1 writes=
+place decl staleExcerptDocumentsQuery sites=1 writes=
 place func BacklinkCounts sites=1 writes=
 place func BlockChanges sites=1 writes=
 place func BlockEmbeddingStates sites=1 writes=
@@ -98,7 +102,7 @@ place func BlockTargets sites=1 writes=
 place func BlockTextAt sites=1 writes=
 place func BlockTexts sites=2 writes=
 place func ClearExcerptBackoff sites=1 writes=reference_excerpt_backoff
-place func ClearExcerpts sites=1 writes=refs
+place func ClearExcerpts sites=2 writes=refs
 place func CommentWrite.Queue sites=1 writes=comments
 place func CommentsNamingNoNode sites=1 writes=
 place func CurrentBlockText sites=1 writes=
@@ -110,7 +114,7 @@ place func DocumentIsCited sites=1 writes=
 place func DocumentsOwedWindows sites=1 writes=
 place func DriftedExcerptsAt sites=1 writes=
 place func ExcerptsMoved sites=1 writes=
-place func ForgetDocument sites=2 writes=refs,refs_forms_owed,refs_grammar_owed
+place func ForgetDocument sites=2 writes=reference_excerpt_freshness,refs,refs_forms_owed,refs_grammar_owed
 place func HeldTargets sites=1 writes=
 place func IndexBlocks sites=1 writes=
 place func IssueAncestors sites=1 writes=
@@ -125,7 +129,6 @@ place func ItemIndexing.queueStateLock sites=2 writes=
 place func ItemsOwedWindows sites=1 writes=
 place func ListOwedAfter sites=1 writes=
 place func LockCommentOwners sites=1 writes=
-place func MarkStaleExcerpts sites=1 writes=refs
 place func NextExcerptRetry sites=1 writes=reference_excerpt_backoff
 place func NextExcerptRetryAt sites=1 writes=reference_excerpt_backoff
 place func OutermostContainerAt sites=1 writes=
@@ -135,12 +138,12 @@ place func OwedItemBlocks sites=1 writes=
 place func PlanItemIfOwed sites=3 writes=
 place func QueueAskPartIDs sites=1 writes=
 place func QueueBacklinkCounts sites=1 writes=
-place func QueueRecordExcerpts sites=1 writes=refs
+place func QueueRecordExcerpts sites=1 writes=reference_excerpt_freshness,refs
 place func QueueSettleOwed sites=1 writes=
 place func ReadBlockIndex sites=1 writes=
 place func ReadIndexedVersion sites=1 writes=
 place func RebuildAll sites=12 writes=ask_block_state,comment_block_state,message_block_state,refs_grammar_owed
-place func RecordExcerpts sites=1 writes=refs
+place func RecordExcerpts sites=1 writes=reference_excerpt_freshness,refs
 place func RemovedBlockNode sites=2 writes=
 place func Replacement.Queue sites=2 writes=refs
 place func ReplyBlocks sites=1 writes=
@@ -180,6 +183,7 @@ place func loadMessageNodes sites=1 writes=
 place func loadSourceIDs sites=1 writes=
 place func loadStoreNodes sites=1 writes=
 place func markItemBlocksOwed sites=1 writes=
+place func markStaleExcerptsBatch sites=2 writes=reference_excerpt_freshness,refs
 place func mentionBacklinkArms sites=1 writes=
 place func messageBlockTexts sites=1 writes=
 place func messagePrefixCandidates sites=1 writes=
@@ -208,7 +212,7 @@ place func sourceRead sites=4 writes=
 place func sourceText sites=1 writes=
 place func storedBlocks sites=1 writes=
 place func storedItemBlocks sites=1 writes=
-place func sweepOrphans sites=2 writes=refs,refs_forms_owed
+place func sweepOrphans sites=3 writes=reference_excerpt_freshness,refs,refs_forms_owed
 place func taggedQueryer.Query sites=1 writes=
 place func taggedQueryer.QueryRow sites=1 writes=
 place func writeWindows sites=1 writes=
