@@ -222,7 +222,7 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	r.grants.setConnection(otherPlaceholder, second)
 	r.grants.setValues(second.GrantID, storedValues(workerName, nextToken))
 	secondClient := r.client(otherPlaceholder)
-	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"token-entry"`}, "Vary": {"Authorization, X-Credential-Context"}}, "safe body"))
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"token-entry"`}, "Vary": {"X-Credential-Context"}}, "safe body"))
 	header := http.Header{"X-Credential-Context": {"fixture context"}}
 	conditionalGet(t, r, firstClient, "/token?exact=1", header)
 	otherHeader := header.Clone()

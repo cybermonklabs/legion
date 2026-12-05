@@ -1,0 +1,5 @@
+kind: Added
+body: The airlock proxy revalidates GitHub GET responses from a token-isolated, bounded in-memory cache and records the upstream status and cache outcome.
+time: 2026-12-05T01:15:12.470553454Z
+custom:
+    Issue: pr7206

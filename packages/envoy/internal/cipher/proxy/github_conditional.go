@@ -280,9 +280,10 @@ func githubResponseHeaders(header http.Header) http.Header {
 			out.Del(strings.TrimSpace(name))
 		}
 	}
-	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+	for _, name := range connectionHeaders {
 		out.Del(name)
 	}
+	out.Del("Transfer-Encoding")
 	return out
 }
 

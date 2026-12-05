@@ -2702,6 +2702,38 @@ shows both). A `429` that the Azure token endpoint answers and the proxy forward
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
 line.
 
+Each forwarded call also records `upstream_status`, the status that the service answered.
+A transport failure has no upstream status.
+The existing `status` field remains the status given to the caller.
+Each GET to `api.github.com` also records `cache`:
+
+- `stored`: no entry matched, and the proxy stored the answer.
+- `revalidated`: the proxy sent its stored validator, and GitHub answered `304`.
+- `changed`: the proxy sent its stored validator, and GitHub answered another status.
+- `none`: the request bypassed the cache, or its answer could not be stored.
+
+The proxy checks each cached answer with GitHub before it uses that answer.
+It sends `If-None-Match` with the stored `ETag`, or `If-Modified-Since` with the stored `Last-Modified` when no `ETag` exists.
+On a `304`, the caller gets the stored `200` and body, with the headers updated from the `304`.
+Thus a revalidated call records `status=200` and `upstream_status=304`.
+A caller's own conditional headers pass through unchanged and bypass cache reads and writes.
+POSTs and calls to other hosts have no `cache` field.
+To count charged GitHub GETs, count calls whose `upstream_status` is not `304`, excluding `/rate_limit`.
+
+Entries match the exact token after the credential swap, path, query, and representation headers.
+The representation headers include `Accept`, `Accept-Encoding`, `X-GitHub-Api-Version`, and each header that the answer's `Vary` names.
+The cache retains request data only as SHA-256 hashes, never plaintext credentials.
+A newly minted token cannot match the old token's entries.
+
+Each broker process keeps its own in-memory cache, with no shared or persistent state.
+It retains at most 64 MiB of body buffers and removes the least recently used entry first.
+An entry expires 60 minutes after storage, even if later requests revalidate it.
+Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at most 2 MiB can be stored.
+Answers with `Set-Cookie`, `Vary: *`, or a credential in their headers or body are not stored.
+Requests and answers with `Cache-Control: no-store`, and requests to `/rate_limit`, bypass storage.
+Larger answers stream without being retained whole.
+An uncacheable answer to the proxy's validator removes the old entry.
+
 Each credential the broker mints for a grant writes `broker: a token was minted for a call` at
 INFO: each token a minter makes on a release, one for each slot of its value (so one for each
 account of a GitHub App's installations), and each access token the proxy gets at an exchange.
