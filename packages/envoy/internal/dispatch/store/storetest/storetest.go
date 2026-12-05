@@ -944,7 +944,8 @@ func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpo
 	}
 	if err != nil {
 		if timing != nil && !timing.end.IsZero() {
-			// The create ran, but the wait for its ALTER failed.
+			// A create ran, but a later wait failed: for its ALTER, or for the create after again
+			// resolved the template (createTestDatabase).
 			timing.end = acquired
 		}
 		bound := "no"
