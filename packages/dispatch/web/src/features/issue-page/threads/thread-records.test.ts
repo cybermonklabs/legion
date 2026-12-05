@@ -371,11 +371,49 @@ test("a comment thread whose node anchor names a node that stands links to its f
   const standing = recordOf(threadRecords(anchoredIn(onText, "live")), "c1d04870");
   expect(standing.node).toEqual({ id: onText.comment.id, kind: "comment" });
   expect(nodeLink(standing, KEY)).toBe(`/issues/${KEY}/comments/${onText.comment.id}`);
-  // Read with no node anchor, as the read of one thread by its id answers it, it links nowhere.
+  // The read of one thread by its id that Threads sends answers the same node anchor
+  // (`nodeAnchoredCommentQuery`), so its record links there too.
+  const { last_activity_at: _, ...read } = anchoredIn(onText, "live");
+  expect(recordOf(threadRecords(read), "c1d04870").node).toEqual(standing.node);
+  // Read with no node anchor, as a Dispatch from before node anchors answers it, it links nowhere.
   expect(recordOf(threadRecords(onText), "c1d04870").node).toBeUndefined();
   // A post whose first comment holds a node anchor is on text, so the planner's reply with a
   // quote of it joins the post's record rather than beginning one (R8).
   const post = threadRecords(anchoredIn(commentRow("18ddeb81"), "live"));
   expect(post.map((record) => record.id.slice(0, 8))).toEqual(["18ddeb81"]);
   expect(post[0]?.onText).toBe(true);
+});
+
+/** What a view draws of each record: its entries, whether it is on text and what it quotes, the
+ *  node it links to, and whether that node was deleted in Graph. */
+function drawn(record: ThreadRecord) {
+  return {
+    gone: record.gone,
+    id: record.id,
+    node: record.node,
+    onText: record.onText,
+    quote: record.quote,
+    replies: record.replies.map((reply) => reply.id),
+  };
+}
+
+// The comment page answers a node anchor on each comment, and the read of one thread by its id
+// that Threads sends (`nodeAnchoredCommentQuery`) on its first comment alone, which is all the
+// records read of it, so a thread gives the same records from either read.
+test("a thread whose first comment holds a node anchor gives the same records from its page row and from the read of one thread by its id, a reply with a quote included", () => {
+  const read = commentReplyToBody as unknown as CommentRead;
+  for (const state of ["gone", "live"] as const) {
+    const row = anchoredIn(commentRow("18ddeb81"), state);
+    const fromPage = threadRecords(row);
+    const fromRead = threadRecords({
+      ...read,
+      comment: { ...read.comment, node_anchor: row.comment.node_anchor },
+    });
+    expect(fromRead.map(drawn), `the records of a thread on a ${state} node`).toEqual(
+      fromPage.map(drawn)
+    );
+    // The planner's reply that quotes the post joins the post's record, which is on text.
+    expect(fromRead.map((record) => record.id.slice(0, 8))).toEqual(["18ddeb81"]);
+    expect(fromRead[0]?.gone).toBe(state === "gone");
+  }
 });

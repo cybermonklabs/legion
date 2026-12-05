@@ -342,7 +342,7 @@ describe("New thread (R10, R11, R15)", () => {
     const lookups = [
       spyOn(api, "getMessageThread"),
       spyOn(api, "getMessage"),
-      spyOn(api, "getComment"),
+      spyOn(api, "getNodeAnchoredComment"),
       spyOn(api, "getAsk"),
     ];
     try {

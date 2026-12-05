@@ -120,9 +120,9 @@ test("a comment thread draws its root, the unread write and the reply box, readi
       comment("c-own", "My own later word.", AFTER, { id: READER, kind: "user" }),
     ],
   };
-  const getComment = spyOn(api, "getComment").mockResolvedValue(read);
+  const getNodeAnchoredComment = spyOn(api, "getNodeAnchoredComment").mockResolvedValue(read);
   const listComments = spyOn(api, "listComments");
-  spies.push(getComment, listComments);
+  spies.push(getNodeAnchoredComment, listComments);
   const view = draw(row("comment", "c-root"));
   try {
     await screen.findByText("It drops when the write lands.");
@@ -133,7 +133,7 @@ test("a comment thread draws its root, the unread write and the reply box, readi
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
     ).toBe(`/issues/${KEY}/comments/c-root`);
-    expect(getComment).toHaveBeenCalledWith("c-root");
+    expect(getNodeAnchoredComment).toHaveBeenCalledWith("c-root");
     expect(listComments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -193,7 +193,7 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
     comment: root,
     replies: [comment("c-after", "A reply before the delete.", AFTER, PLANNER)],
   };
-  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  spies.push(spyOn(api, "getNodeAnchoredComment").mockResolvedValue(read));
   const view = draw(row("comment", "c-gone"));
   try {
     await screen.findByText("A reply before the delete.");
@@ -219,7 +219,9 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     deleted_at: BEFORE,
     deleted_by: author,
   } as CommentWithTrees;
-  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
+  spies.push(
+    spyOn(api, "getNodeAnchoredComment").mockResolvedValue({ comment: root, replies: [] })
+  );
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   spies.push(listAgents);
   const typed = "Raise it to five.";
@@ -241,7 +243,7 @@ test("the reply control sends no agents read until the reader reaches it", async
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
-  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  spies.push(spyOn(api, "getNodeAnchoredComment").mockResolvedValue(read));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   spies.push(listAgents);
   const view = draw(row("comment", "c-reach"));

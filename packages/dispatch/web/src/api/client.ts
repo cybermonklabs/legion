@@ -1734,6 +1734,16 @@ export class DispatchApiClient {
     return this.read("/api/v1/comments/{id}", { id });
   }
 
+  /** `GET /api/v1/comments/{id}?node_anchor=true`: the comment with its thread, as `getComment`
+   *  reads it, the comment carrying its `node_anchor` where its anchor names a node or a block, as
+   *  the comment page's first comment does (`listCommentThreads`); its replies carry none. A build
+   *  from before node anchors ignores the parameter and answers none, which the member's being
+   *  optional takes. Threads and Dashboard's thread item read one comment thread through it
+   *  (`nodeAnchoredCommentQuery`). */
+  getNodeAnchoredComment(id: string) {
+    return this.read("/api/v1/comments/{id}", { id }, { node_anchor: true });
+  }
+
   resolveComment(id: string, bounds: WriteBounds) {
     return this.post("/api/v1/comments/{id}/resolve", { id }, {}, bounds);
   }

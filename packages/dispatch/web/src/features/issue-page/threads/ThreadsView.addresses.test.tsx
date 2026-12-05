@@ -6,11 +6,13 @@ import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import type { CommentRead } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
+import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
@@ -182,7 +184,7 @@ describe("open, Back and Escape (R12)", () => {
   test("a cold load of /threads/<id> that All's first pages hold opens the record with its row drawn, and sends no lookup", async () => {
     const lookups = [
       spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
+      spyOn(api, "getNodeAnchoredComment"),
       spyOn(api, "getMessageThread"),
     ];
     const drawn = drawAt(threadsAt(FIRST));
@@ -238,6 +240,61 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       window.restore();
     }
   });
+
+  // R7, R8: the comment route is read with its node anchor, as the comment page is, so a record a
+  // lookup gives is drawn as its page row is: on a node deleted in Graph with the words for it and
+  // no link, and on a node that stands with the link to it.
+  test.each(["gone", "live"] as const)(
+    "a comment thread that no page of All holds, on a node that is %s, opens from its lookup as its page row draws it",
+    async (state) => {
+      const window = stubWindow(1440);
+      // The post, which All's first pages do not hold, with the node anchor the server answers a
+      // read that asks for it, and no other: every reference to the post reads it with none.
+      const read = commentReplyToBody as unknown as CommentRead;
+      const post = read.comment.id;
+      const anchored: CommentRead = {
+        ...read,
+        comment: {
+          ...read.comment,
+          node_anchor: {
+            node: { id: `${KEY}/spec#r1`, kind: "block", state },
+            occurrence: 0,
+            orphaned: state === "gone",
+            quote: "Each route answers twenty threads at a time.",
+          },
+        },
+      };
+      const asked: (string | null)[] = [];
+      answerThreads();
+      answerRequests(
+        http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+        http.get("/api/v1/messages/:id", () => Response.json(message404Body, { status: 404 })),
+        http.get("/api/v1/comments/:id", ({ params, request }) => {
+          if (params.id !== post) return Response.json(comment404Body, { status: 404 });
+          const nodeAnchor = new URL(request.url).searchParams.get("node_anchor");
+          asked.push(nodeAnchor);
+          return Response.json(nodeAnchor === "true" ? anchored : read);
+        })
+      );
+      const drawn = drawThreads(threadsAt(post));
+      try {
+        await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", post));
+        const gone = state === "gone";
+        expect(
+          record()?.querySelector("[data-thread-gone]")?.textContent,
+          "the record draws the words for a deleted node other than where its node is gone"
+        ).toBe(gone ? THREADS_WORDS.gone_node : undefined);
+        expect(
+          record()?.querySelector("[data-thread-node-link]")?.getAttribute("href"),
+          "the record links to its node other than where it stands"
+        ).toBe(gone ? undefined : `/issues/${KEY}/comments/${post}`);
+        expect(asked, "the lookup asked for no node anchor").toContain("true");
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 
   test("an id that names no record of the issue draws the line for an address it cannot find", async () => {
     const drawn = drawAt(threadsAt(NOBODY), { lookups: true });

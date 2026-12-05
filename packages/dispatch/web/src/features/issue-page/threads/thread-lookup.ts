@@ -2,10 +2,12 @@
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
  * `/threads/<id>` names where no page the view holds has it. The id is read through the three
  * routes that read one thread, `GET /api/v1/asks/{id}`, `GET /api/v1/comments/{id}` and
- * `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
- * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
- * page the view holds has had the record and the pages then answer without it. Only an answer
- * whose `issue_key` is this issue's gives a record of this page.
+ * `GET /api/v1/messages/{id}`, at once, each once. The comment route is read with
+ * `node_anchor=true` (`nodeAnchoredCommentQuery`), as the comment page is, so a thread on a node
+ * deleted in Graph, or on text, gives the records its page row gives. A read the server refuses
+ * with a `4xx` is not sent again. One that failed past its retries is sent again by the reader's
+ * Retry, or once a page the view holds has had the record and the pages then answer without it.
+ * Only an answer whose `issue_key` is this issue's gives a record of this page.
  */
 import {
   hashKey,
@@ -19,8 +21,9 @@ import {
 import { useEffect, useRef } from "react";
 
 import { api, isRefusal } from "../../../api/client";
+import { nodeAnchoredCommentQuery } from "../../../api/queries";
 import { queryRetry } from "../../../api/query-client";
-import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
+import { askQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 /** What the main column draws for an id no page holds. */
@@ -120,7 +123,7 @@ export function useThreadLookup(
     retry: lookupRetry,
   };
   const askRead = askQuery(named);
-  const commentRead = commentQuery(named);
+  const commentRead = nodeAnchoredCommentQuery(named);
   const messageRead = messageThreadQuery(issueKey, named);
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
@@ -132,7 +135,7 @@ export function useThreadLookup(
     quotedReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =
     quotedReply && reply.ask_id !== null && reply.reply_to === null ? reply.ask_id : undefined;
-  const threadRead = commentQuery(head);
+  const threadRead = nodeAnchoredCommentQuery(head);
   const thread = useQuery({
     ...threadRead,
     ...lookup,
@@ -167,12 +170,12 @@ export function useThreadLookup(
   // while a page has the record, so the reset takes none away. It runs in an effect: a reset
   // tells each component that reads the query, which React refuses while this one renders.
   // Each key is reset once while a page holds the record: `resetKeys` holds the hash of each key
-  // reset since a page last came to hold it, and is emptied while none does. The ask and comment
-  // keys are shared: a reference to the record drawn on the page reads the same key, enabled
-  // (`useReferenceTarget`), so a reset sends that read at once. Were a key reset again each time
-  // it stood failed, a route that fails every call would be read without end for as long as the
-  // record is on a page. A failure that reference's read gives came after a page had the record,
-  // so it stands.
+  // reset since a page last came to hold it, and is emptied while none does. The ask key is shared
+  // with a reference to the record drawn on the page (`useReferenceTarget`), and the comment key
+  // with a thread item's read of the thread (`threadQuery`): each reads it enabled, so a reset
+  // sends that read at once. Were a key reset again each time it stood failed, a route that fails
+  // every call would be read without end for as long as the record is on a page. A failure that
+  // such a read gives came after a page had the record, so it stands.
   const queryClient = useQueryClient();
   const forgotten =
     held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];

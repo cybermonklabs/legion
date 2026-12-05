@@ -118,7 +118,7 @@ beforeAll(async () => {
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getComment").mockImplementation(async (id) => {
+    spyOn(api, "getNodeAnchoredComment").mockImplementation(async (id) => {
       await beforeRead?.();
       return { comment: comment(id), replies: [] };
     }),
@@ -269,7 +269,7 @@ for (const kind of ["comment", "message"] as const) {
       const deleted = { body: "", deleted_at: REPLY_AT, deleted_by: AUTHOR };
       act(() => {
         if (kind === "comment") {
-          client.setQueryData(["comment", item.id], {
+          client.setQueryData(["comment", item.id, "node-anchor"], {
             comment: { ...comment(item.id), ...deleted },
             replies: [],
           });

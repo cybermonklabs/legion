@@ -18,7 +18,13 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type {
+  Actor,
+  CommentRead,
+  DispatchEvent,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -40,7 +46,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured at
@@ -53,7 +59,8 @@ import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-vie
  * issue's log, then its refresh targets read again through the one scheduler
  * (`eventRefreshTargets`, `refreshQueries`), so the reads it reaches are the very queries Threads
  * renders, under whatever keys they stand. Waiting on me's order (R6) is read over the same
- * answers, with the open ask resolved by its agent.
+ * answers, with the open ask resolved by its agent, and so is the row of a thread no page holds
+ * whose first comment is on a node deleted in Graph (R7, R8).
  */
 
 /** The reader the fixtures were read for. */
@@ -527,7 +534,7 @@ describe("live updates (R14)", () => {
     const user = userEvent.setup();
     const lookups = [
       spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
+      spyOn(api, "getNodeAnchoredComment"),
       spyOn(api, "getMessageThread"),
     ];
     const joined = Promise.withResolvers<void>();
@@ -882,6 +889,53 @@ describe("Waiting on me's order (R6)", () => {
         rowIds().filter((id) => id === remark.comment.id || id === open.id),
         "Waiting on me draws the resolved ask above the reader's remark"
       ).toEqual([remark.comment.id, open.id]);
+    } finally {
+      drawn.done();
+    }
+  });
+});
+
+describe("a thread on a node deleted in Graph (R7, R8)", () => {
+  test("Waiting on me draws the deleted node's words on the row of a thread no page holds, from its own read with the node anchor", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    const read = commentReplyToBody as unknown as CommentRead;
+    const onGoneNode: CommentRead = {
+      ...read,
+      comment: {
+        ...read.comment,
+        node_anchor: {
+          node: { id: `${KEY}/spec#r1`, kind: "block", state: "gone" },
+          occurrence: 0,
+          orphaned: true,
+          quote: "Each route answers twenty threads at a time.",
+        },
+      },
+    };
+    // What each read of the post's thread asked for as `node_anchor`. The server answers the node
+    // anchor to a read that asks for it, and to no other, as every reference to the post reads it.
+    const asked: (string | null)[] = [];
+    answerRequests(
+      http.get("/api/v1/comments/:id", ({ params, request }) => {
+        if (params.id !== POST.comment.id) return undefined;
+        const nodeAnchor = new URL(request.url).searchParams.get("node_anchor");
+        asked.push(nodeAnchor);
+        return Response.json(nodeAnchor === "true" ? onGoneNode : read);
+      })
+    );
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await user.click(choice(THREADS_WORDS.choices.waiting));
+      await waitFor(() =>
+        expect(rowIds(), "Waiting on me draws no row of the post no page holds").toContain(
+          POST.comment.id
+        )
+      );
+      expect(
+        rowOf(POST.comment.id)?.querySelector("[data-thread-gone]")?.textContent,
+        "the post's row draws no words for its deleted node"
+      ).toBe(THREADS_WORDS.gone_node);
+      expect(asked, "the post's own read asked for no node anchor").toContain("true");
     } finally {
       drawn.done();
     }

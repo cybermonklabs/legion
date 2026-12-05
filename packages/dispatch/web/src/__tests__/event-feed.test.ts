@@ -20,6 +20,7 @@ import {
   issueQuery,
   issueStepsQuery,
   myRepliesCountQuery,
+  nodeAnchoredCommentQuery,
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
@@ -49,6 +50,9 @@ import {
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+/** A node anchor as `node_anchor=true` answers it on a first comment, cut to what a rule reads. */
+const NODE_ANCHOR = { node: { id: "CORE-1/spec#r1", kind: "block", state: "live" } } as const;
 
 // The page every rule is read against: one read of each family a Dispatch tab holds, under the
 // key its own reader builds, for issue CORE-1 (child of CORE-0, grandchild of CORE-00) and for
@@ -89,6 +93,27 @@ const READS = {
   askThreads: { key: ["asks", "CORE-1", "thread"] },
   collaborators: { key: ["issue", "CORE-1", "collaborators"] },
   comment: { key: commentQuery("comment-1").queryKey },
+  // comment-1's thread as Threads and Dashboard's thread item read it, with the node anchor its
+  // first comment carries (`nodeAnchoredCommentQuery`); root-1's, whose first comment carries
+  // none; and comment-9's of CORE-9.
+  anchoredComment: {
+    data: {
+      comment: { id: "comment-1", issue_key: "CORE-1", node_anchor: NODE_ANCHOR },
+      replies: [],
+    },
+    key: nodeAnchoredCommentQuery("comment-1").queryKey,
+  },
+  anchoredRootComment: {
+    data: { comment: { id: "root-1", issue_key: "CORE-1" }, replies: [] },
+    key: nodeAnchoredCommentQuery("root-1").queryKey,
+  },
+  otherAnchoredComment: {
+    data: {
+      comment: { id: "comment-9", issue_key: "CORE-9", node_anchor: NODE_ANCHOR },
+      replies: [],
+    },
+    key: nodeAnchoredCommentQuery("comment-9").queryKey,
+  },
   // Block b2 of CORE-1's comment-1, read by a link to it and, pinned to the comment's revision 1,
   // by another link.
   commentBlock: {
@@ -1784,6 +1809,28 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox", "projectInbox"],
   },
+  // Threads and Dashboard's thread item read a comment thread with its node anchor, under the
+  // comment's own key (`nodeAnchoredCommentQuery`), so a write in the thread reaches that read as
+  // it reaches the comment's own.
+  "a reply refreshes the reads of its comment and of its thread made with the node anchor": {
+    event: event("comment.created", {
+      anchor: null,
+      ask_id: null,
+      id: "comment-1",
+      reply_to: "root-1",
+      thread_logins: [],
+    }),
+    refreshes: ["anchoredComment", "anchoredRootComment"],
+    spares: ["otherAnchoredComment"],
+  },
+  // A delete in Graph writes a version of the document the node was in, which can leave a comment
+  // thread on a gone node, as the issue's comment pages then say.
+  "a version of a document refreshes the issue's comment threads read with a node anchor, and no comment read without one":
+    {
+      event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
+      refreshes: ["anchoredComment", "comments"],
+      spares: ["anchoredRootComment", "otherAnchoredComment", "comment", "rootComment"],
+    },
 };
 
 test.each(Object.entries(rules))("%s", (_name, rule) => {
@@ -1907,6 +1954,11 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
     "the comment's read, its root's, and its ask's read and thread",
     commentCorrections,
     ["comment", "rootComment", "ask", "thread"],
+  ],
+  [
+    "the reads of the comment's thread and its root's made with the node anchor",
+    commentCorrections,
+    ["anchoredComment", "anchoredRootComment"],
   ],
   [
     "every read of the comment's blocks",

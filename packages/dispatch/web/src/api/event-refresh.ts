@@ -554,6 +554,28 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
 }
 
 /**
+ * The reads of `issue`'s comment threads made with their node anchor (`nodeAnchoredCommentQuery`,
+ * keyed under the comment's own read) whose first comment carries one. A delete in Graph
+ * (`DELETE /api/v1/issues/{key}/nodes/{id}`), as every change to a document's text, writes a
+ * version, which can leave the node such a comment is on gone or move the words it quotes: the
+ * version refreshes these reads as it does the issue's comment pages (`["comments", key]`). A
+ * comment with no node anchor gains none from a version.
+ */
+function nodeAnchoredThreads(issue: string): RefreshTarget {
+  return {
+    queryKey: ["comment"],
+    when: (data, { queryKey }) => {
+      const comment = field(data, "comment");
+      return (
+        queryKey[2] === "node-anchor" &&
+        field(comment, "issue_key") === issue &&
+        field(comment, "node_anchor") !== undefined
+      );
+    },
+  };
+}
+
+/**
  * Every read of a block of comment or issue message `id` (`blockQuery`, which each link to the
  * block and its own panel share, pinned or not), found by its node, `<kind>/<id>#<block id>`.
  * The node carries the block's text, which the read keeps until an event refreshes it
@@ -1689,6 +1711,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       // the spec nodes they shaped - and the event names its document by name alone, so every
       // version of the issue refreshes it. The query exists only while that tab is open.
       targets.push({ exact: true, queryKey: ["decisions", key] });
+      // A version can leave the node a comment thread is on gone in Graph.
+      targets.push(nodeAnchoredThreads(key));
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));

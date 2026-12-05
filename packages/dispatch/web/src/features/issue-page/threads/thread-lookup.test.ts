@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -15,9 +16,11 @@ import comment404Body from "./fixtures/comment-404.json";
 import commentHeadBody from "./fixtures/comment-head.json";
 import commentQuoteReplyBody from "./fixtures/comment-quote-reply.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
+import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import message404Body from "./fixtures/message-404.json";
 import messageRootBody from "./fixtures/message-root.json";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
+import { type ThreadRecord, threadRecords } from "./thread-records";
 
 // The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
 // by.
@@ -40,7 +43,8 @@ const MESSAGE_404 = () => new ApiError(404, message404Body);
 
 type Route = "ask" | "comment" | "message";
 
-/** The three routes' reads, each answered when the row says, and the ids each was asked. */
+/** The three routes' reads, each answered when the row says, and the ids each was asked. The
+ *  comment route is read with its node anchor (`getNodeAnchoredComment`). */
 interface Routes {
   readonly asked: Readonly<Record<Route, string[]>>;
   /** Has `route` answer with `body`, or refuse with `error`, then lets the page take it. */
@@ -57,7 +61,9 @@ interface Held {
   readonly reject: (error: unknown) => void;
 }
 
-function routes(): Routes {
+/** `post` is what the read of the post's thread (`REPLY_TO_ID`) answers, at once: the captured
+ *  read unless a case gives another. */
+function routes(post: CommentRead = REPLY_TO): Routes {
   const held: Record<Route, Held> = {
     ask: Promise.withResolvers(),
     comment: Promise.withResolvers(),
@@ -68,10 +74,10 @@ function routes(): Routes {
     asked.ask.push(id);
     return held.ask.promise;
   }) as unknown as typeof api.getAsk);
-  const getComment = spyOn(api, "getComment").mockImplementation(((id: string) => {
+  const readComment = spyOn(api, "getNodeAnchoredComment").mockImplementation(((id: string) => {
     asked.comment.push(id);
-    return id === REPLY_TO_ID ? Promise.resolve(REPLY_TO) : held.comment.promise;
-  }) as unknown as typeof api.getComment);
+    return id === REPLY_TO_ID ? Promise.resolve(post) : held.comment.promise;
+  }) as unknown as typeof api.getNodeAnchoredComment);
   const getMessageThread = spyOn(api, "getMessageThread").mockImplementation(((id: string) => {
     asked.message.push(id);
     return held.message.promise;
@@ -88,7 +94,7 @@ function routes(): Routes {
     asked,
     restore: () => {
       getAsk.mockRestore();
-      getComment.mockRestore();
+      readComment.mockRestore();
       getMessageThread.mockRestore();
     },
   };
@@ -622,4 +628,79 @@ test("a route that loses its connection draws the failed read with Retry", async
   });
   await tick(2_000);
   expect(view.result.current.kind).toBe("failed");
+});
+
+// R7, R8 with R12: the comment route is read with its node anchor, as the comment page is, so a
+// thread no page holds gives from its lookup the records its page row gives.
+
+/** The post's row of All's second comment page (`comments-in-before.json`). */
+const POST_ROW = ((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []).find(
+  (row) => row.comment.id === REPLY_TO_ID
+);
+
+/** `comment` as `node_anchor=true` answers it where its anchor names a block of the spec that
+ *  stands, or that was deleted in Graph. */
+function onNode(comment: CommentRead["comment"], state: "gone" | "live"): CommentRead["comment"] {
+  return {
+    ...comment,
+    node_anchor: {
+      node: { id: `${KEY}/spec#r1`, kind: "block", state },
+      occurrence: null,
+      orphaned: state === "gone",
+      quote: "Each route answers twenty threads at a time.",
+    },
+  };
+}
+
+/** What a view draws of each record: its entries, whether it is on text and what it quotes, the
+ *  node it links to, and whether that node was deleted in Graph. */
+function drawn(record: ThreadRecord) {
+  return {
+    gone: record.gone,
+    id: record.id,
+    node: record.node,
+    onText: record.onText,
+    quote: record.quote,
+    replies: record.replies.map((reply) => reply.id),
+  };
+}
+
+test("a comment thread on a node deleted in Graph is looked up with its node anchor, and its record says the node is gone and links to none", async () => {
+  jest.useFakeTimers();
+  reads = routes({ ...REPLY_TO, comment: onNode(REPLY_TO.comment, "gone") });
+  view = lookUp(KEY, REPLY_TO_ID);
+  await jump(0);
+  const lookup = view.result.current;
+  const record = lookup.kind === "found" ? lookup.record : undefined;
+  expect(record?.id, "the lookup gives no record of the thread").toBe(REPLY_TO_ID);
+  expect(record?.gone).toBe(true);
+  expect(record?.node).toBeUndefined();
+  expect(reads.asked.comment).toEqual([REPLY_TO_ID]);
+});
+
+test("a thread whose first comment holds a node anchor gives from its lookup the records its page row gives, and its reply with a quote begins none", async () => {
+  if (POST_ROW === undefined) throw new Error("All's second comment page holds no post.");
+  const fromPage = threadRecords({ ...POST_ROW, comment: onNode(POST_ROW.comment, "live") });
+  const anchored = { ...REPLY_TO, comment: onNode(REPLY_TO.comment, "live") };
+  jest.useFakeTimers();
+  reads = routes(anchored);
+  view = lookUp(KEY, REPLY_TO_ID);
+  await jump(0);
+  const found = view.result.current;
+  expect(found.kind === "found" ? found.thread.map(drawn) : []).toEqual(fromPage.map(drawn));
+  // The post is on text, so the planner's reply that quotes it joins the post's record: no record
+  // has the reply's id, on the page or from the lookup of its own id, which reads the reply and
+  // then its thread.
+  expect(fromPage.map((record) => record.id)).toEqual([REPLY_TO_ID]);
+  view.unmount();
+  reads.restore();
+  reads = routes(anchored);
+  view = lookUp(KEY, QUOTE_REPLY_ID);
+  await jump(0);
+  await reads.answer("ask", { error: ASK_404() });
+  await reads.answer("message", { error: MESSAGE_404() });
+  await reads.answer("comment", { body: QUOTE_REPLY });
+  await jump(0);
+  expect(view.result.current.kind).toBe("missing");
+  expect(reads.asked.comment).toEqual([QUOTE_REPLY_ID, REPLY_TO_ID]);
 });

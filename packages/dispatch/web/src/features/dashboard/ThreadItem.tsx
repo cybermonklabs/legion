@@ -2,7 +2,7 @@ import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { askThreadQuery, myRepliesKey, nodeAnchoredCommentQuery } from "../../api/queries";
 import type {
   Actor,
   AskRead,
@@ -29,7 +29,7 @@ import { useAgentText } from "../refs/AgentName";
 import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";
@@ -70,7 +70,7 @@ export function threadQuery(issueKey: string, row: Pick<MyReplyRow, "kind" | "th
     case "message":
       return { ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH, select: messageTexts };
     default:
-      return { ...commentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
+      return { ...nodeAnchoredCommentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
   }
 }
 
@@ -177,7 +177,8 @@ function ReplyThread({
   palette: AskPalette;
   /** What the root is, which names each entry's source, the reply's parent and the address. */
   parentKind: "comment" | "message";
-  /** The thread's own read (`commentQuery`, `messageQuery`), which a sent reply reads again. */
+  /** The thread's own read (`nodeAnchoredCommentQuery`, `messageQuery`), which a sent reply reads
+   *  again. */
   readQuery: { readonly queryKey: QueryKey };
   /** The replies the reader has not read. */
   replies: readonly (CommentWithTrees | MessageWithTrees)[];
@@ -261,7 +262,7 @@ function CommentThread({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
+  const read = useQuery({ ...nodeAnchoredCommentQuery(row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
   const root = read.comment;
   return (
@@ -270,7 +271,7 @@ function CommentThread({
       issueKey={issueKey}
       palette={palette}
       parentKind="comment"
-      readQuery={commentQuery(root.id)}
+      readQuery={nodeAnchoredCommentQuery(root.id)}
       replies={unreadEntries(row, read.replies ?? [], viewer)}
       root={root}
     />

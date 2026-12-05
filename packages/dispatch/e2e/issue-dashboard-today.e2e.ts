@@ -834,7 +834,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   expect(
     dashboards.filter((sent) =>
       /^\/api\/v1\/(?:comments\/[^/?]+|issues\/[^/]+\/messages\/[^/?]+|asks\/[^/?]+)$/.test(
-        sent.path
+        new URL(sent.path, "http://dashboard").pathname
       )
     ).length,
     "Dashboard read more than five threads"

@@ -845,6 +845,34 @@ test("API client reads the comment page with node_anchor=true and hands each nod
   expect(page.threads?.[0]?.replies?.[0]?.node_anchor).toEqual(nodeAnchor);
   expect(page.threads?.[1]?.comment.node_anchor).toBeUndefined();
 });
+
+// Threads' read of one comment thread asks for the node anchor as the comment page does, and
+// hands back the `node_anchor` Dispatch answers on the comment; `getComment`, which every
+// reference to a comment reads, asks for none.
+test("API client reads one comment thread with node_anchor=true and hands its node_anchor back", async () => {
+  const nodeAnchor = {
+    node: { id: "CORE-1/spec#r1", kind: "block", state: "gone" },
+    occurrence: null,
+    orphaned: true,
+    quote: "bound",
+  } as const;
+  const stub = stubFetch(() =>
+    Response.json({
+      comment: { anchor: null, id: "comment-1", node_anchor: nodeAnchor },
+      replies: [{ anchor: null, id: "reply-1" }],
+    })
+  );
+  const api = createApiClient(stub.fetch);
+
+  const read = await api.getNodeAnchoredComment("comment-1");
+  await api.getComment("comment-1");
+
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/comments/comment-1?node_anchor=true",
+    "/api/v1/comments/comment-1",
+  ]);
+  expect(read.comment.node_anchor).toEqual(nodeAnchor);
+});
 test("API client searches with the documented query parameters", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);

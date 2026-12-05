@@ -83,9 +83,10 @@ interface RecordFields {
    *  read answered no node anchor for, and for one on a node deleted in Graph (`gone`). */
   readonly node: RecordNode | undefined;
   /** Whether the record is a comment thread on a node deleted in Graph: its first comment's
-   *  `node_anchor.node.state` is `gone` (R7, R8), which only the comments read sent with
-   *  `node_anchor=true` carries. A record that a reply with a quote begins in that thread is on
-   *  the post it quotes, and is on no deleted node. */
+   *  `node_anchor.node.state` is `gone` (R7, R8), which a comment read sent with
+   *  `node_anchor=true` carries: the comment page's, and the read of one thread by its id that
+   *  Threads sends (`nodeAnchoredCommentQuery`). A record that a reply with a quote begins in that
+   *  thread is on the post it quotes, and is on no deleted node. */
   readonly gone: boolean;
   /** Every write of the record, oldest first. */
   readonly writes: readonly RecordWrite[];
@@ -343,8 +344,10 @@ function askRecords(
   return [record, ...quoted.map((part) => commentRecord(part, shared))];
 }
 
-/** A comment as the comments read sent with `node_anchor=true` answers it: with its node anchor
- *  where its anchor names a node or a block. The read of one thread by its id carries none. */
+/** A comment as a comment read sent with `node_anchor=true` answers it: with its node anchor where
+ *  its anchor names a node or a block. The comment page answers it on each comment, and the read
+ *  of one thread by its id that Threads sends (`nodeAnchoredCommentQuery`) on the first comment
+ *  alone; a build from before node anchors answers none. */
 type AnchoredComment = CommentWithTrees & { readonly node_anchor?: CommentNodeAnchor };
 
 function commentRecords(

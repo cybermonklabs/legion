@@ -291,6 +291,19 @@ export const askThreadQuery = (threadId: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
+/** One comment with its replies, its first comment carrying its node anchor
+ *  (`getNodeAnchoredComment`): the read of one comment thread that Threads' lookups and Waiting on
+ *  me, and Dashboard's thread item, draw from, so a thread gives the same records from it as from
+ *  the comment page (`threadRecords`): on a node deleted in Graph, or on text, which a reply with a
+ *  quote then joins. Its key is under the comment's own (`commentQuery`), so each refresh and
+ *  each correction of that read reaches it too (`api/event-refresh.ts`, `api/corrected-post.ts`),
+ *  and a reference to the comment reads that key, which carries no node anchor. */
+export const nodeAnchoredCommentQuery = (id: string | undefined) =>
+  queryOptions({
+    queryKey: ["comment", id, "node-anchor"],
+    queryFn: () => api.getNodeAnchoredComment(id ?? ""),
+  });
+
 /** The viewer's count of unread threads, from the one-row page's `total`: the sidebar's and the
  *  compact header's one Inbox number counts it beside the work waiting on them. One request per
  *  page load, never the unpaged read below. */
