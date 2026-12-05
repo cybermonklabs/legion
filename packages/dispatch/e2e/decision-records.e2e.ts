@@ -1,3 +1,4 @@
+/** @stack real Keep and Change are writes, and "out of date" is the server's judgement */
 import { createIssue, createProject, editArtifact, getArtifact, listComments } from "./api";
 import { blockId } from "./editor";
 import { serveWithoutDisplayTrees } from "./strip-trees";

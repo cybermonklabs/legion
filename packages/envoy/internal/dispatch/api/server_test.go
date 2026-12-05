@@ -282,6 +282,10 @@ type testServerOptions struct {
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
 	buildCommit string
+	// dashboardAssets is the store of the files the dashboard builds published
+	// (Deps.DashboardAssets), which GET /api/v2/source-maps/{file} reads a map from; nil is a
+	// server with none, as the Go test rigs are, which answers every map 404.
+	dashboardAssets DashboardAssets
 	// browserPeers admits a browser peer to the document service's rooms (connectBrowserPeer),
 	// which dials with the X-Dispatch-User header its Identity reads: a test that writes as a
 	// person's own editor does. Without it the service holds no identity and admits no peer.
@@ -572,6 +576,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		BuildCommit:            options.buildCommit,
+		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,

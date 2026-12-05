@@ -2028,3 +2028,6 @@ docs/rollbacks/20261204000400_tree_run.md	no
 docs/rollbacks/20261204000500_stacked_merge_snapshots.md	no
 packages/daemon/cmd/legion/testdata/gh-relay/README.md	no
 skills/legion-controller/references/held.md	no
+packages/dispatch/e2e/README.md	no
+packages/dispatch/e2e/acceptance/README.md	no
+packages/dispatch/e2e/stub/README.md	no
