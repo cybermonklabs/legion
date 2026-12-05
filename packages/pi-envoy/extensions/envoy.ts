@@ -17,6 +17,7 @@ import {
   type OpenAsk,
   type OpenAsksResponse,
   ROLE_TOPIC_PREFIX,
+  SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -473,14 +474,25 @@ const MOVED_SESSION_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}
 
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
- * side turn (`sideTurn` in src/side-turn.ts), so a host without one advertises every capability
- * but that one. So every registration of this extension advertises at least `aside` and `steer`,
+ * side turn (`sideTurn` in src/side-turn.ts), so a host without one omits that mode.
+ * Every registration of this extension advertises at least `aside` and `steer`,
  * and a plain send to its session never reads `no_receiver`: the listener gives that answer only
  * to a running session that advertises no delivery mode.
  */
 const CAPABILITIES_WITHOUT_BTW: readonly DeliveryCapability[] = DELIVERY_CAPABILITIES.filter(
   (capability) => capability !== "btw"
 );
+
+const REGISTRATION_CAPABILITIES = {
+  withBtw: {
+    modes: DELIVERY_CAPABILITIES,
+    withShell: [...DELIVERY_CAPABILITIES, SHELL_INPUT_CAPABILITY],
+  },
+  withoutBtw: {
+    modes: CAPABILITIES_WITHOUT_BTW,
+    withShell: [...CAPABILITIES_WITHOUT_BTW, SHELL_INPUT_CAPABILITY],
+  },
+} as const;
 
 /**
  * The identity a delivery is claimed under, each field read on its own by the shared rule for it
@@ -3952,10 +3964,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // Read at every registration: the heartbeat re-registers, which picks up
           // titles assigned after session_start and later renames.
           title: activeSessionContext?.sessionManager.getSessionName?.() ?? "",
+          // The Send/Aside shell branch runs only when the host exposes typed input.
           capabilities:
-            sideTurn(activeSessionContext) === undefined
-              ? CAPABILITIES_WITHOUT_BTW
-              : DELIVERY_CAPABILITIES,
+            REGISTRATION_CAPABILITIES[
+              sideTurn(activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
+            ][pi.sendUserInput === undefined ? "modes" : "withShell"],
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },

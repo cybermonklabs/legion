@@ -104,3 +104,21 @@ renders_jq() {
 # jq program, defines rec there as `include "rec";` does in the .jq files.
 US=$'\x1f'
 JQ_REC="$(<"$LIB/rec.jq")"
+# tab_read TEXT [N]: sets TAB_FIELDS to what `IFS=$'\t' read -r V1 ... VN <<<"$TEXT"` gives its
+# variables, without the here-string, whose pipe read a byte at a time costs more than this split:
+# TEXT's first line split at each run of tabs, its leading and trailing tabs dropped, so a field
+# before the last variable is the same with or without N; with N, the Nth is the rest of the line
+# from its Nth field on. A variable that read leaves empty is an index past the end here.
+tab_read() {
+  local - IFS=$'\t' tab_line="${1%%$'\n'*}" tab_i
+  set -f
+  # shellcheck disable=SC2206 # split at tabs on purpose, globbing off
+  TAB_FIELDS=($tab_line)
+  [ -n "${2:-}" ] && ((${#TAB_FIELDS[@]} > $2)) || return 0
+  for ((tab_i = 1; tab_i < $2; tab_i++)); do
+    tab_line="${tab_line#"${tab_line%%[!$'\t']*}"}"
+    tab_line="${tab_line#"${TAB_FIELDS[tab_i - 1]}"}"
+  done
+  tab_line="${tab_line#"${tab_line%%[!$'\t']*}"}"
+  TAB_FIELDS=("${TAB_FIELDS[@]:0:$2-1}" "${tab_line%"${tab_line##*[!$'\t']}"}")
+}
