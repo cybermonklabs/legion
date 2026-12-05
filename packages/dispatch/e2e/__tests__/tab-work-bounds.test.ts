@@ -14,12 +14,14 @@ import {
   judgeHidden,
   judgeLists,
   judgeLive,
+  judgeLost,
   judgePolls,
   judgeRequests,
   judgeSignIn,
   judgeSockets,
   LIST_FAMILIES,
   type LiveTab,
+  type LostTab,
   listFamilyOf,
   listItems,
   type OwnerIssues,
@@ -876,6 +878,142 @@ describe("a renderer crash", () => {
       { classType: null, group: "live", page: "issue", why: "the tab opened no /ws/live socket" },
     ]);
     expect(silent.filter((item) => "crashOf" in item)).toEqual([]);
+  });
+
+  // A tab that went silent with no crash (Verification v10, `c-measure-production-shape`'s second
+  // negative control): it held the events view and received no frame of a window's marker, or
+  // held a /ws/live socket and received no heartbeat on it, in the measure's wait. The measure
+  // loses it as it loses a crashed tab, but the silence breaks no bound and is no UNKNOWN's
+  // `crashOf`, so its UNKNOWNs exit 2 (spec v6).
+  const silentInComment: LostTab = {
+    cause: "silent",
+    missed: "marker",
+    page: "inbox",
+    where: "comment.created",
+  };
+
+  test("a tab that went silent breaks no bound, and each class window and group it could not then measure is UNKNOWN, with no cause", () => {
+    const why =
+      "the tab went silent at comment.created: it received no frame of the marker in 60 s";
+    const judged = judgeLost(silentInComment, STEPS);
+    expect(judged.breach).toBeNull();
+    expect(judged.why).toBe(why);
+    expect(judged.unknowns).toEqual([
+      { classType: "comment.created", group: "requests", page: "inbox", why },
+      { classType: "issue.created", group: "requests", page: "inbox", why },
+      { classType: null, group: "hidden", page: "inbox", why },
+      { classType: null, group: "lists", page: "inbox", why },
+      { classType: null, group: "live", page: "inbox", why },
+      { classType: null, group: "sockets", page: "inbox", why },
+    ]);
+    expect(judged.unknowns.filter((item) => "crashOf" in item)).toEqual([]);
+    // A tab that heard no heartbeat in the quiet step is silent from there: its polls too.
+    const inQuiet = judgeLost(
+      { cause: "silent", missed: "heartbeat", page: "inbox", where: "the quiet step" },
+      STEPS
+    );
+    expect(inQuiet.breach).toBeNull();
+    expect(inQuiet.unknowns.map((item) => [item.group, item.classType])).toEqual([
+      ["requests", "architecture.sync_failed"],
+      ["requests", "comment.created"],
+      ["requests", "issue.created"],
+      ["hidden", null],
+      ["polls", null],
+      ["lists", null],
+      ["live", null],
+      ["sockets", null],
+    ]);
+    expect(new Set(inQuiet.unknowns.map((item) => item.why))).toEqual(
+      new Set([
+        "the tab went silent at the quiet step: it received no heartbeat on its /ws/live socket in 90 s",
+      ])
+    );
+    // A loss the run never entered is the measure's own mistake.
+    expect(() => judgeLost({ ...silentInComment, where: "ask.opened" }, STEPS)).toThrow(
+      "the tab inbox went silent at ask.opened, which the run never entered"
+    );
+  });
+
+  test("a lost tab's crash is judged as judgeCrash judges it", () => {
+    expect(judgeLost({ ...atSync, cause: "crash" }, STEPS)).toEqual(judgeCrash(atSync, STEPS));
+    expect(judgeCrash(atSync, STEPS).why).toBe(judgeCrash(atSync, STEPS).breach.why);
+  });
+
+  test("beside a tab that went silent, every other tab's breaches and UNKNOWNs are those of a run with no silence", () => {
+    const pages: readonly TabWorkPage[] = ["issue", "inbox"];
+    const classes = ["architecture.sync_failed", "comment.created", "issue.created"] as const;
+    const windows = pages.flatMap((page) =>
+      classes.map((classType) =>
+        window({
+          classType,
+          event: onA(classType),
+          page,
+          reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
+        })
+      )
+    );
+    // The issue tab opened no /ws/live socket, with no loss: a plain UNKNOWN. The Inbox tab held
+    // two at once before it went silent.
+    const live = pages.map(
+      (page): LiveTab => ({
+        classFrames: [],
+        liveSocketsOpened: page === "issue" ? 0 : 2,
+        mostOpenAtOnce: page === "issue" ? 0 : 2,
+        openAtEnd: page === "issue" ? 0 : 1,
+        page,
+        subscribedEventsView: false,
+      })
+    );
+    /** The run's verdicts where `silent` is the one lost tab, or the measure lost none. */
+    const judge = (silent: LostTab | undefined): GroupVerdict[] => {
+      const of = (page: TabWorkPage) => (page === silent?.page ? silent : undefined);
+      const verdicts = [
+        judgeRequests(windows.filter((item) => !cutByCrash(of(item.page), STEPS, item.classType))),
+        // A silent tab's sockets are judged up to its silence, and its end was not observed.
+        judgeLive(
+          live.map(
+            (tab): LiveTab =>
+              of(tab.page) === undefined ? tab : { ...tab, lostBy: "silent", openAtEnd: null }
+          )
+        ),
+      ];
+      return silent === undefined ? verdicts : withCrashes(verdicts, [judgeLost(silent, STEPS)]);
+    };
+    const itemsOf = (verdicts: readonly GroupVerdict[], page: TabWorkPage) => ({
+      breaches: verdicts.flatMap((item) => item.breaches).filter((item) => item.page === page),
+      unknowns: verdicts.flatMap((item) => item.unknowns).filter((item) => item.page === page),
+    });
+    const silentRun = judge(silentInComment);
+    expect(itemsOf(silentRun, "issue")).toEqual(itemsOf(judge(undefined), "issue"));
+    // The silent tab keeps the breaches of what it did before its silence, and no breach names
+    // the silence; each part of it after is UNKNOWN, with no cause.
+    const inbox = itemsOf(silentRun, "inbox");
+    expect(inbox.breaches.map((item) => [item.group, item.classType, item.why])).toEqual([
+      ["requests", "architecture.sync_failed", "a request to a read that the event did not change"],
+      ["live", null, "/ws/live sockets: 2 open at once; the tab went silent before the end"],
+    ]);
+    expect(inbox.breaches.filter((item) => item.crash !== undefined)).toEqual([]);
+    expect(inbox.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
+      ["requests", "comment.created", undefined],
+      ["requests", "issue.created", undefined],
+      ["hidden", null, undefined],
+      ["lists", null, undefined],
+      ["live", null, undefined],
+      ["sockets", null, undefined],
+    ]);
+  });
+
+  test("a silence's UNKNOWNs join their groups' verdicts, and it adds no breach", () => {
+    const verdicts = withCrashes([judgeLive([])], [judgeLost(silentInComment, STEPS)]);
+    expect(
+      verdicts.map((item) => [item.group, item.breaches.length, item.unknowns.length])
+    ).toEqual([
+      ["requests", 0, 2],
+      ["hidden", 0, 1],
+      ["lists", 0, 1],
+      ["live", 0, 1],
+      ["sockets", 0, 1],
+    ]);
   });
 
   test("live: a crashed tab is judged up to its crash, and the end it never reached breaks no bound", () => {

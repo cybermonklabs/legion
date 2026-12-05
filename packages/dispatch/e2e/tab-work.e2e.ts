@@ -21,8 +21,10 @@
  * A tab whose renderer crashes is seen by `page.on("crash")` alone, never by a timeout. The row
  * notes the step or class window it crashed in and Chromium's words of it (from the log the
  * runner names), closes the tab, and steps, reads and waits on it no more, while every other tab
- * is measured through every step and class; `judgeCrash` (`e2e/tab-work/bounds.ts`) judges the
- * crash.
+ * is measured through every step and class. A tab that, with no crash, receives no frame of a
+ * window's marker or no heartbeat in the time `SILENCE_WAITS` gives went silent: the row notes the
+ * step or class window, records it no more and steps, reads and waits on it no more, but leaves it
+ * open. `judgeLost` (`e2e/tab-work/bounds.ts`) judges either loss.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -58,16 +60,17 @@ import {
   type GroupVerdict,
   type HiddenTab,
   issueOfOwnerAnswer,
-  judgeCrash,
   judgeHidden,
   judgeLists,
   judgeLive,
+  judgeLost,
   judgePolls,
   judgeRequests,
   judgeSignIn,
   judgeSockets,
   type ListRead,
   type LiveTab,
+  type LostTab,
   listFamilyOf,
   listItems,
   type OwnerIssueRead,
@@ -77,10 +80,10 @@ import {
   type RequestsWindow,
   readJudgment,
   SIGNED_OUT_CLOCK_MS,
+  SILENCE_WAITS,
   type SignedOutStop,
   type SignInSteps,
   TAB_WORK_GROUPS,
-  type TabCrash,
   withCrashes,
 } from "./tab-work/bounds";
 import {
@@ -773,7 +776,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // The recorder: one ordered log of what every tab did.
   const origin = new URL(api.baseUrl).origin;
   const log: TabLogEntry[] = [];
-  const inFlight = new Set<Request>();
+  /** Each request a settle waits on, and the tab that sent it. */
+  const inFlight = new Map<Request, TabWorkPage>();
   const listAnswers = new Map<number, number | null>();
   const pending: Promise<unknown>[] = [];
   const lastFrame = new Map<TabWorkPage, number>();
@@ -786,41 +790,53 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   let clockIndex = 0;
   let grid = { originMs: 0 };
   // The steps and class windows the tabs have gone through, in order, the last the one they are
-  // in now; and each tab whose renderer crashed, with where it crashed and how long the log was.
+  // in now; and each loss of a tab, with how and where the measure lost it and how long the log
+  // was. A tab that went silent can crash after, so it is lost twice; its first loss cuts it short.
   let stepNow: CrashWhere = "the load";
   const entered: CrashWhere[] = [stepNow];
   const enter = (where: CrashWhere) => {
     stepNow = where;
     entered.push(where);
   };
-  const crashes = new Map<TabWorkPage, TabCrash & { readonly seq: number }>();
+  const lost: (LostTab & { readonly seq: number })[] = [];
+  /** The first loss of `page`; undefined for a tab the measure still reads. */
+  const lossOf = (page: TabWorkPage) => lost.find((item) => item.page === page);
+  /** Whether the measure lost `page` to `cause`. */
+  const lostTo = (page: TabWorkPage, cause: LostTab["cause"]) =>
+    lost.some((item) => item.page === page && item.cause === cause);
   /** The closes of the crashed tabs, which every clock call of the context waits for. */
   const closing: Promise<unknown>[] = [];
+  /** Steps, reads and waits on the tab `name` no more: it leaves the tabs the clock and
+   *  `setHidden` step, the live sockets a heartbeat waits on, and the requests a settle waits on. */
+  const forget = (name: TabWorkPage) => {
+    tabs.delete(name);
+    openLive.delete(name);
+    lastFrame.delete(name);
+    for (const [request, page] of inFlight) if (page === name) inFlight.delete(request);
+  };
   const record = (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
     const ids = new WeakMap<Request, number>();
-    // The crash is seen here alone. The tab is stepped, read and waited on no more: it leaves the
-    // tabs the clock and `setHidden` step, the live sockets a heartbeat waits on, and the requests
-    // a settle waits on; and it is closed, since while it stays open every clock call of its
-    // context fails `Target crashed`.
+    // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
+    // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
       const bytes = chromiumLogBytes();
       const words = crashWords(bytes.subarray(chromiumLogFrom).toString("utf8"));
       chromiumLogFrom = bytes.length;
-      crashes.set(name, { page: name, seq: log.length, where: stepNow, words });
+      lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
       diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
-      tabs.delete(name);
-      openLive.delete(name);
-      lastFrame.delete(name);
-      for (const request of [...inFlight]) if (ids.has(request)) inFlight.delete(request);
+      forget(name);
       closing.push(page.close().catch(() => undefined));
     });
+    // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
+    // does after its silence is no work the measure counts, as a closed crashed tab does nothing.
     page.on("request", (request) => {
+      if (lostTo(name, "silent")) return;
       const requestId = nextRequest;
       nextRequest += 1;
       ids.set(request, requestId);
       lastActivity = Date.now();
-      if (!new URL(request.url()).pathname.startsWith(SOCKET_PREFIX)) inFlight.add(request);
+      if (!new URL(request.url()).pathname.startsWith(SOCKET_PREFIX)) inFlight.set(request, name);
       log.push({
         entry: "request",
         method: request.method(),
@@ -832,6 +848,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       });
     });
     const finished = (failed: boolean) => (request: Request) => {
+      if (lostTo(name, "silent")) return;
       lastActivity = Date.now();
       inFlight.delete(request);
       const requestId = ids.get(request) ?? -1;
@@ -853,7 +870,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         ) {
           // A crashed tab, closed, may no longer answer for its request: its answer is then none.
           const response = await request.response().catch((error: unknown) => {
-            if (crashes.has(name)) return null;
+            if (lostTo(name, "crash")) return null;
             throw error;
           });
           const body: unknown = await response?.json().catch(() => undefined);
@@ -865,6 +882,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     page.on("requestfinished", finished(false));
     page.on("requestfailed", finished(true));
     page.on("websocket", (socket) => {
+      if (lostTo(name, "silent")) return;
       const id = nextSocket;
       nextSocket += 1;
       const live = isLiveSocketAddress(socket.url());
@@ -877,6 +895,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         url: socket.url(),
       });
       socket.on("framesent", ({ payload }) => {
+        if (lostTo(name, "silent")) return;
         log.push({
           entry: "frame-sent",
           frameText: String(payload),
@@ -886,6 +905,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
       socket.on("framereceived", ({ payload }) => {
+        if (lostTo(name, "silent")) return;
         if (live) {
           lastFrame.set(name, clockIndex);
           frameCount.set(name, (frameCount.get(name) ?? 0) + 1);
@@ -899,6 +919,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
       socket.on("close", () => {
+        if (lostTo(name, "silent")) return;
         openLive.get(name)?.delete(id);
         log.push({
           entry: "socket-closed",
@@ -916,7 +937,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         () =>
           Date.now() - lastActivity < QUIET_MS
             ? ["(a request started or ended under 300 ms ago)"]
-            : [...inFlight].map((request) => `${request.method()} ${request.url()}`),
+            : [...inFlight.keys()].map((request) => `${request.method()} ${request.url()}`),
         {
           intervals: [50, 100, 200],
           message: `${what}: a request is still in flight`,
@@ -926,30 +947,43 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       .toEqual([]);
   };
   const liveTabs = () => pages.filter((page) => (openLive.get(page)?.size ?? 0) > 0);
-  /** The pages whose renderer has not crashed, which the measure still reads. */
-  const measured = () => pages.filter((page) => !crashes.has(page));
+  /** The pages the measure has not lost, which it still reads. */
+  const measured = () => pages.filter((page) => lossOf(page) === undefined);
   const clockState = () => ({
     index: clockIndex,
     lastFrameIndex: Object.fromEntries(
       liveTabs().map((page) => [page, lastFrame.get(page) ?? clockIndex])
     ),
   });
+  /** Notes each tab of `silent` as gone silent, with no crash, at the step or class window the
+   *  tabs are in: it received no frame of what `missed` names in that wait's time. The tab is
+   *  forgotten, as a crashed one, but left open. */
+  const wentSilent = (silent: readonly TabWorkPage[], missed: keyof typeof SILENCE_WAITS) => {
+    const wait = SILENCE_WAITS[missed];
+    for (const name of silent) {
+      lost.push({ cause: "silent", missed, page: name, seq: log.length, where: stepNow });
+      diagnose(`tab ${name} went silent at ${stepNow}: no ${wait.what} in ${wait.ms / 1000} s`);
+      forget(name);
+    }
+  };
   const heartbeat = async () => {
     const waiting = liveTabs();
     const seen = new Map(waiting.map((page) => [page, frameCount.get(page) ?? 0]));
-    // A tab that crashes in the wait is waited on no more.
+    const unheard = () =>
+      waiting.filter(
+        (page) => lossOf(page) === undefined && (frameCount.get(page) ?? 0) <= (seen.get(page) ?? 0)
+      );
+    // A tab that crashes in the wait is waited on no more, and the wait's end is no failure.
     await expect
-      .poll(
-        () =>
-          waiting.filter(
-            (page) => !crashes.has(page) && (frameCount.get(page) ?? 0) <= (seen.get(page) ?? 0)
-          ),
-        {
-          message: "a heartbeat on every tab's live socket",
-          timeout: 90_000,
-        }
-      )
-      .toEqual([]);
+      .poll(unheard, {
+        message: "a heartbeat on every tab's live socket",
+        timeout: SILENCE_WAITS.heartbeat.ms,
+      })
+      .toEqual([])
+      .catch(() => undefined);
+    // Read once more after the wait, whether it ended in time or not: a tab that still received
+    // no heartbeat went silent here.
+    wentSilent(unheard(), "heartbeat");
   };
   const startedSince = (from: number) =>
     log.slice(from).flatMap((entry) => {
@@ -984,7 +1018,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     try {
       await call();
     } catch (error) {
-      if (crashes.size === 0 || !message(error).includes("Target crashed")) throw error;
+      if (closing.length === 0 || !message(error).includes("Target crashed")) throw error;
       await Promise.all(closing);
       await call();
     }
@@ -994,7 +1028,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const setTabsHidden = async (hidden: boolean) => {
     for (const [name, page] of [...tabs]) {
       await setHidden(page, hidden).catch((error: unknown) => {
-        if (!crashes.has(name)) throw error;
+        if (!lostTo(name, "crash")) throw error;
       });
     }
   };
@@ -1059,7 +1093,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       if (chunk !== null) {
         // A tab that crashes in the wait for its entry chunk is waited on no more.
         await expect
-          .poll(() => assets.has(chunk) || crashes.has(name), {
+          .poll(() => assets.has(chunk) || lostTo(name, "crash"), {
             message: `no answer to ${chunk}`,
             timeout: 120_000,
           })
@@ -1071,7 +1105,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     } catch (error) {
       // A tab whose renderer crashed at its load fails the step it was in: the crash is its
       // breach, and the next tab loads.
-      if (!crashes.has(name)) throw error;
+      if (!lostTo(name, "crash")) throw error;
     }
   }
   await settle("the load", LOAD_TIMEOUT_MS);
@@ -1090,13 +1124,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           page
             .evaluate(() => Date.now())
             .catch((error: unknown) => {
-              if (crashes.has(name)) return null;
+              if (lostTo(name, "crash")) return null;
               throw error;
             })
         )
       )
     ).filter((clock): clock is number => clock !== null);
-    if (clocks.length === 0 && crashes.size === 0) throw new Error("no page opened");
+    if (clocks.length === 0 && closing.length === 0) throw new Error("no page opened");
     // Where every tab crashed, no page's clock is left to read, and the pause stands past real time.
     const latest = clocks.length === 0 ? Date.now() : Math.max(...clocks);
     const originMs = latest + SETTLE_MS + slackMs;
@@ -1144,12 +1178,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     }
   };
   addShown(0, loadTo);
-  /** The shown reads of each tab whose renderer has not crashed: a crashed tab's reads are read no
-   *  more. */
+  /** The shown reads of each tab the measure has not lost: a lost tab's reads are read no more. */
   const snapshot = () =>
     new Map(
       [...shown]
-        .filter(([page]) => !crashes.has(page))
+        .filter(([page]) => lossOf(page) === undefined)
         .map(([page, reads]) => [page, new Map(reads)])
     );
   const uniqueReads = (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
@@ -1225,10 +1258,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** Moves the clock to a point no timer read of any tab may fall due near; a refusal's reason. */
   const placeWindow = async (): Promise<string | null> => {
     for (let moves = 0; moves < 60; moves += 1) {
-      // A crashed tab's timer reads fall due no more, so no window is kept clear of them.
+      // A crashed tab's timer reads fall due no more, and a silent tab's are recorded no more, so
+      // no window is kept clear of them.
       const move = nextMove(
         clockState(),
-        timers.filter((timer) => !crashes.has(timer.page))
+        timers.filter((timer) => lossOf(timer.page) === undefined)
       );
       if (move.move === "open") return null;
       if (move.move === "refuse") {
@@ -1344,7 +1378,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     );
     state = stepWindow(state, { between: observed, input: "observer-saw-marker" });
     // Read once for both inputs: nothing between them awaits, so the log is the same for each. A
-    // tab whose renderer crashed holds no view and receives nothing more.
+    // tab the measure lost holds no view and receives nothing more.
     const reading = measured();
     const held = new Map(reading.map((page) => [page, subscriptionsOf(log, page)]));
     const views = Object.fromEntries(
@@ -1359,20 +1393,25 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const receivers = reading.filter((page) => receivesEvents(held.get(page) ?? new Map()));
     if (state.phase === "class-seen")
       state = stepWindow(state, { input: "receivers", pages: receivers });
-    // A tab that crashes in the wait is waited on no more.
+    const unreached = () =>
+      receivers.filter(
+        (page) =>
+          lossOf(page) === undefined &&
+          !accountSpan(log, page, openedSeq, log.length, origin).events.some(
+            (event) => event.eventId === markerId
+          )
+      );
+    // A tab that crashes in the wait is waited on no more, and the wait's end is no failure.
     await expect
-      .poll(
-        () =>
-          receivers.filter(
-            (page) =>
-              !crashes.has(page) &&
-              !accountSpan(log, page, openedSeq, log.length, origin).events.some(
-                (event) => event.eventId === markerId
-              )
-          ),
-        { message: "every tab that holds the events view receives the marker", timeout: 60_000 }
-      )
-      .toEqual([]);
+      .poll(unreached, {
+        message: "every tab that holds the events view receives the marker",
+        timeout: SILENCE_WAITS.marker.ms,
+      })
+      .toEqual([])
+      .catch(() => undefined);
+    // Read once more after the wait, whether it ended in time or not: a tab that still holds no
+    // frame of the marker went silent in this window.
+    wentSilent(unreached(), "marker");
     const flushSteps = await flush(classType ?? "the calibration");
     const flushedSeq = log.length;
     // A measured tab's own write in the window - the issue page marking what it read, after the
@@ -1395,12 +1434,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         state = stepWindow(state, { event, input: "tab-frame", page });
       }
     }
-    // A tab whose renderer crashed in the window receives no frame more, so it is waited on for
-    // the class event's no more.
-    if (state.phase === "class-seen" && state.waitingOn.some((page) => crashes.has(page))) {
-      const waitingOn = state.waitingOn.filter((page) => !crashes.has(page));
+    // A tab the measure lost in the window, to a crash or to silence, receives no frame more, so
+    // it is waited on for the class event's no more.
+    const waitingOn = state.waitingOn.filter((page) => lossOf(page) === undefined);
+    if (state.phase === "class-seen" && waitingOn.length < state.waitingOn.length)
       state = stepWindow(state, { input: "receivers", pages: waitingOn });
-    }
     state = stepWindow(state, { flushSteps, input: "flushed", seq: flushedSeq });
     const after = await digests(shownBefore);
     state = stepWindow(state, { input: "judged" });
@@ -1592,17 +1630,21 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const signIn = steps.signIn ? await signInStep(browser, subjects) : null;
   if (signIn !== null) phase("the sign-in step");
 
-  // Each tab whose renderer crashed, judged: the breach that names the crash, and an UNKNOWN of
-  // each class window and group it cut short. What the tab measured before its crash is judged
-  // below as any tab's, and what the crash cut short is judged by no group.
-  const crashJudgments = new Map(
-    [...crashes].map(([page, crash]) => [page, judgeCrash(crash, entered)])
-  );
-  /** Whether the page's step `where` was cut short by a crash of its renderer. */
+  // Each loss of a tab, judged: the breach that names a crash, and an UNKNOWN of each class window
+  // and group the loss cut short. What the tab measured before its loss is judged below as any
+  // tab's, and what the loss cut short is judged by no group.
+  const lostJudgments = lost.map((item) => ({
+    judgment: judgeLost(item, entered),
+    page: item.page,
+  }));
+  /** The judgments of the losses of `page`: none for a tab the measure read to the end. */
+  const lossesOf = (page: TabWorkPage) =>
+    lostJudgments.filter((item) => item.page === page).map((item) => item.judgment);
+  /** Whether the page's step `where` was cut short by its loss. */
   const cutShort = (page: TabWorkPage, where: CrashWhere) =>
-    cutByCrash(crashes.get(page), entered, where);
-  /** The UNKNOWN of each class window a crash cut short, where the window is UNKNOWN for a cause
-   *  beside the crash: it stands on its own, with no crash as its cause. */
+    cutByCrash(lossOf(page), entered, where);
+  /** The UNKNOWN of each class window a loss cut short, where the window is UNKNOWN for a cause
+   *  beside the loss: it stands on its own, with no crash as its cause. */
   const cutUnknowns: GroupUnknown[] = [];
   const judgedHidden = hiddenTabs.filter((tab) => !cutShort(tab.page, "the hidden step"));
 
@@ -1657,13 +1699,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         ...outcome.extra,
       ];
       const windowUnknown = unknowns.length === 0 ? null : [...new Set(unknowns)].join("; ");
-      const crashUnknown = crashJudgments
-        .get(page)
-        ?.unknowns.find((item) => item.group === "requests" && item.classType === classType);
+      const lossUnknowns = lossesOf(page)
+        .flatMap((judgment) => judgment.unknowns)
+        .filter((item) => item.group === "requests" && item.classType === classType)
+        .map((item) => item.why);
       const unknown =
-        crashUnknown === undefined
+        lossUnknowns.length === 0
           ? windowUnknown
-          : [crashUnknown.why, ...(windowUnknown === null ? [] : [windowUnknown])].join("; ");
+          : [...lossUnknowns, ...(windowUnknown === null ? [] : [windowUnknown])].join("; ");
       const source = TAB_WORK_CLASSES[classType].source;
       const window: RequestsWindow = {
         classType,
@@ -1680,7 +1723,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         windowUnknown,
       };
       const eventFrames = account.events.filter((event) => event.eventId === eventId).length;
-      if (crashUnknown === undefined) {
+      if (lossUnknowns.length === 0) {
         requestsWindows.push(window);
         classFrames
           .get(page)
@@ -1708,7 +1751,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       ];
     });
     const hidden = judgedHidden.find((tab) => tab.page === page);
-    const crashed = crashJudgments.get(page);
     const pageLog = pageLogs.get(page) ?? [];
     return {
       classes,
@@ -1746,7 +1788,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       shape: options.shape,
       unknowns: [
         ...runUnknowns.filter((item) => item.page === page).map((item) => item.why),
-        ...(crashed === undefined ? [] : [crashed.breach.why]),
+        ...lossesOf(page).map((judgment) => judgment.why),
       ],
     };
   });
@@ -1766,10 +1808,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     let most = 0;
     let subscribedEventsView = false;
     const sockets = new Set<number>();
-    // What closed as the context closed is the measure's teardown, and no tab's; and a crashed
-    // tab's sockets count up to its crash, since what closed as it crashed is no work of the tab's.
-    const crash = crashes.get(page);
-    const endSeq = crash?.seq ?? loggedBeforeClose;
+    // What closed as the context closed is the measure's teardown, and no tab's; and a lost tab's
+    // sockets count up to its loss, since what closed as it crashed is no work of the tab's, and
+    // the measure records a silent tab no more.
+    const loss = lossOf(page);
+    const endSeq = loss?.seq ?? loggedBeforeClose;
     for (const entry of pageLogs.get(page) ?? []) {
       if (entry.seq >= endSeq) break;
       if (entry.entry === "socket-opened" && isLiveSocketAddress(entry.url)) {
@@ -1786,8 +1829,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     return {
       classFrames: classFrames.get(page) ?? [],
       liveSocketsOpened: sockets.size,
+      lostBy: loss?.cause,
       mostOpenAtOnce: most,
-      openAtEnd: crash === undefined ? open : null,
+      openAtEnd: loss === undefined ? open : null,
       page,
       subscribedEventsView,
     };
@@ -1823,7 +1867,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       );
     }
   }
-  const verdicts = withCrashes(judged, [...crashJudgments.values()]);
+  const verdicts = withCrashes(
+    judged,
+    lostJudgments.map((item) => item.judgment)
+  );
   const unknowns = [...runUnknowns, ...verdicts.flatMap((verdict) => verdict.unknowns)];
   const summary = summaryBlock(lines, verdicts, unknowns, options.check);
   for (const line of summary) console.log(line);

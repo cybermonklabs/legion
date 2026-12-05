@@ -6,6 +6,7 @@ import {
   type GroupUnknown,
   type HiddenTab,
   judgeCrash,
+  judgeLost,
   judgeSockets,
 } from "../tab-work/bounds";
 import {
@@ -246,6 +247,43 @@ test("the verdict file reads a crash back as written, and refuses a malformed on
   expect(() =>
     readVerdict(withBreach({ ...crashed.breach, crash: { where: "the load" } }))
   ).toThrow("breaches[0].crash.page names no page: null");
+});
+
+// A tab that went silent with no crash (Verification v10, `c-measure-production-shape`'s second
+// negative control): its UNKNOWNs name the silence and no crash as their cause, so they exit 2.
+const wentSilent = judgeLost(
+  { cause: "silent", missed: "marker", page: "inbox", where: "comment.created" },
+  ["the load", "the quiet step", "the calibration", "comment.created", "the hidden step"]
+);
+
+test("a run whose only UNKNOWNs are a silent tab's exits 2, printing each with the silence as its cause", () => {
+  expect(wentSilent.breach).toBeNull();
+  const run = verdict({ unknowns: wentSilent.unknowns });
+  expect(exitOf(run)).toBe(2);
+  const report = reportLines(run);
+  const why = "the tab went silent at comment.created: it received no frame of the marker in 60 s";
+  expect(report).toContain(`UNKNOWN requests: inbox comment.created: ${why}`);
+  expect(report).toContain(`UNKNOWN hidden: inbox: ${why}`);
+  expect(report).toContain(`UNKNOWN live: inbox: ${why}`);
+  expect(report.at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // A silence's UNKNOWN of a group left out of --check decides nothing, as any UNKNOWN of one.
+  expect(exitOf(verdict({ checked: ["polls"], unknowns: wentSilent.unknowns }))).toBe(0);
+});
+
+test("a renderer crash the run names beside a tab that went silent exits 2", () => {
+  const run = verdict({
+    breaches: [crashed.breach],
+    unknowns: [...crashed.unknowns, ...wentSilent.unknowns],
+  });
+  expect(exitOf(run)).toBe(2);
+  expect(reportLines(run).at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // Beside a breach of another tab as well.
+  expect(exitOf(verdict({ breaches: [breach], unknowns: wentSilent.unknowns }))).toBe(2);
+  // The verdict file reads the silence back as written, with no crash as its cause.
+  expect(readVerdict(JSON.stringify(run))).toEqual(run);
+  expect(
+    readVerdict(JSON.stringify(run)).unknowns.filter((item) => item.crashOf === undefined)
+  ).toEqual([...wentSilent.unknowns]);
 });
 
 test("the summary names each page's totals and each breach and UNKNOWN by name, then each checked group", () => {

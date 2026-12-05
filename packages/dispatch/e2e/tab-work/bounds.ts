@@ -14,6 +14,14 @@
  * crash as its one cause (`crashOf`). What the tab measured before the crash, and every other tab,
  * are judged as in a run with no crash.
  *
+ * A TAB THAT WENT SILENT. A tab that, with no crash, holds the events view and receives no frame of
+ * a window's marker in 60 s, or holds a `/ws/live` socket and receives no heartbeat on it in 90 s
+ * (`SILENCE_WAITS`), went silent. The browser spec then steps, reads and waits on it no more, as on
+ * a crashed tab, but leaves it open. `judgeLost` makes each class window and group the tab could
+ * not then measure UNKNOWN as a crash does, naming where the tab went silent and what it did not
+ * receive. A silence breaks no bound and is no `crashOf`, so its UNKNOWNs exit 2: spec v6 lets only
+ * a named crash of the UNKNOWN's own page exit 1.
+ *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
  * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c). The owner
  * of an event is its issue (`issue_key`) where it names one, else its project; an event of neither
@@ -699,9 +707,12 @@ export interface LiveTab {
   readonly page: TabWorkPage;
   readonly liveSocketsOpened: number;
   /** The most `/ws/live` sockets it held open at once, and how many were open at the end; null at
-   *  the end where its renderer crashed before it, so the end was not observed. */
+   *  the end where the measure lost the tab before it, so the end was not observed. */
   readonly mostOpenAtOnce: number;
   readonly openAtEnd: number | null;
+  /** How the measure lost the tab before the end, where `openAtEnd` is null: it went silent, or,
+   *  where this is absent, its renderer crashed. */
+  readonly lostBy?: LostTab["cause"];
   /** Whether it subscribed to the whole events view. */
   readonly subscribedEventsView: boolean;
   /** For each class window: the frames of its event the tab received, and whether the event
@@ -715,8 +726,8 @@ export interface LiveTab {
 
 /** The `live` group: each tab holds exactly 1 `/ws/live` socket, no tab subscribes to the whole
  *  events view, and a tab receives 0 frames of a class event that changed none of its shown
- *  reads. UNKNOWN where a tab opened no `/ws/live` socket. A tab whose renderer crashed is judged
- *  on what it did before the crash, and holds no bound at an end it never reached. */
+ *  reads. UNKNOWN where a tab opened no `/ws/live` socket. A tab whose renderer crashed, or that
+ *  went silent, is judged on what it did before, and holds no bound at an end it never reached. */
 export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -732,8 +743,8 @@ export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
     }
     const atEnd = tab.openAtEnd;
     if (tab.mostOpenAtOnce > 1 || (atEnd !== null && atEnd !== 1)) {
-      const end =
-        atEnd === null ? "; the renderer crashed before the end" : `, ${atEnd} at the end`;
+      const lost = tab.lostBy === "silent" ? "the tab went silent" : "the renderer crashed";
+      const end = atEnd === null ? `; ${lost} before the end` : `, ${atEnd} at the end`;
       breaches.push(
         breach(
           "live",
@@ -848,7 +859,7 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
 
 /** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
  *  editor child's bound, INFRA-7133). Never UNKNOWN of its own: 0 sockets is a pass, and a tab
- *  whose renderer crashed is UNKNOWN by `judgeCrash`. */
+ *  whose renderer crashed, or that went silent, is UNKNOWN by `judgeLost`. */
 export function judgeSockets(
   pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
 ): GroupVerdict {
@@ -859,87 +870,142 @@ export function judgeSockets(
 }
 
 // ---------------------------------------------------------------------------------------------
-// A renderer crash
+// A tab lost to a renderer crash or to silence
 
 /** A tab's renderer crash, with Chromium's words of it: null where Chromium wrote none. */
 export interface TabCrash extends RendererCrash {
   readonly words: string | null;
 }
 
-/** What a crash of one tab's renderer makes of the run: the breach that names it, and an UNKNOWN
- *  with the crash as its one cause for each class window and group the tab could not measure. */
-export interface CrashJudgment {
-  readonly breach: Breach;
-  readonly unknowns: readonly GroupUnknown[];
+/** What the measure waits for on a tab before the tab is silent, and how long in real time: the
+ *  window's marker on a tab that holds the events view, and a heartbeat on a tab that holds a
+ *  `/ws/live` socket. */
+export const SILENCE_WAITS = {
+  heartbeat: { ms: 90_000, what: "heartbeat on its /ws/live socket" },
+  marker: { ms: 60_000, what: "frame of the marker" },
+} as const;
+
+/** A tab that went silent with no crash: in the step or class window `where`, it received no
+ *  frame of what the measure waited for (`missed`, one of `SILENCE_WAITS`) in that wait's time. */
+export interface TabSilence {
+  readonly page: TabWorkPage;
+  readonly where: CrashWhere;
+  readonly missed: keyof typeof SILENCE_WAITS;
 }
 
-/** Whether `crash`, a tab's renderer crash, cut short the tab's step or class window `where`, of a
- *  run that entered `steps` in that order: the crash came in `where`, or before it. */
+/** A tab the measure lost before the run's end, and how: its renderer crashed, or it went silent.
+ *  Only a crash is a breach and the cause (`crashOf`) of the UNKNOWNs it makes. */
+export type LostTab =
+  | (TabCrash & { readonly cause: "crash" })
+  | (TabSilence & { readonly cause: "silent" });
+
+/** What a tab the measure lost makes of the run: the breach that names a crash, and none for a
+ *  silence; an UNKNOWN for each class window and group the tab could not measure; and what the
+ *  tab's line says of the loss. */
+export interface LostJudgment {
+  readonly breach: Breach | null;
+  readonly unknowns: readonly GroupUnknown[];
+  readonly why: string;
+}
+
+/** What a crash of one tab's renderer makes of the run: the breach that names it, and an UNKNOWN
+ *  with the crash as its one cause for each class window and group the tab could not measure. */
+export interface CrashJudgment extends LostJudgment {
+  readonly breach: Breach;
+}
+
+/** Whether `lost`, where a tab's renderer crashed or it went silent, cut short the tab's step or
+ *  class window `where`, of a run that entered `steps` in that order: the loss came in `where`, or
+ *  before it. */
 export function cutByCrash(
-  crash: RendererCrash | undefined,
+  lost: RendererCrash | undefined,
   steps: readonly CrashWhere[],
   where: CrashWhere
 ): boolean {
-  if (crash === undefined) return false;
-  const at = steps.indexOf(crash.where);
+  if (lost === undefined) return false;
+  const at = steps.indexOf(lost.where);
   return at !== -1 && steps.indexOf(where) >= at;
+}
+
+/** What each UNKNOWN of a lost tab says: where its renderer crashed, or where it went silent and
+ *  what it received no frame of. */
+function lostWhy(lost: LostTab): string {
+  if (lost.cause === "crash") return `the renderer crashed at ${lost.where}`;
+  const wait = SILENCE_WAITS[lost.missed];
+  return `the tab went silent at ${lost.where}: it received no ${wait.what} in ${wait.ms / 1000} s`;
+}
+
+/** The UNKNOWN of each class window and group a lost tab could not measure, in a run that entered
+ *  `steps` (its steps and class windows) in that order. The step or class window the tab was lost
+ *  in is cut short, and so is each one after it, since the measure reads the tab no more: each
+ *  class window of them is UNKNOWN for `requests`, the quiet step for `polls` and the hidden step
+ *  for `hidden`, and `lists`, `live` and `sockets`, which count over the whole run, are UNKNOWN for
+ *  the tab wherever it was lost. A crash is each UNKNOWN's one cause (`crashOf`); a silence is
+ *  no cause of one. */
+function lostUnknowns(lost: LostTab, steps: readonly CrashWhere[]): GroupUnknown[] {
+  if (!steps.includes(lost.where)) {
+    const how = lost.cause === "crash" ? "crashed" : "went silent";
+    throw new Error(`the tab ${lost.page} ${how} at ${lost.where}, which the run never entered`);
+  }
+  const at: RendererCrash = { page: lost.page, where: lost.where };
+  const why = lostWhy(lost);
+  const cut = steps.filter((where) => cutByCrash(at, steps, where));
+  const unknown = (group: TabWorkGroup, classType: EventType | null = null): GroupUnknown =>
+    lost.cause === "crash"
+      ? { classType, crashOf: at, group, page: lost.page, why }
+      : { classType, group, page: lost.page, why };
+  return [
+    ...cut.filter(isEventType).map((classType) => unknown("requests", classType)),
+    ...(cut.includes("the hidden step") ? [unknown("hidden")] : []),
+    ...(cut.includes("the quiet step") ? [unknown("polls")] : []),
+    unknown("lists"),
+    unknown("live"),
+    unknown("sockets"),
+  ];
 }
 
 /** A tab whose renderer crashed, in a run that entered `steps` (its steps and class windows) in
  *  that order. The crash is a breach that names the page, the class or step and Chromium's words.
  *  It is a breach of `requests`, the group whose windows the five tabs are stepped through and
  *  whose bound every production run checks; a class is named where the tab crashed in its window.
- *  The tab's step or class window the crash came in is cut short, and so is each one after it,
- *  since the measure reads the tab no more: each class window of them is UNKNOWN for `requests`,
- *  the quiet step for `polls` and the hidden step for `hidden`, and `lists`, `live` and
- *  `sockets`, which count over the whole run, are UNKNOWN for the tab wherever it crashed. Each
- *  UNKNOWN names the crash as its one cause (`crashOf`). The tab's parts before the crash are
- *  judged as any tab's, so their breaches and UNKNOWNs stand beside these. */
+ *  Each class window and group the crash cut short is UNKNOWN (`lostUnknowns`), naming the crash
+ *  as its one cause (`crashOf`). The tab's parts before the crash are judged as any tab's, so
+ *  their breaches and UNKNOWNs stand beside these. */
 export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): CrashJudgment {
-  if (!steps.includes(crash.where)) {
-    throw new Error(`the tab ${crash.page} crashed at ${crash.where}, which the run never entered`);
-  }
-  const cause: RendererCrash = { page: crash.page, where: crash.where };
-  const why = `the renderer crashed at ${crash.where}`;
-  const cut = steps.filter((where) => cutByCrash(cause, steps, where));
-  const unknown = (group: TabWorkGroup, classType: EventType | null = null): GroupUnknown => ({
-    classType,
-    crashOf: cause,
-    group,
-    page: crash.page,
-    why,
-  });
+  const lost: LostTab = { ...crash, cause: "crash" };
+  const unknowns = lostUnknowns(lost, steps);
   const words = crash.words === null ? " (Chromium wrote no reason)" : `: ${crash.words}`;
-  return {
-    breach: {
-      ...breach("requests", crash.page, `${why}${words}`, 1, {
-        classType: isEventType(crash.where) ? crash.where : null,
-      }),
-      crash: cause,
-    },
-    unknowns: [
-      ...cut.filter(isEventType).map((classType) => unknown("requests", classType)),
-      ...(cut.includes("the hidden step") ? [unknown("hidden")] : []),
-      ...(cut.includes("the quiet step") ? [unknown("polls")] : []),
-      unknown("lists"),
-      unknown("live"),
-      unknown("sockets"),
-    ],
+  const named: Breach = {
+    ...breach("requests", crash.page, `${lostWhy(lost)}${words}`, 1, {
+      classType: isEventType(crash.where) ? crash.where : null,
+    }),
+    crash: { page: crash.page, where: crash.where },
   };
+  return { breach: named, unknowns, why: named.why };
 }
 
-/** `verdicts` with each crash's breach and UNKNOWNs added to the verdict of its group, and a
- *  verdict made for a group the run did not judge, in the order of `TAB_WORK_GROUPS`. */
+/** A tab the measure lost, in a run that entered `steps` in that order: a crash as `judgeCrash`
+ *  judges it; and a tab that went silent, which breaks no bound, with an UNKNOWN that names where
+ *  it went silent and what it received no frame of, and no cause, for each class window and group
+ *  the silence cut short. So a silence's UNKNOWNs exit 2. */
+export function judgeLost(lost: LostTab, steps: readonly CrashWhere[]): LostJudgment {
+  if (lost.cause === "crash") return judgeCrash(lost, steps);
+  return { breach: null, unknowns: lostUnknowns(lost, steps), why: lostWhy(lost) };
+}
+
+/** `verdicts` with each lost tab's breach, a crash's, and its UNKNOWNs added to the verdict of its
+ *  group, and a verdict made for a group the run did not judge, in the order of
+ *  `TAB_WORK_GROUPS`. */
 export function withCrashes(
   verdicts: readonly GroupVerdict[],
-  crashes: readonly CrashJudgment[]
+  lost: readonly LostJudgment[]
 ): GroupVerdict[] {
   return TAB_WORK_GROUPS.flatMap((group): GroupVerdict[] => {
     const judged = verdicts.find((item) => item.group === group);
-    const breaches = crashes.map((item) => item.breach).filter((item) => item.group === group);
-    const unknowns = crashes
-      .flatMap((item) => item.unknowns)
+    const breaches = lost
+      .flatMap((item) => (item.breach === null ? [] : [item.breach]))
       .filter((item) => item.group === group);
+    const unknowns = lost.flatMap((item) => item.unknowns).filter((item) => item.group === group);
     if (judged === undefined && breaches.length === 0 && unknowns.length === 0) return [];
     return [
       verdict(
