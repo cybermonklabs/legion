@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Ship the legacy Legion plugin and rebuilt per-role plugins together. Each launch selects
-  one catalog through the project's role profile. Legacy sessions load no community package,
-  and rebuilt sessions load only their role's pinned skills and rebuilt agent definitions.
-time: 2026-12-05T19:46:54Z
-custom:
-  Issue: INFRA-7972

@@ -44,7 +44,7 @@ const CONTROLLER_ROLE = /^legion-[a-z0-9]+-controller$/;
 /**
  * Whether `topic` is a lane a daemon publishes controller notices on: a controller's role topic,
  * `notifications.role.legion-<project>-controller` in either of its forms (`roleTopic` and
- * `roleSubject`), or the controller topic of a daemon before dispatch://INFRA-1585,
+ * `roleSubject`), or the controller topic of a daemon from before the controller's role topic,
  * `notifications.legion.<project>.controller` (`legionControllerNoticeSubject`).
  */
 function controllerNoticeLane(topic: string): boolean {

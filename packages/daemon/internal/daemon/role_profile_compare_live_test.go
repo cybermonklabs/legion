@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The two reads of the role-profile live proofs (role_profile_live_test.go) that look past
-// Legion's own catalogs (dispatch://INFRA-7972/artifact/verification-md, a-repo-roles):
+// Legion's own catalogs:
 //
 //   - the repository's own role files: the stand-in GitHub serves the issues' repository's
 //     `.legion/roles/<role>.md` for every role but one, each with a marker of its own, and each

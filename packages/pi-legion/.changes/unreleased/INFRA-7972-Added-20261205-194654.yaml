@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Keep the complete legacy skills and agents as the default catalog. Rebuilt launches select
-  their pinned skill row and rebuilt agents, and use the host's native task policy to hide
-  legacy-only agents without removing the operator's existing disabled names. Controller
-  filtering, request-list recovery and tool deadlines apply only to rebuilt controllers.
-time: 2026-12-05T19:46:54Z
-custom:
-  Issue: INFRA-7972

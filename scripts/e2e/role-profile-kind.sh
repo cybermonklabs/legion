@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The role-profile live proof on a throwaway kind cluster (dispatch://INFRA-7972, the plan's
-# "launch captures"): every role the daemon starts on its Sandbox runtime gets the prompt, the
-# skill row, the task agents and the tools its project's role_profile selects, read from each
-# launch's first model request. The whole daemon, booted as `legion start` boots it (its loader,
+# The role-profile live proof on a throwaway kind cluster: every role the daemon starts on its
+# Sandbox runtime gets the prompt, the skill row, the task agents and the tools its project's
+# role_profile selects, read from each launch's first model request. The whole daemon, booted as
+# `legion start` boots it (its loader,
 # boot's own Sandbox runtime factory and image probe), runs a project with role_profile omitted,
 # then one with role_profile: rebuilt, then that project again with role_profile: legacy, each
 # launch a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of this

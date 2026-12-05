@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Under `role_profile: rebuilt`, the `legion` tool's description of `ready_for_update` says that the
-  reviewer pushes only the commits its role text lets it push, since a rebuilt reviewer may push a
-  fix that changes no behaviour. A launch with no setting reads the description as before.
-time: 2026-12-05T21:15:00Z
-custom:
-  Issue: INFRA-7972

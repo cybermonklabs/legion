@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Preserve startup context and controller delivery for legacy projects. Only rebuilt
-  daemon-launched roles omit the dispatch-first start text. Source-checkout skill discovery
-  leaves both Legion catalogs to pi-legion while retaining Envoy and unrelated skill sources.
-time: 2026-12-05T19:46:54Z
-custom:
-  Issue: INFRA-7972

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The role-profile live proof under tmux (dispatch://INFRA-7972, the plan's "launch captures"):
-# every role the daemon starts gets the prompt, the skill row, the task agents and the tools its
-# project's role_profile selects, read from each launch's first model request. The whole daemon,
+# The role-profile live proof under tmux: every role the daemon starts gets the prompt, the skill
+# row, the task agents and the tools its project's role_profile selects, read from each launch's
+# first model request. The whole daemon,
 # booted as `legion start` boots it, runs a project with role_profile omitted, then one with
 # role_profile: rebuilt, then that project again with role_profile: legacy, each under runtime:
 # tmux on a private tmux server, the implementer on Claude Code through worker_backends and every

@@ -62,8 +62,7 @@ func ComposePrompt(parts PromptParts) (string, error) {
 
 // RepositoryRolePreamble is the daemon's own heading and sentence before a repository's role file
 // in a composed prompt (ComposePrompt): the file comes after Legion's role text and applies over it
-// for that repository's work, except where it would change how the role works with the daemon
-// (dispatch://INFRA-6331 R14).
+// for that repository's work, except where it would change how the role works with the daemon.
 const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
 	"The text below is your repository's guidance for this role, and for that repository's work it applies over the text above, " +
 	"except where it would change your task, your handoff or your `legion` operations."

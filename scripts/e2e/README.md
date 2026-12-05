@@ -204,7 +204,7 @@ Each item below names a script, then what it proves.
 
 - `role-profile-tmux.sh`
 
-  every role the daemon starts under `runtime: tmux` gets the prompt, the skill row, the task agents and the tools its project's `role_profile` selects, read from each launch's first model request (dispatch://INFRA-7972), over the whole daemon `legion start` boots, a PostgreSQL the caller names, a `nats-server` and the Envoy listener of the run's own, with the implementer on Claude Code through `worker_backends` and every other role on Oh My Pi, each answered by an Anthropic stand-in of the driver's own that records each request whole:
+  every role the daemon starts under `runtime: tmux` gets the prompt, the skill row, the task agents and the tools its project's `role_profile` selects, read from each launch's first model request, over the whole daemon `legion start` boots, a PostgreSQL the caller names, a `nats-server` and the Envoy listener of the run's own, with the implementer on Claude Code through `worker_backends` and every other role on Oh My Pi, each answered by an Anthropic stand-in of the driver's own that records each request whole:
   a project with `role_profile` omitted, one with `role_profile: rebuilt` and that project again with `role_profile: legacy` each launch the controller, the root architect, the planner, a child's architect, the implementer, the tester, the reviewer, the merger and a retro;
   each launch of the project with no setting is held, line by line, to the same launch on main's plugins and role texts, and each line that differs is named;
   each launch of the rebuilt project holds its repository's `.legion/roles/<role>.md` after Legion's role text and before its addressing.

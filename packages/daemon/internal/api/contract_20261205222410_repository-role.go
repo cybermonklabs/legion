@@ -1,9 +1,9 @@
 package api
 
 // 20261205222410 repository-role: under `role_profile: rebuilt` each of Legion's roles composes its
-// repository's role file, `.legion/roles/<role>.md`, after its own role text
-// (dispatch://INFRA-6331 R14), and the controller's comes from its project's default repository at
-// that repository's default branch. The daemon composes it into the prompt of every role it
+// repository's role file, `.legion/roles/<role>.md`, after its own role text, and the controller's
+// comes from its project's default repository at that repository's default branch. The daemon
+// composes it into the prompt of every role it
 // launches, and the operator's controller is given it in the authenticated
 // `POST /legion/v1/controller/secret` answer (`api.ControllerSecretResponse`), which gains
 // `repositoryRole`: the file's text, read before the mint, and absent where there is none (a
