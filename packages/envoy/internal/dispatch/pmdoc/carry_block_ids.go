@@ -70,9 +70,10 @@ func withoutBlankParagraphs(node *Node) *Node {
 	return &copied
 }
 
-// isEmptyParagraph reports whether node is a paragraph that holds nothing.
+// isEmptyParagraph reports whether node is a paragraph that holds nothing, or only hard breaks,
+// which asWritten drops (onlyHardBreaks), so its markdown writes it as an empty paragraph.
 func isEmptyParagraph(node *Node) bool {
-	return node.Type == "paragraph" && len(node.Children) == 0
+	return node.Type == "paragraph" && (len(node.Children) == 0 || onlyHardBreaks(node.Children))
 }
 
 // blockIDCarrier carries live's ids onto next (carryBlockIDs). named counts every id next names

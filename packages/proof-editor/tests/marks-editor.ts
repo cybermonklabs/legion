@@ -46,15 +46,19 @@ export interface MarksEditor {
  * `options.blockSchema` when given); `options` adds to or overrides that configuration (an
  * `onMarkAction`, `access`, a `blockSchema`). The real stack matters:
  * plugins such as commonmark's hard-break mark cleaner append transactions after a mark write, and
- * only the whole stack shows what reaches each undo manager.
+ * only the whole stack shows what reaches each undo manager. `options.clientID`, when given, is
+ * the Y.Doc's client before its seed is written, so that two runs that make the same edits write
+ * the same update bytes (an answer pmdoc's gen.ts records).
  */
 export async function withMarksEditor(
   markdown: string,
   run: (editor: MarksEditor) => void | Promise<void>,
-  options: Partial<CreateProofEditorOptions> = {}
+  options: Partial<CreateProofEditorOptions> & { clientID?: number } = {}
 ): Promise<void> {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
+  const { clientID, ...editorOptions } = options;
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: editorOptions.blockSchema });
   const ydoc = new Y.Doc();
+  if (clientID !== undefined) ydoc.clientID = clientID;
   prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
@@ -64,7 +68,7 @@ export async function withMarksEditor(
       onMarkHover: () => {},
       user: { color: "#0369a1", name: "alice" },
       ydoc,
-      ...options,
+      ...editorOptions,
     });
     const { view } = handle;
     try {

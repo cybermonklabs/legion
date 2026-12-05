@@ -36,7 +36,8 @@ type diffSide struct {
 	// engineOnly: it stores a tree Go reads back as written and the engine reads otherwise.
 	engineOnly bool
 	// Why correct fails: the tree differs from the engine's reading, or the engine reads the
-	// rendering back otherwise (Go's read-back is in dump).
+	// rendering back otherwise than the tree as the writer writes it (asWritten; Go's read-back is
+	// in dump).
 	ReadsAsEngine, EngineReadsBack bool
 }
 
@@ -55,7 +56,7 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 	}
 	side.stores = dump.Write == "" && tree != nil && dump.Render != nil && len(dump.Panics) == 0
 	engineBack := diffTree(reading.Render)
-	side.EngineReadsBack = tree != nil && engineBack != nil && StripAnchorMarks(tree).Equal(engineBack)
+	side.EngineReadsBack = tree != nil && engineBack != nil && asWritten(tree).Equal(engineBack)
 	side.ReadsAsEngine = tree != nil && source != nil && tree.Equal(source)
 	side.correct = side.stores && side.ReadsAsEngine && dump.ReadsBack && side.EngineReadsBack
 	side.engineOnly = side.stores && dump.ReadsBack && !side.EngineReadsBack

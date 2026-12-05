@@ -33,7 +33,7 @@ import (
 // themselves wherever neither reader would read another character there (INFRA-4345 R11, R12,
 // R17), and a bold or italic span that runs across text whose link mark changes with the emphasis
 // outside the link, where written inside it a space beside its delimiter run is a character
-// reference (R6).
+// reference (R6), and a hard break that ends a textblock as nothing (R23).
 const RendererVersion = 5
 
 type renderer struct {
@@ -532,10 +532,10 @@ func loosenessReadsSpread(list *Node) bool {
 	return !anySpread || list.Attrs["spread"] != true
 }
 
-// holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph,
-// which both parsers read an empty container as holding (emptyParagraphFirst).
+// holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph
+// (isEmptyParagraph), which both parsers read an empty container as holding (emptyParagraphFirst).
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && isEmptyParagraph(n.Children[0])
 }
 
 // typedFence is the number of colons a typed block whose lines start at column is written with:
@@ -1111,20 +1111,22 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // childrenAsWritten is node's children as asWritten writes them, and whether that is node's own
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
-// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite).
+// then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite), but
+// for the first paragraph of a task item that keepsEndingBreaks names, which is written as it is.
 // Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
 // taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
 // and a U+FFFD stay two runs.
 func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
+	keepFirstBreaks := lineBreaks && keepsEndingBreaks(node)
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks)
+		clean := writtenTree(child, childLineBreaks && !(index == 0 && keepFirstBreaks))
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
@@ -1330,6 +1332,33 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 		out = out[:len(out)-1]
 	}
 	return out
+}
+
+// onlyHardBreaks reports whether nodes, a textblock's inline nodes, are one or more hard breaks
+// without isInline: a textblock asWritten writes as an empty one, since writtenLineBreaks drops
+// each of them.
+func onlyHardBreaks(nodes []*Node) bool {
+	for _, node := range nodes {
+		if node.Type != "hardbreak" || node.Attrs["isInline"] == true {
+			return false
+		}
+	}
+	return len(nodes) > 0
+}
+
+// keepsEndingBreaks reports whether item is a task item whose first paragraph holds only hard
+// breaks (onlyHardBreaks) and that holds another block after it. Dropping those breaks would
+// leave the task an empty first paragraph before another block, which has no written form: the
+// renderer refuses it, and the browser editor reads no such item as a task. So asWritten leaves
+// that paragraph's breaks, and it is written as at main, `- [ ] \`, which keeps the checkbox and
+// its state (INFRA-4345 R23's one exception,
+// dispatch://INFRA-4345/comment/dad167ff-7c92-4953-9795-88de0a32904b).
+func keepsEndingBreaks(item *Node) bool {
+	if item.Type != "list_item" || len(item.Children) < 2 {
+		return false
+	}
+	_, task := item.Attrs["checked"].(bool)
+	return task && item.Children[0].Type == "paragraph" && onlyHardBreaks(item.Children[0].Children)
 }
 
 func num(value any, fallback float64) float64 {

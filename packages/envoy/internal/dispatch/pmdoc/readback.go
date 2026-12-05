@@ -526,9 +526,10 @@ func writtenChildren(node *Node) []*Node {
 }
 
 // writesChild reports whether node's markdown writes its child at index (writtenChildren): any
-// child but an empty paragraph, and an empty paragraph the parser fills in again.
+// child but an empty paragraph, an empty paragraph the parser fills in again, and the first
+// paragraph of a task item whose breaks asWritten keeps (keepsEndingBreaks).
 func writesChild(node *Node, index int) bool {
-	if len(node.Children) == 1 || !isEmptyParagraph(node.Children[index]) {
+	if len(node.Children) == 1 || !isEmptyParagraph(node.Children[index]) || index == 0 && keepsEndingBreaks(node) {
 		return true
 	}
 	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
