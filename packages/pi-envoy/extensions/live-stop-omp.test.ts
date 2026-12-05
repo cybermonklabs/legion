@@ -34,6 +34,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 
 // Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
 // The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
@@ -476,7 +477,7 @@ test.skipIf(skip)(
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line));
-    const withdrawals = transcriptRecordsIn(afterStop, "envoy-stop-withdrawn");
+    const withdrawals = transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY);
     expect(withdrawals).toHaveLength(1);
     expect(withdrawals[0]?.data).toEqual({
       turnId,
@@ -516,7 +517,7 @@ test.skipIf(skip)(
     expect(
       users.filter((message) => JSON.stringify(message.content).includes(resend))
     ).toHaveLength(1);
-    expect(transcriptRecordsIn(finalEntries, "envoy-stop-withdrawn")).toEqual(withdrawals);
+    expect(transcriptRecordsIn(finalEntries, STOP_WITHDRAWN_ENTRY)).toEqual(withdrawals);
     const modelRequests = session.requests.filter(
       (request) => request.path === "/anthropic/v1/messages"
     );
@@ -525,7 +526,7 @@ test.skipIf(skip)(
       // Read the whole request too: private entries must not leak through system context.
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
-      expect(serialized).not.toContain("envoy-stop-withdrawn");
+      expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(

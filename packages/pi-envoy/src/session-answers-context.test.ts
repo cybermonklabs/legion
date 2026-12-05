@@ -29,6 +29,7 @@ import {
   skill,
 } from "../test/session-answers-requests";
 import { type CarriedAnswers, withSessionAnswers } from "./session-answers-context";
+import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
 
 /** The sentence every list this copy appends carries as its second block
  *  (`SESSION_ANSWERS_REPLACES`), and the first block of the "no item" list
@@ -204,7 +205,7 @@ test.each([false, true])(
     });
     const branch = branchOf(ask, {
       type: "custom",
-      customType: "envoy-stop-withdrawn",
+      customType: STOP_WITHDRAWN_ENTRY,
       data: { turnId: "cache-stop", messageIds: [item.id], at: now },
     });
     const told: [string, boolean][] = [];
@@ -1737,4 +1738,23 @@ test("the main loop's request after a speculative compaction's cut and whole con
     list,
   ]);
   expect(calls()).toBe(2);
+});
+
+test("the shared Stop reader tolerates incomplete entries and a later tagged user turn clears a withdrawal", () => {
+  const entries: unknown[] = [
+    null,
+    {},
+    { type: "custom", customType: STOP_WITHDRAWN_ENTRY, data: null },
+    { type: "custom", customType: STOP_WITHDRAWN_ENTRY, data: { messageIds: ["bad", 1] } },
+    { type: "custom", customType: STOP_WITHDRAWN_ENTRY, data: { messageIds: ["first", "second"] } },
+    { type: "message", message: { role: "assistant", tag: "first" } },
+    { type: "message", message: { role: "user", tag: "first" } },
+  ];
+  expect([...withdrawnMessages(entries)]).toEqual(["second"]);
+  entries.push({
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: ["first"] },
+  });
+  expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
 });

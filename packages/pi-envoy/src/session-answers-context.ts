@@ -11,6 +11,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
+import { withdrawnMessages } from "./stop-withdrawn";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
@@ -459,44 +460,6 @@ function isAnswersSent(data: unknown): data is AnswersSent {
     snapshot.shown >= 0 &&
     Number.isFinite(snapshot.options.now)
   );
-}
-
-/** The message ids whose latest local event is Stop withdrawal, not a later tagged user turn.
- *  The branch is the durable source, so this set belongs to one decision, never the process. */
-function withdrawnMessages(entries: readonly unknown[]): ReadonlySet<string> {
-  const withdrawn = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
-    if (
-      entry.type === "custom" &&
-      "customType" in entry &&
-      entry.customType === "envoy-stop-withdrawn" &&
-      "data" in entry
-    ) {
-      const data = entry.data;
-      if (
-        typeof data === "object" &&
-        data !== null &&
-        "messageIds" in data &&
-        isTexts(data.messageIds)
-      ) {
-        for (const id of data.messageIds) withdrawn.add(id);
-      }
-    }
-    if (entry.type !== "message" || !("message" in entry)) continue;
-    const message = entry.message;
-    if (
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "user" &&
-      "tag" in message &&
-      typeof message.tag === "string"
-    ) {
-      withdrawn.delete(message.tag);
-    }
-  }
-  return withdrawn;
 }
 
 /** A structured list with only Stop-withdrawn message items removed. All other kinds and ids,

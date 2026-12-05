@@ -41,6 +41,7 @@ import {
   SESSION_ANSWERS_REPLACES,
   withSessionAnswers,
 } from "./session-answers-context";
+import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 
 /** A state directory of the case's own, for the read's `answers.json`. */
 const stateDir = temporaryDirectories("session-answers-read");
@@ -408,7 +409,7 @@ const RETAINED = [
 function withdrawal(...messageIds: string[]) {
   return {
     type: "custom",
-    customType: "envoy-stop-withdrawn",
+    customType: STOP_WITHDRAWN_ENTRY,
     data: { turnId: "stopped-turn", messageIds, at: NOW },
   };
 }
@@ -431,7 +432,7 @@ test.each([false, true])(
       ask,
       listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
     ]);
-    expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+    expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
     if (compacting) expect(recordedFor(session)).toEqual([]);
   }
 );

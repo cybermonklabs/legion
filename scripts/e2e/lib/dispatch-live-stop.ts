@@ -20,6 +20,7 @@ import {
   parseAgentStreamInterrupt,
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
+import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
 import { StandIn } from "./live-stop-stand-in";
 import {
   begin,
@@ -617,8 +618,8 @@ function assertQueueAbsent(evidence: QueueEvidence, body: string, id: string): v
 
 function assertPrivateEntriesExcluded(posts: readonly ModelPost[]): void {
   expect(
-    posts.every((post) => !JSON.stringify(post.input).includes("envoy-stop-withdrawn")),
-    "a model request contained the private envoy-stop-withdrawn entry"
+    posts.every((post) => !JSON.stringify(post.input).includes(STOP_WITHDRAWN_ENTRY)),
+    `a model request contained the private ${STOP_WITHDRAWN_ENTRY} entry`
   );
 }
 
@@ -800,7 +801,7 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
     `Stop did not withdraw exactly ${id}: ${JSON.stringify(answer)}`
   );
   const withdrawals = afterStop.transcript.filter(
-    (entry) => entry.type === "custom" && entry.customType === "envoy-stop-withdrawn"
+    (entry) => entry.type === "custom" && entry.customType === STOP_WITHDRAWN_ENTRY
   );
   const withdrawal = withdrawals[0];
   expect(

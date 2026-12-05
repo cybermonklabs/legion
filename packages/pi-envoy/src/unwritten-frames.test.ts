@@ -749,6 +749,51 @@ describe("a person's turn handed to the host", () => {
 });
 
 describe("a person's turn withdrawn by Stop", () => {
+  test("an accepted turn never handed to the host is recorded and settled without awaiting a turn", async () => {
+    const { frames, state, recorded, withdrawn } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    await frames.withdrawUnhanded("m-1", { sessionID: "s1", identity: frame, claim });
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["settled"]);
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("an unhanded withdrawal with no frame identity settles without a ledger write", async () => {
+    const { frames, recorded, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    await frames.withdrawUnhanded("m-1", { sessionID: "s1", identity: undefined, claim });
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("a turn removed before a throwing abort releases once without recording it", async () => {
+    const { frames, recorded, withdrawn } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.releaseTurn("m-1");
+    frames.releaseTurn("m-1");
+    await frames.turnWithdrawn("m-1");
+    frames.turnSubmitted("m-1");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["released"]);
+  });
+
   test("a withdrawn turn leaves the turns it waits on, its claim settles and is never released, and the ledger records its frame", async () => {
     const { frames, recorded } = harness();
     const frame = dispatchFrame(1);

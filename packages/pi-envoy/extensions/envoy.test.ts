@@ -29,6 +29,7 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_TTL_MS,
@@ -131,6 +132,7 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY, SHELL_OUTPUT_MAX } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -724,7 +726,7 @@ describe("the live view's stop", () => {
   }
 
   const stopEntries = (fixture: PiFixture) =>
-    fixture.entries.filter((entry) => entry.customType === "envoy-stop-withdrawn");
+    fixture.entries.filter((entry) => entry.customType === STOP_WITHDRAWN_ENTRY);
 
   const relayAnswers = (subject: string): string[] =>
     natsState.published
@@ -807,7 +809,7 @@ describe("the live view's stop", () => {
     expect(stopEntries(fixture)).toEqual([
       {
         type: "custom",
-        customType: "envoy-stop-withdrawn",
+        customType: STOP_WITHDRAWN_ENTRY,
         data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
       },
     ]);
@@ -881,10 +883,155 @@ describe("the live view's stop", () => {
       failing = cached;
       const result = await emit("context", { messages: [prompt] });
       expect(JSON.stringify(result)).not.toContain(body);
-      expect(JSON.stringify(result)).not.toContain("envoy-stop-withdrawn");
+      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
       expect(JSON.stringify(result)).toContain(keep.text);
     }
   });
+
+  test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
+    const host = createQueuedInputHost();
+    const abortPending = Promise.withResolvers<void>();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-stop-answer", {
+      ...host,
+      abort: () => {
+        expect(relayAnswers("late-stop-answer-claim")).toEqual(["received"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        host.abort();
+        return abortPending.promise;
+      },
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "late-stop-answer"), "late-stop-answer-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    try {
+      await interrupt(turnId, "late-stop-answer");
+      expect(relayAnswers("late-stop-answer-claim")).toEqual(["received", "done"]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-stop-answer")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+        },
+      ]);
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: "dispatch-late-stop-answer" }),
+      });
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    } finally {
+      abortPending.resolve();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a Stop reply carrying withdrawals expires exactly at the shared late-answer cutoff", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-cutoff", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "late-cutoff"), "late-cutoff-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "late-cutoff");
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        "envoy: an agent stream stop reply expired",
+        expect.anything()
+      );
+      jest.advanceTimersByTime(1);
+      expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
+        sessionID: session,
+      });
+      await emit("agent_end");
+      expect(answers("late-cutoff")).toEqual([]);
+      expect(relayAnswers("late-cutoff-claim")).toEqual(["received", "done"]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  test.each([false, true])(
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    async (synchronousEnd) => {
+      const hostAnswer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => hostAnswer.promise);
+      let end: (() => void) | undefined;
+      const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `withdraw-abort-throws-${synchronousEnd}`,
+        {
+          ...host,
+          abort: () => {
+            host.abort();
+            end?.();
+            expect(answers("withdraw-abort-throws")).toEqual([]);
+            expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received"]);
+            throw new Error("abort failed after host withdrawal");
+          },
+          idle: () => false,
+        }
+      );
+      if (synchronousEnd) end = () => void emit("agent_end");
+      const message = directDispatchEnvelope("steer", "withdraw-abort-throws");
+      await watch();
+      await emit("agent_start");
+      agent.push(message, "withdraw-abort-throws-claim");
+      await delivered(1);
+      try {
+        await interrupt(running(), "withdraw-abort-throws");
+        const failure = {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed after host withdrawal",
+          v: protocol,
+        };
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.queued).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        hostAnswer.resolve({ handled: "prompt" });
+        await settle();
+        expect(replies).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        agent.push(message, "withdraw-abort-throws-redelivered");
+        await settled("the released frame to return as a card", delivered(2));
+        expect(accepts).toHaveLength(1);
+        expect(inputs).toHaveLength(1);
+        expect(fixture.deliveries).toHaveLength(1);
+        expect(stopEntries(fixture)).toEqual([]);
+        await emit("agent_end");
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+      } finally {
+        hostAnswer.resolve({ handled: "withdrawn" });
+        await settle();
+      }
+    }
+  );
 
   test("a withdrawal is included when abort emits agent_end synchronously", async () => {
     const host = createQueuedInputHost();
@@ -894,6 +1041,11 @@ describe("the live view's stop", () => {
       abort: () => {
         host.abort();
         end?.();
+        expect(answers("withdraw-sync-end")).toEqual([]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
       },
       idle: () => false,
     });
@@ -979,7 +1131,7 @@ describe("the live view's stop", () => {
     // appendEntry writes through this fixture's entries array.
     const push = fixture.entries.push;
     const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
-      if (entries.some((entry) => entry.customType === "envoy-stop-withdrawn"))
+      if (entries.some((entry) => entry.customType === STOP_WITHDRAWN_ENTRY))
         throw new Error("private withdrawal entry could not be written");
       return push.apply(fixture.entries, entries);
     });
@@ -996,6 +1148,79 @@ describe("the live view's stop", () => {
     } finally {
       append.mockRestore();
     }
+  });
+
+  test("a throwing abort releases accepted picture and ordered-handoff inputs without recording or handing them", async () => {
+    const host = createQueuedInputHost();
+    const picture = holdDispatchPicture("abort-throws-before-handoff");
+    const { agent, emit, fixture, inputs, delivered, replies } = await bootStop(
+      "abort-throws-before-handoff",
+      {
+        ...host,
+        abort: () => {
+          host.abort();
+          expect(inputs).toEqual([]);
+          expect(stopEntries(fixture)).toEqual([]);
+          throw new Error("abort failed before handoff");
+        },
+        accept: (count) => ({
+          accepted: true,
+          body: count === 1 ? picture.body : `Waiting input ${count}`,
+        }),
+        dispatch: picture.dispatch,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-picture", { body: picture.body }),
+        "abort-throws-picture-claim"
+      );
+      await settled("the picture read before the throwing abort", picture.reading);
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-ordered", { messageID: NEXT_MESSAGE_ID }),
+        "abort-throws-ordered-claim"
+      );
+      await until(
+        "both inputs to be accepted before the throwing abort",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(turnId, "abort-throws-before-handoff");
+      expect(answers("abort-throws-before-handoff")).toEqual([
+        {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed before handoff",
+          v: protocol,
+        },
+      ]);
+      await until(
+        "both canceled inputs to release their frames",
+        () =>
+          relayAnswers("abort-throws-picture-claim").includes("nak") &&
+          relayAnswers("abort-throws-ordered-claim").includes("nak")
+      );
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual(["received", "nak"]);
+      expect(relayAnswers("abort-throws-ordered-claim")).toEqual(["received", "nak"]);
+      expect(inputs).toEqual([]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual([]);
+      const messageID = queuedMessageID(3);
+      agent.push(directDispatchEnvelope("steer", "after-abort-throws", { messageID }));
+      await settled("a new input to pass the canceled picture and ordered handoffs", delivered(1));
+      expect(inputs.map((input) => input.options)).toEqual([{ tag: messageID }]);
+      expect(replies).toEqual([]);
+    } finally {
+      picture.release();
+      await settle();
+    }
+    expect(inputs).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([]);
   });
 
   test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
@@ -1345,7 +1570,7 @@ describe("the live view's stop", () => {
       expect(stopEntries(fixture)).toEqual([
         {
           type: "custom",
-          customType: "envoy-stop-withdrawn",
+          customType: STOP_WITHDRAWN_ENTRY,
           data: { turnId, messageIds: ids, at: expect.any(Number) },
         },
       ]);
@@ -1475,7 +1700,7 @@ describe("the live view's stop", () => {
       expect(stopEntries(fixture)).toEqual([
         {
           type: "custom",
-          customType: "envoy-stop-withdrawn",
+          customType: STOP_WITHDRAWN_ENTRY,
           data: { turnId, messageIds: ids, at: expect.any(Number) },
         },
       ]);
@@ -23338,7 +23563,7 @@ console.log(JSON.stringify(args));
       await settled("the child's inherited answers read", reading.promise);
       host.parent.entries.push({
         type: "custom",
-        customType: "envoy-stop-withdrawn",
+        customType: STOP_WITHDRAWN_ENTRY,
         data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
       });
       release.resolve();

@@ -312,9 +312,14 @@ This includes accepted inputs whose pictures are still loading or whose ordered 
 started.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
-The plugin records the withdrawn frames as finished, so they do not return as cards, and writes
-one private `envoy-stop-withdrawn` transcript entry with the turn id, message ids and time.
-That entry reaches neither the model nor a card.
+Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
+so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
+with the turn id, message ids and time. That entry reaches neither the model nor a card.
+If abort throws synchronously, the frames are released for redelivery without either record,
+as after Escape. Their canceled preparation cannot later hand them to the host.
+A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
+the initial five-second deadline plus sixty seconds. Replies without withdrawals expire at
+the initial deadline. Neither path waits on the promise returned by abort.
 Automatic reference context also excludes those message ids, including fresh reads, cached lists
 and lists rebuilt after a restart.
 A subagent's inherited list uses its parent's withdrawal records.

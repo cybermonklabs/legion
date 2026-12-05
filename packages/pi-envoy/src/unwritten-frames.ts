@@ -160,8 +160,9 @@ export function unwrittenCardKeys(identity: {
  * host and not yet written (`Unwritten`), and the inert cards held until the host is settled,
  * each under the claim of its frame. This owns each claim from the hand-off on: the claim
  * settles, and the replay ledger records the frame, once the host writes it (`written`,
- * `turnHandled`, `textTurnsEnded`) or Stop explicitly withdraws it (`turnWithdrawn`), or at once
- * for a frame nothing waits on (`sendCard`, `awaitTurn`). It is released, recording nothing,
+ * `turnHandled`, `textTurnsEnded`) or Stop commits a withdrawal after abort returns
+ * (`turnWithdrawn`, `withdrawUnhanded`), or at once for a frame nothing waits on (`sendCard`, `awaitTurn`).
+ * It is released, recording nothing,
  * when the card was for a session the host does not have open, or the host refused the card, or
  * an inert card held had nothing to wait under (`sendCard`), or the host dropped the frame
  * unwritten (a session change, `releaseOtherSessions`; a person's turn Escape withdrew,
@@ -355,14 +356,32 @@ export class UnwrittenFrames {
     await this.#recordWritten(turn);
   }
 
-  /** Stop withdrew this input, not Escape: record and settle it so no replay runs or shows it.
-   *  Removal and bookkeeping finish synchronously, before an abort can emit `agent_end`. */
+  /** Stop removed this input from the host before abort. Once abort returns successfully,
+   *  record and settle it so no replay runs or shows it. */
   async turnWithdrawn(messageID: string): Promise<void> {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
     this.#turns.delete(messageID);
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     await this.#recordWritten(turn);
+  }
+
+  /** Commit a Stop withdrawal for an accepted turn never handed to the host or held here.
+   *  The caller cancels its preparation before abort and calls this only after abort returns. */
+  async withdrawUnhanded(messageID: string, turn: Omit<HandedTurn, "via">): Promise<void> {
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
+    if (turn.identity === undefined) turn.claim?.settle();
+    else await this.#recordWritten({ ...turn, identity: turn.identity });
+  }
+
+  /** Host removal succeeded but abort threw: release the turn with no ledger record,
+   *  as after Escape, so the listener can redeliver it. */
+  releaseTurn(messageID: string): void {
+    const turn = this.#turns.get(messageID);
+    if (turn === undefined) return;
+    this.#turns.delete(messageID);
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
+    turn.claim?.release();
   }
 
   /**
@@ -434,8 +453,8 @@ export class UnwrittenFrames {
    * stream's copy of such a turn is never shown again, and only the person who interrupted got
    * it back.
    *
-   * Stop in Dispatch instead withdraws named inputs explicitly with `turnWithdrawn`, before
-   * aborting. Their frames are recorded and their claims settled, never released for replay.
+   * Stop in Dispatch removes named inputs before abort, then commits them with `turnWithdrawn`
+   * once abort returns. A synchronous abort failure releases them with no ledger record instead.
    */
   handBackWithdrawn(): void {
     const since = this.#moments;
@@ -461,9 +480,7 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      this.#turns.delete(messageID);
-      this.#host.turnWithdrawn(turn.sessionID, messageID);
-      turn.claim?.release();
+      this.releaseTurn(messageID);
     }
   }
 
