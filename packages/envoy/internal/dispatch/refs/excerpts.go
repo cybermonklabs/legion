@@ -99,24 +99,24 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // wrote from an older or a live text differs, and is written at the step that build writes it.
 //
 // A reconciliation of the previous build takes no owner lock and reads no latest version, and the
-// record needs no lock of its own against it. Its write of a row this build's version write left
-// as it was lands stamped at the older version it listed, with the cut of the text it read: the
-// row's cut of this build's version is its cut of that older one (rule 4 left it), so the write
-// stores that same cut, or the cut of an edit not yet saved, which the next version write of the
-// document compares under rule 3 and rewrites, as that build's own next version would. A row this
-// build writes takes its row lock in its own update, and that build's guard then skips it, as on
-// that build alone. Its guard also admits a row a version too large to cut marked owed
-// (ClearExcerpts) while it read an older version, and stores the older read's cut there until the
-// recorder of the latest version - the block-index pass the large version owes, or the
-// reconciliation - writes the latest cut (rule 3 here, its guard there): no writer of this build
-// moves the document's freshness to that version before that recorder, since ClearExcerpts writes
-// none and MarkStaleExcerpts writes none while the document holds an owed row. It does the same
-// over a row MarkStaleExcerpts owed only where this build's marking fell between that read and
-// that record, which needs a pass that outlived the session holding its lease, as when its lease
-// connection broke while the pass went on: both builds run each reconciliation pass - its read,
-// its record, and in a process's first pass the marking - under one lease
-// (docs.ReferenceExcerptLease), which a pass holds on a connection of its own until it returns.
-// Rule 1 under the owner lock keeps this build's own reconciliation out of that race.
+// record needs no lock of its own against it. Its write of a row this build's version write left as
+// it was lands stamped at the older version it listed, with the cut of the text it read: the row's
+// cut of this build's version is its cut of that older one (rule 4 left it), so the write stores
+// that same cut, or the cut of an edit not yet saved, which the next version write of the document
+// compares under rule 3 and rewrites, as that build's own next version would. A row this build
+// writes takes its row lock in its own update, and that build's guard then skips it, as on that
+// build alone. Its guard also admits a row a version too large to cut marked owed (ClearExcerpts)
+// while it read an older version, and stores the older read's cut there until the recorder of the
+// latest version - the block-index pass the large version owes, or the reconciliation - writes the
+// latest cut (rule 3 here, its guard there): no writer of this build moves the document's freshness
+// to that version before that recorder, since ClearExcerpts writes none and MarkStaleExcerpts
+// writes none while the document holds an owed row. It does the same over a row MarkStaleExcerpts
+// owed. Where the marking owed that row after that read, so that it fell between that read and that
+// record, that order needs a pass that outlived the session holding its lease, as when its lease
+// connection broke while the pass went on: both builds run each reconciliation pass - its read, its
+// record, and in a process's first pass the marking - under one lease (docs.ReferenceExcerptLease),
+// which a pass holds on a connection of its own until it returns. Rule 1 under the owner lock keeps
+// this build's own reconciliation out of that race.
 //
 // It returns the targets whose excerpt the route answers differently after the write, in kind and
 // id order: the route serves a row's stored block and text only once its version is set and its
