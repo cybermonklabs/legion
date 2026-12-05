@@ -1,3 +1,4 @@
+import type { PendingState } from "@legion/proof-editor/transport";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -16,7 +17,6 @@ import {
   connectionLabel,
   pendingNotice,
 } from "./connection";
-import type { PendingState } from "./pending-sync";
 
 const DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
   connected: connectionDotConnected,
