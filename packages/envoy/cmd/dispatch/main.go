@@ -177,8 +177,8 @@ type bootConfig struct {
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
 	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's queue cap, the
-	// most entries its merge queue holds before the window's evaluator frees no more ready pull
-	// requests (mergeWindowQueueCaps); a repository it does not name has no cap.
+	// most entries its merge queue holds before the window's evaluator frees no more pull requests
+	// (mergeWindowQueueCaps); a repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	IdentityHeader       string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience

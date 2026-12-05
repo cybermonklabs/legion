@@ -224,8 +224,8 @@ type DispatchArgs struct {
 	// and is refused with clusterOnly.
 	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
 	// MergeWindowQueueCaps is each repository's merge queue cap, by its owner/name: the merge
-	// window frees a ready pull request for entry into that repository's queue only while the
-	// queue holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
+	// window frees a pull request for entry into that repository's queue only while the queue
+	// holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
 	// without case, named once, and each cap is at least 1. The component renders the caps as
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the names, joined by
 	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
