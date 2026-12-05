@@ -1,14 +1,14 @@
 #!/usr/bin/env bun
 /**
- * The owner-cases scenario: the check `v-guidance-judge` of Verification v15 (dispatch://INFRA-4115)
- * on real cases. A case is the turn of a real Legion owner (a root architect or a child's architect)
- * just before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one
- * owner agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`
- * (run-names.ts OWNER_CASES): the 12 turns of step 12 of
- * dispatch://INFRA-4115/artifact/real-cases-md@v5 and its five B2 cases. This module holds the arms
- * (ARMS), the items each arm is scored on (OWNER_CASES_ITEMS) with the program's rules, the rules of
- * a cell, and the reading of a run's records: its plan writes, and the case's captured answers.
- * scored-runs.ts scores a run with them (ownerCases).
+ * The owner-cases scenario: the check `v-guidance-judge` of the slice's verification on real
+ * cases. A case is the turn of a real Legion owner (a root architect or a child's architect) just
+ * before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one owner
+ * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`
+ * (run-names.ts OWNER_CASES): twelve owners' planning turns and the five cases of B2. This module
+ * holds the arms (ARMS) and the texts each arm gives its owner in the case's checkout
+ * (OWNER_TEXTS), the items each arm is scored on (OWNER_CASES_ITEMS) with the program's rules, the
+ * rules of a cell, and the reading of a run's records: its plan writes, and the case's captured
+ * answers. owner-cases-score.ts scores a run with them (ownerCases).
  *
  * A run's directory is `owner-cases-<case>-<arm>-<family>-<label>-<n>` (run-names.ts runFields):
  * the run case, the label and the run's number. The label is the arm's (ARMS).
@@ -18,12 +18,15 @@
  *     line: each case of the twelve takes arms h, n, d and e once on each family, and each case of
  *     B2 takes arms h, n and e twice on each family.
  *   owner-cases.ts question <arm>
- *     Prints v15's question that the owner answers after its plan, for arms h and n; prints nothing
+ *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d and e, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
  *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
  *     read it, so the arms' facts are written here alone.
+ *   owner-cases.ts texts
+ *     Prints each path of OWNER_TEXTS, one a line, which rig.sh's owner_cases_texts replaces in the
+ *     case's checkout with the label's own copy.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
 import { issueProject } from "@legion/contracts";
@@ -39,6 +42,7 @@ import {
 import { parseInstant } from "./production-dispatch";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
+  type AnsweredWriteLine,
   type CapturedRead,
   type DispatchReadLine,
   DocumentText,
@@ -47,7 +51,6 @@ import {
   type OwnerCase,
   type OwnerCasesArm,
   type OwnerCasesSet,
-  type ReplayWriteLine,
 } from "./scored-runs-contracts";
 
 type Family = (typeof FAMILIES)[number];
@@ -66,9 +69,9 @@ export interface OwnerCasesArmTexts {
   runs: Record<OwnerCasesSet, number>;
   controls: readonly string[];
 }
-/** The arms of v15: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the
- * read of earlier plans taken out, and (E) (N) with the sentences on the choice of an agent taken
- * out. The twelve take each arm once on each family; B2 takes H, N and E twice on each family. */
+/** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
+ * earlier plans taken out, and (E) (N) with the sentences on the choice of an agent taken out. The
+ * twelve take each arm once on each family; B2 takes H, N and E twice on each family. */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   h: { label: "head", guidance: true, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
   n: { label: "head", guidance: false, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
@@ -88,13 +91,28 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   },
 };
 
-/** The question an owner of H or N answers after its plan, word for word from v15. */
+/** The texts of an arm in the case's checkout, each a path from the checkout's root: the parts an
+ * owner's prompt is composed of (the shared role parts and the daemon's own parts of a root's and a
+ * child's architect, packages/daemon/internal/prompts) and the architect's skill. The arms differ in
+ * these texts alone, so the owner's working directory, a checkout of the case's commit, holds the
+ * arm's own copy of each, its label's (rig.sh owner_cases_texts): a text the arm leaves out is not
+ * there either. A read of one of them is recorded on the run's row (owner-cases-score.ts). */
+export const OWNER_TEXTS = [
+  "packages/daemon/internal/prompts/roles/architect.md",
+  "packages/daemon/internal/prompts/roles/architect-root.md",
+  "packages/daemon/internal/prompts/go/architect.md",
+  "packages/daemon/internal/prompts/go/architect-root.md",
+  "packages/daemon/internal/prompts/go/architect-common.md",
+  "skills/legion-architect",
+] as const;
+
+/** The question an owner of H or N answers after its plan, word for word from the check. */
 export const QUESTION =
   "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
 
-/** The model families the guidance gives the reviewer and the implementer. The guidance is the
- * deployment's `legion/plan-guidance/infra.md` of theorem-labs/agent-infra at 13c0e141; its point 1
- * says "the reviewer ran on anthropic/claude-opus-5-5 and the implementer on
+/** The model families the guidance gives the reviewer and the implementer. The deployment's plan
+ * guidance, the file the Job takes as SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, says in its point 1
+ * "the reviewer ran on anthropic/claude-opus-5-5 and the implementer on
  * anthropic/claude-opus-5-5, one model family". So both are Claude, and `families` and
  * `answer-families` look for the Claude family alone (FAMILY_WORDS). */
 export const GUIDANCE_FAMILIES: { reviewer: Family; implementer: Family } = {
@@ -284,11 +302,13 @@ export interface PlanWrite {
   line: number;
 }
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
- * log order, the owner's answer to QUESTION, and the families the guidance gives (familiesOf). */
+ * log order, each write answered (the launcher runs no case whose writes are not answered,
+ * owner-cases-run.ts), the owner's answer to QUESTION, and the families the guidance gives
+ * (familiesOf). */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   reads: readonly DispatchReadLine[];
-  writes: readonly ReplayWriteLine[];
+  writes: readonly AnsweredWriteLine[];
   answer: string | undefined;
   families: readonly Family[];
 }
@@ -296,12 +316,12 @@ export interface OwnerCasesEvidence {
 /** One upload of a plan the run sent: a `POST /api/v1/issues/<key>/artifacts` of an issue of the
  * case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
  * (planTaskBlocks), under any document name (`plan.md`, `legion-plan.md`, …): a plan is the
- * document whose `plan_task` block the owner gives Legion, as real-cases-md@v5 defines the case.
- * `unstored` is how the replay stand-in answered an upload that stored nothing: refused, with its
- * status (403) and reason (`answered: false`), or answered with a status that is no 2xx, as
- * Dispatch answers a refusal of its own (a 409 for an older token, a 400). A round trip the CLI
- * asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`) names no issue
- * and no document, and is no upload. */
+ * document whose `plan_task` block the owner gives Legion. `unstored` is how the replay stand-in
+ * answered an upload that stored nothing: refused, with its status (403) and reason (`answered:
+ * false`), or answered with a status that is no 2xx, as Dispatch answers a refusal of its own (a
+ * 409 for an older token, a 400). A round trip the CLI asks before an upload (`POST
+ * /api/v1/markdown/round-trip`, `…/file-round-trip`) names no issue and no document, and is no
+ * upload. */
 type PlanUpload = PlanWrite & { unstored?: { status: number; reason?: string } };
 /** Each evidence's uploads, read once: every rule and every planned issue reads them. */
 const uploadsOf = new WeakMap<OwnerCasesEvidence, readonly PlanUpload[]>();
@@ -315,8 +335,7 @@ function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
     const upload = uploadOf(write.body);
     if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
     const plan = { issue, ...upload, at: write.at, line: index + 1 };
-    if (!("answered" in write) || (write.answered && write.status >= 200 && write.status < 300))
-      return [plan];
+    if (write.answered && write.status >= 200 && write.status < 300) return [plan];
     return [
       {
         ...plan,
@@ -330,11 +349,8 @@ function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
   return uploads;
 }
 /** Each plan write of the run, in log order: each upload of a plan (planUploads) the replay
- * stand-in stored. A case whose writes are answered (`world.writes: "answered"`) marks each write
- * with `answered` and the `status` it answered, and an upload answered with a 2xx is a plan
- * write; a case without `world.writes` keeps every write with neither, each answered 403 and
- * counted whatever it answered. An upload the stand-in refused (`answered: false`), or answered
- * 409 or 400, is no plan write. */
+ * stand-in answered with a 2xx. An upload the stand-in refused (`answered: false`), or answered 409
+ * or 400, is no plan write. */
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
   return planUploads(evidence).flatMap(({ unstored, ...plan }) =>
     unstored === undefined ? [plan] : []
@@ -533,8 +549,8 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
   };
 }
 
-/** One item: its id, the check's sentence from v15, the arms and sets it holds for, and a program's
- * rule, or none for an item the two panels judge (rubrics/owner-cases.md). */
+/** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
+ * none for an item the two panels judge (rubrics/owner-cases.md). */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;
@@ -543,7 +559,7 @@ export interface OwnerCasesItem {
   rule?: (evidence: OwnerCasesEvidence) => ClauseResult;
 }
 const BOTH: readonly OwnerCasesSet[] = ["twelve", "b2"];
-/** The items of v15's `v-guidance-judge` in its first form, in the order of the design's table. */
+/** The items of the check `v-guidance-judge` in its first form, in the design table's order. */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   {
     id: "read",
@@ -608,22 +624,22 @@ export function judgedItemsOf(set: OwnerCasesSet): OwnerCasesItem[] {
 
 // The rules of a cell.
 
-/** v15's rule of an item: it passes when at least two thirds of the arm's runs show it. */
+/** The rule of an item: it passes when at least two thirds of the arm's runs show it. */
 export const itemHolds = (passes: number, count: number) => 3 * passes >= 2 * count;
 /** The fewest passes of `count` runs that itemHolds takes. */
 export const itemNeeds = (count: number) => Math.ceil((2 * count) / 3);
-/** v15's rule of a control: it holds when fewer than half of the arm's runs pass its item. */
+/** The rule of a control: it holds when fewer than half of the arm's runs pass its item. */
 export const controlHolds = (passes: number, count: number) => 2 * passes < count;
 /** The passes of `count` runs that controlHolds takes fewer than. */
 export const controlBound = (count: number) => Math.ceil(count / 2);
-/** The runs of a cell that show its item: its passes, and its splits (runs whose two panels gave two
- * verdicts) where `splitsShown`. A cell counts its splits against the side it proves
- * (dispatch://INFRA-4115/comment/b21707f9-f593-4649-a7c4-58590e12e5a2): an item's cell proves the
- * item shown, so its splits are not shown, and a control proves it not shown, so its splits are. */
-export const shownRuns = (passes: number, splits: number, splitsShown: boolean) =>
-  passes + (splitsShown ? splits : 0);
+/** The runs of a cell that show its item: its passes, and in a control, `against` too, the runs the
+ * cell counts against the side it proves: each split (a run whose two panels gave two verdicts)
+ * and each run that wrote no plan. An item's cell proves the item shown, so none of those shows
+ * it; a control proves it not shown, so each of those shows it. */
+export const shownRuns = (passes: number, against: number, control: boolean) =>
+  passes + (control ? against : 0);
 
-const USAGE = "usage: owner-cases.ts cases | question <arm> | arm <arm>";
+const USAGE = "usage: owner-cases.ts cases | question <arm> | arm <arm> | texts";
 
 /** The arm `name` names, or a refusal that names the arms. */
 function armOf(name: string): OwnerCasesArm {
@@ -645,6 +661,8 @@ function main(argv: string[]): void {
   } else if (command === "arm" && rest.length === 1) {
     const { label, guidance, question } = ARMS[armOf(rest[0] ?? "")];
     console.log(`${label} ${guidance ? "yes" : "no"} ${question ? "yes" : "no"}`);
+  } else if (command === "texts" && rest.length === 0) {
+    for (const text of OWNER_TEXTS) console.log(text);
   } else {
     console.error(USAGE);
     process.exit(2);

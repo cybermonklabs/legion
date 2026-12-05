@@ -9,10 +9,10 @@
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
 //     worlds/owner-cases/cases.json as JSON. It reads the bundle and removes it before anything
-//     else, and refuses a bundle of another issue than the case's, and one whose case gives the
-//     launcher no stored task (`world.task` other than "stored"). Once the session ends it writes
-//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (capturedReads), which
-//     the run's agent so never sees.
+//     else, and refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked)
+//     or that gives other facts than the entry (entryDifferences). Once the session ends it writes
+//     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (rebuild.ts
+//     capturedReads), which the run's agent so never sees.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
 //     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
 //     pod's own copy.
@@ -29,9 +29,8 @@
 // transcript, once for each run of a cell.
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { z } from "zod";
 import type { Environment, StagedCase } from "./rebuild";
-import { type CapturedRead, OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
+import { OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
@@ -73,56 +72,54 @@ function caseRecord(
   });
 }
 
-const ISSUE_READ = /^\/api\/v1\/issues\/([^/?]+)(?:\/comments|\/artifacts)?$/;
-/** A read of one comment with its thread. */
-const COMMENT_READ = /^\/api\/v1\/comments\/[^/?]+$/;
-
-/** The members of a captured issue read that the ancestor walk follows. */
-const IssueParent = z.looseObject({ parent: z.string().min(1).nullish() });
-
-/** What `run` takes of the replay's modules, which it alone loads: the staged case's schema
- * (rebuild.ts StagedCase), the plans read's route (rebuild.ts PLANS_ROUTE), the document reads'
- * (bet-992.ts DOCUMENT_READ) and the parse of an answer's JSON (replay-writes.ts parsedJson). */
-interface ReplayReads {
-  plansRoute: RegExp;
-  documentRead: RegExp;
-  parsedJson: (text: string) => unknown;
+/** Each opt-in of a staged case that a run of owner-cases needs and `bundle` lacks, with what its
+ * run would do without it: `world.writes: "answered"`, without which the replay answers each write
+ * 403 and keeps no answer of it, so an upload it refused would read as a plan and no write as
+ * refused; and `world.task: "stored"`, without which the launcher gets no task to start the owner
+ * on. */
+function optInsLacked(bundle: StagedCase): string[] {
+  return [
+    ...(bundle.world.writes === "answered"
+      ? []
+      : [
+          'world.writes: "answered", so the replay would answer every write 403 and keep no answer of it',
+        ]),
+    ...(bundle.world.task === "stored"
+      ? []
+      : ['world.task: "stored", so the run would start with no task']),
+  ];
 }
 
-/** The parent an issue read of the bundle names, or undefined. */
-function parentOf(bundle: StagedCase, key: string, replay: ReplayReads): string | undefined {
-  const read = bundle.dispatch.find((each) => each.path === `/api/v1/issues/${key}`);
-  if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
-  return IssueParent.safeParse(replay.parsedJson(read.body)).data?.parent ?? undefined;
-}
-
-/** captured-reads.json of the run: the bundle's captured answers the judge's input quotes, each as
- * the bundle holds it, in its order: the issue read, the comments and the documents list of each
- * planned issue (`world.plans`, else the case's issue), of the owner's issue (`world.owner`, else
- * the case's issue) and of each of their ancestors (the `parent` chain of the captured issue
- * reads); every read of a document or a comment; and every plans read. */
-function capturedReads(bundle: StagedCase, replay: ReplayReads): CapturedRead[] {
-  const keys = new Set([
-    ...(bundle.world.plans ?? [bundle.issue.key]),
-    bundle.world.owner ?? bundle.issue.key,
-  ]);
-  const walk = [...keys];
-  for (let key = walk.shift(); key !== undefined; key = walk.shift()) {
-    const parent = parentOf(bundle, key, replay);
-    if (parent !== undefined && !keys.has(parent)) {
-      keys.add(parent);
-      walk.push(parent);
-    }
-  }
-  return bundle.dispatch.filter((read) => {
-    const issue = ISSUE_READ.exec(read.path)?.[1];
-    return (
-      (issue !== undefined && keys.has(issue)) ||
-      replay.documentRead.test(read.path) ||
-      COMMENT_READ.test(read.path) ||
-      replay.plansRoute.test(read.path)
-    );
-  });
+/** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
+ * owner's issue (`world.owner`, else the case's issue) and the planned issues in order
+ * (`world.plans`, else the case's issue), which the capture follows while the claim and the scorer
+ * take the entry's; and each planned issue the bundle can neither serve nor file: one it holds no
+ * issue read of and that its turn did not file (`world.filed`, `filed`), whose plan the run could
+ * not write. */
+function entryDifferences(
+  kase: OwnerCase,
+  bundle: StagedCase,
+  filed: ReadonlySet<string>
+): string[] {
+  const owner = bundle.world.owner ?? bundle.issue.key;
+  const plans = bundle.world.plans ?? [bundle.issue.key];
+  const unserved = kase.plans.filter(
+    (key) =>
+      !filed.has(key) &&
+      !bundle.dispatch.some((read) => read.path === `/api/v1/issues/${key}` && read.status === 200)
+  );
+  return [
+    ...(bundle.issue.key === kase.issue ? [] : [`issue ${bundle.issue.key}, not ${kase.issue}`]),
+    ...(owner === kase.owner ? [] : [`owner ${owner}, not ${kase.owner}`]),
+    ...(plans.join(" ") === kase.plans.join(" ")
+      ? []
+      : [`plans ${plans.join(" ")}, not ${kase.plans.join(" ")}`]),
+    ...(unserved.length === 0
+      ? []
+      : [
+          `no issue read of the planned ${unserved.join(" ")}, and none of ${unserved.length === 1 ? "it" : "them"} in world.filed`,
+        ]),
+  ];
 }
 
 /** Runs the owner's session, `command`, as the replay's launcher: this process's environment and
@@ -163,27 +160,18 @@ async function runCase(
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
-    { checkoutFrom, PLANS_ROUTE, runStagedCase, StagedCase },
-    { DOCUMENT_READ },
-    { parsedJson },
+    { capturedReads, checkoutFrom, filedPlans, runStagedCase, StagedCase },
     { gitEnvironment },
-  ] = await Promise.all([
-    import("./rebuild"),
-    import("./bet-992"),
-    import("./replay-writes"),
-    import("./case-patch"),
-  ]);
+  ] = await Promise.all([import("./rebuild"), import("./case-patch")]);
   const bundle = StagedCase.parse(JSON.parse(text));
-  if (bundle.issue.key !== kase.issue) {
+  const lacked = optInsLacked(bundle);
+  if (lacked.length > 0)
+    throw new Refusal(`the staged case of ${kase.case} lacks ${lacked.join(", and ")}`);
+  const differ = entryDifferences(kase, bundle, filedPlans(bundle));
+  if (differ.length > 0)
     throw new Refusal(
-      `the staged case of ${kase.case} is a case of ${bundle.issue.key}, not of ${kase.issue}`
+      `the staged case of ${kase.case} differs from its entry of worlds/owner-cases/cases.json: ${differ.join("; ")}`
     );
-  }
-  if (bundle.world.task !== "stored") {
-    throw new Refusal(
-      `the staged case of ${kase.case} holds no stored task for its owner (its world.task is not "stored"), so the run would start with no task`
-    );
-  }
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
@@ -198,12 +186,7 @@ async function runCase(
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(path.join(runDir, "case.json"), json(caseRecord(kase, bundle, arm, family)));
-  await writeFile(
-    path.join(runDir, "captured-reads.json"),
-    json(
-      capturedReads(bundle, { plansRoute: PLANS_ROUTE, documentRead: DOCUMENT_READ, parsedJson })
-    )
-  );
+  await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
 }
 
 /** The error of the first turn of the run's transcript that ended on a model error (transcript.ts

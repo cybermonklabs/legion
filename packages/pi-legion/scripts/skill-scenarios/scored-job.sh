@@ -19,8 +19,8 @@
 #   controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt
 #             (rig.sh label-tree): forms D and E. ctl-d's tree must differ from its commit in the
 #             lines of D's patch alone (rig.sh unpatch-holds), or the Job stops before any run.
-#             ctl-e is the control of form E only at a label that carries #5564's skills trim
-#             (controls/owner-walk-E.txt)
+#             ctl-e is the control of form E only at a label whose skills hold the choice texts
+#             controls/owner-walk-E.txt drops and no other (its header says why)
 #   strict    ctl-d-strict, the tree of controls/owner-walk-D-strict.txt: form D
 # A Job builds the trees and profiles of its cases' labels alone: a Job of form E's cases builds no
 # ctl-d, so it runs at a label checkout where D's patch does not apply.
@@ -45,11 +45,13 @@
 # runs one run case, of an arm of the group; --case <case>-<family> runs every arm of the group
 # that the case's set takes, on that family; without --case, every run case of the group's arms of
 # the family SKILL_SCENARIOS_FAMILY names. --count is each run case's scored runs, by default its
-# arm's runs (owner-cases.ts cases). Each needs SKILL_SCENARIOS_OWNER_CASES_BUNDLES, the directory
-# of the cases' staged bundles, and a Job with a run case of an arm given the guidance (h, d) needs
-# SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the plan guidance file (rig.sh's header). Its cell lines
-# name each run case's launches and how many of them ended on a gateway 429 (rig.sh cell), and
-# each arm's line (`score.ts arms`) comes after the cells.
+# arm's runs (owner-cases.ts cases), and a --count above a run case's arm's runs is refused before
+# anything starts: an arm's cells count no more runs of a case than its arm takes. Each needs
+# SKILL_SCENARIOS_OWNER_CASES_BUNDLES, the directory of the cases' staged bundles, and a Job with a
+# run case of an arm given the guidance (h, d) needs SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the plan
+# guidance file (rig.sh's header). Its cell lines name each run case's launches and how many of
+# them ended on a gateway 429 (rig.sh cell), and the cells (`score.ts cells`) and each arm's line
+# (`score.ts arms`) are of the run cases the Job ran, at its counts, and come before them.
 #
 # Controller-p0 takes the group `pair`: `head` is the label checkout and `base-step3` is a
 # tree of that same commit with the previous step 3 (controls/controller-p0-base-step3.txt).
@@ -108,7 +110,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
-usage="usage: scored-job.sh <owner-walk|owner-cases|controller-p0> <label group> [--case <case>] [--count <n>]"
+usage="usage: scored-job.sh <scored scenario> <label group> [--case <case>] [--count <n>]"
 
 say() { printf 'scored-job: %s\n' "$*"; }
 refuse() {
@@ -130,33 +132,38 @@ while [ $# -gt 0 ]; do
   *) refuse "$1 is no option; $usage" ;;
   esac
 done
-case $scenario in
-owner-walk | owner-cases | controller-p0) ;;
-*) refuse "$scenario is no scenario a Job runs: use owner-walk, owner-cases or controller-p0" ;;
-esac
+# The scenario's facts (run-names.ts SCORED): the variable that names a run's case, the tool that
+# lists its cases, and whether its cells are each arm's. A scenario that is none is refused.
+facts=$(bun "$here/run-names.ts" scored "$scenario" 2>&1) || refuse "$scenario is no scenario a Job runs: $facts"
+read -r case_var cases_tool _ _ by_arm <<<"$facts"
+cases_tool=$here/$cases_tool
 [ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
 # forms are owner-walk's forms, or owner-cases' arms: the second field of each case's name.
-if [ "$scenario" = controller-p0 ]; then
+case $scenario in
+controller-p0)
   [ "$group" = pair ] || refuse "controller-p0 runs the label group pair, not '$group'"
   labels=(head base-step3)
-  cases_tool=$here/controller-p0.ts
-elif [ "$scenario" = owner-walk ]; then
+  ;;
+owner-walk)
   case $group in
   head) labels=(head) forms=(A B C) ;;
   controls) labels=(ctl-d ctl-e) forms=(D E) ;;
   strict) labels=(ctl-d-strict) forms=(D) ;;
   *) refuse "the label group '$group' is none of head, controls and strict" ;;
   esac
-  cases_tool=$here/owner-walk.ts form_word=form
-else
+  form_word=form
+  ;;
+owner-cases)
   case $group in
   head) labels=(head) forms=(h n) ;;
   controls) labels=(ctl-d ctl-e) forms=(d e) ;;
   all) labels=(head ctl-d ctl-e) forms=(h n d e) ;;
   *) refuse "the label group '$group' is none of head, controls and all" ;;
   esac
-  cases_tool=$here/owner-cases.ts form_word=arm
-fi
+  form_word=arm
+  ;;
+*) refuse "scored-job.sh has no label group of $scenario" ;;
+esac
 
 # label_of FORM is the group's label of FORM (an owner-cases arm's, arm_label); manifest_of LABEL
 # the manifest of a control label, an owner-cases one in the label checkout (label_files, set once
@@ -232,6 +239,16 @@ fi
 [ ${#selected[@]} -gt 0 ] || refuse "${cases_tool##*/} cases names no case of the ${form_word}s ${forms[*]}"
 [ "$scenario" = controller-p0 ] || family=${selected[0]##*-}
 case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
+# Each arm's cells of a scenario whose cells are each arm's count no more runs of a run case than
+# its arm takes, the count its cases tool gives it: a --count above that is refused before
+# anything starts, since the cells would drop the runs above it.
+if [ "$by_arm" = yes ] && [ -n "$count" ]; then
+  for name in "${selected[@]}"; do
+    runs=$(sed -n "s/^$name //p" <<<"$all_cases")
+    [ "$count" -le "$runs" ] ||
+      refuse "--count $count is above the $runs scored runs run case $name takes (${cases_tool##*/} cases): its arm's cells count no more"
+  done
+fi
 # The inputs an owner-cases Job is given: the cases' staged bundles, and the plan guidance for a
 # run case of an arm given it (rig.sh checks each run's again).
 if [ "$scenario" = owner-cases ]; then
@@ -357,12 +374,11 @@ for label in "${used[@]}"; do
   bash "$rig" profile "$label" "$tree"
 done
 
-# Each case's batch, then the rows and the reach lines, then the cells.
+# Each case's batch, its case in the scenario's case variable, then the rows and the reach lines,
+# then the cells.
 if [ "$scenario" = controller-p0 ]; then
-  SKILL_SCENARIOS_FAMILY=$family bash "$rig" batch-scored "$scenario" "$(case_count "$family")" "${used[@]}"
+  env "$case_var=$family" bash "$rig" batch-scored "$scenario" "$(case_count "$family")" "${used[@]}"
 else
-  case_var=SKILL_SCENARIOS_OWNER_WALK_CASE
-  [ "$scenario" != owner-cases ] || case_var=SKILL_SCENARIOS_OWNER_CASES_CASE
   for name in "${selected[@]}"; do
     IFS=- read -r _ form _ <<<"$name"
     env "$case_var=$name" bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
@@ -394,9 +410,21 @@ if [ "$scenario" = controller-p0 ]; then
     printf 'scored-job %s %s %s, label %s: %s\n' "$scenario" "$group" "$family" "$label" "${cell#*: }"
   done
 else
-  [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
-  # owner-cases counts each item by arm: each arm's line, after the cells.
-  [ "$scenario" != owner-cases ] || bun "$here/score.ts" arms "$SKILL_SCENARIOS_WORK/maps/runs"
+  if [ "$by_arm" = yes ]; then
+    # Each arm's cells and line are of the run cases this Job ran, each at the count it ran it to,
+    # keyed by its label and run case as check-stored keys them from the cell lines below.
+    counts=$(
+      for name in "${selected[@]}"; do
+        IFS=- read -r _ form _ <<<"$name"
+        printf '%s\t%s\t%s\n' "$(label_of "$form")" "$name" "$(case_count "$name")"
+      done | jq -c -R -s 'split("\n") | map(select(length > 0) | split("\t")) |
+        map({key: (.[0] + "\t" + .[1]), value: (.[2] | tonumber)}) | from_entries'
+    )
+    bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario" "$counts"
+    bun "$here/score.ts" arms "$SKILL_SCENARIOS_WORK/maps/runs" "$counts"
+  else
+    [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
+  fi
   for name in "${selected[@]}"; do
     IFS=- read -r _ form _ <<<"$name"
     cell=$(bash "$rig" cell "$scenario" "$(label_of "$form")" "$name" "$(case_count "$name")")

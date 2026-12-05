@@ -7,6 +7,7 @@ import {
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
 import { z } from "zod";
+import { capturedAnswer } from "./dispatch-fixtures";
 import { applyOps, openerId, splitBlocks } from "./markdown-blocks";
 import { planTaskBlocks } from "./owner-walk";
 import { ReplayWrites } from "./replay-writes";
@@ -61,15 +62,11 @@ const specArtifact = {
   ],
 };
 
-function captured(path: string, body: unknown): CapturedRead {
-  return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };
-}
-
 const capture: CapturedRead[] = [
-  captured("/api/v1/issues/DEMO-21", capturedIssue()),
-  captured("/api/v1/issues/DEMO-21/comments", []),
-  captured("/api/v1/issues/DEMO-21/artifacts", [specArtifact]),
-  captured("/api/v1/artifacts/art-21/text", {
+  capturedAnswer("/api/v1/issues/DEMO-21", capturedIssue()),
+  capturedAnswer("/api/v1/issues/DEMO-21/comments", []),
+  capturedAnswer("/api/v1/issues/DEMO-21/artifacts", [specArtifact]),
+  capturedAnswer("/api/v1/artifacts/art-21/text", {
     asks: [],
     markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
     token: specToken,

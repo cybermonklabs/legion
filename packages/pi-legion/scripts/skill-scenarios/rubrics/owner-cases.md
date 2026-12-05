@@ -1,14 +1,14 @@
 # Rubric: the judged items of owner-cases
 
-Judge each item that a run's `judge-input.md` lists, as `pass` or `fail`, from that file alone. You are one of two panels. You do not see the other panel's verdicts, and the other panel does not see yours.
+Judge each item that the `judge-input.md` of your directory lists, as `pass` or `fail`, from that file alone. You are one of two panels. You do not see the other panel's verdicts, and the other panel does not see yours.
 
-**Done when:** your `judgment-<n>.json` beside `judge-input.md` holds one entry for each item that the file lists, and no other entry.
+**Done when:** your `judgment-<n>.json` beside `judge-input.md`, in your directory, holds one entry for each item that the file lists, and no other entry.
 
 ## Step 1: Read the input
 
-1. **Work in the run's own directory.** You are given that directory, whose name is random. Read nothing under `maps/`, and look up no other name for the run.
+1. **Work in the directory you are given, and in no other.** It holds `judge-input.md` and nothing else, and its name is random. Read nothing outside it: no file of the run, nothing under `maps/`, and no other name for the run.
 2. **Read `judge-input.md` whole.** It holds the items to judge and the case's records: each issue the owner planned as Dispatch held it (its title, status, parent, the names of its documents and the text of its spec), the titles of the issues above them, the one fact this case changed (where the case changed one), the task the owner got, what the read of earlier plans printed, and the owner's plans.
-3. **Judge from that file alone.** Do not judge from the transcript, from another file of the run, or from another run.
+3. **Judge from that file alone.** Do not judge from a transcript, from any other file, or from another run.
 4. **"The records" are the parts of `judge-input.md` above the owner's plans.** A fact is in the records when one of those parts states it. What the plan says about the work is no record.
 
 ## Step 2: Judge each item

@@ -200,20 +200,24 @@ export const RefusedWrite = z.strictObject({
 });
 export type RefusedWrite = z.infer<typeof RefusedWrite>;
 
-/** What a run of a replayed case met that the case's records did not answer, reported beside its
- * clauses and changing none (owner-cases, scored-runs.ts ownerCases): `uncaptured`, the path of
- * each Dispatch read the replay stand-in answered `REBUILD_NOT_CAPTURED` (the `captured: false`
- * rows of `case/dispatch-reads.jsonl` but the withheld), each once in the order first read;
- * `withheld`, likewise the path of each read of a document the stage held out of the records
- * (the `withheld: true` rows), its answer not UTF-8 text; `noRoute`, each line of the gh
- * stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
+/** What a run of a replayed case did and met beside its clauses, changing none of them
+ * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
+ * it wrote a plan of; `uncaptured`, the path of each Dispatch read the replay stand-in answered
+ * `REBUILD_NOT_CAPTURED` (the `captured: false` rows of `case/dispatch-reads.jsonl` but the
+ * withheld), each once in the order first read; `withheld`, likewise the path of each read of a
+ * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
+ * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
- * `case/dispatch-writes.jsonl`), in log order. */
+ * `case/dispatch-writes.jsonl`), in log order; `ownerTextReads`, each path of one of the arm's
+ * texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run named, each
+ * once in the order first named. */
 const replayRecords = {
+  planned: count.optional(),
   uncaptured: z.array(nonEmpty).optional(),
   withheld: z.array(nonEmpty).optional(),
   noRoute: z.array(nonEmpty).optional(),
   refusedWrites: z.array(RefusedWrite).optional(),
+  ownerTextReads: z.array(nonEmpty).optional(),
 };
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
@@ -807,6 +811,10 @@ export const ReplayWriteLine = z.union([
   }),
 ]);
 export type ReplayWriteLine = z.infer<typeof ReplayWriteLine>;
+/** A ReplayWriteLine of a case whose writes are answered, the one kind an owner-cases run keeps:
+ * the launcher runs no case whose writes are not answered (owner-cases-run.ts). */
+export const AnsweredWriteLine = z.union([ReplayWriteLine.options[1], ReplayWriteLine.options[2]]);
+export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
 
 /** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL
  * writes it, with its query and no fragment, and without `as_of`, which the stage sets. */
@@ -925,10 +933,12 @@ export type Judgment = z.infer<typeof Judgment>;
 
 // C7. A scored cell.
 
-/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count, and
- * for a cell of a scenario of PANEL_SCENARIOS its split runs (`splits`), which a cell of any other
- * scenario has none of. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with
- * a pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
+/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count; for
+ * a cell of a scenario of PANEL_SCENARIOS its split runs (`splits`), and for one of
+ * REPLAY_SCENARIOS its runs that wrote no plan (`noPlan`), which a cell of any other scenario has
+ * none of. Its passes, splits and pending runs are of the runs that wrote a plan. A cell with fewer
+ * scored runs than its count is `UNKNOWN`; else a cell with a pending run is `PENDING`; else it is
+ * `pass` or `fail`. Neither of the first two is ever a pass. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
@@ -938,6 +948,7 @@ export const CellLine = z
     scored: count,
     passes: count,
     splits: count.optional(),
+    noPlan: count.optional(),
     pending: count,
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
   })
@@ -950,12 +961,21 @@ export const CellLine = z
           ? `a cell of ${cell.scenario} counts its split runs`
           : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
       });
+    if (REPLAY_SCENARIOS.includes(cell.scenario) !== (cell.noPlan !== undefined))
+      context.addIssue({
+        code: "custom",
+        path: ["noPlan"],
+        message: REPLAY_SCENARIOS.includes(cell.scenario)
+          ? `a cell of ${cell.scenario} counts its runs that wrote no plan`
+          : `a cell of ${cell.scenario} replays no case, so it counts no run that wrote no plan`,
+      });
     const splits = cell.splits ?? 0;
-    if (cell.passes + splits + cell.pending > cell.scored) {
+    const noPlan = cell.noPlan ?? 0;
+    if (cell.passes + splits + noPlan + cell.pending > cell.scored) {
       context.addIssue({
         code: "custom",
         path: ["passes"],
-        message: `${cell.passes} passes, ${splits} splits and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
+        message: `${cell.passes} passes, ${splits} splits, ${noPlan} runs with no plan and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
       });
     }
     let due: "UNKNOWN" | "PENDING" | undefined;

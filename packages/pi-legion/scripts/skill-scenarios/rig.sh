@@ -124,7 +124,8 @@
 #   label-comments.ts --since <t> --until <t> --out <dir> (--gateway <url> --key-command <file> |
 #                     --key-file <file>)
 #                         labels people's production Dispatch comments in the window with the
-#                         INFRA-140 questions; writes <dir>/labels.jsonl, prints the counts
+#                         eleven questions of the comment labels; writes <dir>/labels.jsonl,
+#                         prints the counts
 #   fetch-spec-sources.ts --out <dir> <issue key | dispatch://<PROJECT>/artifact/<slug>>...
 #                         reads each source from production Dispatch into <dir>/<name>/
 #                         (title.txt, messages.md, asks.json, and old-spec.md for an issue);
@@ -459,10 +460,13 @@
 # stand-in, its gh stand-in and the recorded origin of its checkout), and starts the owner's
 # session as its launcher (rig.sh owner-cases-session). The session's daemon stand-in holds the
 # owner's claim on the case's tree, its Dispatch is the replay's (DISPATCH_TOKEN=local, no token
-# file), its workspace and Oh My Pi's directory are the case's checkout, and its one start task is
-# the stored task, <run>/task.txt; arms h and n then answer <run>/questions.txt. Once the session
-# ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which the scorer
-# reads and the agent never sees. It has no Dispatch of its own and no `seed.ts capture-scored`.
+# file), its workspace and Oh My Pi's directory are the case's checkout, whose owner's texts (its
+# prompt parts and skills/legion-architect) are the label's own (owner_cases_texts), and its one
+# start task is the stored task, <run>/task.txt; arms h and n then answer <run>/questions.txt. Once
+# the session ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which
+# the scorer reads and the agent never sees. It has no Dispatch of its own and no `seed.ts
+# capture-scored`. Its two blind panels each judge in a directory of their own (`score.ts
+# panels`), never in the run's.
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
@@ -3158,6 +3162,23 @@ cmd_owner_cases_session() {
   owner_cases_session "$1" "$3"
 }
 
+# owner_cases_texts CHECKOUT replaces each of the owner's texts in the case's checkout CHECKOUT, the
+# paths `owner-cases.ts texts` prints (OWNER_TEXTS: the owner's prompt parts and
+# skills/legion-architect), with the label's own copy, its checkout's ($co), and removes one the
+# label holds none of: the arms differ in those texts, so a text the arm leaves out is not in the
+# owner's working directory either. Every other file stays the case's commit.
+owner_cases_texts() {
+  local texts text
+  texts=$(bun "$here/owner-cases.ts" texts) || fail "owner-cases.ts texts failed"
+  while IFS= read -r text; do
+    [ -n "$text" ] || continue
+    rm -rf -- "${1:?}/$text"
+    [ -e "$co/$text" ] || continue
+    mkdir -p -- "$(dirname -- "$1/$text")"
+    cp -R -- "$co/$text" "$1/$text"
+  done <<<"$texts"
+}
+
 # owner_cases_session NAME RUN_CASE runs the owner of RUN_CASE's case, as scored_session runs
 # owner-walk's, in the case's replay (cmd_owner_cases_session's variables):
 #   - the daemon stand-in holds the architect's claim on the owner's issue in the case's tree, its
@@ -3167,9 +3188,9 @@ cmd_owner_cases_session() {
 #     child's implementing and in_progress, each planned issue a backlog child in no phase; it
 #     reads the replay's Dispatch with no token file;
 #   - the launch, through the label's composer: the claim (texts/claim.json, as launch_request reads
-#     a world), no notice, the case's checkout as the workspace, the replay's gh, first on the
-#     pane's PATH, and for an arm given the guidance (owner_cases_arm)
-#     SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
+#     a world), no notice, the case's checkout as the workspace, its owner's texts the label's own
+#     (owner_cases_texts), the replay's gh, first on the pane's PATH, and for an arm given the
+#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
 #     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
 #     directory, where the replay's gh stand-in keeps its record;
@@ -3201,6 +3222,7 @@ owner_cases_session() {
     '{project: $project, repository: $repository, defaultBranch: $branch, subject: $owner, role: "architect", issues: [{key: $owner, tree: $tree}]}' >"$texts/claim.json"
   echo '{"notices": []}' >"$texts/notices.json"
   [ "$arm_guidance" != yes ] || guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+  owner_cases_texts "$checkout"
   owner_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
   {
     echo "DISPATCH_URL=$dispatch"
@@ -3442,6 +3464,26 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
+# scored_scenario SCENARIO sets case_var, cases_tool, cell_command, case_form and by_arm to the
+# scored scenario SCENARIO's row of run-names.ts SCORED (`run-names.ts scored <scenario>`): the
+# variable that names a run's case, the tool that lists its cases, the function that prints a
+# case's cell line, and `yes` or `no` for whether a case's second field names its form or arm and
+# for whether its cells are each arm's. It fails, naming the scored scenarios, for one that is
+# none, so no scored scenario takes another's facts.
+scored_scenario() {
+  local row
+  row=$(bun "$here/run-names.ts" scored "$1" 2>&1) || fail "$row"
+  read -r case_var cases_tool cell_command case_form by_arm <<<"$row"
+}
+
+# run_scenario NAME prints the scored scenario of the run NAME (`run-names.ts scenario <name>`),
+# and fails, naming what a scored run's name is, for a name of none.
+run_scenario() {
+  local scenario
+  scenario=$(bun "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
+  printf '%s\n' "$scenario"
+}
+
 # scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota.
 scored_count() {
   if [ "$1" = controller-p0 ]; then
@@ -3478,16 +3520,17 @@ score_scored_run() {
   bun "$here/score.ts" runs "$maps/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
 }
 
-# scored_rig_error NAME LABEL CASE REASON [SCENARIO] writes the row of a run the rig failed (RigErrorRow),
-# with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from scoring it again.
-# It writes them in the run's own directory, or, for a run that failed before it had one, in a new
-# directory the map names NAME (map_run).
+# scored_rig_error NAME LABEL CASE REASON writes the row of a run the rig failed (RigErrorRow), with
+# the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from scoring it again. Its
+# scenario is the one its name names (run_scenario). It writes them in the run's own directory, or,
+# for a run that failed before it had one, in a new directory the map names NAME (map_run).
 scored_rig_error() {
-  local dir=$maps/runs/$1 reason=${4#skill-scenarios: }
+  local dir=$maps/runs/$1 reason=${4#skill-scenarios: } scenario
+  scenario=$(run_scenario "$1") || exit 1
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   [ -L "$dir" ] || map_run "$1" >/dev/null
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
-  jq -cn --arg run "$1" --arg label "$2" --arg case "$3" --arg scenario "${5:-owner-walk}" --arg error "the rig failed the run: $reason" \
+  jq -cn --arg run "$1" --arg label "$2" --arg case "$3" --arg scenario "$scenario" --arg error "the rig failed the run: $reason" \
     '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/row.json"
 }
 
@@ -3505,14 +3548,14 @@ name_gateway_429() {
   mv -- "$row.new" "$row"
 }
 
-# scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run`, and writes its row: the
-# scenario's score (score_scored_run), or the rig's error with the reason the run's stderr named; an
-# owner-cases run's rig error names a gateway 429 its transcript ended on (name_gateway_429). Then
+# scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run` with CASE in the scenario's
+# case variable (scored_scenario), and writes its row: the scenario's score (score_scored_run), or
+# the rig's error with the reason the run's stderr named; the rig error of a run of a scenario
+# whose cells are each arm's names a gateway 429 its transcript ended on (name_gateway_429). Then
 # it stores the run, scored or not (store_scored_run).
 scored_attempt() {
-  local name=$1-$3-$2-$4 err status=0 case_var=SKILL_SCENARIOS_OWNER_WALK_CASE
-  [ "$1" != owner-cases ] || case_var=SKILL_SCENARIOS_OWNER_CASES_CASE
-  [ "$1" != controller-p0 ] || case_var=SKILL_SCENARIOS_FAMILY
+  local name=$1-$3-$2-$4 err status=0 case_var cases_tool cell_command case_form by_arm
+  scored_scenario "$1"
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
@@ -3521,9 +3564,9 @@ scored_attempt() {
   if [ "$status" = 0 ]; then
     score_scored_run "$name"
   else
-    scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
+    scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)"
   fi
-  [ "$1" != owner-cases ] || name_gateway_429 "$name"
+  [ "$by_arm" != yes ] || name_gateway_429 "$name"
   store_scored_run "$name"
 }
 scored_index=0
@@ -3536,10 +3579,12 @@ scored_index=0
 # its store does not hold, one lost to an eviction mid-run or whose pack or put failed, is not
 # counted, so a Job that restarts can launch more than three times its count in all. The count runs
 # without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
-# among its launches. An owner-cases cell's UNKNOWN line also names how many of its launches ended on
-# a gateway 429 (gateway_429_count).
+# among its launches. The UNKNOWN line of a cell of a scenario whose cells are each arm's
+# (scored_scenario's by_arm, owner-cases) also names how many of its launches ended on a gateway
+# 429 (gateway_429_count).
 batch_scored_cell() {
   local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir scored most=$((3 * $4)) cap="three times its count" limited=''
+  local case_var cases_tool cell_command case_form by_arm
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
     cap="SKILL_SCENARIOS_LAUNCHES"
@@ -3553,7 +3598,8 @@ batch_scored_cell() {
       fail "could not count scored runs for $scenario $label $case"
     [ "$scored" -lt "$count" ] || return 0
     if [ "$launches" -ge "$most" ]; then
-      [ "$scenario" != owner-cases ] || limited="; $(gateway_429_count "$label" "$case") of the $launches launches ended on a gateway 429"
+      scored_scenario "$scenario"
+      [ "$by_arm" != yes ] || limited="; $(gateway_429_count "$label" "$case") of the $launches launches ended on a gateway 429"
       echo "UNKNOWN: $scenario $label $case: $scored scored runs of $count after $launches launches, $cap$limited"
       return 0
     fi
@@ -3768,23 +3814,20 @@ cmd_restore_stored() {
 }
 
 # stored_run_fields reads one run name per line through runFields, and appends its scenario, case,
-# label and form (owner-walk's form, owner-cases' arm) in tab-separated columns. An invalid name
-# comes back alone.
+# label and form (the second field of a case of a scenario whose SCORED row names one: owner-walk's
+# form, owner-cases' arm) in tab-separated columns. An invalid name comes back alone.
 stored_run_fields() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   bun -e '
-    const { SCORED_SCENARIOS, runFields } = await import(process.argv[1]);
+    const { SCORED, isScoredScenario, runFields } = await import(process.argv[1]);
     for (const name of (await Bun.stdin.text()).split("\n")) {
       if (name === "") continue;
       const fields = runFields(name);
-      if (!fields?.case || !SCORED_SCENARIOS.includes(fields.scenario)) {
+      if (!fields?.case || !isScoredScenario(fields.scenario)) {
         console.log(name);
         continue;
       }
-      const form =
-        fields.scenario === "owner-walk" || fields.scenario === "owner-cases"
-          ? fields.case.split("-")[1]
-          : "";
+      const form = SCORED[fields.scenario].form ? fields.case.split("-")[1] : "";
       console.log([name, fields.scenario, fields.case, fields.label, form].join("\t"));
     }
   ' "$here/run-names.ts"
@@ -3824,9 +3867,10 @@ stored_run_fields() {
 # pack is not unpacked; with no world.json, it is in no cell (an owner-cases cell reads no
 # world.json: each arm's cells count its runs by their rows).
 # Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
-# own count, and owner-cases' cells, by arm, take none). Each case's count comes from the Job's own
-# cell line for that case, never from the caller: a Job runs each case to its form's runs unless it
-# is told one count. It exits 0 only when
+# own count, and owner-cases' cells, each arm's, are over the run cases the counts name, so a Job
+# that ran some cases or one family is checked on the cells of those alone). Each case's count
+# comes from the Job's own cell line for that case, never from the caller: a Job runs each case to
+# its form's runs unless it is told one count. It exits 0 only when
 # every run is as stored, no entry was left out, every case the names hold has one count in the
 # logs that no scored run of it goes beyond, every case a cell line names has a run,
 # no cell is UNKNOWN, that is, short of the runs its count needs, and the cells cover every case it
@@ -3834,7 +3878,8 @@ stored_run_fields() {
 # runs reached a cell prints no cell line, which counting UNKNOWN cells alone would read as clean.
 # An owner-cases run is in a cell of its arm under its label (`item:<arm>/…`, `control:<arm>/…`).
 # Any fault, any entry left out, any of its own UNKNOWN lines, any UNKNOWN cell, any case with no
-# cell and any case whose count no log names exit 1.
+# cell and any case whose count no log names exit 1. The scored scenarios are run-names.ts
+# SCORED's.
 #
 # What it cannot see: an object an agent in the same pod changed before the rig stored it; and a
 # `stored` line written outside the rig's own put. A run that only a LOG not given names, and whose
@@ -3844,16 +3889,18 @@ cmd_check_stored() {
   [ $# -ge 2 ] || fail "usage: rig.sh check-stored <dir> <job log>..."
   local dir=$1 log line file name run object hex faults joined kase label form want problem fresh built fields scenario='' run_scenario
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
-  local nocount=0 clashed=0 surplus=0 unrun=0
+  local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
   local key outcome quota eligible
+  scored_names=$(bun "$here/run-names.ts" scored | paste -sd'|') && [ -n "$scored_names" ] ||
+    fail "run-names.ts could not list the scored scenarios"
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
   # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
   # to its form's runs unless it is told one count, so a head Job runs A three times, B three times
   # and C once: one number for the whole Job would read an honest Job as broken at 3 or a short
   # one as clean at 1. Each label and case takes its own count from the Job's log.
-  local cell_count_re='^scored-job (owner-walk|owner-cases|controller-p0) [a-z0-9-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]'
-  local object_re='^runs/((owner-walk|owner-cases|controller-p0)-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)$'
+  local cell_count_re='^scored-job ('"$scored_names"') [a-z0-9-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]'
+  local object_re='^runs/(('"$scored_names"')-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)$'
   local store_re="^(stored|got) (${object_re:1:-1}) sha256 ([0-9a-f]{64})$"
   shift
   faults=()
@@ -3914,7 +3961,7 @@ cmd_check_stored() {
     scenario=$run_scenario
   done <<<"$fields"
   if [ ${#named[@]} = 0 ]; then
-    echo "UNKNOWN: neither the Job's logs nor $dir/runs name an owner-walk or owner-cases run: nothing was checked"
+    echo "UNKNOWN: neither the Job's logs nor $dir/runs name a run of a scored scenario (${scored_names//|/, }): nothing was checked"
     return 1
   fi
   # A cell count comes only from this Job's scenario, never from defaults or another scenario's
@@ -4014,11 +4061,7 @@ cmd_check_stored() {
     done |
       jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {label: .[0], case: .[1]})'
   )
-  if [ "$scenario" = owner-cases ]; then
-    cells=$(bun "$here/score.ts" cells "$dir/checked" owner-cases)
-  else
-    cells=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
-  fi
+  cells=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
   status=$?
   # The cover check below reads every cell cells() made; the reading prints, and counts as
   # UNKNOWN, only the cells of cases that have one count.
@@ -4108,16 +4151,14 @@ cmd_check_stored() {
 
 # cmd_batch_scored SCENARIO COUNT LABEL... (the header): the batch's services, each label's texts
 # built once (`label-texts.sh build`), and one cell of COUNT scored runs for each label, of the
-# case SKILL_SCENARIOS_OWNER_WALK_CASE names (owner-walk), SKILL_SCENARIOS_OWNER_CASES_CASE names
-# (owner-cases, whose inputs it checks before any service starts: owner_cases_inputs) or
-# SKILL_SCENARIOS_FAMILY names (controller-p0), one run at a time.
+# case the scenario's case variable names (scored_scenario: SKILL_SCENARIOS_OWNER_WALK_CASE for
+# owner-walk, SKILL_SCENARIOS_OWNER_CASES_CASE for owner-cases, whose inputs it checks before any
+# service starts, owner_cases_inputs, and SKILL_SCENARIOS_FAMILY for controller-p0), one run at a
+# time. A scenario that is no scored scenario is refused, naming the scored scenarios.
 cmd_batch_scored() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <owner-walk|owner-cases|controller-p0> <count> <label>..."
-  local scenario=$1 count=$2 label case
-  case $scenario in
-  owner-walk | owner-cases | controller-p0) ;;
-  *) fail "batch-scored runs a scored scenario, owner-walk, owner-cases or controller-p0, not '$scenario'" ;;
-  esac
+  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
+  local scenario=$1 count=$2 label case case_var cases_tool cell_command case_form by_arm
+  scored_scenario "$scenario"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
   # cap of 9223372036854775808 launched without end.
@@ -4125,14 +4166,15 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
-  if [ "$scenario" = owner-cases ]; then
+  case $scenario in
+  owner-walk) case=$(owner_walk_case) || exit 1 ;;
+  owner-cases)
     case=$(owner_cases_case) || exit 1
     owner_cases_inputs "$case"
-  elif [ "$scenario" = owner-walk ]; then
-    case=$(owner_walk_case) || exit 1
-  else
-    case=$(controller_p0_case) || exit 1
-  fi
+    ;;
+  controller-p0) case=$(controller_p0_case) || exit 1 ;;
+  *) fail "batch-scored reads the case of owner-walk, owner-cases and controller-p0 alone, not of $scenario" ;;
+  esac
   shift 2
   for label in "$@"; do
     load_label "$label"
@@ -4168,22 +4210,31 @@ cmd_rows() {
   jq -r '.run as $run | .reach[]? | "reach \($run): \(.tool) names \(.host) (session \(.session), message \(.message))"' "${rows[@]}"
 }
 
-# cmd_cell SCENARIO LABEL CASE COUNT prints the line of the cell of CASE under LABEL (score.ts
-# cell, scored-runs.ts caseCell), in the stage every run's world is of: for a case form, its runs,
-# its scored runs (the first COUNT by number) and rig errors, for each clause how many scored runs
-# passed it, and the verdict of a case's cell (pass when each of its COUNT runs passes); for a
-# control form (D, E), the control's own cell over every owner of the form under LABEL, at the
-# control's count, with the verdict cells gives it (pass when fewer than its bound pass its clause).
-# owner-cases counts its items by arm (`score.ts arms`), so its case's line is owner_cases_cell's.
+# cmd_cell SCENARIO LABEL CASE COUNT prints the line of the cell of CASE under LABEL, by the
+# scenario's cell command (scored_scenario): owner_walk_cell, controller_p0_cell or
+# owner_cases_cell. A scenario that is no scored scenario is refused, naming the scored scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
-  if [ "$1" = owner-cases ]; then
-    owner_cases_cell "$2" "$3" "$4"
-    return
-  fi
-  local stage=$owner_walk_stage
-  [ "$1" != controller-p0 ] || stage=step3
-  bun "$here/score.ts" cell "$maps/runs" "$1" "$stage" "$2" "$3" "$4"
+  local case_var cases_tool cell_command case_form by_arm
+  scored_scenario "$1"
+  "$cell_command" "$2" "$3" "$4"
+}
+
+# owner_walk_cell LABEL CASE COUNT prints the line of owner-walk's cell of CASE under LABEL (score.ts
+# cell, scored-runs.ts caseCell), in the stage every run's world is of (owner_walk_stage): for a
+# case form, its runs, its scored runs (the first COUNT by number) and rig errors, for each clause
+# how many scored runs passed it, and the verdict of a case's cell (pass when each of its COUNT runs
+# passes); for a control form (D, E), the control's own cell over every owner of the form under
+# LABEL, at the control's count, with the verdict cells gives it (pass when fewer than its bound
+# pass its clause).
+owner_walk_cell() {
+  bun "$here/score.ts" cell "$maps/runs" owner-walk "$owner_walk_stage" "$1" "$2" "$3"
+}
+
+# controller_p0_cell LABEL FAMILY COUNT prints the line of controller-p0's cell of FAMILY under
+# LABEL (score.ts cell), at its stage, step3 (controller-p0.ts CONTROLLER_P0_STAGE).
+controller_p0_cell() {
+  bun "$here/score.ts" cell "$maps/runs" controller-p0 step3 "$1" "$2" "$3"
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:
@@ -4225,21 +4276,20 @@ cmd_evidence() {
 }
 
 # cmd_score [SCENARIO] scores the runs of the scenario (`score.ts runs`), or of every scenario.
-# A scored scenario's run is scored one by one (score_scored_run), but a run the rig failed, whose
-# row is its rig error (rig-error.txt), and then their rows and reach lines (cmd_rows) and cells,
-# and for owner-cases each arm's line (`score.ts arms`).
+# A scored scenario's run (run-names.ts SCORED) is scored one by one (score_scored_run), but a run
+# the rig failed, whose row is its rig error (rig-error.txt), and then their rows and reach lines
+# (cmd_rows) and cells, and for a scenario whose cells are each arm's each arm's line (`score.ts
+# arms`).
 cmd_score() {
-  local scenario=${1:-} dir scored names=() scenarios=()
-  case $scenario in
-  owner-walk | owner-cases | controller-p0) scenarios=("$scenario") ;;
-  *)
+  local scenario=${1:-} dir scored names=() scenarios=() case_var cases_tool cell_command case_form by_arm
+  scored=$(bun "$here/run-names.ts" scored) || return
+  if [ -n "$scenario" ] && grep -qxF -- "$scenario" <<<"$scored"; then
+    scenarios=("$scenario")
+  else
     bun "$here/score.ts" runs "$maps/runs" "$@" || return
     [ -z "$scenario" ] || return 0
-    # shellcheck disable=SC2016 # JavaScript for bun, not shell
-    scored=$(bun -e 'console.log((await import(process.argv[1])).SCORED_SCENARIOS.join("\n"))' "$here/run-names.ts") || return
     mapfile -t scenarios <<<"$scored"
-    ;;
-  esac
+  fi
   for scored in "${scenarios[@]}"; do
     names=()
     for dir in "$maps/runs/$scored"-*/; do
@@ -4255,7 +4305,8 @@ cmd_score() {
     done
     cmd_rows "$scored"
     bun "$here/score.ts" cells "$maps/runs" "$scored" || return
-    [ "$scored" != owner-cases ] || bun "$here/score.ts" arms "$maps/runs"
+    scored_scenario "$scored"
+    [ "$by_arm" != yes ] || bun "$here/score.ts" arms "$maps/runs"
   done
 }
 

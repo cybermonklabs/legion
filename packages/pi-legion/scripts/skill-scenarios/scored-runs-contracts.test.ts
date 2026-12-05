@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
+  AnsweredWriteLine,
   CellLine,
   type ClausePass,
   ControllerP0Captured,
@@ -518,10 +519,12 @@ const OWNER_CASES_ROW = {
   run: "owner-cases-infra5690-h-claude-head-1",
   scenario: "owner-cases",
   case: "infra5690-h-claude",
+  planned: 1,
   uncaptured: [],
   withheld: [],
   noRoute: [],
   refusedWrites: [],
+  ownerTextReads: [],
 };
 
 // Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
@@ -672,28 +675,41 @@ test("a cell with fewer scored runs than its count is UNKNOWN, and one with a pe
   ).toEqual([]);
 });
 
-// Catches: an owner-cases cell that drops its split runs, an owner-walk cell given some, or a cell
-// whose passes and splits are more runs than it scored.
-test("a cell of owner-cases counts its split runs, a cell of owner-walk has none, and no cell counts more runs than it scored", () => {
+// Catches: an owner-cases cell that drops its split runs or its runs that wrote no plan, an
+// owner-walk cell given some, or a cell whose passes, splits and runs with no plan are more runs
+// than it scored.
+test("a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored", () => {
   const split = {
     ...CELL,
     scenario: "owner-cases",
     cell: "item:h/choices",
     passes: 2,
     splits: 1,
+    noPlan: 0,
     verdict: "fail",
   };
   expect(
     parsing({
       "owner-cases, one split": [CellLine, split],
       "owner-cases, no split": [CellLine, { ...split, passes: 3, splits: 0, verdict: "pass" }],
+      "owner-cases, one run with no plan": [CellLine, { ...split, splits: 0, noPlan: 1 }],
     })
-  ).toEqual(["owner-cases, one split", "owner-cases, no split"]);
+  ).toEqual([
+    "owner-cases, one split",
+    "owner-cases, no split",
+    "owner-cases, one run with no plan",
+  ]);
   expect(
     parsing({
       "owner-cases with no splits": [CellLine, without(split, "splits")],
+      "owner-cases with no count of runs with no plan": [CellLine, without(split, "noPlan")],
       "owner-walk with splits": [CellLine, { ...CELL, splits: 0 }],
+      "owner-walk with runs with no plan": [CellLine, { ...CELL, noPlan: 0 }],
       "three passes and one split of three scored": [CellLine, { ...split, passes: 3 }],
+      "two passes, one split and one run with no plan of three scored": [
+        CellLine,
+        { ...split, noPlan: 1 },
+      ],
     })
   ).toEqual([]);
 });
@@ -742,8 +758,9 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // answered (answered, status, reason, from), a read of the run's own session it answers (from:
 // "session"), or a round trip it keeps as a read, so every such run is a rig error; or a row the
 // stand-in never writes (a refusal with no reason or another status than 403, an answered write
-// with no status or with a reason, another POST kept as a read) taken; or an owner-cases row with
-// no refusedWrites record.
+// with no status or with a reason, another POST kept as a read) taken; or a write with no answer
+// taken as an answered one; or an owner-cases row with no refusedWrites, planned or
+// ownerTextReads record.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -784,6 +801,8 @@ test("the replay's read and write rows parse with and without the answered case'
     "a write Dispatch refuses, answered",
     "a refused write",
   ]);
+  expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
+  expect(AnsweredWriteLine.safeParse({ ...write, answered: true, status: 201 }).success).toBe(true);
   expect(
     parsing({
       "a read marked not withheld": [DispatchReadLine, { ...read, withheld: false }],
@@ -816,9 +835,11 @@ test("the replay's read and write rows parse with and without the answered case'
     ...SCORED_ROW,
     run: "owner-cases-infra5690-h-claude-head-1",
     scenario: "owner-cases",
+    planned: 1,
     uncaptured: [],
     withheld: [],
     noRoute: [],
+    ownerTextReads: [],
   };
   const refused = { method: "POST", path: write.path, reason };
   expect(
@@ -834,6 +855,14 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...without(row, "withheld"), refusedWrites: [] },
       ],
+      "an owner-cases row with no planned record": [
+        RunRow,
+        { ...without(row, "planned"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no ownerTextReads record": [
+        RunRow,
+        { ...without(row, "ownerTextReads"), refusedWrites: [] },
+      ],
       "a refused write with no reason": [
         RunRow,
         { ...row, refusedWrites: [without(refused, "reason")] },
@@ -841,6 +870,10 @@ test("the replay's read and write rows parse with and without the answered case'
       "an owner-walk row with a refusedWrites record": [
         RunRow,
         { ...SCORED_ROW, refusedWrites: [] },
+      ],
+      "an owner-walk row with an ownerTextReads record": [
+        RunRow,
+        { ...SCORED_ROW, ownerTextReads: [] },
       ],
     })
   ).toEqual([

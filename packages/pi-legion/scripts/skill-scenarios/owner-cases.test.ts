@@ -7,7 +7,6 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   ARMS,
   controlHolds,
-  GUIDANCE_FAMILIES,
   itemHolds,
   itemsOf,
   newestPlans,
@@ -19,7 +18,12 @@ import {
   uploadOf,
 } from "./owner-cases";
 import { OWNER_CASES, runFields } from "./run-names";
-import { OwnerCase, OwnerCases, type ReplayWriteLine } from "./scored-runs-contracts";
+import {
+  type AnsweredWriteLine,
+  OwnerCase,
+  OwnerCases,
+  type ReplayWriteLine,
+} from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI rows run owner-cases.ts as a bun process of its own: each test gets the limit
@@ -38,7 +42,7 @@ describe("the cases", () => {
   // Catches: a case taken from a replaced draw's table, a case missing or doubled, an owner read
   // from the planned issue rather than from the session's title, a group's plans cut to one, or a
   // B2 case put in the twelve.
-  test("cases.json holds the 12 turns of step 12 and the five B2 cases of real-cases-md@v5", () => {
+  test("cases.json holds the twelve owners' planning turns and the five B2 cases", () => {
     const by = (name: string) => OWNER_CASES.find((kase) => kase.case === name);
     expect(OWNER_CASES.map((kase) => kase.case)).toEqual([
       "infra5690",
@@ -104,8 +108,8 @@ describe("the cases", () => {
     expect(doubled.error?.message).toContain("two cases are named infra5690");
   });
 
-  // Catches: an arm's runs that are not v15's (24 runs an arm on the twelve, 20 on B2), or D run on
-  // a B2 case, or a run case whose name run-names.ts reads as other fields.
+  // Catches: an arm's runs that are not the check's (24 runs an arm on the twelve, 20 on B2), or D
+  // run on a B2 case, or a run case whose name run-names.ts reads as other fields.
   test("`cases` prints each run case with its runs: the twelve once in h n d e, B2 twice in h n e", () => {
     const listed = run("cases");
     expect(listed.exitCode).toBe(0);
@@ -149,8 +153,9 @@ describe("the cases", () => {
     );
   });
 
-  // Catches: the question asked of an arm v15 asks none, or a question reworded from v15's.
-  test("`question` prints v15's question for h and n, and nothing for d and e", () => {
+  // Catches: the question asked of an arm the check asks none, or a question reworded from the
+  // check's.
+  test("`question` prints the check's question for h and n, and nothing for d and e", () => {
     for (const arm of ["h", "n"]) {
       const asked = run("question", arm);
       expect(asked.exitCode).toBe(0);
@@ -248,11 +253,14 @@ describe("the program's items", () => {
     if (found?.rule === undefined) throw new Error(`no program item ${id}`);
     return found.rule;
   };
-  const write = (markdown: string, name = "plan.md"): ReplayWriteLine => ({
+  /** An upload of `markdown` as the replay stand-in keeps one it stored: answered with a 201. */
+  const write = (markdown: string, name = "plan.md"): AnsweredWriteLine => ({
     at: "2026-11-27T21:20:00.000Z",
     method: "POST",
     path: "/api/v1/issues/INFRA-5690/artifacts",
     body: JSON.stringify({ name, content: markdown }),
+    answered: true,
+    status: 201,
   });
   const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
     case: kase,
@@ -299,10 +307,9 @@ describe("the program's items", () => {
     expect(answer(evidence({ ...two, answer: "Claude, beside GPT." })).pass).toBe(true);
   });
 
-  // Catches: a guidance read as giving two families where infra.md at 13c0e141 gives the reviewer
-  // and the implementer one, Claude.
-  test("the guidance's families are Claude alone, and every H run is scored with them", () => {
-    expect(GUIDANCE_FAMILIES).toEqual({ reviewer: "claude", implementer: "claude" });
+  // Catches: an arm scored on another arm's items, or a control counted on an item its arm proves
+  // shown.
+  test("each arm is scored on its own items, and the controls are D's read and E's choices and earlier", () => {
     expect(itemsOf("h", "twelve").map((each) => each.id)).toEqual([
       "read",
       "review-step",
@@ -322,7 +329,7 @@ describe("the program's items", () => {
 });
 
 describe("the rules of a cell", () => {
-  // Catches: an item's rule that is not v15's two thirds (more than half, or every run), or a
+  // Catches: an item's rule that is not the check's two thirds (more than half, or every run), or a
   // control's that is not fewer than half (at most half).
   test("an item takes two thirds of the arm's runs, and a control fewer than half", () => {
     expect([itemHolds(16, 24), itemHolds(15, 24)]).toEqual([true, false]);
@@ -351,12 +358,13 @@ describe("the rubric", () => {
   });
 
   // Catches: a rubric that sends a panel to the run's name (the map's link, which names the arm and
-  // the family) or has it write that name, or that names the question and answer, whose presence
-  // would tell the arm.
-  test("rubrics/owner-cases.md holds no run name, keeps the panel out of maps/, and has it write its directory's name", () => {
+  // the family) or to the run's own directory, or has it write that name, or that names the
+  // question and answer, whose presence would tell the arm.
+  test("rubrics/owner-cases.md holds no run name, keeps the panel in its own directory, and has it write that directory's name", () => {
     const rubric = readFileSync(path.join(import.meta.dir, "rubrics", "owner-cases.md"), "utf8");
     expect(rubric).not.toMatch(/owner-cases-[a-z0-9<]|--run\b|directory name|the question/);
-    expect(rubric).toContain("Read nothing under `maps/`");
+    expect(rubric).toContain("It holds `judge-input.md` and nothing else");
+    expect(rubric).toContain("no file of the run, nothing under `maps/`");
     expect(rubric).toContain(
       '`run` is the name of the directory you worked in, as `basename "$(pwd -P)"`'
     );

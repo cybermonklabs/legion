@@ -195,20 +195,31 @@ Arms `h` and `d` get the plan guidance file, and arms `h` and `n` are asked, aft
 `owner-cases.ts cases` prints each run case, `<case>-<arm>-<family>`, with the runs it takes: a case of the twelve takes each arm once on each family, and a case of B2 takes `h`, `n` and `e` twice on each family.
 
 A Job runs them with `scored-job.sh owner-cases <group> [--case <case>-<arm>-<family> | --case <case>-<family>] [--count <n>]`, the group `head` (arms `h` and `n`), `controls` (`d` and `e`) or `all`.
-Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one, with `world.task: "stored"`.
-Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h` and `d`; the run's built-from records its sha256 as `plan-guidance`.
+A `--count` above the runs a run case's arm takes is refused before anything starts, since an arm's cells count no more runs of a case.
+Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
+The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "stored"`, and one whose issue, owner (`world.owner`) or planned issues (`world.plans`) differ from its entry of `cases.json`, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
+Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h` and `d`, a required input of the Job; the run's built-from records its sha256 as `plan-guidance`.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
 `case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.
+The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them): a text the arm leaves out is not in the checkout either, and every other file is the case's commit.
 The rig starts the owner's Oh My Pi under the replay's session id, so the replay answers its plugins' reads of the session's own open asks and answers.
 `score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` and `row.json`.
 A plan is an upload of a document that holds a `plan_task` block to a planned issue, which the replay answered with a 2xx; an upload it refused (`answered: false`) or answered with another status (a 409 or a 400) is no plan.
-In a case whose writes are not answered, each write is kept with no `answered` field, and an upload that holds a plan still counts as a plan.
 The program decides `read`, `review-step`, `families` and `answer-families`.
-The row also lists the reads the capture did not answer (`uncaptured`), the reads of documents the stage withheld (`withheld`), the `gh` calls no route matched (`noRoute`) and the writes the replay refused (`refusedWrites`), and none of them changes a verdict.
-`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes, fails and splits against its rule, and the runs that met an uncaptured read, a withheld read or a refused write, with their paths.
+The row also counts the planned issues the run wrote a plan of (`planned`), and lists the reads the capture did not answer (`uncaptured`), the reads of documents the stage withheld (`withheld`), the `gh` calls no route matched (`noRoute`), the writes the replay refused (`refusedWrites`) and the paths of the owner's texts in the checkout that its tool calls named (`ownerTextReads`); none of them changes a verdict.
+A `gh` call no route matched is no rig error: the replay's `gh` answers the routes of the case's world alone, as its Dispatch answers the captured reads alone, and a rig error would have the Job launch again until its cells counted only runs that made no such call.
+A read of a skill in the case's checkout, at its absolute path too, is no rig error.
 
-Two blind panels judge the other items from `judge-input.md` with `rubrics/owner-cases.md`, and write `judgment-1.json` and `judgment-2.json` in the run's own directory.
+A run that wrote no plan counts against the side its arm proves: in an item of `h` or `n` it shows no item, and in a control it counts as showing the item.
+`score.ts cells <work>/maps/runs owner-cases [<counts>]` prints each arm's cells, and `score.ts arms <work>/maps/runs [<counts>]` each arm's line: each item's passes, fails and splits, and its runs that wrote no plan, against its rule and with its verdict; then, of the runs its cells count, the runs that wrote no plan, by name; the runs that met an uncaptured read, a withheld read, a `gh` call no route answered or a refused write, with the paths, calls and routes; and the runs that read one of the owner's texts in the checkout, by name.
+The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the Job's cell lines.
+Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
+
+Two blind panels judge the other items with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
+`score.ts panels <work>/maps/runs --run <name>` makes those directories, `<work>/panels/<16 hex digits>` each, and prints them, `panel <n>: <directory>`; the map's `<work>/maps/panels/<name>/<n>` links each, and nothing in it names the run.
+Give each panel its own directory alone: it writes `judgment-<n>.json` there, naming that directory, and `score.ts runs --run` reads it from there.
+A panel's file in the run's own directory is a rig error.
 An item they judge takes the verdict both panels give it, and stays `pending` only while a panel's file is missing.
 Where the two panels give it two verdicts, the item is `split` in `score.json` and `row.json`, and no third panel decides it.
 A split counts against the side the arm proves: as not shown in an item of `h` or `n`, and as shown in a control of `e` (`choices`, and `earlier` on the cases of B2).

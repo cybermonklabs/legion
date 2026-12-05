@@ -20,7 +20,7 @@ import { bodyWasCut, carriedItem } from "@legion/envoy-client/delivery";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
-import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
+import { BET_992, bet992Refusal, DOCUMENT_READ, withheldRead } from "./bet-992";
 import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
 import {
   append,
@@ -234,7 +234,7 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
 /** The issues of a case's `world.plans` that its turn filed (`world.filed`), when its writes are
  * answered: absent at the case's time, so the stage captures none of their reads and the run
  * serves them from the agent's own filings. */
-function filedPlans({
+export function filedPlans({
   issue,
   world,
 }: {
@@ -571,6 +571,48 @@ function planningReads(input: RebuildCase, answers: readonly CapturedRead[]): st
     }
   }
   return paths;
+}
+
+/** An issue read, the issue's comments or its documents list, with the issue's key. */
+const ISSUE_READ = /^\/api\/v1\/issues\/([^/?]+)(?:\/comments|\/artifacts)?$/;
+/** A read of one comment with its thread. */
+const COMMENT_READ = /^\/api\/v1\/comments\/[^/?]+$/;
+
+/**
+ * The answers of a staged planning case that a run's judge input quotes (owner-cases-score.ts),
+ * each as the bundle holds it, in its order: the issue read, the comments and the documents list
+ * of each planned issue (`world.plans`, else the case's issue), of the owner's issue
+ * (`world.owner`, else the case's issue) and of each issue above them, up the `parent` chain of the
+ * captured issue reads as planningReads follows it; every read of a document or of a comment; and
+ * every plans read. The launcher writes them as the run's captured-reads.json (owner-cases-run.ts).
+ */
+export function capturedReads(staged: StagedCase): CapturedRead[] {
+  const parentOf = (key: string): string | undefined => {
+    const route = cliRoute(["api", "v1", "issues", key]);
+    const read = staged.dispatch.find((each) => each.path === route);
+    if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
+    return (
+      FollowedIssue.pick({ parent: true }).safeParse(parsedJson(read.body)).data?.parent ??
+      undefined
+    );
+  };
+  const keys = new Set([
+    ...(staged.world.plans ?? [staged.issue.key]),
+    staged.world.owner ?? staged.issue.key,
+  ]);
+  for (const key of keys) {
+    const parent = parentOf(key);
+    if (parent !== undefined) keys.add(parent);
+  }
+  return staged.dispatch.filter((read) => {
+    const issue = ISSUE_READ.exec(read.path)?.[1];
+    return (
+      (issue !== undefined && keys.has(issue)) ||
+      DOCUMENT_READ.test(read.path) ||
+      COMMENT_READ.test(read.path) ||
+      PLANS_ROUTE.test(read.path)
+    );
+  });
 }
 
 export async function rebuild(
