@@ -17,8 +17,9 @@ import type { InboxThreadKind } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import type { InboxReadRequest, MarkInboxReadPriority, MyReplyRow } from "../../api/types";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES, NO_FILTER_VALUE } from "../refs/routes";
-import { type InboxFilters, inFieldFilter } from "./grouping";
+import { fieldNarrows, type InboxFilters, inFieldFilter } from "./grouping";
 import { type InboxListRow, rowType } from "./list-row";
 import { selectionKeepsThreads } from "./sections";
 
@@ -72,28 +73,56 @@ export function scopeKinds(filters: InboxFilters): InboxThreadKind[] {
   return INBOX_THREAD_KINDS.filter((kind) => type.includes(kind));
 }
 
+/** What a thread row can carry in one filter field: the values named, or any value at all. */
+type ThreadRowValues = readonly string[] | "any";
+
+/** What a thread row of each kind can carry in each filter field, in the words `dimensionValue`
+ *  reads it by (`canListThreadRows` says why). Its type names every filter field and every thread
+ *  kind, so a field or a kind the types gain must be added here before the page builds. */
+const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, ThreadRowValues>> = {
+  priority: { agent: [NO_FILTER_VALUE], reply: "any" },
+  project: { agent: [NO_FILTER_VALUE], reply: "any" },
+  type: { agent: ["agent"], reply: ["reply"] },
+  urgency: { agent: [NO_FILTER_VALUE], reply: [NO_FILTER_VALUE] },
+};
+
 /**
  * Whether a list narrowed by `filters` and the assignee `selection` can hold a thread row at all,
- * whatever the thread read answers: its Type filter shows a kind of thread (`scopeKinds`), its
- * selection keeps the reader's threads (`selectionKeepsThreads`), and its Urgency filter is
- * cleared or admits `NO_FILTER_VALUE`, since a thread row has no urgency (`rowUrgency`) and the
- * filter reads it as that value. The Inbox's empty state and its reading column wait for the
- * thread read only where this holds.
+ * whatever the thread read answers: where the selection keeps the reader's threads, and a thread
+ * row of some kind can carry, in every filter field, a value that field admits: a field that
+ * narrows nothing (`fieldNarrows`) admits every value, and one that narrows admits those chosen.
+ * A filter reads a value a row does not carry as `none` (`NO_FILTER_VALUE`, in `dimensionValue`),
+ * so each of these rules every thread row out (`THREAD_ROW_VALUES`):
  *
- * Only these three filters rule every thread row out before that read answers. Priority and
- * project are the data's to decide: a thread row can carry any priority and any project, or
- * none, so whether one survives either filter is known only from the rows the read answers.
+ * - A Type filter naming neither `reply` nor `agent`: a thread row's type is its kind (`rowType`).
+ * - An Urgency filter leaving out `none`: no thread row carries an urgency (`rowUrgency`).
+ * - A Priority or Project filter leaving out `none`, beside a Type filter leaving out `reply`: an
+ *   Agent row carries no priority and no project (`rowPriority`, `rowProject`), while a Reply row
+ *   can carry any of either, `none` included, so neither filter rules a Reply row out.
+ * - An assignee selection that is not cleared and does not name the reader: a thread row is the
+ *   reader's own and nobody else's (`selectionKeepsThreads`).
+ *
+ * The typed text (`q`) is not one of `filters`, and this does not read it: whether a thread row
+ * matches it is known only from the rows the read answers, so a list narrowed by it can hold one.
  */
 export function canListThreadRows(
   filters: InboxFilters,
   selection: readonly string[],
   viewer: string
 ): boolean {
-  const urgency = filters.urgency;
   return (
-    scopeKinds(filters).length > 0 &&
     selectionKeepsThreads(selection, viewer) &&
-    (urgency === undefined || urgency.length === 0 || urgency.includes(NO_FILTER_VALUE))
+    INBOX_THREAD_KINDS.some((kind) =>
+      INBOX_FILTER_FIELDS.every((field) => {
+        const chosen = filters[field];
+        const values = THREAD_ROW_VALUES[field][kind];
+        return (
+          !fieldNarrows(chosen) ||
+          values === "any" ||
+          values.some((value) => chosen.includes(value))
+        );
+      })
+    )
   );
 }
 

@@ -51,9 +51,7 @@ export const EVERYONE_FILTER_VALUE = "everyone";
 /** Whether an assignee selection keeps the reader's thread rows. A thread row is the reader's own
  *  and nobody else's, so it survives the cleared filter (the empty selection) and a selection
  *  naming the reader, and no other: `unassigned` names nobody and any other login names somebody
- *  else, so a selection of those alone lists no thread row whatever the thread read answers.
- *  `inAssigneeFilter` reads a thread row by this, and the Inbox reads it to know, before that read
- *  has answered, whether its list can hold a thread row at all (`canListThreadRows`). */
+ *  else, so a selection of those alone lists no thread row whatever the thread read answers. */
 export function selectionKeepsThreads(selection: readonly string[], viewer: string): boolean {
   return selection.length === 0 || selection.includes(viewer);
 }
