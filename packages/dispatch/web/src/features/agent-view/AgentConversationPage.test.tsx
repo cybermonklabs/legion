@@ -1563,7 +1563,7 @@ test("a stored shell command report stays in its command row when replay arrives
   const differentOutput = "Output from a different shell report.";
   const report = message("report", SHELL_REPORT, {
     author: { id: SESSION, kind: "session" },
-    created_at: "2026-09-27T21:16:19Z",
+    created_at: "2026-09-27T21:16:19.1232Z",
     in_reply_to: "command",
   });
   renderLiveView({
@@ -1574,7 +1574,7 @@ test("a stored shell command report stays in its command row when replay arrives
         replies: [
           message("follow-up", followUp, {
             author: { id: SESSION, kind: "session" },
-            created_at: "2026-09-27T21:16:16Z",
+            created_at: "2026-09-27T21:16:19.1231Z",
             in_reply_to: "command",
           }),
           report,
@@ -1598,11 +1598,11 @@ test("a stored shell command report stays in its command row when replay arrives
   expect(fence).not.toBeNull();
   expect(reply).toHaveTextContent("Reply via Dispatch");
   expect(reply).toHaveTextContent(followUp);
-  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 
-  // The replay's clocks put these frames after the follow-up, but they cannot move the
-  // already-painted command. A different result with the same tag still has its own row.
-  const at = Date.parse("2026-09-27T21:16:17Z");
+  // The first replay frame is earlier than the follow-up, in the same millisecond. It
+  // cannot move the painted command. A different result with the same tag keeps its own row.
+  const at = Date.parse("2026-09-27T21:16:19.123Z");
   answer(sockets.latest(), [
     userFrame(1, at, SHELL_REPORT, "command"),
     userFrame(2, at + 1, SHELL_REPORT, "command"),
@@ -1621,7 +1621,63 @@ test("a stored shell command report stays in its command row when replay arrives
   expect(within(row).getByText(ending)).toBe(exitLine);
   expect(thread.getByText(output).closest("pre")).toBe(fence);
   expect(thread.getByTestId("agent-dispatch-reply")).toBe(reply);
-  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+});
+
+test("a stored shell report takes the earliest reply time without reordering its outputs", async () => {
+  const command = "!cat missing.txt";
+  const output = "cat: missing.txt: No such file or directory";
+  const otherOutput = "Output from a different shell report.";
+  const before = "Just before the first report.";
+  const after = "After the first report.";
+  const report = sessionReply("command", SHELL_REPORT);
+  const otherReport = {
+    ...report,
+    body: `${command}\n\n\`\`\`\n${otherOutput}\n\`\`\``,
+    created_at: "2026-09-27T21:16:19.1234Z",
+    id: "other-report",
+  };
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: message("command", command),
+        replies: [
+          { ...report, created_at: "2026-09-27T21:16:19.1235Z" },
+          otherReport,
+          { ...otherReport, created_at: "2026-09-27T21:16:19.1232Z", id: "earliest-report" },
+          { ...otherReport, created_at: "2026-09-27T21:16:19.1236Z", id: "latest-report" },
+          {
+            ...report,
+            body: after,
+            created_at: "2026-09-27T21:16:19.1233Z",
+            id: "after",
+          },
+          {
+            ...report,
+            body: before,
+            created_at: "2026-09-27T21:16:19.1231Z",
+            id: "before",
+          },
+        ],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = await thread.findByTestId("agent-message-user");
+  expect([...row.querySelectorAll("pre code")].map((code) => code.textContent?.trim())).toEqual([
+    output,
+    otherOutput,
+  ]);
+  expect(
+    row.compareDocumentPosition(thread.getByText(before)) & Node.DOCUMENT_POSITION_PRECEDING
+  ).toBeTruthy();
+  expect(
+    row.compareDocumentPosition(thread.getByText(after)) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
 });
 
 test.each([

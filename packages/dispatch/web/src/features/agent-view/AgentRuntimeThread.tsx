@@ -116,8 +116,13 @@ function sendRow(
   };
 }
 
+interface StoredShellReport {
+  firstAt: string;
+  readonly outputs: Set<string>;
+}
+
 interface StoredShellReports {
-  readonly byCommand: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly byCommand: ReadonlyMap<string, StoredShellReport>;
   readonly replies: ReadonlySet<string>;
 }
 
@@ -165,7 +170,7 @@ function collectStoredShellReports(
   storedById: ReconciledRows["storedById"],
   sessionId: string
 ): StoredShellReports {
-  const byCommand = new Map<string, Set<string>>();
+  const byCommand = new Map<string, StoredShellReport>();
   const replies = new Set<string>();
   for (const reply of stored) {
     if (
@@ -179,9 +184,14 @@ function collectStoredShellReports(
     if (command?.author.kind !== "user") continue;
     const output = completedShellOutput(reply.body, command.body);
     if (output === undefined) continue;
-    const outputs = byCommand.get(command.id);
-    if (outputs === undefined) byCommand.set(command.id, new Set([output]));
-    else outputs.add(output);
+    const report = byCommand.get(command.id);
+    if (report === undefined) {
+      byCommand.set(command.id, { firstAt: reply.created_at, outputs: new Set([output]) });
+    } else {
+      if (compareTimestamps(reply.created_at, report.firstAt) < 0)
+        report.firstAt = reply.created_at;
+      report.outputs.add(output);
+    }
     replies.add(reply.id);
   }
   return { byCommand, replies };
@@ -295,8 +305,15 @@ function mergeTranscript(
     );
   }
 
+  /** Only a newly drawn, non-local folded command takes the stored report's position. */
+  function storedTime(message: Message): string {
+    const report = shellReports.byCommand.get(message.id);
+    if (report === undefined || byMessage.has(message.id)) return message.created_at;
+    return priorRows?.drawn.get(dispatchId(message.id))?.storedAt ?? report.firstAt;
+  }
+
   function addStored(message: Message, stream?: StreamPosition): void {
-    const storedAt = message.created_at;
+    const storedAt = storedTime(message);
     const id = dispatchId(message.id);
     const corrected: DispatchMarks = {
       deleted: postDeletion(message) ?? undefined,
@@ -314,7 +331,7 @@ function mergeTranscript(
       });
       return;
     }
-    const outputs = shellReports.byCommand.get(message.id);
+    const outputs = shellReports.byCommand.get(message.id)?.outputs;
     const echo = shellEchoes.get(message.id);
     let first: TranscriptMessage | undefined;
     if (
@@ -330,7 +347,7 @@ function mergeTranscript(
         !known.id.startsWith(DISPATCH_ID_PREFIX) &&
         (known.id === echo?.drawn?.id || !hasStreamRow(known.stream.id));
       first = known?.id === id || keepsFrame ? known : echo?.drawn;
-      // With no earlier paint, use the stored position for a stored report, as without replay.
+      // With no earlier paint, stored reports take their reply time, even with replay present.
       if (outputs === undefined) first ??= echo?.frame;
     }
     const content =
@@ -391,7 +408,7 @@ function mergeTranscript(
       continue;
     }
     const report = match === true ? undefined : match;
-    const outputs = shellReports.byCommand.get(source.id);
+    const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (slot === undefined && shellCommandFrom(source.body) !== undefined) {
       const echo = shellEchoes.get(source.id);
       const differs =
@@ -448,7 +465,7 @@ function mergeTranscript(
   // Keep the stored order to the microsecond; placement interleaves that with whole-ms frames.
   const remaining = messagesOfReads
     .filter((message) => !taken.has(message.id) && !shellReports.replies.has(message.id))
-    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
+    .sort((left, right) => compareTimestamps(storedTime(left), storedTime(right)));
   const streamedCount = timeline.length;
   for (const message of remaining) addStored(message);
 

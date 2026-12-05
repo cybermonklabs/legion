@@ -1,10 +1,13 @@
 // Start either local stack with scripts/e2e/envoy-session-delivery.sh --serve. Set SEND_ROW_ORIGIN
 // and SEND_ROW_OMP from its printed Dispatch URL and Oh My Pi session ID. From packages/dispatch:
 //   bunx playwright test e2e/acceptance/command-report-once.spec.ts --workers=1
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
 import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 
 import type { LiveServerFrame } from "../../web/src/api/types";
+import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { contextOptions, input, origin } from "./live-stack";
@@ -429,4 +432,157 @@ test("c-command-report-once: one painted command report across a cold replay", a
       replayWithheld: 1,
     })
   );
+});
+
+async function seedWithInterveningSend(browser: Browser) {
+  const context = await browser.newContext(contextOptions);
+  const output = `command-report-placement-${crypto.randomUUID()}`;
+  let heldResponse: ServerResponse | undefined;
+  const gate = createServer((request, response) => {
+    if (request.url !== `/${output}`) {
+      response.writeHead(404).end();
+      return;
+    }
+    heldResponse = response;
+  });
+  try {
+    await once(gate.listen(0, "127.0.0.1"), "listening");
+    const address = gate.address();
+    if (address === null || typeof address === "string") throw new Error("No TCP report gate");
+    const gateURL = `http://127.0.0.1:${address.port}/${output}`;
+    const command = `! curl -q -fsS --noproxy '*' --max-time 60 ${gateURL} && exit 7`;
+    const exit = "The command ended with exit status 7.";
+    const report = `${command}\n\n\`\`\`\n${output}\n\`\`\`\n\n${exit}`;
+    const page = await context.newPage();
+    await page.goto(liveURL);
+    const commandId = await send(page, command);
+    await expect
+      .poll(() => heldResponse !== undefined, { message: "curl reached the report gate", timeout })
+      .toBe(true);
+    if (heldResponse === undefined) throw new Error("No request from the running command");
+    // /model makes a real stored Send without starting another streamed turn.
+    const interveningId = await send(page, "/model");
+    // Send has its stored ID before curl prints anything or the shell can report completion.
+    heldResponse.end(output);
+
+    const [reportReplyId, ordinaryReplyId] = await Promise.all([
+      storedReply(page, commandId, (body) => body === report, "gated shell report"),
+      storedReply(page, interveningId, (body) => body.trim() !== "", "/model reply"),
+    ]);
+    const response = await page.request.get(messagesURL);
+    await expect(response).toBeOK();
+    const rows: AgentConversationRead[] = await response.json();
+    const commandRead = rows.find(({ message }) => message.id === commandId);
+    const pressAt = commandRead?.message.created_at;
+    const interveningAt = rows.find(({ message }) => message.id === interveningId)?.message
+      .created_at;
+    const reportAt = commandRead?.replies?.find((reply) => reply.id === reportReplyId)?.created_at;
+    const times = { pressAt, interveningAt, reportAt };
+    if (pressAt === undefined || interveningAt === undefined || reportAt === undefined) {
+      throw new Error(`Missing stored timestamps: ${JSON.stringify(times)}`);
+    }
+    expect(compareTimestamps(pressAt, interveningAt), JSON.stringify(times)).toBeLessThan(0);
+    expect(compareTimestamps(interveningAt, reportAt), JSON.stringify(times)).toBeLessThan(0);
+    const fixture: ShellFixture = {
+      command,
+      commandId,
+      exit,
+      ordinaryReplyId,
+      output,
+      report,
+      reportReplyId,
+    };
+    return { fixture, interveningId, times };
+  } finally {
+    try {
+      if (gate.listening) {
+        const { promise: closed, resolve, reject } = Promise.withResolvers<void>();
+        gate.close((error) => (error === undefined ? resolve() : reject(error)));
+        gate.closeAllConnections();
+        await closed;
+      }
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+test("replay leaves a stored shell report below an intervening Send", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const { fixture, interveningId, times } = await seedWithInterveningSend(browser);
+  const context = await browser.newContext(contextOptions);
+  try {
+    const page = await context.newPage();
+    const replay = await holdReplay(page, fixture);
+    await page.addInitScript(installReportProbe, fixture);
+    await page.goto(liveURL);
+
+    const thread = page.getByTestId("agent-thread");
+    const commandKey = `dispatch:${fixture.commandId}`;
+    const interveningKey = `dispatch:${interveningId}`;
+    const own = thread.getByTestId("agent-message-user");
+    const commandRow = own.and(page.locator(`[data-message-id=${JSON.stringify(commandKey)}]`));
+    const interveningRow = own.and(
+      page.locator(`[data-message-id=${JSON.stringify(interveningKey)}]`)
+    );
+    await expect(commandRow.locator("pre code").filter({ hasText: fixture.output })).toBeVisible({
+      timeout,
+    });
+    await expect(commandRow.getByText(fixture.exit, { exact: true })).toBeVisible({ timeout });
+    await expect(interveningRow.getByText("/model", { exact: true })).toBeVisible({ timeout });
+    await expect
+      .poll(replay.marker, { message: "the real report replay is held", timeout })
+      .toBeTruthy();
+    const markerId = replay.marker();
+    if (markerId === undefined) throw new Error("No assistant marker in the held replay");
+    const marker = thread
+      .getByTestId("agent-message-assistant")
+      .and(page.locator(`[data-message-id=${JSON.stringify(markerId)}]`));
+    await expect(marker).toHaveCount(0);
+
+    const measuredRows = thread.locator(
+      `[data-message-id=${JSON.stringify(interveningKey)}], [data-message-id=${JSON.stringify(commandKey)}]`
+    );
+    const probe = await page.evaluateHandle((): ReportProbe => {
+      const watch = (window as ProbeWindow).commandReportProbe;
+      if (watch === undefined) throw new Error("No report observer before paint");
+      return watch;
+    });
+    await nextFrames(page);
+    await probe.evaluate((watch) => watch.captureBefore());
+    const before = await measuredRows.evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-message-id"))
+    );
+    replay.releaseReplay();
+    await expect(marker).toBeVisible({ timeout });
+    await nextFrames(page);
+    const after = await measuredRows.evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-message-id"))
+    );
+    const verdict = await probe.evaluate((watch) => watch.verdict());
+
+    expect({ before, after }).toEqual({
+      after: [interveningKey, commandKey],
+      before: [interveningKey, commandKey],
+    });
+    expect(verdict).toMatchObject({
+      added: { exit: 1, fence: 1, line: 1, output: 1 },
+      removed: { exit: 0, fence: 0, line: 0, output: 0 },
+      replyRows: [],
+      sameCommandRow: true,
+      sameReportElements: true,
+    });
+    console.log(
+      JSON.stringify({
+        check: "c-command-report-placement",
+        times,
+        before,
+        after,
+        sameCommandRow: verdict.sameCommandRow,
+      })
+    );
+    replay.releaseRest();
+  } finally {
+    await context.close();
+  }
 });
