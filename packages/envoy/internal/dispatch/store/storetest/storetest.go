@@ -523,8 +523,9 @@ func Empty(t testing.TB) string {
 // createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
 // off, and answers the template it copied: where template is gone and again is not nil, what again
 // answers (createFrom). timing records its admin statements for the clone summary (clones). Where
-// again answers a template, timing starts over at the create that copies it, so the rebuild again
-// may have made of Open's template stays out of the summary, as every template's making does.
+// again answers a template, only timing's interval starts over, at the next admin Acquire, so the
+// rebuild again may have made of Open's template stays out of the summary, as every template's
+// making does; the wait and the failed create before it still count.
 func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming) string {
 	t.Helper()
 	if again != nil {
@@ -532,7 +533,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		again = func() (string, error) {
 			resolved, err := resolve()
 			if err == nil {
-				*timing = cloneTiming{}
+				timing.start = time.Time{}
 			}
 			return resolved, err
 		}
