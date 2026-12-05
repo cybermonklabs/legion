@@ -72,6 +72,7 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
 
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
+   Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`. Report first if the text omits why data cannot be recovered.
    Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 

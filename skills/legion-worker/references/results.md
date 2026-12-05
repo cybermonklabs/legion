@@ -5,6 +5,8 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 ## What a result is
 
+A gap that a result lists, and that its author could close with the data and tools it has, is unfinished work: close it, or say in the result why it stays open.
+
 - **A check** is a `check` block of the issue's Verification document:
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
