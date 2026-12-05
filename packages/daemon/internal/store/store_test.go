@@ -1173,6 +1173,26 @@ func inThisRelease(version int) bool {
 	return thisRelease[version] || version > migrations.OutboxKinds
 }
 
+// kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
+// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
+// at or below migrations.OutboxKinds writes names one of them.
+var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+
+// laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
+// kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks
+// of the lanes.
+func laneKindsThroughOutboxKinds() []record.OutboxKind {
+	var kinds []record.OutboxKind
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if !slices.Contains(kindsAboveOutboxKinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	return kinds
+}
+
 const idleRelease = 20261101222956
 
 // retiredOutboxKinds are the kinds no lane holds any more: the three of the merge the daemon no

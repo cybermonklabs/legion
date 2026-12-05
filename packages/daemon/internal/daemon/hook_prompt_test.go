@@ -323,8 +323,8 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 // live session can take a publish now, so the row's first attempt publishes. The claim is one of
 // the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
 // earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess). A row
-// held there would hold every notice, hook prompt, merge-queue removal and merge forward's message
-// to a live session behind that session's paced refresh. The negative control is
+// held there would hold every delivery wakeForDelivery wakes for to a live session behind that
+// session's paced refresh. The negative control is
 // wakeForDelivery's park check without its first half, the claim launching with no process: each
 // row then waits for the relaunch (parkedWait) and publishes nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {

@@ -85,11 +85,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	refused("after the migration")
 	var lanes []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindTaskBranch {
-				lanes = append(lanes, string(kind))
-			}
+	for _, kind := range laneKindsThroughOutboxKinds() {
+		if kind != record.OutboxKindTaskBranch {
+			lanes = append(lanes, string(kind))
 		}
 	}
 	slices.Sort(lanes)

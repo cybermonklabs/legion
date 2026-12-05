@@ -1566,9 +1566,10 @@ const legionCapabilityState = z.object({
  * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
  * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
  * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
- * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
- * and sends the architect a `pr-blocked` notice, once for each value the cap holds; the work goes
- * on, and the architect decides what to do. */
+ * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue,
+ * sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation,
+ * testing and review steps on its role topic to agree on one list of the open findings, once for
+ * each value the cap holds; the work goes on, and the architect decides what to do. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
@@ -2087,7 +2088,8 @@ export type LegionHealth = z.output<typeof LegionHealthResponse>;
  * `replaces` (contract entry 20261125170509) is the session this registration replaces: the claim's session that
  * the daemon forgot, when it is another session than the one registering. The session names it
  * as `previous_session_id` in its Envoy role claim, so the listener hands that session's unread
- * messages to it. Absent when the claim forgot no session, or forgot this very one. */
+ * messages to it. Absent when the claim forgot no session, forgot this very one, or forgot a
+ * session that was another agent's than the one the claim records now. */
 export const LegionRegisterResponse = z.object({
   claimToken: nonEmptyString,
   tree: nonEmptyString,
