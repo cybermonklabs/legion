@@ -2,7 +2,8 @@
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
 # command, so the gate is its reads alone: the manifest, the fetch helper, the filler and
 # the gate beside it, the rig and the fault proxy it drives, the ten actions it installs
-# through, and the two files a row's version is pinned in that a step of it reads.
+# through, the two files a row's version is pinned in that a step of it reads, and the wait
+# for ci-images' tool copy with the GitHub reads it makes.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (".github/ci-tools.yaml", f"{at('tool-fallback', TOOL_BLOB_STEP)} reads the digest of every ghcr-mirror row, "
                               f"and {at('tool-fallback', TOOL_ROWS_STEP)} reads every row"),
@@ -54,4 +55,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                      ".github/actions/setup-bun installs the Bun it pins"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback', TOOL_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback', TOOL_REPORT_STEP)} runs it again"),
+    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback', 'Wait in place for ci-images')} runs it, which "
+                                         "holds this job on its runner until ci-images has filled the tool copy"),
+    (".github/scripts/gh-read.sh", f"{at('tool-fallback', 'Wait in place for ci-images')}: wait-in-place.sh "
+                                   "makes every read of GitHub through its gh_read_conditional"),
 ))

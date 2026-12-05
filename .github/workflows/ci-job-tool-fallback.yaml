@@ -10,15 +10,23 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      merge-group-base:
+        description: >-
+          The base commit of the merge group a replacement run the router validated stands in
+          for, and empty on every other run: the wait step reads it to know the run can carry the
+          marker of a ci-images cancelled from outside.
+        type: string
+        default: ""
 
 jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
     # 1 + 2 + 1 + 1 + 2 + 1 + 3 + 1 = 12 min + 10 = 22 min; an install step's 2 x 326 s -> 11 min.
-    timeout-minutes: 22
+    # 22 + 50, the limit of the step that waits in place for ci-images = 72 min.
+    timeout-minutes: 72
     env:
-      JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,6 +39,24 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
           path: base
           persist-credentials: false
+
+      # This job starts beside ci-images, not after it, and waits here on its own runner until
+      # ci-images has filled the tool copy the installs below fall back to, or was skipped
+      # (.github/scripts/wait-in-place.sh says how it reads and decides). The checkouts above do
+      # not need that copy; every step below this one is skipped when the wait fails.
+      - id: wait
+        name: Wait in place for ci-images
+        timeout-minutes: 50 # ci-images' timeout-minutes 25 + 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 50 # this step's timeout-minutes, which the wait and gh-read.sh's reads stay within
+          WAIT_IN_PLACE_PRODUCERS: ci-images
+          WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
+          WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
+        run: .github/scripts/wait-in-place.sh --step "Fill the copy of every tool asset the package does not hold"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row
       - name: Check the package holds the blob of every mirrored row
@@ -593,14 +619,15 @@ jobs:
       - name: Read what the stand-in curl measured of every fetch
         run: .github/scripts/ci-tools-proof.sh ladder-report
 
-      # `always()`, because the reading a reader wants most is the one from a job that failed.
+      # `always()`, because the reading a reader wants most is the one from a job that failed;
+      # not after a failed wait, which starts no machine watch.
       - name: Report what this job ran on
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-fault-stops-before-the-last-steps
       - name: Stop routing this job through the fault
-        if: always()
+        if: always() && steps.wait.outcome == 'success'
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
       - name: Report ci-ok when this job decides a merge-group run
