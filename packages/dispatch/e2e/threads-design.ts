@@ -1,0 +1,3436 @@
+/**
+ * The contract between the browser rows of Threads' reviewed design (dispatch://INFRA-6935,
+ * `e2e/threads-design.e2e.ts`) and the view, the seeds those rows write, and the readers of what
+ * the view draws.
+ *
+ * The rows are written before the view. This file, `threads-audit.ts` and the rows are copied
+ * alone onto `main` for the run of c-built's rows there, so they import only the harness, the
+ * existing e2e helpers and `web/src` modules that exist on `main`: nothing this part adds. Every
+ * word they read is a literal below, in the words of the content decision (content v12; its line
+ * ids, such as `SF-2`, name the line each word comes from), not an import of the view's words file.
+ *
+ * ## What the view draws, and how the rows find it
+ *
+ * The rows find a part by its role and accessible name where one names it, else by a `data-`
+ * marker. The view draws each of these exactly so; one the rows read and the view does not draw
+ * fails the row that reads it.
+ *
+ * The view and its two columns:
+ * - **The view**: a `region` named "Threads" (a `section` with `aria-label`) inside
+ *   `[data-issue-page]`, as today (`threadsView`). Its width is the inner width of the column the
+ *   page leaves, `[data-testid="issue-column"]` (content section 15).
+ * - **`[data-thread-list]`**: the list column: the bar, the rows, the empty or failed line and the
+ *   `Pager` (`threadsList`). With nothing open it takes the view's whole width (`ST-6`); where the
+ *   view is under 1,304 px and a record or New thread is open, it is not drawn (section 14).
+ * - **`[data-thread-main]`**: the record column, drawn only while a record or New thread is open:
+ *   beside the list where the view is 1,304 px or wider, in the list's place below (`LS-4`,
+ *   `ST-6`). Nothing open draws no record column and no line in its place (`ST-6`).
+ * - Beside the list, each column scrolls in an element of its own (the column itself or one inside
+ *   it, `overflow-y: auto`), and the two columns end at one line at the window's foot (`LS-4`).
+ * - **The divider** between them in the split: a `separator` (the shared `PaneDivider`) inside the
+ *   view (`threadsDivider`).
+ *
+ * The bar (`SF-1`): `main`'s shared `ControlRow`, `[data-control="control-row"]` inside the list
+ * (`threadsBar`), filled with the shared controls, each found by its own `data-control`:
+ * - **Search**: `[data-control="search-box"]`, a `searchbox` named "Search threads" (`SF-2`).
+ * - **The switch**: `[data-control="segmented-control"]`, a `group` named "Thread list" whose
+ *   parts are `button`s with `aria-pressed`, in the order Waiting on me, Mine, All, Agents; Waiting
+ *   on me's part is named "Waiting on me N" while it counts N (`CH-1`, `CH-3`, `CH-9`).
+ * - **Filter**: `[data-control="panel-trigger"]`, a `button` named "Filter", "Filter · N" while N
+ *   fields narrow; its panel is a `dialog` named "Filter" holding three `MultiSelect` triggers named
+ *   "Kind", "State" and "With" (`SF-4` to `SF-7`), and no field named "Unread" (`SF-8`). Beside it
+ *   in the wide bar, a `button` named "Clear filters" (`SF-4`).
+ * - **Chips**: `[data-control="chip"]` in the bar's line, one per narrowing field, reading
+ *   "Kind: Question, Decision", "State: Open, asks only", "With: <name>" (`SF-4`, `SF-6`).
+ * - **View**: `[data-control="display-menu"]`, a `button` named "View" opening a `dialog` named
+ *   "View" with the `group`s "Sort by" (radios "Last activity", "Started"), "Sort order" ("Newest
+ *   first", "Oldest first") and "Thread order" ("Oldest first", "Newest first") (`SF-9`).
+ * - **New thread**: `[data-control="bar-action"]`, a `button` named "New thread", the bar's one
+ *   main action (`NEW-1`).
+ * - **On a phone** (`PH-2`): the bar's phone form, with a `button` named "Search threads" that
+ *   opens the search box in the choice's place and a `button` named "Close search" after it, and a
+ *   `button` named "Thread options" opening the panel that holds the switch, Filter and View.
+ *
+ * A row (`ROW-1` to `ROW-17`):
+ * - **`[data-thread-row="<record id>"]`**: one row, holding one link to
+ *   `/issues/<KEY>/threads/<record id>` with the address's query (`threadRow`).
+ * - Line one: **`[data-thread-kind]`** (the kind word, `KIND_WORDS`), **`[data-thread-state]`**
+ *   (the state word, `ROW-2`, absent where the row has none), **`[data-thread-urgency]`**
+ *   (an open ask's urgency, `ROW-3`), **`[data-thread-activity]`** holding a `time[datetime]`
+ *   (`ROW-4`), **`[data-thread-mark]`** (the unread count, `ROW-5`).
+ * - Line two: **`[data-thread-first-line]`** (`ROW-6`).
+ * - Line three: **`[data-thread-meta]`** holding **`[data-thread-person]`** (the first author's
+ *   avatar and name), **`[data-thread-avatar]`** (each other author's avatar alone),
+ *   **`[data-thread-more]`** ("+N"), **`[data-thread-replies]`** ("N replies") and
+ *   **`[data-thread-where]`** ("in <document>") (`ROW-7`, `ROW-8`, `ROW-10`).
+ *
+ * The pages (`PG-1` to `PG-8`): `main`'s shared `Pager`, `[data-control="pager"]` inside the list
+ * (`threadsPager`), whose count reads "Threads 21–40 of 880" (`PAGER_COUNT`), with `button`s named
+ * "‹ Previous" and "Next ›" and the words "Page 2 of 44"; 20 rows a page.
+ *
+ * The empty lines (`ST-3` to `ST-5`, `ST-13`, `ST-14`): **`[data-thread-empty]`** inside the list
+ * holds the line and its own control: "No thread of this issue holds <words>." with a `button`
+ * named "Clear search", and "No thread matches these filters." with a `button` named "Clear
+ * filters" in every form of the bar (`threadsEmpty`).
+ *
+ * The opened record (section 8):
+ * - **`[data-thread-record="<record id>"]`**: the record, inside the record column (`openedRecord`).
+ * - **The frame's head**: **`[data-thread-record-head]`** for Threads' own records, holding
+ *   `[data-thread-kind]` and `[data-thread-state]`; for an ask, the card's own head,
+ *   `[data-ask-card-head]` holding `[data-ask-kind]` and `[data-ask-state]` (`REC-1`, `recordHead`).
+ * - **`[data-thread-quote]`**: the quote above a record on text (`REC-5`).
+ * - **`[data-thread-entry="<entry id>"]`**, with `data-depth`: one entry (`REC-9`).
+ * - **The thread's head**: the shared `ThreadHead`, `[data-thread-head]`, with its order control,
+ *   a `button` named "Thread order: Oldest first" or "Thread order: Newest first" (`REC-7`, `U3`).
+ * - **The box**: one `textbox` in the record (`U4`, `BOX-1`); in Threads' own records the box is
+ *   **`[data-thread-box]`** holding a `textbox` named "Reply" and its send, a `button` named
+ *   "Reply" (`BOX-7`); for an open ask it is the card's answer box, `[data-ask-answer]` (`ASK-4`);
+ *   for a settled ask the card's reply box, a `textbox` named "Reply" (`ASK-7`).
+ * - The fold: a `button` named "Show N earlier replies" (with " (M new)" where folded replies are
+ *   unread) above or below the replies (`U3`, `REC-8`); a quote longer than six lines, a
+ *   `button` named "Show the whole quote" (`REC-5`); on each entry of a comment or message
+ *   thread a `button` named "Reply", which opens a `[data-thread-box="<entry id>"]` under it
+ *   (`REC-9`, `REC-13`); an open approval request's `button` named "Approve" (`ASK-12`).
+ * - In one column, a strip with `button`s named "Back to the list", "Previous thread" and "Next
+ *   thread" (`PH-4`).
+ *
+ * New thread (section 11): **`[data-new-thread]`** in the record column (`newThreadPanel`):
+ * - its chooser, the shared `MultiSelect` in single mode: a trigger `button` named "Agent" and
+ *   then what it shows ("Choose an agent" before a pick, the agent's name after), "Agent
+ *   (optional)" in post mode (`NEW-4`, `NEW-6`, `NEW-17`); its open list a `listbox` named "Agent
+ *   options", with its search a `combobox` named "Filter agents" holding the caret on open
+ *   (`NEW-5`), one `option` per agent, named by the agent's name (`NEW-7`, `NEW-9`), and in its
+ *   list "No agent's name holds <words>.", "Loading agents…" and "Could not load the agents. The
+ *   list tries again every 15 seconds." (`NEW-13` to `NEW-15`);
+ * - the two-way choice, a `radio` or a `button` named "Message to the agent" and one named "Post
+ *   on the issue" (`NEW-3`), and in post mode the line "On the issue" or "On the issue, naming
+ *   <agent>";
+ * - its box, a `textbox` named "Message" ("Post" in post mode), the line "To <agent>" beside its
+ *   send, and the send, a `button` named "Send", which reads "Sending…" while it sends and draws
+ *   "Could not send the message." where it is refused (`BOX-5`, `NEW-17`, `NEW-19`).
+ *
+ * The states' lines (section 13, `STATE_LINES`): each in the list column for the list's states
+ * ("Loading threads…", "Could not load the threads.", "Could not read which replies are new.",
+ * "Could not read who you are.", "Could not read the threads with new replies to you.", "Could not
+ * search the threads.", the older build's line), and in the record column for a record's
+ * ("Loading the thread…", "Could not load the thread.", "This issue holds no thread at this
+ * address.", "Could not post your reply."). The views force them through the page's own requests
+ * (`installFaults`): the list's pages are `GET /api/v1/issues/<KEY>/{comments,messages,asks}` with
+ * `order=activity` (a search adds `q`); a record the pages do not hold reads
+ * `GET /api/v1/{comments,messages,asks}/<id>` or `/api/v1/issues/<KEY>/messages/<id>`; the marks
+ * read `GET /api/v1/me/state` and `/api/v1/issues/<KEY>/events`; Waiting on me reads
+ * `/api/v1/me/replies`; the login `/auth/whoami`; New thread's agents `/api/v1/agents`.
+ *
+ * The audit (`threads-audit.ts`) reads an avatar as `[data-avatar]` (or a class holding
+ * "avatar"), which it holds to no icon size, a first line's most lines from its `--clamp`
+ * property (2 where it sets none), and leaves the card's answer options, `[data-ask-option]`, to
+ * INFRA-6758's own audit of the card.
+ *
+ * The address (content `CH-5`, `SF-11`; `web/src/features/refs/threads-route.test.ts` states it):
+ * `choice` (`waiting`, `mine`, `all`, `agents`), `q`, `kind`, `state`, `with`, `sort` (`started`)
+ * and `order` (`oldest`), each absent while it holds its default (`ADDRESS`).
+ */
+
+import { randomUUID } from "node:crypto";
+import { deflateSync } from "node:zlib";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Response,
+  type TestInfo,
+} from "@playwright/test";
+
+import { type Result, routeUrl } from "../web/src/api/paths";
+import type { Actor } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
+import { type FakeSession, setLiveSessions } from "./agents";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  declineAsk,
+  editArtifact,
+  getComment,
+  handAskOn,
+  listMyReplies,
+  patchIssue,
+  replyToCommentBlock,
+  requestApproval,
+  resolveAsk,
+  resolveComment,
+  uploadIssueFile,
+  withOpenedAsk,
+} from "./api";
+import { literal } from "./dashboard-support";
+import { indexedBlockAsk } from "./editor";
+import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
+import { issuePage, viewportAt } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { pressThreads, readAs } from "./issue-page-threads";
+import { settledState, settledValue } from "./settled";
+import { type ApiRequests, expectLoadSettled, type RouteCount, watchApiRequests } from "./traffic";
+import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
+
+// =============================================================================================
+// The words the rows read, as the content decision words them
+// =============================================================================================
+
+/** The view's name: its region's and its control's (`TC-1`). */
+export const THREADS = "Threads";
+
+/** The bar's search box (`SF-2`). */
+export const SEARCH_THREADS = "Search threads";
+
+/** The switch of the four choices (`CH-9`). */
+export const THREAD_LIST = "Thread list";
+
+/** The four choices, in the switch's order (`CH-1`). */
+export const CHOICES = {
+  waiting: "Waiting on me",
+  mine: "Mine",
+  all: "All",
+  agents: "Agents",
+} as const;
+
+export type Choice = keyof typeof CHOICES;
+
+/** The bar's other controls (`SF-1`, `SF-4`, `SF-9`, `NEW-1`). */
+export const FILTER = "Filter";
+export const CLEAR_FILTERS = "Clear filters";
+export const VIEW = "View";
+export const NEW_THREAD = "New thread";
+
+/** The phone form's controls (`PH-2`). */
+export const THREAD_OPTIONS = "Thread options";
+export const CLOSE_SEARCH = "Close search";
+
+/** The search's empty line and its control (`ST-13`). */
+export function noMatchLine(words: string): string {
+  return `No thread of this issue holds ${words}.`;
+}
+export const CLEAR_SEARCH = "Clear search";
+
+/** The filters' empty line (`ST-14`). */
+export const NO_FILTER_MATCH = "No thread matches these filters.";
+
+/** The `Pager`'s count line, "Threads 21–40 of 880" (`PG-2`). */
+export const PAGER_COUNT = /^Threads (\d+)–(\d+) of (\d+)$/;
+export const PREVIOUS_PAGE = "‹ Previous";
+export const NEXT_PAGE = "Next ›";
+
+/** Rows a page (`PG-1`). */
+export const PAGE_ROWS = 20;
+
+/** The kinds of a thread, as the row and the head name them (`ROW-1`, `MSG-1`, `NOTE-1`,
+ *  `ASK-1`, `ASK-13`). A message to an agent reads "Message to" and then the agent. */
+export const KIND_WORDS = {
+  comment: "Comment",
+  text: "Comment on text",
+  message: "Message to",
+  note: "Note",
+  question: "Question",
+  approval: "Approval request",
+  decision: "Decision",
+} as const;
+
+export type ThreadKind = keyof typeof KIND_WORDS;
+
+/** The kinds as Filter's Kind field lists them (`SF-5`), in its order. */
+export const KIND_FILTER_WORDS: Readonly<Record<ThreadKind, string>> = {
+  question: "Question",
+  approval: "Approval request",
+  decision: "Decision",
+  comment: "Comment",
+  text: "Comment on text",
+  message: "Message",
+  note: "Note",
+};
+
+/** The three states of Filter's State field, which reads the asks route alone (`SF-6`). */
+export const STATE_FILTER_WORDS = {
+  open: "Open",
+  answered: "Answered",
+  closed: "Closed without an answer",
+} as const;
+
+export type AskStateFilter = keyof typeof STATE_FILTER_WORDS;
+
+/** The state words a row and a head draw (`ROW-2`, `GONE-1`, `ASK-7` to `ASK-11`). */
+export const STATE_WORDS = {
+  answered: "Answered",
+  declined: "Declined",
+  retracted: "Retracted",
+  resolved: "Resolved",
+  withdrawn: "Withdrawn",
+  deleted: "On deleted text",
+  waiting: "Waiting on you",
+  open: "Open",
+} as const;
+
+/** View's sections and their choices (`SF-9`). */
+export const SORT_BY = {
+  section: "Sort by",
+  activity: "Last activity",
+  started: "Started",
+} as const;
+export const SORT_ORDER = {
+  section: "Sort order",
+  newest: "Newest first",
+  oldest: "Oldest first",
+} as const;
+export const THREAD_ORDER_SECTION = "Thread order";
+
+/** A record's thread order control, as the shared thread head names it (`REC-7`). */
+export const THREAD_ORDER_CONTROL = /^Thread order: (Oldest first|Newest first)$/;
+
+/** The record's box and its send (`BOX-3`, `BOX-7`), and New thread's (`NEW-17`). */
+export const REPLY = "Reply";
+export const MESSAGE = "Message";
+export const SEND = "Send";
+
+/** One column's strip over a record (`PH-4`). */
+export const BACK_TO_LIST = "Back to the list";
+export const PREVIOUS_THREAD = "Previous thread";
+export const NEXT_THREAD = "Next thread";
+
+/** New thread's chooser (`NEW-4`, `NEW-6`, `NEW-9`, `NEW-14`). */
+export const CHOOSER = "Agent";
+export const CHOOSER_FILTER = "Filter agents";
+export const CHOOSE_AN_AGENT = "Choose an agent";
+export const MESSAGE_MODE = "Message to the agent";
+export const POST_MODE = "Post on the issue";
+
+/** The line at the left of a message box's send (`BOX-5`, `MSG-4`). */
+export function toAgent(name: string): string {
+  return `To ${name}`;
+}
+
+/** A note's box says where a reply goes (`NOTE-3`). */
+export const NOTE_BOX_LINE = "A reply here is sent to no agent.";
+
+/** The address's query parameters (`threads-route.test.ts`). */
+export const ADDRESS = {
+  choice: "choice",
+  q: "q",
+  kind: "kind",
+  state: "state",
+  with: "with",
+  sort: "sort",
+  order: "order",
+} as const;
+
+export type AddressQuery = Partial<Record<keyof typeof ADDRESS, string>>;
+
+/** The widths of R1 with the window heights the layouts are drawn at (content section 15). */
+export const R1_SIZES = [
+  { height: 844, width: 390 },
+  { height: 768, width: 1024 },
+  { height: 900, width: 1146 },
+  { height: 900, width: 1440 },
+  { height: 1440, width: 2560 },
+  { height: 2160, width: 3840 },
+] as const;
+
+/** The code's boundaries the width row reads beside R1's widths: the shell's and the page's
+ *  breakpoints on each side, and the width where the split first comes (plan line 91). */
+export const BOUNDARY_WIDTHS = [320, 767, 768, 1023, 1279, 1280, 1920] as const;
+
+/** The narrowest column the list and the record stand side by side in (`LS-4`). */
+export const SPLIT_FROM = 1304;
+
+/** The narrowest an opened record is from a 1024 px window up: today's at 1146 px (`LS-4`). */
+export const RECORD_FLOOR = 636;
+
+// =============================================================================================
+// Locators
+// =============================================================================================
+
+/** The view. */
+export function threadsView(page: Page): Locator {
+  return issuePage(page).getByRole("region", { exact: true, name: THREADS });
+}
+
+/** The column the page leaves the view (`IssueOutlinePage.tsx`). */
+export function issueColumn(page: Page): Locator {
+  return page.getByTestId("issue-column");
+}
+
+/** The list column. */
+export function threadsList(page: Page): Locator {
+  return threadsView(page).locator("[data-thread-list]");
+}
+
+/** The record column, drawn only while a record or New thread is open. */
+export function recordColumn(page: Page): Locator {
+  return threadsView(page).locator("[data-thread-main]");
+}
+
+/** The divider between the list and the record in the split. */
+export function threadsDivider(page: Page): Locator {
+  return threadsView(page).getByRole("separator");
+}
+
+/** The bar: `main`'s `ControlRow`. */
+export function threadsBar(page: Page): Locator {
+  return control(threadsList(page), CONTROL.controlRow);
+}
+
+/** The bar's search box. */
+export function searchBox(page: Page): Locator {
+  return threadsView(page).getByRole("searchbox", { exact: true, name: SEARCH_THREADS });
+}
+
+/** The switch of the four choices. */
+export function choiceSwitch(page: Page): Locator {
+  return threadsView(page).getByRole("group", { exact: true, name: THREAD_LIST });
+}
+
+/** One part of the switch: its name is its word, and Waiting on me's its word and its count. */
+export function choicePart(page: Page, choice: Choice): Locator {
+  return choiceSwitch(page).getByRole("button", {
+    name: new RegExp(`^${literal(CHOICES[choice])}( \\d+)?$`),
+  });
+}
+
+/** The bar's Filter trigger, "Filter" or "Filter · N". */
+export function filterTrigger(page: Page): Locator {
+  return control(threadsBar(page), CONTROL.panelTrigger);
+}
+
+/** The bar's chip that reads `words`. */
+export function filterChip(page: Page, words: string): Locator {
+  return control(threadsBar(page), CONTROL.chip).filter({ hasText: words });
+}
+
+/** The bar's × beside Filter, in its wide layout. */
+export function clearFiltersButton(page: Page): Locator {
+  return threadsBar(page).getByRole("button", { exact: true, name: CLEAR_FILTERS });
+}
+
+/** The bar's New thread. */
+export function newThreadButton(page: Page): Locator {
+  return control(threadsView(page), CONTROL.barAction).and(
+    page.getByRole("button", { exact: true, name: NEW_THREAD })
+  );
+}
+
+/** The list's `Pager`. */
+export function threadsPager(page: Page): Locator {
+  return control(threadsList(page), CONTROL.pager);
+}
+
+/** The list's empty line, with its own control. */
+export function threadsEmpty(page: Page): Locator {
+  return threadsList(page).locator("[data-thread-empty]");
+}
+
+/** Every row the list draws, in order. */
+export function threadRows(page: Page): Locator {
+  return threadsList(page).locator("[data-thread-row]");
+}
+
+/** The row of the record `id`. */
+export function threadRow(page: Page, id: string): Locator {
+  return threadsList(page).locator(`[data-thread-row="${id}"]`);
+}
+
+/** The opened record. */
+export function openedRecord(page: Page): Locator {
+  return threadsView(page).locator("[data-thread-record]");
+}
+
+/** The opened record's frame head: Threads' own, or the ask card's. */
+export function recordHead(page: Page): Locator {
+  return openedRecord(page).locator("[data-thread-record-head], [data-ask-card-head]").first();
+}
+
+/** The kind word and the state word of a frame head. */
+export function headKind(head: Locator): Locator {
+  return head.locator("[data-thread-kind], [data-ask-kind]").first();
+}
+export function headState(head: Locator): Locator {
+  return head.locator("[data-thread-state], [data-ask-state]");
+}
+
+/** Every text box of the opened record: the record's one box (`U4`). */
+export function recordTextboxes(page: Page): Locator {
+  return openedRecord(page).getByRole("textbox");
+}
+
+/** The opened record's thread order control (`REC-7`). */
+export function threadOrderControl(page: Page): Locator {
+  return openedRecord(page)
+    .locator("[data-thread-head]")
+    .getByRole("button", { name: THREAD_ORDER_CONTROL });
+}
+
+/** New thread, opened. */
+export function newThreadPanel(page: Page): Locator {
+  return threadsView(page).locator("[data-new-thread]");
+}
+
+/** New thread's chooser trigger: "Agent" and what it shows, or "Agent (optional)". */
+export function chooserTrigger(page: Page): Locator {
+  return listTrigger(newThreadPanel(page), /^Agent( \(optional\))?( |$)/);
+}
+
+/** New thread's chooser list, open: a `listbox` named "Agent options". */
+export function chooserList(page: Page): Locator {
+  return page.getByRole("listbox", { exact: true, name: `${CHOOSER} options` });
+}
+
+/** The chooser list's search. */
+export function chooserSearch(page: Page): Locator {
+  return page.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
+}
+
+/** One agent's option in the chooser's open list: named by the agent's name, then its detail. */
+export function chooserOption(page: Page, name: string): Locator {
+  return chooserList(page).getByRole("option", { name: new RegExp(`^${literal(name)}(,|$)`) });
+}
+
+// =============================================================================================
+// Addresses, and opening the view
+// =============================================================================================
+
+/** `/issues/<key>/threads`, with `id` the record's own address, and the list's query. */
+export function threadsPath(key: string, id?: string, query: AddressQuery = {}): string {
+  const path = id === undefined ? `/issues/${key}/threads` : `/issues/${key}/threads/${id}`;
+  const search = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined) search.set(ADDRESS[name as keyof typeof ADDRESS], value);
+  }
+  const written = search.toString();
+  return written === "" ? path : `${path}?${written}`;
+}
+
+/** The address's query, read from the page's URL. */
+export function addressQuery(page: Page): AddressQuery {
+  const url = new URL(page.url());
+  const query: AddressQuery = {};
+  for (const name of Object.keys(ADDRESS) as (keyof typeof ADDRESS)[]) {
+    const value = url.searchParams.get(ADDRESS[name]);
+    if (value !== null) query[name] = value;
+  }
+  return query;
+}
+
+/** Fails unless the page's address holds exactly `query` and the path `path`. */
+export async function expectAddress(page: Page, path: string, query: AddressQuery): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        const url = new URL(page.url());
+        return { path: url.pathname, query: addressQuery(page) };
+      },
+      { message: `the address is ${path} with ${JSON.stringify(query)}` }
+    )
+    .toEqual({ path, query });
+}
+
+/** The size a case reads at: R1's window heights at R1's widths, the suite's own at the others. */
+export function sizeAt(width: number): { readonly height: number; readonly width: number } {
+  return R1_SIZES.find((size) => size.width === width) ?? viewportAt(width);
+}
+
+/** A page signed in as the reader with the new issue page on, at `width`, with a coarse pointer
+ *  where `coarse` says so. The project's own `page` is used where its pointer is the one asked
+ *  for, and a context of its own otherwise, which `close` shuts. */
+export async function threadsPageAt(
+  fixtures: { readonly browser: Browser; readonly context: BrowserContext; readonly page: Page },
+  info: TestInfo,
+  width: number,
+  coarse = false
+): Promise<{ readonly close: () => Promise<void>; readonly page: Page }> {
+  const touch = info.project.use.hasTouch === true;
+  const size = sizeAt(width);
+  if (touch === coarse) {
+    await withIssuePage(fixtures.context, READER);
+    await fixtures.page.setViewportSize(size);
+    return { close: async () => {}, page: fixtures.page };
+  }
+  const context = await asUser(fixtures.browser, READER, { hasTouch: coarse, viewport: size });
+  await withIssuePage(context, READER);
+  return { close: () => context.close(), page: await context.newPage() };
+}
+
+/** Fails unless the page's pointer is the one the case emulates (plan line 104). */
+export async function expectPointer(page: Page, coarse: boolean): Promise<void> {
+  const matches = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+  expect(matches, `the page's pointer is ${coarse ? "coarse" : "fine"}`).toBe(coarse);
+}
+
+/** Opens `path` and fails unless the page draws the view. */
+export async function gotoThreads(page: Page, path: string): Promise<void> {
+  await page.goto(path);
+  await expect(threadsView(page), `${path} draws no Threads view`).toBeVisible();
+}
+
+/** Fails unless the list draws its first rows, and answers how many. */
+export async function expectRows(page: Page, where: string): Promise<number> {
+  await expect(threadRows(page).first(), `${where}: the list draws no row`).toBeVisible();
+  return (await drawnRowIds(page)).length;
+}
+
+// =============================================================================================
+// What the view draws
+// =============================================================================================
+
+/** The ids of the rows the list draws, in order, once two reads agree. */
+export function drawnRowIds(page: Page): Promise<string[]> {
+  return settledValue("the list's rows", () =>
+    threadRows(page).evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-thread-row") ?? "")
+    )
+  );
+}
+
+/** The `Pager`'s count line, read once it shows. */
+export async function pagerCount(
+  page: Page
+): Promise<{ readonly from: number; readonly of: number; readonly to: number }> {
+  const count = threadsPager(page).getByText(PAGER_COUNT);
+  await expect(count, "the Pager draws no count line").toBeVisible();
+  // The wait above drew the count line, whose words are the page's count of that page.
+  const read = PAGER_COUNT.exec((await count.textContent())?.trim() ?? "");
+  if (read === null) throw new Error("the Pager's count line reads no count");
+  return { from: Number(read[1]), of: Number(read[3]), to: Number(read[2]) };
+}
+
+/** Fails unless the `Pager` counts `of` threads from its first page. */
+export async function expectCount(page: Page, of: number, where: string): Promise<void> {
+  await expect(
+    threadsPager(page).getByText(PAGER_COUNT),
+    `${where}: the Pager's count line`
+  ).toHaveText(`Threads ${of === 0 ? 0 : 1}–${Math.min(PAGE_ROWS, of)} of ${of}`);
+}
+
+/** Every row id of every page of the list that is on, from its first page: one press of Next for
+ *  each page after it. */
+export async function everyPageIds(page: Page, where: string): Promise<string[]> {
+  const ids: string[] = [];
+  const first = await pagerCount(page);
+  const pages = Math.ceil(first.of / PAGE_ROWS);
+  for (let index = 0; index < pages; index += 1) {
+    if (index > 0) {
+      await threadsPager(page).getByRole("button", { exact: true, name: NEXT_PAGE }).click();
+      await expect(
+        threadsPager(page).getByText(PAGER_COUNT),
+        `${where}: page ${index + 1}`
+      ).toHaveText(
+        `Threads ${index * PAGE_ROWS + 1}–${Math.min((index + 1) * PAGE_ROWS, first.of)} of ${first.of}`
+      );
+    }
+    ids.push(...(await drawnRowIds(page)));
+  }
+  return ids;
+}
+
+/** Opens Filter's panel and picks `words` in its field `field`, each once, then shuts the list.
+ *  Answers the panel, which stays open. */
+export async function pickFilter(
+  page: Page,
+  field: "Kind" | "State" | "With",
+  words: readonly string[]
+): Promise<Locator> {
+  const panel = await openFilterPanel(page, threadsView(page));
+  const trigger = listTrigger(panel, field);
+  await trigger.click();
+  const list = listOf(trigger);
+  for (const word of words) {
+    await list.getByRole("option", { name: new RegExp(`^${literal(word)}(,|$)`) }).click();
+  }
+  await page.keyboard.press("Escape");
+  await expect(list, `${field}'s list shuts`).toHaveCount(0);
+  return panel;
+}
+
+/** Shuts Filter's panel by its own trigger. */
+export async function shutFilterPanel(page: Page): Promise<void> {
+  const panel = page.getByRole("dialog", { exact: true, name: FILTER });
+  await filterTrigger(page).click();
+  await expect(panel, "Filter's panel shuts").toHaveCount(0);
+}
+
+/** Picks one sort in View's menu, and shuts it again. */
+export async function pickSort(
+  page: Page,
+  by: "activity" | "started",
+  order: "newest" | "oldest"
+): Promise<void> {
+  const menu = await openDisplayMenu(page, VIEW, threadsView(page));
+  await menu
+    .getByRole("group", { name: SORT_BY.section })
+    .getByRole("radio", { name: SORT_BY[by] })
+    .check();
+  await menu
+    .getByRole("group", { name: SORT_ORDER.section })
+    .getByRole("radio", { name: SORT_ORDER[order] })
+    .check();
+  await control(threadsBar(page), CONTROL.displayMenu).click();
+  await expect(menu, "View's menu shuts").toHaveCount(0);
+}
+
+// =============================================================================================
+// The width rule
+// =============================================================================================
+
+/** One column's box and the element it scrolls in, as `columnBoxes` reads them. */
+interface ColumnBox {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  /** Whether the column scrolls in an element of its own: the column, or one inside it. */
+  readonly ownScroll: boolean;
+  readonly width: number;
+}
+
+/** What one case of the width rule measures. */
+export interface WidthReading {
+  readonly column: number;
+  readonly innerHeight: number;
+  readonly list: ColumnBox | null;
+  readonly record: ColumnBox | null;
+  readonly root: number;
+}
+
+/** Measures the page's column, the view and its two columns. */
+export function readWidths(page: Page): Promise<WidthReading> {
+  return page.evaluate(() => {
+    const column = document.querySelector<HTMLElement>('[data-testid="issue-column"]');
+    const root = document.querySelector<HTMLElement>(
+      '[data-issue-page] section[aria-label="Threads"]'
+    );
+    const box = (selector: string) => {
+      const element = root?.querySelector<HTMLElement>(selector) ?? null;
+      if (element === null || element.getClientRects().length === 0) return null;
+      const rect = element.getBoundingClientRect();
+      const scrolls = (node: Element) => /(auto|scroll)/.test(getComputedStyle(node).overflowY);
+      const ownScroll = scrolls(element) || [...element.querySelectorAll("*")].some(scrolls);
+      return {
+        bottom: rect.bottom,
+        left: rect.left,
+        ownScroll,
+        right: rect.right,
+        width: rect.width,
+      };
+    };
+    const inner =
+      column === null
+        ? 0
+        : column.clientWidth -
+          Number.parseFloat(getComputedStyle(column).paddingLeft) -
+          Number.parseFloat(getComputedStyle(column).paddingRight);
+    return {
+      column: inner,
+      innerHeight: window.innerHeight,
+      list: box("[data-thread-list]"),
+      record: box("[data-thread-main]"),
+      root: root?.getBoundingClientRect().width ?? 0,
+    };
+  });
+}
+
+/** The scroll of each column (every element in it that scrolls, summed) and of the page, and
+ *  whether the list has rows past the foot of the element it scrolls in, read once they have held
+ *  still for ten frames: a wheel's scroll lands over frames (`frames.ts`'s `settledScrollTop`). */
+function settledScrolls(
+  page: Page
+): Promise<{ list: number; listOverflows: boolean; record: number; window: number }> {
+  return page.evaluate(async () => {
+    const root = document.querySelector('[data-issue-page] section[aria-label="Threads"]');
+    const scrollers = (selector: string) => {
+      const element = root?.querySelector<HTMLElement>(selector);
+      if (element === null || element === undefined) return [];
+      return [element, ...element.querySelectorAll<HTMLElement>("*")].filter((node) =>
+        /(auto|scroll)/.test(getComputedStyle(node).overflowY)
+      );
+    };
+    const read = () => ({
+      list: scrollers("[data-thread-list]").reduce((sum, node) => sum + node.scrollTop, 0),
+      listOverflows: scrollers("[data-thread-list]").some(
+        (node) => node.scrollHeight > node.clientHeight + 1
+      ),
+      record: scrollers("[data-thread-main]").reduce((sum, node) => sum + node.scrollTop, 0),
+      window: window.scrollY,
+    });
+    let last = read();
+    for (let still = 0, frames = 0; still < 10 && frames < 200; frames += 1) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const now = read();
+      still = JSON.stringify(now) === JSON.stringify(last) ? still + 1 : 0;
+      last = now;
+    }
+    return last;
+  });
+}
+
+/** One width's line, which a run prints case by case. */
+function widthLine(width: number, state: string, reading: WidthReading): string {
+  const columnOf = (box: ColumnBox | null) =>
+    box === null ? "none" : `${Math.round(box.width)} px`;
+  return `width ${width}, ${state}: column ${Math.round(reading.column)} px, Threads ${Math.round(reading.root)} px, list ${columnOf(reading.list)}, record ${columnOf(reading.record)}`;
+}
+
+/**
+ * The width rule at `width` (plan line 91): with the list open and with `record` open, the view
+ * takes the inner width of the column the page leaves, within 1 px; with nothing open there is no
+ * record column and the list's width is the view's (`ST-6`); where the column is under 1,304 px an
+ * opened record takes the whole column with no list beside it, and from a 1024 px window it is
+ * never narrower than 636 px; from a 1,304 px column the list and the record stand side by side,
+ * each scrolling in an element of its own, a scroll of either moving it alone, and both ending at
+ * one line no lower than the window's foot; and the page does not scroll sideways. Each reading is
+ * printed, so a run shows case by case what it measured. Assertions are soft, so a case reports
+ * every rule it breaks.
+ */
+export async function expectThreadsFill(
+  page: Page,
+  key: string,
+  record: string,
+  width: number
+): Promise<void> {
+  await gotoThreads(page, threadsPath(key, undefined, { choice: "all" }));
+  await expectRows(page, `width ${width}, nothing open`);
+  const listed = await settledValue(`the widths at ${width} px, nothing open`, () =>
+    readWidths(page)
+  );
+  console.log(widthLine(width, "nothing open", listed));
+  expect
+    .soft(
+      Math.abs(listed.root - listed.column),
+      `width ${width}, nothing open: Threads ${listed.root} px in a column of ${listed.column} px`
+    )
+    .toBeLessThanOrEqual(1);
+  expect.soft(listed.record, `width ${width}, nothing open: a record column is drawn`).toBeNull();
+  expect
+    .soft(
+      Math.abs((listed.list?.width ?? 0) - listed.root),
+      `width ${width}, nothing open: the list is ${listed.list?.width ?? 0} px of Threads' ${listed.root} px`
+    )
+    .toBeLessThanOrEqual(1);
+  await assertPageFits(page);
+
+  await gotoThreads(page, threadsPath(key, record, { choice: "all" }));
+  await expect(openedRecord(page), `width ${width}: the record opens`).toBeVisible();
+  const opened = await settledValue(`the widths at ${width} px, a record open`, () =>
+    readWidths(page)
+  );
+  console.log(widthLine(width, "a record open", opened));
+  expect
+    .soft(
+      Math.abs(opened.root - opened.column),
+      `width ${width}, a record open: Threads ${opened.root} px in a column of ${opened.column} px`
+    )
+    .toBeLessThanOrEqual(1);
+  const recordWidth = opened.record?.width ?? 0;
+  if (width >= 1024) {
+    expect
+      .soft(recordWidth, `width ${width}: the record is ${recordWidth} px`)
+      .toBeGreaterThanOrEqual(RECORD_FLOOR);
+  }
+  if (opened.column < SPLIT_FROM) {
+    expect
+      .soft(
+        opened.list,
+        `width ${width}: a list stands beside the record in a ${opened.column} px column`
+      )
+      .toBeNull();
+    expect
+      .soft(
+        Math.abs(recordWidth - opened.root),
+        `width ${width}: the record is ${recordWidth} px of Threads' ${opened.root} px`
+      )
+      .toBeLessThanOrEqual(1);
+  } else {
+    expect.soft(opened.list, `width ${width}: no list beside the record`).not.toBeNull();
+    const list = opened.list;
+    const shown = opened.record;
+    if (list !== null && shown !== null) {
+      expect
+        .soft(list.right, `width ${width}: the list stands left of the record`)
+        .toBeLessThanOrEqual(shown.left);
+      expect.soft(list.ownScroll, `width ${width}: the list scrolls with the page`).toBe(true);
+      expect.soft(shown.ownScroll, `width ${width}: the record scrolls with the page`).toBe(true);
+      expect
+        .soft(
+          Math.abs(list.bottom - shown.bottom),
+          `width ${width}: the list ends at ${list.bottom} px and the record at ${shown.bottom} px`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.max(list.bottom, shown.bottom),
+          `width ${width}: a column runs past the window's foot`
+        )
+        .toBeLessThanOrEqual(opened.innerHeight + 1);
+      await expectOwnScroll(page, width, shown, list);
+    }
+  }
+  await assertPageFits(page);
+}
+
+/** A wheel over the record moves the record alone, and one over the list moves the list alone
+ *  where it has rows past its foot to move; neither moves the page (`LS-4`). */
+async function expectOwnScroll(
+  page: Page,
+  width: number,
+  record: ColumnBox,
+  list: ColumnBox
+): Promise<void> {
+  const before = await settledScrolls(page);
+  await page.mouse.move((record.left + record.right) / 2, (record.bottom * 2) / 3);
+  await page.mouse.wheel(0, 600);
+  // `settledScrolls` reads once every scroll has held still for ten frames, so it is settled.
+  const afterRecord = await settledScrolls(page);
+  expect
+    .soft(afterRecord.record, `width ${width}: a wheel over the record does not move it`)
+    .toBeGreaterThan(before.record);
+  expect
+    .soft(afterRecord.list, `width ${width}: a wheel over the record moves the list`)
+    .toBe(before.list);
+  expect
+    .soft(afterRecord.window, `width ${width}: a wheel over the record moves the page`)
+    .toBe(before.window);
+  await page.mouse.move((list.left + list.right) / 2, (list.bottom * 2) / 3);
+  await page.mouse.wheel(0, 600);
+  const afterList = await settledScrolls(page);
+  if (afterRecord.listOverflows) {
+    expect
+      .soft(afterList.list, `width ${width}: a wheel over the list does not move it`)
+      .toBeGreaterThan(afterRecord.list);
+  }
+  expect
+    .soft(afterList.record, `width ${width}: a wheel over the list moves the record`)
+    .toBe(afterRecord.record);
+  expect
+    .soft(afterList.window, `width ${width}: a wheel over the list moves the page`)
+    .toBe(afterRecord.window);
+}
+
+// =============================================================================================
+// The cost of a cold load
+// =============================================================================================
+
+/** What one cold load cost: its requests under `/api/`, the bytes of the JSON they answered, and
+ *  the reads of one thread each it sent. */
+export interface LoadCost {
+  readonly byRoute: readonly RouteCount[];
+  readonly jsonBytes: number;
+  /** The requests that read one thread by its id: a comment, a message or an ask. */
+  readonly perThread: readonly string[];
+  readonly requests: number;
+}
+
+/** The routes that read one thread by its id. */
+const PER_THREAD =
+  /^\/api\/v1\/(comments|asks|messages)\/:id$|^\/api\/v1\/issues\/:id\/messages\/:id$/;
+
+/** Opens `path` in a context of its own, cold, signed in as the reader with the new page on, and
+ *  answers what the load cost once `ready` holds and the page has gone quiet. */
+export async function coldLoad(
+  browser: Browser,
+  path: string,
+  ready: (page: Page) => Promise<void>
+): Promise<LoadCost> {
+  const context = await asUser(browser, READER, { viewport: sizeAt(1440) });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    const traffic: ApiRequests = watchApiRequests(page);
+    const bodies: Promise<number>[] = [];
+    page.on("response", (response: Response) => {
+      const url = new URL(response.url());
+      const type = response.headers()["content-type"] ?? "";
+      if (!url.pathname.startsWith("/api/") || !type.includes("json")) return;
+      bodies.push(
+        response.body().then(
+          (body) => body.length,
+          () => 0
+        )
+      );
+    });
+    await gotoThreads(page, path);
+    await ready(page);
+    await expectLoadSettled(traffic);
+    const lengths = await Promise.all(bodies);
+    return {
+      byRoute: traffic.byRoute(),
+      jsonBytes: lengths.reduce((sum, length) => sum + length, 0),
+      perThread: traffic.requests
+        .filter((request) => PER_THREAD.test(request.route))
+        .map((request) => request.path),
+      requests: traffic.total(),
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+// =============================================================================================
+// The seeds: who writes
+// =============================================================================================
+
+/** The person every row signs in as. */
+export const READER = "alice";
+
+/** Another person, who writes in some threads. */
+export const OTHER = "bob";
+
+/** An agent's session, named by its title (`U1`). */
+function agent(id: string, title: string): Actor {
+  return { id, kind: "session", origin: { session_title: title } };
+}
+
+/** The agent that plans: it asks, replies and writes on the spec's text. */
+export const PLANNER = agent("tdz-planner", "Planner (threads design)");
+
+/** The agent that reviews. */
+export const REVIEWER = agent("tdz-reviewer", "Reviewer (threads design)");
+
+/** The agents that write the issue's notes, in turn. */
+export const NOTE_WRITERS: readonly Actor[] = [
+  "Builder",
+  "Checker",
+  "Runner",
+  "Watcher",
+  "Reporter",
+  "Keeper",
+].map((name) => agent(`tdz-${name.toLowerCase()}`, `${name} (threads design)`));
+
+/** The options that write as `actor`. */
+function as(actor: Actor) {
+  return { actor, as: "agent" as const };
+}
+
+/** The options that write as person `login`. */
+function by(login: string) {
+  return { login };
+}
+
+/** A project of its own, under a fresh key, so seeds of one row never meet. */
+async function freshProject(name: string): Promise<string> {
+  const key = `T${randomUUID().replaceAll("-", "").slice(0, 7).toUpperCase()}`;
+  await createProject({ key, name });
+  return key;
+}
+
+/** Counts the requests a seed sends through the harness's routes. */
+class Requests {
+  count = 0;
+
+  /** Sends `request` and counts it. */
+  async send<T>(request: () => Promise<T>): Promise<T> {
+    this.count += 1;
+    return request();
+  }
+}
+
+/** `count` sends, ten at a time, each answered in the order of its index: the most writes the
+ *  harness's server takes at once from one row without a queue of its own (`scale-seed.ts`). */
+async function tenAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+  const answered: T[] = [];
+  for (let start = 0; start < count; start += 10) {
+    answered.push(
+      ...(await Promise.all(
+        Array.from({ length: Math.min(10, count - start) }, (_unused, offset) =>
+          send(start + offset)
+        )
+      ))
+    );
+  }
+  return answered;
+}
+
+/** The word a search finds (`SF-2`, counts C17's "migrate"), and one no thread holds (`ST-13`). */
+export const SEARCH_WORD = "migrate";
+export const NO_MATCH_WORD = "zebra";
+
+/** A sentence that holds the search word. */
+const SEARCHED = `We ${SEARCH_WORD} the store in this step.`;
+
+// =============================================================================================
+// Reading a seeded issue back
+// =============================================================================================
+
+/** One thread of All, as the server reads it back. */
+export interface SeededThread {
+  readonly id: string;
+  readonly kind: ThreadKind;
+  /** An ask's state for Filter's State field; null for every other thread. */
+  readonly state: AskStateFilter | null;
+  readonly startedAt: string;
+  readonly lastActivityAt: string;
+  /** Who wrote in it: a person by login, an agent by its session id. */
+  readonly authors: readonly string[];
+  /** The words of every entry: the root, the replies, an ask's options and answer. */
+  readonly words: string;
+}
+
+/** Who an actor is, as `SeededThread.authors` holds it. */
+function authorOf(actor: { readonly id: string } | null | undefined): string {
+  return actor?.id ?? "";
+}
+
+/** The query every page of the read-back takes. */
+const READ_BACK = { limit: 100, order: "activity" } as const;
+
+/**
+ * Every thread of All on `key`, read through the three routes the list reads, a hundred a page:
+ * each comment thread a person wrote in or on text (`person=in`), each message thread a person
+ * wrote in or whose root has no target, and every ask. Answers them with the requests it sent.
+ */
+export async function readBack(key: string, requests: Requests): Promise<SeededThread[]> {
+  const threads: SeededThread[] = [];
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = await requests.send(() =>
+      readAs<CommentThreadPage>(
+        routeUrl("/api/v1/issues/{key}/comments", { key }, { ...READ_BACK, before, person: "in" })
+      )
+    );
+    for (const row of page.threads ?? []) {
+      const replies = row.replies ?? [];
+      threads.push({
+        authors: [authorOf(row.comment.author), ...replies.map((reply) => authorOf(reply.author))],
+        id: row.comment.id,
+        kind: row.comment.anchor === null || row.comment.anchor === undefined ? "comment" : "text",
+        lastActivityAt: row.last_activity_at,
+        startedAt: row.comment.created_at,
+        state: null,
+        words: [row.comment.body, ...replies.map((reply) => reply.body)].join("\n"),
+      });
+    }
+    before = page.before;
+  }
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = await requests.send(() =>
+      readAs<MessageThreadPage>(
+        routeUrl("/api/v1/issues/{key}/messages", { key }, { ...READ_BACK, before, person: "in" })
+      )
+    );
+    for (const row of page.threads ?? []) {
+      const replies = row.replies ?? [];
+      const note =
+        (row.message.target === null || row.message.target === undefined) &&
+        row.message.author.kind !== "user";
+      threads.push({
+        authors: [authorOf(row.message.author), ...replies.map((reply) => authorOf(reply.author))],
+        id: row.message.id,
+        kind: note ? "note" : "message",
+        lastActivityAt: row.last_activity_at,
+        startedAt: row.message.created_at,
+        state: null,
+        words: [row.message.body, ...replies.map((reply) => reply.body)].join("\n"),
+      });
+    }
+    before = page.before;
+  }
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = await requests.send(() =>
+      readAs<AskThreadPage>(
+        routeUrl("/api/v1/issues/{key}/asks", { key }, { ...READ_BACK, before, thread: "1" })
+      )
+    );
+    for (const row of page.threads ?? []) {
+      const replies = row.thread?.replies ?? [];
+      const decision = row.block_id !== null && row.block_artifact !== undefined;
+      threads.push({
+        authors: [
+          authorOf(row.author),
+          ...replies.map((reply) => authorOf(reply.author)),
+          ...(row.answer === null ? [] : [row.answer.user]),
+          ...(row.resolution === undefined ? [] : [authorOf(row.resolution.actor)]),
+        ],
+        id: row.id,
+        kind: row.kind === "approval" ? "approval" : decision ? "decision" : "question",
+        lastActivityAt: row.last_activity_at,
+        startedAt: row.created_at,
+        state: row.state === "open" ? "open" : row.resolution === undefined ? "answered" : "closed",
+        words: [
+          row.question,
+          ...(row.options ?? []).map((option) => option.label),
+          row.answer?.text ?? "",
+          ...replies.map((reply) => reply.body),
+        ].join("\n"),
+      });
+    }
+    before = page.before;
+  }
+  return threads;
+}
+
+/** Orders threads by one sort of View's menu (`SF-9`): by their last activity or their start,
+ *  newest or oldest first, the larger id first on the same time. */
+export function sortThreads(
+  threads: readonly SeededThread[],
+  sort: "activity" | "started",
+  order: "newest" | "oldest"
+): SeededThread[] {
+  const time = (thread: SeededThread) =>
+    Date.parse(sort === "started" ? thread.startedAt : thread.lastActivityAt);
+  const sign = order === "newest" ? -1 : 1;
+  return [...threads].sort(
+    (one, other) =>
+      sign * (time(one) - time(other)) || (one.id < other.id ? 1 : one.id > other.id ? -1 : 0)
+  );
+}
+
+/** The ids of `threads` that hold the search's word in any entry. */
+export function searchHits(threads: readonly SeededThread[], word: string): Set<string> {
+  return new Set(
+    threads
+      .filter((thread) => thread.words.toLowerCase().includes(word.toLowerCase()))
+      .map((thread) => thread.id)
+  );
+}
+
+// =============================================================================================
+// The seed of the largest issue (plan line 108)
+// =============================================================================================
+
+/** The split of LINUX-1225's 880 threads in All, by route (record part 6). */
+export const LARGEST_SPLIT = { asks: 195, comments: 40, messages: 645 } as const;
+
+/** The threads of All on the largest issue. */
+export const LARGEST_THREADS = LARGEST_SPLIT.asks + LARGEST_SPLIT.comments + LARGEST_SPLIT.messages;
+
+/** The entries of INFRA-460's standup: the root and 857 replies (counts C4a). */
+export const LONG_THREAD_ENTRIES = 858;
+
+/** The words each of the reply-order threads' three replies holds, naming its place. */
+export const ORDER_REPLIES = [1, 2, 3].map((place) => `Reply ${place} of 3 names its place.`);
+
+/** The spec of the largest issue: the sentences its comments on text quote, one a line. */
+const LARGEST_QUOTES = Array.from(
+  { length: 10 },
+  (_unused, index) =>
+    `Rule ${String(index + 1).padStart(2, "0")} keeps the ledger in its own column`
+);
+
+/** A note of 60 paragraphs, longer than every window the width rows read, so the record column
+ *  has words past its foot to scroll. */
+export const LONG_NOTE_BODY = Array.from(
+  { length: 60 },
+  (_unused, index) =>
+    `Paragraph ${index + 1} of the long note. The build of the day passed its checks, and the next build waits for the store to settle before it starts.`
+).join("\n\n");
+
+/** The decision blocks of the largest issue's document (`ASK-13`). */
+const DECISION_BLOCKS = ["store-window", "cache-size", "copy-order", "retry-rule"] as const;
+
+/** What `seedLargestIssue` wrote. */
+export interface LargestIssue {
+  readonly key: string;
+  /** Every thread of All, read back from the server. */
+  readonly threads: readonly SeededThread[];
+  /** The ids of Waiting on me's rows: the threads the reader wrote in that hold a write past it. */
+  readonly waiting: ReadonlySet<string>;
+  /** The four threads the reply-order row reads, each with `ORDER_REPLIES` under its root: the
+   *  reader's post, which her Inbox lists, and a comment, a message and an ask of others. */
+  readonly order: {
+    readonly ask: string;
+    readonly comment: string;
+    readonly message: string;
+    readonly post: string;
+  };
+  /** The note whose body is `LONG_NOTE_BODY`. */
+  readonly longNote: string;
+  /** The note of `LONG_THREAD_ENTRIES` entries, where the seed was asked for it. */
+  readonly longThread: string | null;
+  /** The requests the seed sent through the harness's routes. */
+  readonly requests: number;
+}
+
+/** One root of the largest issue's first phase, written in the order the interleave gives. */
+type Root = () => Promise<string>;
+
+/** The routes in the order the roots are written: each route at its share of the whole, so the
+ *  three routes' times interleave as an issue's do, and no route's first page holds All's first
+ *  page alone. */
+function interleave(counts: Readonly<Record<"asks" | "comments" | "messages", number>>) {
+  const total = counts.asks + counts.comments + counts.messages;
+  const done = { asks: 0, comments: 0, messages: 0 };
+  const order: ("asks" | "comments" | "messages")[] = [];
+  for (let index = 0; index < total; index += 1) {
+    const next = (["comments", "asks", "messages"] as const).reduce((best, route) =>
+      (counts[route] * (index + 1)) / total - done[route] >
+      (counts[best] * (index + 1)) / total - done[best]
+        ? route
+        : best
+    );
+    done[next] += 1;
+    order.push(next);
+  }
+  return order;
+}
+
+/**
+ * The largest issue of R1 at its real thread count (plan line 108): 880 threads in All, split as
+ * production's LINUX-1225 is, 40 comment threads, 645 message threads and 195 asks, written
+ * through the harness's routes ten at a time. Every root is written first, the three routes
+ * interleaved, and every reply, answer and close after them, so a thread's start and its last
+ * activity order the list differently (`SF-9`). The words hold `SEARCH_WORD` in roots, replies, an
+ * ask's question, options and answer (`SF-2`), and the threads hold every kind of Filter's Kind,
+ * every state of its State and a person, `OTHER`, for its With (`SF-5` to `SF-7`).
+ *
+ * - Comments: the reader's post with `ORDER_REPLIES` under it; another person's comment with
+ *   them; 23 posts of the reader's, each with the planner's reply after (5 of the replies hold the
+ *   word); 5 of the other person's, each with the reviewer's reply (3 hold it); 10 of the planner's
+ *   on the spec's text, 4 with the other person's reply (2 hold it).
+ * - Messages: the other person's message to the planner with `ORDER_REPLIES`; 5 of the reader's
+ *   to the planner, each with its reply (2 hold the word); 639 agents' notes (20 hold it, 5 have
+ *   the other person's reply, one has `LONG_NOTE_BODY`, and with `longThread` one has 857 replies).
+ * - Asks: an answered question with `ORDER_REPLIES`; 165 answered questions (the word in 4
+ *   questions, 3 options and 3 answers); 8 open questions handed to the reader, at each urgency; 6
+ *   declined, 5 retracted, 4 resolved; 4 decisions of a document's blocks, 2 of them answered; 2
+ *   approval requests of the spec, one answered "Request changes" and one approved.
+ *
+ * It reads every thread back, fails unless the routes hold 40, 645 and 195, and answers what it
+ * wrote with the requests it sent.
+ */
+export async function seedLargestIssue(
+  options: { readonly longThread?: boolean } = {}
+): Promise<LargestIssue> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("The largest issue"));
+  const issue = await requests.send(() =>
+    createIssue({
+      force: true,
+      project,
+      spec: `# Release\n\n${LARGEST_QUOTES.map((quote) => `${quote}.`).join("\n\n")}\n`,
+      title: "The release with the most threads",
+    })
+  );
+  const key = issue.key;
+  const spec = issue.primary_artifact_id ?? "";
+  if (spec === "") throw new Error(`${key} holds no spec`);
+
+  // The two approval requests come first: the spec's second version is the one approved.
+  const firstApproval = withOpenedAsk(
+    await requests.send(() => requestApproval(spec, { summary: "The release order." }, as(PLANNER)))
+  );
+  await requests.send(() =>
+    answerAsk(firstApproval.ask.id, {
+      expected_edited_at: null,
+      selected: ["Request changes"],
+      text: "Name the order of the copies.",
+    })
+  );
+  await requests.send(() =>
+    editArtifact(
+      spec,
+      {
+        ops: [{ after: "end", markdown: "The copies go in key order.", op: "insert" }],
+        summary: "v2",
+      },
+      as(PLANNER)
+    )
+  );
+  const secondApproval = withOpenedAsk(
+    await requests.send(() => requestApproval(spec, { summary: "The copies' order." }, as(PLANNER)))
+  );
+  await requests.send(() =>
+    answerAsk(secondApproval.ask.id, { expected_edited_at: null, selected: ["Approve"] })
+  );
+
+  // The four decisions, the blocks of one document.
+  await requests.send(() =>
+    createIssueArtifact(
+      key,
+      {
+        content: [
+          "# Decisions",
+          "",
+          ...DECISION_BLOCKS.flatMap((block, index) => [
+            `:::ask{#${block} urgency="med" multiple="false" state="open"}`,
+            `Decision ${index + 1}: which way does the release go?`,
+            "",
+            "- First way: The copies go first.",
+            "- Second way: The checks go first.",
+            ":::",
+            "",
+          ]),
+        ].join("\n"),
+        name: "decisions.md",
+      },
+      as(PLANNER)
+    )
+  );
+  const decisions: string[] = [];
+  for (const block of DECISION_BLOCKS) {
+    decisions.push((await requests.send(() => indexedBlockAsk(key, block))).id);
+  }
+
+  // The roots, in three lists, then interleaved.
+  const order = { ask: "", comment: "", message: "", post: "" };
+  const readerPosts: string[] = [];
+  const otherPosts: string[] = [];
+  const textComments: string[] = [];
+  const readerMessages: string[] = [];
+  const notes: string[] = [];
+  const answered: string[] = [];
+  const open: string[] = [];
+  const declined: string[] = [];
+  const retracted: string[] = [];
+  const resolved: string[] = [];
+  let longNote = "";
+  let longThread: string | null = null;
+
+  const comments: Root[] = [
+    async () => {
+      order.post = (
+        await createComment(key, { body: "The order of the release's replies, the oldest first." })
+      ).id;
+      return order.post;
+    },
+    async () => {
+      order.comment = (
+        await createComment(key, { body: "Which step of the release goes first?" }, by(OTHER))
+      ).id;
+      return order.comment;
+    },
+    ...Array.from(
+      { length: 23 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createComment(key, {
+              body: `Status post ${index + 1}: the release plan holds this week.`,
+            })
+          ).id;
+          readerPosts.push(id);
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: 5 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createComment(
+              key,
+              { body: `Question ${index + 1} from the review: does the plan hold?` },
+              by(OTHER)
+            )
+          ).id;
+          otherPosts.push(id);
+          return id;
+        }
+    ),
+    ...LARGEST_QUOTES.map(
+      (quote, index): Root =>
+        async () => {
+          const id = (
+            await createComment(
+              key,
+              {
+                anchor: { artifact: "spec", quote },
+                body: `Note ${index + 1} on the spec's words.`,
+              },
+              as(PLANNER)
+            )
+          ).id;
+          textComments.push(id);
+          return id;
+        }
+    ),
+  ];
+  const messages: Root[] = [
+    async () => {
+      order.message = (
+        await createMessage(
+          key,
+          {
+            body: "Which reply comes first in this thread?",
+            delivery: "aside",
+            target: "role:planner",
+          },
+          by(OTHER)
+        )
+      ).id;
+      return order.message;
+    },
+    ...Array.from(
+      { length: 5 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createMessage(key, {
+              body: `Message ${index + 1} to the planner about the plan.`,
+              delivery: "aside",
+              target: "role:planner",
+            })
+          ).id;
+          readerMessages.push(id);
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: LARGEST_SPLIT.messages - 6 },
+      (_unused, index): Root =>
+        async () => {
+          const writer = NOTE_WRITERS[index % NOTE_WRITERS.length] ?? PLANNER;
+          const body =
+            index === 4
+              ? LONG_NOTE_BODY
+              : `Note ${index + 1} from the ${writer.origin?.session_title ?? "agent"}: the build of the day passed.${index % 32 === 0 ? ` ${SEARCHED}` : ""}`;
+          const id = (await createMessage(key, { body }, as(writer))).id;
+          notes[index] = id;
+          if (index === 4) longNote = id;
+          return id;
+        }
+    ),
+  ];
+  const asks: Root[] = [
+    async () => {
+      order.ask = (
+        await createAsk(
+          key,
+          {
+            options: [{ label: "Keep it" }, { label: "Drop it" }],
+            question: "Does the release keep its first step?",
+          },
+          as(PLANNER)
+        )
+      ).id;
+      return order.ask;
+    },
+    ...Array.from(
+      { length: 165 },
+      (_unused, index): Root =>
+        async () => {
+          const question = `Question ${index + 1}: does the plan keep step ${index + 1}?${index < 4 ? ` ${SEARCHED}` : ""}`;
+          const second =
+            index >= 4 && index < 7
+              ? `${SEARCH_WORD.replace(/^./, (first) => first.toUpperCase())} it first`
+              : "Drop it";
+          const id = (
+            await createAsk(
+              key,
+              { options: [{ label: "Keep it" }, { label: second }], question },
+              as(PLANNER)
+            )
+          ).id;
+          answered[index] = id;
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: 8 },
+      (_unused, index): Root =>
+        async () => {
+          const urgency = (["blocking", "high", "med", "low"] as const)[index % 4] ?? "med";
+          const id = (
+            await createAsk(
+              key,
+              {
+                options: [{ label: "Yes" }, { label: "No" }],
+                question: `Open question ${index + 1}: is step ${index + 1} ready?`,
+                urgency,
+              },
+              as(PLANNER)
+            )
+          ).id;
+          open.push(id);
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: 6 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createAsk(
+              key,
+              { question: `Should step ${index + 1} wait for the review?` },
+              as(PLANNER)
+            )
+          ).id;
+          declined.push(id);
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: 5 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createAsk(
+              key,
+              { question: `Does step ${index + 1} need a second copy?` },
+              as(PLANNER)
+            )
+          ).id;
+          retracted.push(id);
+          return id;
+        }
+    ),
+    ...Array.from(
+      { length: 4 },
+      (_unused, index): Root =>
+        async () => {
+          const id = (
+            await createAsk(
+              key,
+              { question: `Is step ${index + 1} on the right day?` },
+              as(PLANNER)
+            )
+          ).id;
+          resolved.push(id);
+          return id;
+        }
+    ),
+  ];
+  const lists = { asks, comments, messages };
+  const written = { asks: decisions.length + 2, comments: 0, messages: 0 };
+  const sequence = interleave({
+    asks: asks.length,
+    comments: comments.length,
+    messages: messages.length,
+  });
+  const next = { asks: 0, comments: 0, messages: 0 };
+  const roots = sequence.map((route) => {
+    const root = lists[route][next[route]];
+    next[route] += 1;
+    if (root === undefined)
+      throw new Error(`the largest issue has no ${route} root ${next[route]}`);
+    written[route] += 1;
+    return root;
+  });
+  await tenAtATime(roots.length, (index) => requests.send(roots[index] ?? (async () => "")));
+  if (
+    written.asks !== LARGEST_SPLIT.asks ||
+    written.comments !== LARGEST_SPLIT.comments ||
+    written.messages !== LARGEST_SPLIT.messages
+  ) {
+    throw new Error(
+      `the largest issue's roots are ${JSON.stringify(written)}, not ${JSON.stringify(LARGEST_SPLIT)}`
+    );
+  }
+
+  // The reply-order threads' replies, one after another, so each stands in its place.
+  for (const [index, words] of ORDER_REPLIES.entries()) {
+    const writer = index === 1 ? REVIEWER : PLANNER;
+    await requests.send(() =>
+      createComment(key, { body: words, reply_to: order.post }, as(writer))
+    );
+    await requests.send(() =>
+      createComment(key, { body: words, reply_to: order.comment }, as(writer))
+    );
+    if (index === 0) {
+      await requests.send(() =>
+        answerAsk(order.ask, { expected_edited_at: null, selected: ["Keep it"], text: "Keep it." })
+      );
+    }
+    await requests.send(() => createComment(key, { ask_id: order.ask, body: words }, as(writer)));
+  }
+  // Each answers the root, so the three stand side by side and an order turns them over.
+  for (const [index, words] of ORDER_REPLIES.entries()) {
+    await requests.send(() =>
+      createMessage(
+        key,
+        { body: words, in_reply_to: order.message },
+        index === 1 ? by(OTHER) : as(PLANNER)
+      )
+    );
+  }
+
+  // Every other reply, answer and close, after every root.
+  const later: (() => Promise<unknown>)[] = [
+    ...readerPosts.map(
+      (post, index) => () =>
+        createComment(
+          key,
+          {
+            body: `Reply to status post ${index + 1}: noted for the plan.${index < 5 ? ` ${SEARCHED}` : ""}`,
+            reply_to: post,
+          },
+          as(PLANNER)
+        )
+    ),
+    ...otherPosts.map(
+      (post, index) => () =>
+        createComment(
+          key,
+          { body: `The plan holds.${index < 3 ? ` ${SEARCHED}` : ""}`, reply_to: post },
+          as(REVIEWER)
+        )
+    ),
+    ...textComments
+      .slice(0, 4)
+      .map(
+        (comment, index) => () =>
+          createComment(
+            key,
+            { body: `Read, and agreed.${index < 2 ? ` ${SEARCHED}` : ""}`, reply_to: comment },
+            by(OTHER)
+          )
+      ),
+    ...readerMessages.map(
+      (message, index) => () =>
+        createMessage(
+          key,
+          { body: `Noted.${index < 2 ? ` ${SEARCHED}` : ""}`, in_reply_to: message },
+          as(PLANNER)
+        )
+    ),
+    ...notes
+      .slice(10, 15)
+      .map(
+        (note) => () => createMessage(key, { body: "Thanks, read.", in_reply_to: note }, by(OTHER))
+      ),
+    ...answered.map(
+      (ask, index) => () =>
+        answerAsk(ask, {
+          expected_edited_at: null,
+          selected: ["Keep it"],
+          text: `Answer ${index + 1}: keep it.${index >= 7 && index < 10 ? ` ${SEARCHED}` : ""}`,
+        })
+    ),
+    ...decisions
+      .slice(0, 2)
+      .map((ask) => () => answerAsk(ask, { expected_edited_at: null, selected: ["First way"] })),
+    ...open.map((ask) => () => handAskOn(ask, READER)),
+    ...declined.map((ask) => () => declineAsk(ask, { note: "The review decides this, not me." })),
+    ...retracted.map(
+      (ask) => () =>
+        resolveAsk(ask, { kind: "retracted", reason: "A newer question asks this." }, as(PLANNER))
+    ),
+    ...resolved.map(
+      (ask) => () =>
+        resolveAsk(ask, { kind: "resolved", reason: "The review settled it." }, as(PLANNER))
+    ),
+  ];
+  await tenAtATime(later.length, (index) => requests.send(later[index] ?? (async () => undefined)));
+
+  if (options.longThread === true) {
+    longThread = notes[5] ?? null;
+    const root = longThread;
+    if (root === null) throw new Error("the largest issue holds no note for the long thread");
+    const writers = [...NOTE_WRITERS, PLANNER, REVIEWER];
+    await tenAtATime(LONG_THREAD_ENTRIES - 1, (index) =>
+      requests.send(() =>
+        createMessage(
+          key,
+          { body: `Standup line ${index + 1}: the build is green.`, in_reply_to: root },
+          index % 9 === 8 ? by(OTHER) : as(writers[index % writers.length] ?? PLANNER)
+        )
+      )
+    );
+  }
+
+  const threads = await readBack(key, requests);
+  const routes = {
+    asks: threads.filter((thread) => thread.state !== null).length,
+    comments: threads.filter((thread) => thread.kind === "comment" || thread.kind === "text")
+      .length,
+    messages: threads.filter((thread) => thread.kind === "message" || thread.kind === "note")
+      .length,
+  };
+  if (JSON.stringify(routes) !== JSON.stringify({ asks: 195, comments: 40, messages: 645 })) {
+    throw new Error(
+      `${key} reads back ${JSON.stringify(routes)} threads, not ${JSON.stringify(LARGEST_SPLIT)}`
+    );
+  }
+  const replies = await requests.send(() => listMyReplies({ issue: key, state: "unread" }));
+  const waiting = new Set((replies.rows ?? []).map((row) => row.thread_id));
+  console.log(
+    `seedLargestIssue ${key}: ${threads.length} threads (${routes.comments} comment, ${routes.messages} message, ${routes.asks} asks), ${waiting.size} waiting on the reader, ${searchHits(threads, SEARCH_WORD).size} holding "${SEARCH_WORD}", ${requests.count} requests`
+  );
+  return { key, longNote, longThread, order, requests: requests.count, threads, waiting };
+}
+
+// =============================================================================================
+// One seed per kind of thread (content section 9; plan line 90)
+// =============================================================================================
+
+/** The fifteen kinds of R37, in content section 9's order (plan line 90). */
+export const KINDS = [
+  "post",
+  "comment on text",
+  "message thread",
+  "Note",
+  "thread between agents",
+  "open question",
+  "answered question",
+  "declined",
+  "withdrawn",
+  "retracted",
+  "resolved",
+  "approval request",
+  "decision",
+  "comment on a deleted node",
+  "record begun by a quoting reply",
+] as const;
+
+export type KindCase = (typeof KINDS)[number];
+
+/** What one kind's seed wrote, and what its record draws. */
+export interface KindSeed {
+  readonly key: string;
+  /** The record the case opens. */
+  readonly record: string;
+  /** The choice whose address opens it: Agents for a thread between agents, else All. */
+  readonly choice: Choice;
+  /** What the frame's head's kind reads: the kind's word (`KIND_WORDS`) whole, and for a message
+   *  to an agent "Message to" and then the agent (`MSG-1`). */
+  readonly kindWord: RegExp;
+  /** The head's state word, or null where the head names none (`REC-1`, `CR-1`). */
+  readonly stateWord: string | null;
+  /** Whether the one box is the card's answer box, as an open ask's is (`ASK-4`). */
+  readonly answerBox: boolean;
+  /** Whether the record stands on a closed issue, whose record draws the reply box only where
+   *  the issue takes replies (`ASK-9`): at most one box, never two. */
+  readonly closedIssue: boolean;
+  readonly requests: number;
+}
+
+/** A spec of two sentences, each of which a comment on text can quote. */
+const KIND_SPEC =
+  "# Kinds\n\nThe first rule keeps the copies apart.\n\nThe second rule keeps the checks in order.\n";
+
+/** Polls `GET /api/v1/comments/{id}` until its anchor reads orphaned. */
+async function awaitOrphaned(id: string, requests: Requests): Promise<void> {
+  await expect
+    .poll(async () => (await requests.send(() => getComment(id))).comment.anchor?.orphaned, {
+      message: `${id}'s anchor never read orphaned`,
+    })
+    .toBe(true);
+}
+
+/** Polls `GET /api/v1/comments/{id}` until its anchor names the block it stands on, and answers
+ *  that block. */
+async function awaitAnchorBlock(id: string, requests: Requests): Promise<string> {
+  let block = "";
+  await expect
+    .poll(
+      async () => {
+        block = (await requests.send(() => getComment(id))).comment.anchor?.block_id ?? "";
+        return block;
+      },
+      { message: `${id}'s anchor never named its block` }
+    )
+    .not.toBe("");
+  return block;
+}
+
+/** Writes one kind's thread on an issue of its own (content section 9), with two replies where
+ *  the kind takes replies, and answers the record its case opens. */
+export async function seedKind(kind: KindCase): Promise<KindSeed> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("Kinds"));
+  const issue = await requests.send(() =>
+    createIssue({ force: true, project, spec: KIND_SPEC, title: `One ${kind}` })
+  );
+  const key = issue.key;
+  const spec = issue.primary_artifact_id ?? "";
+  const seed = (
+    record: string,
+    kindWord: string,
+    stateWord: string | null,
+    more: Partial<Pick<KindSeed, "answerBox" | "choice" | "closedIssue">> = {}
+  ): KindSeed => ({
+    answerBox: more.answerBox ?? false,
+    choice: more.choice ?? "all",
+    closedIssue: more.closedIssue ?? false,
+    key,
+    kindWord:
+      kindWord === KIND_WORDS.message
+        ? new RegExp(`^${literal(kindWord)} \\S`)
+        : new RegExp(`^${literal(kindWord)}$`),
+    record,
+    requests: requests.count,
+    stateWord,
+  });
+  const question = (words: string) =>
+    requests.send(() =>
+      createAsk(key, { options: [{ label: "Yes" }, { label: "No" }], question: words }, as(PLANNER))
+    );
+  const reply = (ask: string, words: string) =>
+    requests.send(() => createComment(key, { ask_id: ask, body: words }, as(PLANNER)));
+  switch (kind) {
+    case "post": {
+      const post = await requests.send(() =>
+        createComment(key, { body: "The copies start at noon." })
+      );
+      await requests.send(() =>
+        createComment(key, { body: "Noted.", reply_to: post.id }, as(PLANNER))
+      );
+      return seed(post.id, KIND_WORDS.comment, null);
+    }
+    case "comment on text": {
+      const text = await requests.send(() =>
+        createComment(key, {
+          anchor: { artifact: "spec", quote: "The first rule keeps the copies apart" },
+          body: "Apart by key or by day?",
+        })
+      );
+      await requests.send(() =>
+        createComment(key, { body: "By key.", reply_to: text.id }, as(PLANNER))
+      );
+      return seed(text.id, KIND_WORDS.text, null);
+    }
+    case "message thread": {
+      const message = await requests.send(() =>
+        createMessage(key, { body: "Start the copies.", delivery: "aside", target: "role:planner" })
+      );
+      await requests.send(() =>
+        createMessage(key, { body: "Started.", in_reply_to: message.id }, as(PLANNER))
+      );
+      return seed(message.id, KIND_WORDS.message, null);
+    }
+    case "Note": {
+      const note = await requests.send(() =>
+        createMessage(key, { body: "The build of the day passed." }, as(PLANNER))
+      );
+      await requests.send(() => createMessage(key, { body: "Thanks.", in_reply_to: note.id }));
+      return seed(note.id, KIND_WORDS.note, null);
+    }
+    case "thread between agents": {
+      const between = await requests.send(() =>
+        createMessage(
+          key,
+          { body: "Which copy goes first?", delivery: "aside", target: `session:${PLANNER.id}` },
+          as(REVIEWER)
+        )
+      );
+      await requests.send(() =>
+        createMessage(key, { body: "The ledger's.", in_reply_to: between.id }, as(PLANNER))
+      );
+      return seed(between.id, KIND_WORDS.message, null, { choice: "agents" });
+    }
+    case "open question": {
+      const ask = await question("Do the copies start at noon?");
+      await requests.send(() => handAskOn(ask.id, READER));
+      return seed(ask.id, KIND_WORDS.question, null, { answerBox: true });
+    }
+    case "answered question": {
+      const ask = await question("Do the checks run first?");
+      await requests.send(() => answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] }));
+      await reply(ask.id, "Thank you.");
+      return seed(ask.id, KIND_WORDS.question, STATE_WORDS.answered);
+    }
+    case "declined": {
+      const ask = await question("Does the ledger move this week?");
+      await requests.send(() => declineAsk(ask.id, { note: "The review decides this." }));
+      return seed(ask.id, KIND_WORDS.question, STATE_WORDS.declined);
+    }
+    case "withdrawn": {
+      const ask = await question("Does the mirror move this week?");
+      await requests.send(() => patchIssue(key, { status: "done" }, as(PLANNER)));
+      return seed(ask.id, KIND_WORDS.question, STATE_WORDS.withdrawn, { closedIssue: true });
+    }
+    case "retracted": {
+      const ask = await question("Does the cache need a second copy?");
+      await requests.send(() =>
+        resolveAsk(
+          ask.id,
+          { kind: "retracted", reason: "A newer question asks this." },
+          as(PLANNER)
+        )
+      );
+      return seed(ask.id, KIND_WORDS.question, STATE_WORDS.retracted);
+    }
+    case "resolved": {
+      const ask = await question("Is the copy on the right day?");
+      await requests.send(() =>
+        resolveAsk(ask.id, { kind: "resolved", reason: "The review settled it." }, as(PLANNER))
+      );
+      return seed(ask.id, KIND_WORDS.question, STATE_WORDS.resolved);
+    }
+    case "approval request": {
+      const approval = withOpenedAsk(
+        await requests.send(() => requestApproval(spec, { summary: "The rules." }, as(PLANNER)))
+      );
+      await requests.send(() =>
+        answerAsk(approval.ask.id, {
+          expected_edited_at: null,
+          selected: ["Request changes"],
+          text: "Name the order of the checks.",
+        })
+      );
+      await reply(approval.ask.id, "I will name it.");
+      return seed(approval.ask.id, KIND_WORDS.approval, STATE_WORDS.answered);
+    }
+    case "decision": {
+      await requests.send(() =>
+        createIssueArtifact(
+          key,
+          {
+            content: [
+              "# Decision",
+              "",
+              ':::ask{#copy-day urgency="med" multiple="false" state="open"}',
+              "Which day do the copies run?",
+              "",
+              "- Monday: Before the week's checks.",
+              "- Friday: After the week's checks.",
+              ":::",
+              "",
+            ].join("\n"),
+            name: "decision.md",
+          },
+          as(PLANNER)
+        )
+      );
+      const ask = await requests.send(() => indexedBlockAsk(key, "copy-day"));
+      await requests.send(() =>
+        answerAsk(ask.id, { expected_edited_at: null, selected: ["Monday"] })
+      );
+      return seed(ask.id, KIND_WORDS.decision, STATE_WORDS.answered);
+    }
+    case "comment on a deleted node": {
+      const text = await requests.send(() =>
+        createComment(key, {
+          anchor: { artifact: "spec", quote: "The second rule keeps the checks in order" },
+          body: "In which order?",
+        })
+      );
+      await requests.send(() =>
+        createComment(key, { body: "Key order.", reply_to: text.id }, as(PLANNER))
+      );
+      const block = await awaitAnchorBlock(text.id, requests);
+      await requests.send(() =>
+        editArtifact(
+          spec,
+          { ops: [{ block, op: "delete" }], summary: "The second rule goes" },
+          as(PLANNER)
+        )
+      );
+      await awaitOrphaned(text.id, requests);
+      return seed(text.id, KIND_WORDS.text, STATE_WORDS.deleted);
+    }
+    case "record begun by a quoting reply": {
+      const post = await requests.send(() =>
+        createComment(key, { body: "The copies start at noon.\n\nThe checks start after them." })
+      );
+      const quoting = await requests.send(() =>
+        replyToCommentBlock(
+          key,
+          post.id,
+          "b2",
+          { body: "How long after?", occurrence: 0, quote: "checks start after" },
+          as(PLANNER)
+        )
+      );
+      await requests.send(() => createComment(key, { body: "An hour.", reply_to: quoting.id }));
+      return seed(quoting.id, KIND_WORDS.text, null);
+    }
+  }
+}
+
+// =============================================================================================
+// The width rows' issue
+// =============================================================================================
+
+/** An issue of two pages of agents' notes and one note of `LONG_NOTE_BODY`, the record the width
+ *  rows open: answers its key, that record and the requests it sent. */
+export async function seedWidthIssue(): Promise<{ key: string; record: string; requests: number }> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("Widths"));
+  const issue = await requests.send(() =>
+    createIssue({ force: true, project, title: "The widths" })
+  );
+  const key = issue.key;
+  const record = (
+    await requests.send(() => createMessage(key, { body: LONG_NOTE_BODY }, as(PLANNER)))
+  ).id;
+  await tenAtATime(PAGE_ROWS + 4, (index) =>
+    requests.send(() =>
+      createMessage(
+        key,
+        { body: `Note ${index + 1}: the build of the day passed.` },
+        as(NOTE_WRITERS[index % NOTE_WRITERS.length] ?? PLANNER)
+      )
+    )
+  );
+  return { key, record, requests: requests.count };
+}
+
+// =============================================================================================
+// The agents' registry
+// =============================================================================================
+
+/** The agents the 2,000-agent row seeds: as many as production's registry lists (record 9.3). */
+export const MANY_AGENTS = 2000;
+
+/** The name of agent `index` of the registry's `count`, so the last by name is the last seeded. */
+export function registryName(index: number): string {
+  return `Worker ${String(index + 1).padStart(4, "0")}`;
+}
+
+/** A session id the agent routes take: a UUID, unique to `index`. */
+function sessionIdOf(index: number): string {
+  const hex = (index + 1).toString(16).padStart(12, "0");
+  return `019b2c00-0000-7000-8000-${hex}`;
+}
+
+/** `count` live sessions in the harness's fake registry, each holding one role of its own and
+ *  every delivery mode, named `registryName`. One request. */
+async function seedRegistry(count: number): Promise<void> {
+  const seen = Date.now() - 5_000;
+  await setLiveSessions(
+    Array.from(
+      { length: count },
+      (_unused, index): FakeSession => ({
+        capabilities: ["steer", "aside", "btw"],
+        dir: `/workspaces/worker-${index + 1}`,
+        last_seen: seen,
+        roles: [`worker${index + 1}`],
+        session_id: sessionIdOf(index),
+        title: registryName(index),
+      })
+    )
+  );
+}
+
+/**
+ * The 2,000-agent row's seed (plan line 106): an issue no agent wrote in, so New thread's list
+ * holds the registry's agents alone, and `MANY_AGENTS` live sessions in the harness's fake
+ * registry, each holding a role of its own, written in one request. Answers the issue's key and
+ * the requests it sent.
+ */
+export async function seedManyAgents(): Promise<{
+  readonly key: string;
+  readonly requests: number;
+}> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("Agents"));
+  const issue = await requests.send(() =>
+    createIssue({ force: true, project, title: "New thread among the registry's agents" })
+  );
+  await requests.send(() => seedRegistry(MANY_AGENTS));
+  return { key: issue.key, requests: requests.count };
+}
+
+/** The sessions New thread's rows choose among: one holding a role, two holding none, and one
+ *  that advertises no delivery mode (`NEW-16`). */
+export const CHOOSER_AGENTS = {
+  architect: { id: "019b2c01-0000-7000-8000-000000000001", name: "Architect (threads design)" },
+  builder: { id: "019b2c01-0000-7000-8000-000000000002", name: "Builder session (threads design)" },
+  checker: { id: "019b2c01-0000-7000-8000-000000000003", name: "Checker session (threads design)" },
+  quiet: { id: "019b2c01-0000-7000-8000-000000000004", name: "Quiet session (threads design)" },
+} as const;
+
+/** Lists `CHOOSER_AGENTS` live in the fake registry. One request. */
+export async function seedChooserAgents(): Promise<void> {
+  const seen = Date.now() - 5_000;
+  const session = (
+    agentOf: (typeof CHOOSER_AGENTS)[keyof typeof CHOOSER_AGENTS],
+    more: Partial<FakeSession>
+  ): FakeSession => ({
+    capabilities: ["steer", "aside", "btw"],
+    dir: "/workspaces/threads-design",
+    last_seen: seen,
+    session_id: agentOf.id,
+    title: agentOf.name,
+    ...more,
+  });
+  await setLiveSessions([
+    session(CHOOSER_AGENTS.architect, { roles: ["architect"] }),
+    session(CHOOSER_AGENTS.builder, {}),
+    session(CHOOSER_AGENTS.checker, {}),
+    session(CHOOSER_AGENTS.quiet, { capabilities: [] }),
+  ]);
+}
+
+/** Reads one message back by its id (`GET /api/v1/messages/{id}`). */
+export function readMessage(id: string): Promise<Result<"/api/v1/messages/{id}", "get">> {
+  return readAs<Result<"/api/v1/messages/{id}", "get">>(
+    routeUrl("/api/v1/messages/{id}", { id }, {})
+  );
+}
+
+// =============================================================================================
+// The views of the layouts (layouts v1 section 2; `design-ref/gen/views.json`)
+// =============================================================================================
+
+/** A PNG of `width` by `height` pixels, blank: a picture of a screenshot's size. */
+function pngOf(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const table = Array.from({ length: 256 }, (_unused, index) => {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1)
+      value = value & 1 ? 0xed_b8_83_20 ^ (value >>> 1) : value >>> 1;
+    return value >>> 0;
+  });
+  const crc = (bytes: Uint8Array): number => {
+    let value = 0xff_ff_ff_ff;
+    for (const byte of bytes) value = (table[(value ^ byte) & 0xff] ?? 0) ^ (value >>> 8);
+    return (value ^ 0xff_ff_ff_ff) >>> 0;
+  };
+  const chunk = (name: string, body: Uint8Array): Buffer => {
+    const typed = Buffer.concat([Buffer.from(name, "ascii"), Buffer.from(body)]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE(crc(typed));
+    return Buffer.concat([length, typed, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 0;
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", header),
+      chunk("IDAT", deflateSync(Buffer.alloc(height * (width + 1)))),
+      chunk("IEND", Buffer.alloc(0)),
+    ])
+  );
+}
+
+/** The pictures the views' records hold, at INFRA-1098's sizes (counts C14): a screenshot and two
+ *  strips. */
+const VIEW_PICTURES = [
+  { height: 640, name: "screenshot.png", width: 936 },
+  { height: 820, name: "strip-a.png", width: 378 },
+  { height: 820, name: "strip-b.png", width: 374 },
+] as const;
+
+/** The words of the long quote's sentence: more than six lines at every width (`REC-5`). */
+const LONG_QUOTE = Array.from(
+  { length: 30 },
+  (_unused, index) => `clause ${index + 1} of the copy rule holds the ledger and its mirror in step`
+).join(" and ");
+
+/** A first line of 3,542 characters, as INFRA-202's longest (`ROW-6`). */
+const LONGEST_FIRST_LINE = `${"The first line runs on past every width a row can hold, word after word ".repeat(49)}and ends here.`;
+
+/** What `seedViews` wrote: the issues and the records each view opens. */
+export interface ViewsSeed {
+  /** The issue most views draw, shaped as INFRA-1196's and LINUX-1225's lists. */
+  readonly key: string;
+  /** An issue with no thread (`empty`). */
+  readonly emptyKey: string;
+  /** An issue whose threads are between agents (`agents-203`). */
+  readonly agentsKey: string;
+  readonly agentsThread: string;
+  /** An issue of two agents' notes, which the reader wrote in neither of (`note-4127`). */
+  readonly notesKey: string;
+  readonly note: string;
+  /** A closed issue whose approval request was withdrawn (`withdrawn-1028`). */
+  readonly closedKey: string;
+  readonly withdrawn: string;
+  /** The records of `key` the views open, by name. */
+  readonly records: Readonly<Record<ViewRecord, string>>;
+  readonly requests: number;
+}
+
+/** The records of the views' issue. */
+export type ViewRecord =
+  | "answeredPicture"
+  | "approvalPictures"
+  | "askPictures"
+  | "changesApproval"
+  | "declined"
+  | "decision"
+  | "foldedPost"
+  | "gone"
+  | "longFirstLine"
+  | "longQuote"
+  | "openApproval"
+  | "openAsk"
+  | "picturePost"
+  | "resolvedText"
+  | "retracted"
+  | "searchHit"
+  | "standup"
+  | "statusPost"
+  | "textThread";
+
+/** The spec of the views' issue: the sentences its comments on text quote. */
+const VIEWS_SPEC = [
+  "# The views",
+  "",
+  "The copy rule keeps the ledger apart from its mirror.",
+  "",
+  `The long rule says that ${LONG_QUOTE}.`,
+  "",
+  "The resolved rule keeps one copy a day.",
+  "",
+  "The second resolved rule keeps the checks in order.",
+  "",
+  "The third resolved rule keeps the mirror quiet at night.",
+  "",
+  "The rule that goes keeps the old copies.",
+  "",
+].join("\n");
+
+/**
+ * The issues the views of the layouts draw (layouts v1 section 2), at the shapes their records
+ * name, with fewer replies where the count changes nothing the audit reads: a fold folds alike
+ * past two replies. The views' issue holds more than two pages in All, every kind of record a
+ * record view opens, more than 20 rows of Waiting on me (three of them asks), an open ask waiting on the
+ * reader, resolved comments on text near the top, threads that hold `SEARCH_WORD` and threads the
+ * other person wrote in. Its first thread is the status post, so a record the views open by its
+ * address with no page of it read reads it by its own route (`record-loading`).
+ */
+export async function seedViews(): Promise<ViewsSeed> {
+  const requests = new Requests();
+  const project = await requests.send(() => freshProject("The views"));
+  const issue = await requests.send(() =>
+    createIssue({ force: true, project, spec: VIEWS_SPEC, title: "The views of the layouts" })
+  );
+  const key = issue.key;
+  const spec = issue.primary_artifact_id ?? "";
+  const pictures: string[] = [];
+  for (const picture of VIEW_PICTURES) {
+    const uploaded = await requests.send(() =>
+      uploadIssueFile(key, {
+        bytes: pngOf(picture.width, picture.height),
+        contentType: "image/png",
+        name: picture.name,
+      })
+    );
+    pictures.push(`![${picture.name}](dispatch://${key}/artifact/${uploaded.artifact.slug}@v1)`);
+  }
+  const [screenshot = "", stripA = "", stripB = ""] = pictures;
+  const run = (count: number) =>
+    Array.from({ length: count }, (_unused, index) => [screenshot, stripA, stripB][index % 3]).join(
+      "\n"
+    );
+  const replies = async (
+    count: number,
+    write: (index: number) => Promise<unknown>
+  ): Promise<void> => {
+    for (let index = 0; index < count; index += 1) await requests.send(() => write(index));
+  };
+  const comment = (
+    body: string,
+    more: { reply_to?: string; ask_id?: string } = {},
+    who: Parameters<typeof createComment>[2] = {}
+  ) => requests.send(() => createComment(key, { body, ...more }, who));
+  const askOf = (words: string, more: { urgency?: string } = {}) =>
+    requests.send(() =>
+      createAsk(
+        key,
+        { options: [{ label: "Yes" }, { label: "No" }], question: words, ...more },
+        as(PLANNER)
+      )
+    );
+
+  // The status post, the first thread, with replies under the entries they answer.
+  const statusPost = await comment("Status: the copies ran, and the checks are next.");
+  const statusReply = await comment("Which checks?", { reply_to: statusPost.id }, as(PLANNER));
+  await comment("The ledger's.", { reply_to: statusReply.id });
+  await comment("Then the mirror's.", { reply_to: statusPost.id }, as(REVIEWER));
+
+  // Fillers, agents' notes, enough for three pages of All, and among them the note whose first
+  // line is the longest, after twelve of them: about 48 threads are written after it, so it
+  // stands on the list's third page (`first-line-202`).
+  const filler = (index: number) =>
+    requests.send(() =>
+      createMessage(
+        key,
+        { body: `Note ${index + 1}: the build of the day passed.` },
+        as(NOTE_WRITERS[index % NOTE_WRITERS.length] ?? PLANNER)
+      )
+    );
+  await tenAtATime(12, filler);
+  const longFirstLine = await requests.send(() =>
+    createMessage(key, { body: LONGEST_FIRST_LINE }, as(PLANNER))
+  );
+  await tenAtATime(12, (index) => filler(index + 12));
+
+  // The standup: a note with replies of many agents and the other person.
+  const standup = await requests.send(() =>
+    createMessage(key, { body: "Standup of the day." }, as(PLANNER))
+  );
+  await replies(8, (index) =>
+    createMessage(
+      key,
+      { body: `Standup line ${index + 1}: the build is green.`, in_reply_to: standup.id },
+      index === 5 ? by(OTHER) : as(NOTE_WRITERS[index % NOTE_WRITERS.length] ?? PLANNER)
+    )
+  );
+
+  // Comments on text: one with replies, one with the long quote, one on the rule that goes.
+  const anchoredText = await requests.send(() =>
+    createComment(key, {
+      anchor: { artifact: "spec", quote: "The copy rule keeps the ledger apart from its mirror" },
+      body: "Apart by key or by day?",
+    })
+  );
+  await replies(8, (index) =>
+    createComment(
+      key,
+      { body: `Reply ${index + 1} on the copy rule.`, reply_to: anchoredText.id },
+      index % 2 === 0 ? as(PLANNER) : by(OTHER)
+    )
+  );
+  const longQuote = await requests.send(() =>
+    createComment(
+      key,
+      {
+        anchor: { artifact: "spec", quote: `The long rule says that ${LONG_QUOTE}` },
+        body: "This rule is long.",
+      },
+      as(PLANNER)
+    )
+  );
+  const gone = await requests.send(() =>
+    createComment(key, {
+      anchor: { artifact: "spec", quote: "The rule that goes keeps the old copies" },
+      body: "Do we keep them?",
+    })
+  );
+  await replies(3, (index) =>
+    createComment(
+      key,
+      { body: `Reply ${index + 1} on the old copies.`, reply_to: gone.id },
+      as(PLANNER)
+    )
+  );
+  const block = await awaitAnchorBlock(gone.id, requests);
+  await requests.send(() =>
+    editArtifact(spec, { ops: [{ block, op: "delete" }], summary: "The rule goes" }, as(PLANNER))
+  );
+  await awaitOrphaned(gone.id, requests);
+
+  // The asks.
+  const declined = await askOf("Does the ledger move this week?");
+  await requests.send(() => declineAsk(declined.id, { note: "The review decides this." }));
+  await replies(4, (index) =>
+    createComment(
+      key,
+      { ask_id: declined.id, body: `Reply ${index + 1} after the decline.` },
+      as(PLANNER)
+    )
+  );
+  const retracted = await askOf("Does the cache need a second copy?");
+  await replies(4, (index) =>
+    createComment(
+      key,
+      { ask_id: retracted.id, body: `Reply ${index + 1} on the copy.` },
+      as(PLANNER)
+    )
+  );
+  await requests.send(() =>
+    resolveAsk(
+      retracted.id,
+      { kind: "retracted", reason: "A newer question asks this." },
+      as(PLANNER)
+    )
+  );
+  await requests.send(() =>
+    createIssueArtifact(
+      key,
+      {
+        content: [
+          "# Decision",
+          "",
+          ':::ask{#copy-day urgency="med" multiple="false" state="open"}',
+          "Which day do the copies run?",
+          "",
+          "- Monday: Before the week's checks.",
+          "- Friday: After the week's checks.",
+          ":::",
+          "",
+        ].join("\n"),
+        name: "decision.md",
+      },
+      as(PLANNER)
+    )
+  );
+  const decision = await requests.send(() => indexedBlockAsk(key, "copy-day"));
+  await requests.send(() =>
+    resolveAsk(
+      decision.id,
+      { kind: "resolved", reason: "Monday, as the review said." },
+      as(PLANNER)
+    )
+  );
+  const changesApproval = withOpenedAsk(
+    await requests.send(() => requestApproval(spec, { summary: "The rules." }, as(PLANNER)))
+  );
+  await requests.send(() =>
+    answerAsk(changesApproval.ask.id, {
+      expected_edited_at: null,
+      selected: ["Request changes"],
+      text: "Name the order.",
+    })
+  );
+  await replies(4, (index) =>
+    createComment(
+      key,
+      { ask_id: changesApproval.ask.id, body: `Reply ${index + 1} on the request.` },
+      as(PLANNER)
+    )
+  );
+  await requests.send(() =>
+    editArtifact(
+      spec,
+      { ops: [{ after: "end", markdown: "The order is the key's.", op: "insert" }], summary: "v2" },
+      as(PLANNER)
+    )
+  );
+  const approvalPictures = withOpenedAsk(
+    await requests.send(() =>
+      requestApproval(spec, { summary: "The rules, with the order." }, as(PLANNER))
+    )
+  );
+  await comment(
+    `Reply 1 holds four pictures.\n\n${run(4)}`,
+    { ask_id: approvalPictures.ask.id },
+    as(PLANNER)
+  );
+  await comment(
+    `Reply 2 holds twelve pictures.\n\n${run(12)}`,
+    { ask_id: approvalPictures.ask.id },
+    as(PLANNER)
+  );
+  const askPictures = await requests.send(() =>
+    createAsk(key, { question: `Which of these pictures is the store?\n\n${run(6)}` }, as(PLANNER))
+  );
+  await requests.send(() =>
+    answerAsk(askPictures.id, { expected_edited_at: null, selected: [], text: "The second." })
+  );
+  const answeredPicture = await askOf("Which screen shows the store?");
+  await requests.send(() =>
+    answerAsk(answeredPicture.id, {
+      expected_edited_at: null,
+      selected: [],
+      text: `This one.\n\n${screenshot}`,
+    })
+  );
+  await replies(4, (index) =>
+    createComment(
+      key,
+      { ask_id: answeredPicture.id, body: `Reply ${index + 1} on the screen.` },
+      as(PLANNER)
+    )
+  );
+
+  // Posts: one folded, one with pictures in its earlier replies.
+  const foldedPost = await comment("The copies take an hour.");
+  await replies(8, (index) =>
+    createComment(
+      key,
+      {
+        body: `Reply ${index + 1}: ${index === 7 ? SEARCHED : "the hour holds."}`,
+        reply_to: foldedPost.id,
+      },
+      index % 2 === 0 ? as(PLANNER) : by(OTHER)
+    )
+  );
+  const picturePost = await comment("Screens of the store.", {}, by(OTHER));
+  await replies(8, (index) =>
+    createComment(
+      key,
+      {
+        body: index < 6 ? `Screen ${index + 1}.\n\n${screenshot}` : `Reply ${index + 1}.`,
+        reply_to: picturePost.id,
+      },
+      as(PLANNER)
+    )
+  );
+
+  // Waiting on me: 21 rows, each a post of the reader's with the planner's reply after.
+  await tenAtATime(18, (index) =>
+    requests.send(() => createComment(key, { body: `Post ${index + 1} of the reader's.` }))
+  ).then((posts) =>
+    tenAtATime(posts.length, (index) =>
+      requests.send(() =>
+        createComment(
+          key,
+          {
+            body: `Reply to post ${index + 1}.${index < 2 ? ` ${SEARCHED}` : ""}`,
+            reply_to: posts[index]?.id ?? "",
+          },
+          as(PLANNER)
+        )
+      )
+    )
+  );
+  const searchHit = await requests.send(() =>
+    createMessage(key, { body: `The store moves tonight. ${SEARCHED}` }, as(PLANNER))
+  );
+
+  // Resolved comments on text, near the top, and the open asks.
+  const resolvedText = await requests.send(() =>
+    createComment(key, {
+      anchor: { artifact: "spec", quote: "The resolved rule keeps one copy a day" },
+      body: "One a day?",
+    })
+  );
+  await replies(8, (index) =>
+    createComment(
+      key,
+      { body: `Reply ${index + 1} on the copy a day.`, reply_to: resolvedText.id },
+      as(PLANNER)
+    )
+  );
+  await requests.send(() => resolveComment(resolvedText.id));
+  for (const quote of [
+    "The second resolved rule keeps the checks in order",
+    "The third resolved rule keeps the mirror quiet at night",
+  ]) {
+    const resolved = await requests.send(() =>
+      createComment(key, { anchor: { artifact: "spec", quote }, body: "Settled?" }, as(PLANNER))
+    );
+    await requests.send(() => resolveComment(resolved.id));
+  }
+  await requests.send(() =>
+    editArtifact(
+      spec,
+      { ops: [{ after: "end", markdown: "The checks run at noon.", op: "insert" }], summary: "v3" },
+      as(PLANNER)
+    )
+  );
+  const openApproval = withOpenedAsk(
+    await requests.send(() =>
+      requestApproval(spec, { summary: "The rules, a third time." }, as(PLANNER))
+    )
+  );
+  await requests.send(() => handAskOn(openApproval.ask.id, READER));
+  const openAsk = await askOf("Do the copies start at noon?", { urgency: "med" });
+  await replies(6, (index) =>
+    createComment(
+      key,
+      { ask_id: openAsk.id, body: `Reply ${index + 1} on the noon start.` },
+      index % 2 === 0 ? {} : as(PLANNER)
+    )
+  );
+  await requests.send(() => handAskOn(openAsk.id, READER));
+
+  // The other issues.
+  const emptyKey = (
+    await requests.send(() =>
+      createIssue({ force: true, project, title: "An issue with no thread" })
+    )
+  ).key;
+  const agentsKey = (
+    await requests.send(() => createIssue({ force: true, project, title: "The agents' threads" }))
+  ).key;
+  const agentsThread = await requests.send(() =>
+    createMessage(
+      agentsKey,
+      { body: "Which copy goes first?", delivery: "aside", target: `session:${PLANNER.id}` },
+      as(REVIEWER)
+    )
+  );
+  await requests.send(() =>
+    createMessage(agentsKey, { body: "The ledger's.", in_reply_to: agentsThread.id }, as(PLANNER))
+  );
+  const notesKey = (
+    await requests.send(() => createIssue({ force: true, project, title: "Two notes" }))
+  ).key;
+  const note = await requests.send(() =>
+    createMessage(notesKey, { body: "The build of the day passed." }, as(PLANNER))
+  );
+  await requests.send(() =>
+    createMessage(notesKey, { body: "The checks passed too." }, as(REVIEWER))
+  );
+  const closedIssue = await requests.send(() =>
+    createIssue({
+      force: true,
+      project,
+      spec: "# Closed\n\nThe copies are done.\n",
+      title: "A closed issue",
+    })
+  );
+  const withdrawn = withOpenedAsk(
+    await requests.send(() =>
+      requestApproval(
+        closedIssue.primary_artifact_id ?? "",
+        { summary: "The last copies." },
+        as(PLANNER)
+      )
+    )
+  );
+  await requests.send(() => patchIssue(closedIssue.key, { status: "done" }, as(PLANNER)));
+  await requests.send(() => seedChooserAgents());
+
+  return {
+    agentsKey,
+    agentsThread: agentsThread.id,
+    closedKey: closedIssue.key,
+    emptyKey,
+    key,
+    note: note.id,
+    notesKey,
+    records: {
+      answeredPicture: answeredPicture.id,
+      approvalPictures: approvalPictures.ask.id,
+      askPictures: askPictures.id,
+      changesApproval: changesApproval.ask.id,
+      declined: declined.id,
+      decision: decision.id,
+      foldedPost: foldedPost.id,
+      gone: gone.id,
+      longFirstLine: longFirstLine.id,
+      longQuote: longQuote.id,
+      openApproval: openApproval.ask.id,
+      openAsk: openAsk.id,
+      picturePost: picturePost.id,
+      resolvedText: resolvedText.id,
+      retracted: retracted.id,
+      searchHit: searchHit.id,
+      standup: standup.id,
+      statusPost: statusPost.id,
+      textThread: anchoredText.id,
+    },
+    requests: requests.count,
+    withdrawn: withdrawn.ask.id,
+  };
+}
+
+/** The lines a view's state draws, in the content's words (sections 11 and 13). */
+export const STATE_LINES = {
+  agentsFailed: "Could not load the agents. The list tries again every 15 seconds.",
+  agentsLoading: "Loading agents…",
+  emptyAgents: "No thread of this issue is between agents alone.",
+  emptyAll: "This issue has no threads yet.",
+  emptyMine: "No thread of this issue holds anything you wrote.",
+  emptyWaiting: "No thread waits on you.",
+  listFailed: "Could not load the threads.",
+  listLoading: "Loading threads…",
+  loginFailed: "Could not read who you are.",
+  marksFailed: "Could not read which replies are new.",
+  messageRefused: "Could not send the message.",
+  noDelivery:
+    "This agent advertises no delivery mode, so a message sent to it records a failed attempt.",
+  olderBuild:
+    "The server that answered cannot list threads yet, because a new release is in progress.",
+  onTheIssue: "On the issue",
+  recordFailed: "Could not load the thread.",
+  recordLoading: "Loading the thread…",
+  recordMissing: "This issue holds no thread at this address.",
+  repliesFailed: "Could not read the threads with new replies to you.",
+  replyRefused: "Could not post your reply.",
+  searchFailed: "Could not search the threads.",
+  sending: "Sending…",
+} as const;
+
+/** New thread's chooser's line where nothing matches its search (`NEW-14`). */
+export function noAgentMatch(words: string): string {
+  return `No agent's name holds ${words}.`;
+}
+
+/** What a fault makes of the requests it catches: held unanswered, refused with a 500, or
+ *  answered with a bare list, as a build from before the thread pages answers (`ST-8`). */
+type FaultAnswer = "bare" | "fail" | "hold";
+
+/** One fault a view forces its state with, through the page's own routes. */
+interface Fault {
+  /** The requests it catches: their path, and their method (GET where none is named). */
+  readonly path: RegExp;
+  readonly method?: string;
+  /** A further test of the URL, such as a search's `q`. */
+  readonly when?: (url: URL) => boolean;
+  /** How many matching requests pass before it catches them. */
+  readonly after?: number;
+  readonly answer: FaultAnswer;
+}
+
+/** The three pages of the list (`order=activity` on the comments, messages and asks routes). */
+const PAGE_READS: Omit<Fault, "answer"> = {
+  path: /^\/api\/v1\/issues\/[^/]+\/(comments|messages|asks)$/,
+  when: (url) => url.searchParams.get("order") === "activity",
+};
+
+/** The reads of one thread by its id, which a record opened by its address sends. */
+const RECORD_READS =
+  /^\/api\/v1\/(comments|messages|asks)\/[^/]+$|^\/api\/v1\/issues\/[^/]+\/messages\/[^/]+$/;
+
+/** Installs `faults` on `page`'s routes. */
+async function installFaults(page: Page, faults: readonly Fault[]): Promise<void> {
+  for (const fault of faults) {
+    let passed = 0;
+    await page.route(
+      (url) => fault.path.test(url.pathname) && (fault.when?.(url) ?? true),
+      async (route) => {
+        if (route.request().method() !== (fault.method ?? "GET")) return route.fallback();
+        if (passed < (fault.after ?? 0)) {
+          passed += 1;
+          return route.fallback();
+        }
+        if (fault.answer === "fail") {
+          return route.fulfill({
+            json: { code: "INTERNAL", error: "refused by the row" },
+            status: 500,
+          });
+        }
+        if (fault.answer === "bare") return route.fulfill({ json: [], status: 200 });
+        // Held: the request stays unanswered until the view's case ends and its routes go.
+        return new Promise<void>(() => {});
+      }
+    );
+  }
+}
+
+/** One view of the layouts, as a case of the audit row reads it. */
+export interface ThreadsView {
+  /** Its name in the layouts (`design-ref/gen/views.json`). */
+  readonly name: string;
+  /** Drawn in the dark theme. */
+  readonly dark?: boolean;
+  /** Brings `page` to the view at `width` from `seed`, and answers what shows once it is drawn. */
+  readonly show: (page: Page, seed: ViewsSeed, width: number) => Promise<Locator>;
+  /** Puts back a preference the view set, so the next view opens as its own address says. */
+  readonly undo?: (page: Page) => Promise<void>;
+}
+
+/** Opens the list of `key` under `query` and answers it. */
+async function listView(page: Page, key: string, query: AddressQuery): Promise<Locator> {
+  await gotoThreads(page, threadsPath(key, undefined, query));
+  return threadsList(page);
+}
+
+/** Opens the record `id` of `key` and answers it, once drawn. */
+async function recordView(
+  page: Page,
+  key: string,
+  id: string,
+  query: AddressQuery = { choice: "all" }
+): Promise<Locator> {
+  await gotoThreads(page, threadsPath(key, id, query));
+  await expect(openedRecord(page), `the record ${id} opens`).toBeVisible();
+  return openedRecord(page);
+}
+
+/** Opens New thread from the list of `key`. */
+async function openNewThread(page: Page, key: string): Promise<void> {
+  await listView(page, key, { choice: "all" });
+  await newThreadButton(page).click();
+  await expect(newThreadPanel(page), "New thread opens").toBeVisible();
+}
+
+/** Picks `name` in New thread's chooser: its list opens with New thread (`NEW-5`), else a press
+ *  of the trigger opens it. */
+export async function chooseAgent(page: Page, name: string): Promise<void> {
+  const shown = await settledState("New thread's chooser", [
+    ["open", chooserList(page)],
+    ["shut", chooserTrigger(page)],
+  ]);
+  if (shown === "shut") await chooserTrigger(page).click();
+  await chooserOption(page, name).click();
+  await expect(chooserList(page), "the chooser's list shuts on a pick").toHaveCount(0);
+}
+
+/** Shuts New thread's chooser list where it stands open, as it does when New thread opens. */
+async function shutChooser(page: Page): Promise<void> {
+  const shown = await settledState("New thread's chooser", [
+    ["open", chooserList(page)],
+    ["shut", chooserTrigger(page)],
+  ]);
+  if (shown === "shut") return;
+  await page.keyboard.press("Escape");
+  await expect(chooserList(page), "Escape shuts the chooser's list").toHaveCount(0);
+}
+
+/** Writes `words` in New thread's box. */
+async function writeMessage(page: Page, words: string, box = MESSAGE): Promise<void> {
+  await newThreadPanel(page).getByRole("textbox", { exact: true, name: box }).fill(words);
+}
+
+/** Turns New thread to a post (`NEW-3`). */
+async function postMode(page: Page): Promise<void> {
+  const panel = newThreadPanel(page);
+  await panel
+    .getByRole("radio", { exact: true, name: POST_MODE })
+    .or(panel.getByRole("button", { exact: true, name: POST_MODE }))
+    .click();
+}
+
+/** The words the views type, the owner's kind of message. */
+const TYPED = "Start the copies after the checks.";
+
+/** A view's New thread with the architect chosen and words typed (`new-chosen`). */
+async function chosenNewThread(page: Page, seed: ViewsSeed): Promise<Locator> {
+  await openNewThread(page, seed.key);
+  await chooseAgent(page, CHOOSER_AGENTS.architect.name);
+  await writeMessage(page, TYPED);
+  return newThreadPanel(page).getByText(toAgent(CHOOSER_AGENTS.architect.name));
+}
+
+/** Opens the list and presses Next `times` times. */
+async function nextPages(
+  page: Page,
+  key: string,
+  times: number,
+  query: AddressQuery
+): Promise<void> {
+  await listView(page, key, query);
+  await pagerCount(page);
+  for (let press = 0; press < times; press += 1) {
+    await threadsPager(page).getByRole("button", { exact: true, name: NEXT_PAGE }).click();
+    await expect(
+      threadsPager(page).getByText(PAGER_COUNT),
+      `page ${press + 2} of the list`
+    ).toHaveText(new RegExp(`^Threads ${(press + 1) * PAGE_ROWS + 1}–`));
+  }
+}
+
+/** Turns the record's thread order over with its own control. */
+async function turnOrder(page: Page): Promise<void> {
+  await threadOrderControl(page).click();
+}
+
+/** Every kind of Filter's Kind but Note (`filter-1225`). */
+const NOT_NOTES = "question,approval,decision,comment,text,message";
+
+/** The views of the layouts, in their order (layouts v1 section 2; 73 views). */
+export const THREADS_VIEWS: readonly ThreadsView[] = [
+  {
+    name: "standup",
+    show: (page, seed) => recordView(page, seed.key, seed.records.standup),
+  },
+  {
+    name: "standup-newest",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.standup);
+      await turnOrder(page);
+      return threadOrderControl(page).and(
+        page.getByRole("button", { name: `Thread order: ${SORT_ORDER.newest}` })
+      );
+    },
+    undo: turnOrder,
+  },
+  {
+    dark: true,
+    name: "standup-dark",
+    show: (page, seed) => recordView(page, seed.key, seed.records.standup),
+  },
+  {
+    name: "text-245",
+    show: (page, seed) => recordView(page, seed.key, seed.records.textThread),
+  },
+  {
+    name: "quote-3582",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.longQuote);
+      return openedRecord(page).getByRole("button", { exact: true, name: "Show the whole quote" });
+    },
+  },
+  {
+    name: "pictures-1098",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.approvalPictures);
+      const reply = openedRecord(page).getByText("Reply 1 holds four pictures.");
+      await reply.scrollIntoViewIfNeeded();
+      return reply;
+    },
+  },
+  {
+    name: "pictures-1098-run12",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.approvalPictures);
+      const reply = openedRecord(page).getByText("Reply 2 holds twelve pictures.");
+      await reply.scrollIntoViewIfNeeded();
+      return reply;
+    },
+  },
+  {
+    name: "pictures-1196",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.picturePost);
+      await openedRecord(page)
+        .getByRole("button", { name: /^Show \d+ earlier repl/ })
+        .click();
+      return openedRecord(page).getByText("Screen 1.");
+    },
+  },
+  {
+    name: "ask-images-1196",
+    show: (page, seed) => recordView(page, seed.key, seed.records.askPictures),
+  },
+  {
+    name: "status-1196",
+    show: (page, seed) => recordView(page, seed.key, seed.records.statusPost),
+  },
+  {
+    name: "note-4127",
+    show: async (page, seed) => {
+      await recordView(page, seed.notesKey, seed.note);
+      const line = openedRecord(page).getByText(NOTE_BOX_LINE);
+      await line.scrollIntoViewIfNeeded();
+      return line;
+    },
+  },
+  {
+    name: "resolved-21",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.resolvedText);
+      const box = recordTextboxes(page);
+      await box.scrollIntoViewIfNeeded();
+      return box;
+    },
+  },
+  {
+    name: "ask-open-455",
+    show: (page, seed) => recordView(page, seed.key, seed.records.openAsk),
+  },
+  {
+    name: "ask-open-455-foot",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.openAsk);
+      const answer = openedRecord(page).locator("[data-ask-answer]");
+      await answer.scrollIntoViewIfNeeded();
+      return answer;
+    },
+  },
+  {
+    dark: true,
+    name: "ask-open-455-dark",
+    show: (page, seed) => recordView(page, seed.key, seed.records.openAsk),
+  },
+  {
+    name: "ask-declined-898",
+    show: (page, seed) => recordView(page, seed.key, seed.records.declined),
+  },
+  {
+    name: "approval-455",
+    show: (page, seed) => recordView(page, seed.key, seed.records.changesApproval),
+  },
+  {
+    name: "approval-open",
+    show: (page, seed) => recordView(page, seed.key, seed.records.openApproval),
+  },
+  {
+    name: "approval-open-foot",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.openApproval);
+      const approve = openedRecord(page).getByRole("button", { exact: true, name: "Approve" });
+      await approve.scrollIntoViewIfNeeded();
+      return approve;
+    },
+  },
+  {
+    name: "decision-sami1",
+    show: (page, seed) => recordView(page, seed.key, seed.records.decision),
+  },
+  {
+    name: "retracted-sami1",
+    show: (page, seed) => recordView(page, seed.key, seed.records.retracted),
+  },
+  {
+    name: "withdrawn-1028",
+    show: (page, seed) => recordView(page, seed.closedKey, seed.withdrawn),
+  },
+  {
+    name: "post-178-sami1",
+    show: (page, seed) => recordView(page, seed.key, seed.records.foldedPost),
+  },
+  {
+    name: "answered-1196",
+    show: (page, seed) => recordView(page, seed.key, seed.records.answeredPicture),
+  },
+  {
+    name: "agents-203",
+    show: (page, seed) => recordView(page, seed.agentsKey, seed.agentsThread, { choice: "agents" }),
+  },
+  {
+    name: "gone-6165",
+    show: (page, seed) => recordView(page, seed.key, seed.records.gone),
+  },
+  {
+    name: "first-line-202",
+    show: async (page, seed) => {
+      await nextPages(page, seed.key, 2, { choice: "all" });
+      await threadRow(page, seed.records.longFirstLine).getByRole("link").click();
+      await expect(openedRecord(page), "the longest first line's record opens").toBeVisible();
+      return openedRecord(page);
+    },
+  },
+  {
+    name: "paging-898",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      return threadsPager(page).getByText(PAGER_COUNT);
+    },
+  },
+  {
+    name: "waiting",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "waiting" });
+      return threadRows(page).first();
+    },
+  },
+  {
+    name: "waiting-filter",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "waiting", kind: "question,approval,decision" });
+      return threadRows(page).first();
+    },
+  },
+  {
+    name: "new-open",
+    show: async (page, seed) => {
+      await openNewThread(page, seed.key);
+      return chooserList(page);
+    },
+  },
+  {
+    name: "new-chosen",
+    show: (page, seed) => chosenNewThread(page, seed),
+  },
+  {
+    name: "new-nomatch",
+    show: async (page, seed) => {
+      await openNewThread(page, seed.key);
+      await chooserSearch(page).fill(NO_MATCH_WORD);
+      return chooserList(page).getByText(noAgentMatch(NO_MATCH_WORD));
+    },
+  },
+  {
+    dark: true,
+    name: "new-chosen-dark",
+    show: (page, seed) => chosenNewThread(page, seed),
+  },
+  {
+    name: "new-post-noagent",
+    show: async (page, seed) => {
+      await openNewThread(page, seed.key);
+      await shutChooser(page);
+      await postMode(page);
+      await writeMessage(page, TYPED, "Post");
+      return newThreadPanel(page).getByText(STATE_LINES.onTheIssue, { exact: true });
+    },
+  },
+  {
+    name: "new-loading",
+    show: async (page, seed) => {
+      await installFaults(page, [{ answer: "hold", path: /^\/api\/v1\/agents$/ }]);
+      await openNewThread(page, seed.key);
+      return page.getByText(STATE_LINES.agentsLoading);
+    },
+  },
+  {
+    name: "new-sending",
+    show: async (page, seed) => {
+      await installFaults(page, [
+        { answer: "hold", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
+      ]);
+      await chosenNewThread(page, seed);
+      await newThreadPanel(page).getByRole("button", { exact: true, name: SEND }).click();
+      return newThreadPanel(page).getByText(STATE_LINES.sending);
+    },
+  },
+  {
+    name: "new-refused",
+    show: async (page, seed) => {
+      await installFaults(page, [
+        { answer: "fail", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/messages$/ },
+      ]);
+      await chosenNewThread(page, seed);
+      await newThreadPanel(page).getByRole("button", { exact: true, name: SEND }).click();
+      return newThreadPanel(page).getByText(STATE_LINES.messageRefused);
+    },
+  },
+  {
+    name: "new-post",
+    show: async (page, seed) => {
+      await openNewThread(page, seed.key);
+      await shutChooser(page);
+      await postMode(page);
+      await chooseAgent(page, CHOOSER_AGENTS.architect.name);
+      await writeMessage(page, TYPED, "Post");
+      return newThreadPanel(page).getByText(
+        `${STATE_LINES.onTheIssue}, naming ${CHOOSER_AGENTS.architect.name}`
+      );
+    },
+  },
+  {
+    name: "new-nodelivery",
+    show: async (page, seed) => {
+      await openNewThread(page, seed.key);
+      await chooseAgent(page, CHOOSER_AGENTS.quiet.name);
+      return newThreadPanel(page).getByText(STATE_LINES.noDelivery);
+    },
+  },
+  {
+    name: "empty",
+    show: async (page, seed) => {
+      await listView(page, seed.emptyKey, { choice: "all" });
+      return threadsEmpty(page).getByText(STATE_LINES.emptyAll);
+    },
+  },
+  {
+    name: "loading",
+    show: async (page, seed) => {
+      await installFaults(page, [{ ...PAGE_READS, answer: "hold" }]);
+      await listView(page, seed.key, { choice: "all" });
+      return threadsList(page).getByText(STATE_LINES.listLoading);
+    },
+  },
+  {
+    name: "failed",
+    show: async (page, seed) => {
+      await installFaults(page, [{ ...PAGE_READS, answer: "fail" }]);
+      await listView(page, seed.key, { choice: "all" });
+      return threadsList(page).getByText(STATE_LINES.listFailed);
+    },
+  },
+  {
+    name: "marks-failed",
+    show: async (page, seed) => {
+      await installFaults(page, [
+        { answer: "fail", path: /^\/api\/v1\/me\/state$/ },
+        { answer: "fail", path: /^\/api\/v1\/issues\/[^/]+\/events$/ },
+      ]);
+      await listView(page, seed.key, { choice: "all" });
+      return threadsList(page).getByText(STATE_LINES.marksFailed);
+    },
+  },
+  {
+    name: "new-failed",
+    show: async (page, seed) => {
+      await installFaults(page, [{ answer: "fail", path: /^\/api\/v1\/agents$/ }]);
+      await openNewThread(page, seed.key);
+      return page.getByText(STATE_LINES.agentsFailed);
+    },
+  },
+  {
+    name: "record-loading",
+    show: async (page, seed) => {
+      await installFaults(page, [{ answer: "hold", path: RECORD_READS }]);
+      await gotoThreads(page, threadsPath(seed.key, seed.records.statusPost, { choice: "all" }));
+      return recordColumn(page).getByText(STATE_LINES.recordLoading);
+    },
+  },
+  {
+    name: "reply-refused",
+    show: async (page, seed) => {
+      await installFaults(page, [
+        { answer: "fail", method: "POST", path: /^\/api\/v1\/issues\/[^/]+\/comments$/ },
+      ]);
+      await recordView(page, seed.key, seed.records.statusPost);
+      await recordTextboxes(page).fill(TYPED);
+      await openedRecord(page).getByRole("button", { exact: true, name: REPLY }).last().click();
+      return openedRecord(page).getByText(STATE_LINES.replyRefused);
+    },
+  },
+  {
+    name: "record-missing",
+    show: async (page, seed) => {
+      await gotoThreads(page, threadsPath(seed.key, randomUUID(), { choice: "all" }));
+      return recordColumn(page).getByText(STATE_LINES.recordMissing);
+    },
+  },
+  {
+    name: "record-failed",
+    show: async (page, seed) => {
+      await installFaults(page, [{ answer: "fail", path: RECORD_READS }]);
+      await gotoThreads(page, threadsPath(seed.key, seed.records.statusPost, { choice: "all" }));
+      return recordColumn(page).getByText(STATE_LINES.recordFailed);
+    },
+  },
+  {
+    name: "older-build",
+    show: async (page, seed) => {
+      await installFaults(page, [{ ...PAGE_READS, answer: "bare" }]);
+      await listView(page, seed.key, { choice: "all" });
+      return threadsList(page).getByText(STATE_LINES.olderBuild);
+    },
+  },
+  {
+    name: "empty-agents",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "agents" });
+      return threadsEmpty(page).getByText(STATE_LINES.emptyAgents);
+    },
+  },
+  {
+    name: "empty-mine",
+    show: async (page, seed) => {
+      await listView(page, seed.notesKey, { choice: "mine" });
+      return threadsEmpty(page).getByText(STATE_LINES.emptyMine);
+    },
+  },
+  {
+    name: "empty-waiting",
+    show: async (page, seed) => {
+      await listView(page, seed.notesKey, { choice: "waiting" });
+      return threadsEmpty(page).getByText(STATE_LINES.emptyWaiting);
+    },
+  },
+  {
+    name: "resolved-rows-202",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      return threadRow(page, seed.records.resolvedText);
+    },
+  },
+  {
+    name: "urgency-455",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      return threadRow(page, seed.records.openAsk);
+    },
+  },
+  {
+    name: "login-failed",
+    show: async (page, seed) => {
+      // The shell's own first read of the login passes, so the page loads; every read after it,
+      // Threads' among them, is refused.
+      await installFaults(page, [{ after: 1, answer: "fail", path: /^\/auth\/whoami$/ }]);
+      await page.goto(`/issues/${seed.key}`);
+      await pressThreads(page);
+      return threadsList(page).getByText(STATE_LINES.loginFailed);
+    },
+  },
+  {
+    name: "replies-failed",
+    show: async (page, seed) => {
+      await installFaults(page, [{ answer: "fail", path: /^\/api\/v1\/me\/replies$/ }]);
+      await listView(page, seed.key, { choice: "all" });
+      return threadsList(page).getByText(STATE_LINES.repliesFailed);
+    },
+  },
+  {
+    name: "reply-under-entry",
+    show: async (page, seed) => {
+      await recordView(page, seed.key, seed.records.textThread);
+      await openedRecord(page)
+        .locator("[data-thread-entry]")
+        .nth(2)
+        .getByRole("button", { exact: true, name: REPLY })
+        .click();
+      return openedRecord(page).locator('[data-thread-box]:not([data-thread-box="foot"])');
+    },
+  },
+  {
+    name: "big-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      return threadsPager(page).getByText(PAGER_COUNT);
+    },
+  },
+  {
+    name: "big-1225-page3",
+    show: async (page, seed) => {
+      await nextPages(page, seed.key, 2, { choice: "all" });
+      return threadRows(page).first();
+    },
+  },
+  {
+    name: "search-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all", q: SEARCH_WORD });
+      return threadRow(page, seed.records.searchHit);
+    },
+  },
+  {
+    name: "search-1225-open",
+    show: (page, seed) =>
+      recordView(page, seed.key, seed.records.searchHit, { choice: "all", q: SEARCH_WORD }),
+  },
+  {
+    dark: true,
+    name: "search-1225-open-dark",
+    show: (page, seed) =>
+      recordView(page, seed.key, seed.records.searchHit, { choice: "all", q: SEARCH_WORD }),
+  },
+  {
+    name: "search-failed",
+    show: async (page, seed) => {
+      await installFaults(page, [
+        { ...PAGE_READS, answer: "fail", when: (url) => url.searchParams.has(ADDRESS.q) },
+      ]);
+      await listView(page, seed.key, { choice: "all", q: SEARCH_WORD });
+      return threadsList(page).getByText(STATE_LINES.searchFailed);
+    },
+  },
+  {
+    name: "filter-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all", kind: NOT_NOTES });
+      return threadRows(page).first();
+    },
+  },
+  {
+    name: "filter-1225-with",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all", with: OTHER });
+      return threadRows(page).first();
+    },
+  },
+  {
+    name: "filter-panel-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      const panel = await openFilterPanel(page, threadsView(page));
+      const kind = listTrigger(panel, "Kind");
+      await kind.click();
+      return listOf(kind);
+    },
+  },
+  {
+    name: "filter-1225-open",
+    show: (page, seed) =>
+      recordView(page, seed.key, seed.records.textThread, { choice: "all", kind: NOT_NOTES }),
+  },
+  {
+    name: "filter-1225-open-floor",
+    show: async (page, seed, width) => {
+      await recordView(page, seed.key, seed.records.textThread, { choice: "all", kind: NOT_NOTES });
+      // The divider stands only in the split, from a 1,304 px column: 2560 and 3840 px of R1.
+      if (width >= 2560) {
+        const divider = threadsDivider(page);
+        await expect(divider, "the split draws its divider").toBeVisible();
+        // The wait above drew the divider, so its box stands where the split drew it.
+        const box = await divider.boundingBox();
+        if (box === null) throw new Error("the divider is not drawn");
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(0, box.y + box.height / 2, { steps: 8 });
+        await page.mouse.up();
+      }
+      return openedRecord(page);
+    },
+  },
+  {
+    name: "view-menu-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all" });
+      return openDisplayMenu(page, VIEW, threadsView(page));
+    },
+  },
+  {
+    name: "nomatch-1225",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all", q: NO_MATCH_WORD });
+      return threadsEmpty(page).getByText(noMatchLine(NO_MATCH_WORD));
+    },
+  },
+  {
+    name: "big-49",
+    show: (page, seed) => recordView(page, seed.key, seed.records.askPictures),
+  },
+  {
+    name: "nofilter-49",
+    show: async (page, seed) => {
+      await listView(page, seed.key, { choice: "all", kind: "decision", state: "open" });
+      return threadsEmpty(page).getByText(NO_FILTER_MATCH);
+    },
+  },
+];
+
+/** Brings `page` to `view` at `width`: drops the routes the view before it set, takes the view's
+ *  theme, and answers what shows once the view is drawn. */
+export async function showView(
+  page: Page,
+  view: ThreadsView,
+  seed: ViewsSeed,
+  width: number
+): Promise<Locator> {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.emulateMedia({ colorScheme: view.dark === true ? "dark" : "light" });
+  const ready = await view.show(page, seed, width);
+  await expect(ready, `${view.name} at ${width} px is drawn`).toBeVisible();
+  return ready;
+}
