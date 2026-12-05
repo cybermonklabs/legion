@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -105,7 +105,7 @@
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         }
       }
     },
@@ -117,14 +117,14 @@
         "serves": {
           "kind": "block[]",
           "targets": ["criterion", "requirement"],
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         },
         "parent": {
           "kind": "block[]",
           "items": ["ask", "comment", "message"],
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         }
       },
       "since": 3,
@@ -143,7 +143,7 @@
           "kind": "block[]",
           "targets": ["plan_task"],
           "items": ["issue"],
-          "item_versions": { "issue": { "since": 15, "creatable_since": 15 } }
+          "item_versions": { "issue": { "since": 16, "creatable_since": 16 } }
         },
         "steps": {
           "kind": "string",
@@ -154,9 +154,9 @@
           "kind": "block[]",
           "items": ["ask", "comment", "message"],
           "item_versions": {
-            "ask": { "since": 15, "creatable_since": 15 },
-            "comment": { "since": 15, "creatable_since": 15 },
-            "message": { "since": 15, "creatable_since": 15 }
+            "ask": { "since": 16, "creatable_since": 16 },
+            "comment": { "since": 16, "creatable_since": 16 },
+            "message": { "since": 16, "creatable_since": 16 }
           },
           "since": 7,
           "creatable_since": 8
@@ -174,18 +174,18 @@
         },
         "size": {
           "kind": "minutes",
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         },
         "skills": {
           "kind": "string[]",
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         },
         "docs": {
           "kind": "string[]",
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         }
       },
       "since": 3,
@@ -231,11 +231,16 @@
           "since": 6,
           "creatable_since": 7
         },
+        "ci_repo": {
+          "kind": "string",
+          "since": 14,
+          "creatable_since": 17
+        },
         "parent": {
           "kind": "block[]",
           "items": ["ask", "comment", "message"],
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         }
       },
       "since": 3,
@@ -250,53 +255,53 @@
           "kind": "enum",
           "choices": ["low", "medium", "high"],
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "uncertainty_reason": {
           "kind": "string",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "from_ask": {
           "kind": "ask",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "replaced": {
           "kind": "bool",
           "default": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "decided_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "kept_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "kept_text_sum": {
           "kind": "string",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         }
       },
       "since": 12,
-      "creatable_since": 14
+      "creatable_since": 15
     },
     {
       "name": "reading",
@@ -305,7 +310,7 @@
       "attributes": {},
       "parents": ["decision", "ask"],
       "since": 12,
-      "creatable_since": 14
+      "creatable_since": 15
     },
     {
       "name": "plan_role",
@@ -322,7 +327,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 15
+      "creatable_since": 17
     },
     {
       "name": "criterion",
@@ -332,12 +337,12 @@
         "parent": {
           "kind": "block[]",
           "items": ["ask", "comment", "message"],
-          "since": 15,
-          "creatable_since": 15
+          "since": 16,
+          "creatable_since": 16
         }
       },
-      "since": 15,
-      "creatable_since": 15
+      "since": 16,
+      "creatable_since": 16
     }
   ]
 }

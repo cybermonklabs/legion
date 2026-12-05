@@ -98,17 +98,19 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
-33. The `minutes` attribute kind, a duration a plan task's `size` is written in (`45m`, `2h`, `1h30m`).
+33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
+
+34. The `minutes` attribute kind, a duration a plan task's `size` is written in (`45m`, `2h`, `1h30m`).
     In `src/block-schema.ts`: `minutesValueProblem`, the twin of pmdoc's `Minutes`, with its pattern and its bound, and `parseAttribute`'s `minutes` case calling it.
     In `src/typed-block-commands.ts`: `validateValue`'s `minutes` case calling it.
     In `src/tests/block-schema.test.ts`: its import and the suite's case for the kind.
 
-34. A `block[]` attribute's `items`, the item kinds its values may point at besides a block of a document - an issue's ask, comment or message, a block of one, or an issue - with their `item_versions`.
+35. A `block[]` attribute's `items`, the item kinds its values may point at besides a block of a document - an issue's ask, comment or message, a block of one, or an issue - with their `item_versions`.
     In `src/block-schema.ts`: the import of `pointerItemKind` from `@legion/contracts` beside `PARENT_ATTRIBUTE`; `creatableValue` reading `item_versions` for each item a `block[]` value points at; `validateBlockSchema` refusing `items` on any other kind, and an item kind `ITEM_KINDS` does not name or one named twice; and `parseAttribute`'s `block[]` case passing `attribute.items` to `parseBlockPointers`.
     In `src/typed-block-commands.ts`: `validateValue`'s `block[]` case passing `attribute.items` to `blockPointersProblem`.
     In `src/tests/block-schema.test.ts`: the shared table's case building the attribute of each row that names no `attribute` with that row's `items`, and the suite's cases for a parent, a size and a needs, and for an issue in a needs.
 
-35. An editor bound to one XmlFragment of the host's Yjs document: `src/lib.ts`'s `CreateProofEditorOptions.fragment` (`'prosemirror'` where it names none), the `ydoc` option's comment, and `collabService.bindXmlFragment` of that fragment in place of `bindDoc`, with a comment saying why: an issue's room holds one fragment per document; the construction's `bind` builds the document into that same fragment.
+36. An editor bound to one XmlFragment of the host's Yjs document: `src/lib.ts`'s `CreateProofEditorOptions.fragment` (`'prosemirror'` where it names none), the `ydoc` option's comment, and `collabService.bindXmlFragment` of that fragment in place of `bindDoc`, with a comment saying why: an issue's room holds one fragment per document; the construction's `bind` builds the document into that same fragment.
 
 ## The two micromark copies
 

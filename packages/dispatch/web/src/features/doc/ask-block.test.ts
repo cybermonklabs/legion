@@ -265,7 +265,7 @@ test("a block[] attribute pointing at no block is not drawn at all", () => {
   );
 });
 
-// The typed blocks read from version 12 and created from version 14: a decision, which a reading
+// The typed blocks read from version 12 and created from version 15: a decision, which a reading
 // closes, as an ask is closed by one.
 // Both are drawn as host blocks by their attributes, as a requirement and a check are.
 const decisionSchema = new Schema({

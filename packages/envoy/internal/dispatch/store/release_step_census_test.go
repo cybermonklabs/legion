@@ -10,7 +10,7 @@ import (
 )
 
 // baseMigrationsNotOnMain are the migrations of this branch's base, legion/INFRA-1150
-// (cybermonklabs/legion#4173 at 2ce4b9269f), that main does not hold, by file stem. Production
+// (cybermonklabs/legion#4173 at 385a19ce06), that main does not hold, by file stem. Production
 // runs main, so it has applied none of them, and the release that carries this branch meets each
 // as pending beside this branch's own, unless the base ships first. One of them is a type
 // migration: 20261201193844.
@@ -25,7 +25,7 @@ var baseMigrationsNotOnMain = []string{
 	"20261126040400_message_block_refs_decisions_forms_insert_trigger",
 	"20261126040500_ask_block_refs_decisions_forms_insert_trigger",
 	"20261126040600_refs_decisions_forms_seed",
-	"20261201193844_graph_supertags_version_14",
+	"20261201193844_graph_supertags_version_15",
 }
 
 // siblingMigrationsNotOnMain are the migrations of cybermonklabs/legion#4193 that this branch

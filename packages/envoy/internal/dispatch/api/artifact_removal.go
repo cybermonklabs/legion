@@ -33,9 +33,8 @@ import (
 // Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
 // room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
 // to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
-// led by its key's column (this issue's spec R7). A wait past it ends the statement, the
-// transaction rolls back with nothing removed, and the route answers as it answers any statement
-// that failed.
+// led by its key's column. A wait past it ends the statement, the transaction rolls back with
+// nothing removed, and the route answers as it answers any statement that failed.
 //
 // Five refusals read the artifact row alone: the kind, the role, the issue's spec, a document of
 // an issue room and a project's document (artifactRowIsUntouched). The removal answers them from
@@ -239,14 +238,13 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 // artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
-// lock (this issue's spec R7): the document's room, the tables and rows its reads and deletes take,
-// and the check of each foreign key to artifacts (id) that the delete of the artifact row runs.
-// Every comment, ask and upload of the issue queues behind that owner lock, so a removal that
-// meets a lock it cannot take gives up rather than hold them for as long as the lock's holder
-// lives: Postgres ends the waiting statement with lock_not_available (55P03), the transaction
-// rolls back with nothing removed, and the route answers 500 INTERNAL, as it answers any statement
-// that failed (writeHandlerError). The document stands as it was, and the removal sent again once
-// the holder lets go removes it.
+// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
+// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
+// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
+// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
+// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
+// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
+// document stands as it was, and the removal sent again once the holder lets go removes it.
 //
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
 // turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's

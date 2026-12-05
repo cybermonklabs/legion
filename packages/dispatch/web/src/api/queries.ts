@@ -350,6 +350,16 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+/** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
+ *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
+ *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The
+ *  broadcast's page, the Agents page's sent broadcast and the compose dialog read this one key. */
+export const broadcastQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["broadcast", id],
+    queryFn: () => api.getBroadcast(id),
+  });
+
 /** Every native project, shared by the shell, project routes, and settings. */
 export const projectsQuery = () =>
   queryOptions({
@@ -424,10 +434,10 @@ export function projectIssuesQueryKey(
 
 /**
  * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
- * and the issue header's label picker. Every observer sets the query's function,
- * so each one takes it from here. A fetch that starts while a board move on the project is
- * unanswered waits for the answer: until then the server may not have applied the move, and its
- * list would put the card back where it came from.
+ * and the issue header's label picker. Every observer sets the query's function, so each one
+ * takes it from here. A fetch that starts while a board move on the project is unanswered waits
+ * for the answer: until then the server may not have applied the move, and its list would put
+ * the card back where it came from.
  */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({

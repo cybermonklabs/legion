@@ -23,6 +23,35 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+## Tab and Shift+Tab
+
+If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
+
+Put the caret in a list item's paragraph, or select text that includes list items.
+You can select items across nested lists or separate lists, including with `Ctrl+A` (`Command+A` on a Mac).
+Each selected item moves one level where it can, and its children move with it.
+An empty item is included if the selection starts or ends inside it.
+Text outside the list items stays unchanged.
+`Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
+`Shift+Tab` moves nested items out one level, just after their parent item.
+Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
+Other blocks that follow the nested list keep their indent and follow the moved items.
+
+Bullet and numbered items keep their text and formatting.
+Numbered lists count on without gaps.
+A numbered sublist created by `Tab` starts at 1.
+If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
+
+`Tab` leaves the first item of a list in place but can indent the items selected after it.
+`Shift+Tab` leaves top-level items in place but can outdent selected nested items.
+If no item moves, the key moves focus instead.
+Decision options stay flat.
+In a table, the keys move to the next or previous cell when there is one.
+In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
+In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
+
 ## Versions
 
 When the text settles, about two seconds after a change, Dispatch records a new version. The

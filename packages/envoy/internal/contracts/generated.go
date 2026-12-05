@@ -86,17 +86,6 @@ func ControllerRoleToken(project string) string {
 	return "legion-" + project + "-controller"
 }
 
-// UncapturedTopicRefusal is what a caller that named topic, a notification topic no stream
-// subject captures and no role lane (bus.ReachesNoSession), is told: nothing would ever be
-// delivered to sessionID on it. POST /v1/interests/subscribe leaves such a topic out of the
-// registration and names it in this warning (splitUncapturedTopics in cmd/listener), and either
-// plugin's explicit subscribe refuses such a topic in the same words. Generated from
-// uncapturedTopicRefusal in packages/contracts, which both plugins build their refusal from, so
-// the listener and the hosts cannot word it apart.
-func UncapturedTopicRefusal(topic, sessionID string) string {
-	return topic + " was not registered: no stream subject captures it, so nothing would be delivered to " + sessionID + " on it; follow a notifications.team.<name> topic instead"
-}
-
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
 // /v1/messages/publish answer for a message the bus refused before it sent anything, because the
 // deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
@@ -159,6 +148,10 @@ const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for th
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
 const MaxBroadcastRecipients = 100
+
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = 10
 
 // KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches

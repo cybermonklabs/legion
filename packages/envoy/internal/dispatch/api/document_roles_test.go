@@ -185,9 +185,10 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 // Both readers of a document's role - documentRolePredicate, which every query that finds an
 // issue's document by its role holds a row to, and documentPlays, which the routes ask of a row
 // already read - give a role to an issue's markdown document alone. A role-less row falls back to
-// its slug only when it is a `doc`, the row a rolling deploy leaves, so a file uploaded as plan.md,
-// which carries no role and whose slug is plan-md, plays no role in either reader, nor does a
-// picture stored under that slug. A row whose role is set plays that role. No row plays the role
+// its slug only when it is a `doc`, the row a rolling deploy leaves, so a non-markdown upload under
+// plan.md or verification.md is refused 400 ARTIFACT_ROLE_NAME (INFRA-4071 R15), and a legacy
+// role-less file row stored under plan-md, verification-md or decisions-md plays no role in either
+// reader, nor does a picture stored under that slug. A row whose role is set plays that role. No row plays the role
 // decisions any more (R11 of the decisions-tree spec): a role-less doc slugged decisions-md plays
 // none, and the issue read names it as the decisions document the release before reads only through
 // decisions_documents(). Both readers are asked about the same rows and answer the same about each
@@ -213,17 +214,16 @@ func TestBothRoleReadersGiveAFileNamedLikeARoleDocumentNoRole(t *testing.T) {
 	stamped := createIssue("Documents that carry their role")
 	pictures := createIssue("Pictures named like role documents")
 
-	// The upload route stores bytes that are not markdown, under the name plan.md, as a file with
-	// no role and the slug plan-md.
-	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+uploads+"/artifacts", map[string]string{"name": "plan.md"},
-		"plan.md", "application/octet-stream", []byte("\x00\x01 not markdown \x02"), "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("upload a file named plan.md: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-	}
-	file := decodeBody[uploadedArtifact](t, uploaded).Artifact
-	if file.Kind != "file" || file.Role != "" || file.Slug != "plan-md" {
-		t.Fatalf("the upload named plan.md = kind %q role %q slug %q, want a file with no role and the slug plan-md",
-			file.Kind, file.Role, file.Slug)
+	// The upload route refuses bytes that are not markdown under a role document's name
+	// (INFRA-4071 R15, fileUnderRoleNameRefusal).
+	for _, name := range []string{"plan.md", "verification.md"} {
+		uploaded := multipartRequest(t, handler, "/api/v1/issues/"+uploads+"/artifacts", map[string]string{"name": name},
+			name, "application/octet-stream", []byte("\x00\x01 not markdown \x02"), "alice")
+		code, _ := refusalOf(t, uploaded)
+		if uploaded.Code != http.StatusBadRequest || code != apicode.ArtifactRoleName.V1Name() {
+			t.Fatalf("upload a file named %s: status=%d code=%q body=%s, want 400 %s",
+				name, uploaded.Code, code, uploaded.Body.String(), apicode.ArtifactRoleName.V1Name())
+		}
 	}
 
 	// The rows the release before this one stores, written by SQL: no role, whatever the slug.
@@ -249,7 +249,7 @@ func TestBothRoleReadersGiveAFileNamedLikeARoleDocumentNoRole(t *testing.T) {
 		id    string
 		plays string
 	}{
-		{"a role-less file uploaded as plan.md", file.ID, ""},
+		{"a role-less file stored as plan.md", insertRoleless(uploads, "plan.md", "plan-md", "file"), ""},
 		{"a role-less file stored as verification.md", insertRoleless(uploads, "verification.md", "verification-md", "file"), ""},
 		{"a role-less file stored as decisions.md", insertRoleless(uploads, "decisions.md", "decisions-md", "file"), ""},
 		{"a role-less picture stored under the slug plan-md", insertRoleless(pictures, "plan.md", "plan-md", "image"), ""},

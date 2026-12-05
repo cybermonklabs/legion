@@ -1,26 +1,28 @@
--- This migration writes the type nodes of the store alone: it moves the supertag node criterion to
--- a block type, inserts seven attribute nodes (check/parent, criterion/parent, plan_task/docs,
--- plan_task/size, plan_task/skills, requirement/parent and requirement/serves) and their tuples,
--- sets the attributes of the attribute node plan_task/needs to what the seed
--- (20261109051232_graph_supertags) left on it with its scope out and its items in, sets the
--- attributes of the attribute node plan_task/parent to what
+-- This migration writes the type and attribute nodes of the store alone: it moves the supertag
+-- node criterion to a block type, inserts seven attribute nodes (check/parent at position 9 after
+-- check/ci_repo, criterion/parent, plan_task/docs, plan_task/size, plan_task/skills,
+-- requirement/parent and requirement/serves) and their tuples, sets the attributes of the attribute
+-- node plan_task/needs to what the seed (20261109051232_graph_supertags) left on it with its scope
+-- out and its items in, sets the attributes of the attribute node plan_task/parent to what
 -- 20261127114415_graph_supertags_plan_task_parent wrote on it with its items in and its position
--- kept, sets the attributes of the eight other block type supertag nodes (callout, ask,
--- requirement, plan_task, check, decision, reading and plan_role) to what
--- 20261201193844_graph_supertags_version_14 left on them, with the version at 15 in place of 14,
--- and appends the tuples that state each value it gives a node and the retraction of the scope
--- plan_task/needs no longer carries. Those migrations sort below this one, so every store runs
--- them first. The rows it rewrites are type nodes, and nothing but a migration writes a type node:
--- no route and no command writes one (cmd/dispatch's requireNoRouteOrCommandWritesAType), no
--- migration after the seed writes criterion or plan_task/needs, none after 20261127114415 writes
--- plan_task/parent, and none between 20261201193844 and this one writes a type node. So every row
--- it rewrites holds what the migration named for it left, and each update rewrites only the values
--- it moves. It moves the position of no attribute node. No other migration writes one of the seven
--- attribute nodes it inserts, so none exists for the inserts to meet, and the tuple inserts append
--- under no unique key, so they meet no existing row. It refuses no row, rewrites no row a person or
--- an agent wrote, and
--- reads no row of another table. Each of its statements is an `insert … values` of literal rows or
--- an `update` that sets a literal on the row its `where` names by its primary key in literal
--- values, so it reads no row of its own tables beyond the ones it names. The number of existing
--- rows this migration would refuse or rewrite is therefore 0.
+-- kept, sets the attributes of the attribute node check/ci_repo to what
+-- 20261201193844_graph_supertags_version_15 left on it with creatable_since at 17 in place of 16,
+-- sets the attributes of the eight other block type supertag nodes (callout, ask, requirement,
+-- plan_task, check, decision, reading and plan_role) to what
+-- 20261201193844_graph_supertags_version_15 left on them, with the version at 16 in place of 15
+-- and plan_role's creatable_since at 17 in place of 16, and appends the tuples that state each
+-- value it gives a node and the retraction of the scope plan_task/needs no longer carries. Those
+-- migrations sort below this one, so every store runs them first. The rows it rewrites are type
+-- and attribute nodes, and nothing but a migration writes one: no route and no command writes one
+-- (cmd/dispatch's requireNoRouteOrCommandWritesAType), no migration after the seed writes
+-- criterion or plan_task/needs, none after 20261127114415 writes plan_task/parent, and none
+-- between 20261201193844 and this one writes a type or attribute node. So every row it rewrites
+-- holds what the migration named for it left, and each update rewrites only the values it moves.
+-- It moves the position of no attribute node. No other migration writes one of the seven attribute
+-- nodes it inserts, so none exists for the inserts to meet, and the tuple inserts append under no
+-- unique key, so they meet no existing row. It refuses no row, rewrites no row a person or an
+-- agent wrote, and reads no row of another table. Each of its statements is an `insert … values`
+-- of literal rows or an `update` that sets a literal on the row its `where` names by its primary
+-- key in literal values, so it reads no row of its own tables beyond the ones it names. The number
+-- of existing rows this migration would refuse or rewrite is therefore 0.
 select 0;

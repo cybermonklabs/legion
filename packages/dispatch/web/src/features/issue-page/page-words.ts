@@ -764,6 +764,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   saving_components: "Saving components…",
   saving_field: "Saving…",
   saving_labels: "Saving labels…",
+  saving_priorities: "Saving priorities…",
   saving_release: "Releasing…",
   saving_reopen: "Reopening…",
 } as const);
@@ -938,7 +939,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   children: "Children",
   /** The word between the words a shared control draws and the issue's key, in the name the
    *  control answers to inside `NoTooltips`: "Set components of CORE-1", "Saving components of
-   *  CORE-1" (`componentsControlName`) and "Saving labels of CORE-1" (`labelsControlName`). */
+   *  CORE-1" (`componentsControlName`), "Saving labels of CORE-1" (`labelsControlName`) and
+   *  "Saving priorities of CORE-1" (`savingPriorityTriggerName`). */
   control_name_of: "of",
   /** The word between the labels control's `add_label` and the issue's key, in the name it
    *  answers to inside `NoTooltips` while the issue has no label: "Add a label to CORE-1"
@@ -1299,6 +1301,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
+  /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
+   *  block schema version 14). */
+  ci_repo: "CI repository",
   copied_from: "copied from",
   copied_from_document: "copied from document",
   /** The author of a decision, which the server writes from who wrote the block. */

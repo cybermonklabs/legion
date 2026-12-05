@@ -31,15 +31,16 @@ var TypeMigrations = []string{
 	"20261123174750_issue_tree_query_supertags.up.sql",
 	// check's `subject` and `program`, read from block schema version 6 and created from version 7;
 	// plan_task's `parent` at version 7, its `owner` at 8 and its `merges` at 11; the decision and
-	// reading block types at version 12; plan_role at version 13; the bump to version 14 that makes
-	// the decision group creatable; and the issue-tree spec's block schema at version 15; each as
-	// literal rows written after the store's backfill.
+	// reading block types at version 12; plan_role at version 13; check's `ci_repo` at version 14;
+	// the bump to version 15 that makes the decision group creatable; and the issue-tree spec's
+	// block schema at version 16; each as literal rows written after the store's backfill.
 	"20261125125701_graph_supertags_check_subject.up.sql",
 	"20261127114415_graph_supertags_plan_task_parent.up.sql",
 	"20261128205540_graph_supertags_plan_task_owner.up.sql",
 	"20261129030553_graph_supertags_plan_task_merges.up.sql",
 	"20261129151022_graph_supertags_decision_reading.up.sql",
 	"20261201075933_graph_supertags_plan_role.up.sql",
-	"20261201193844_graph_supertags_version_14.up.sql",
+	"20261201081635_graph_supertags_check_ci_repo.up.sql",
+	"20261201193844_graph_supertags_version_15.up.sql",
 	"20261205010000_issue_tree_block_schema.up.sql",
 }

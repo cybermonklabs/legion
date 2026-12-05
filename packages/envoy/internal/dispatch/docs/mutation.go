@@ -328,9 +328,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     weigh; a margin record, which leaves the rendering and the anchor marks as they were, is
 //     weighed by the margin bound alone (applyMargin).
 //   - applyLive refuses a write introducing a check block that breaks a rule of a check CI proves
-//     (refuseCICheckText, then refuseCICheckBlocks for the recorded result) or a block pointer at
-//     a block the attribute may not name — one no document holds, one of a type its targets do
-//     not allow, or one outside the issues and documents it may point into
+//     or of `ci_repo` (refuseCICheckText, then refuseCICheckBlocks for the recorded result) or a
+//     block pointer at a block the attribute may not name — one no document holds, one of a type
+//     its targets do not allow, or one outside the issues and documents it may point into
 //     (refuseBlockPointers) — before anything is appended, the rules that read the text alone
 //     first. A margin record leaves the rendering, and so every pointer and check block, as it
 //     was.
@@ -495,14 +495,14 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return err
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
-	// CI proves, a block pointer it introduces names a block of a type its attribute does not
-	// allow, or a reading it introduces stands in an ask that holds no answer, each compared with
-	// the tree before the write (nil when that tree was outside the schema: every pointer, check
-	// block and reading of a repair is introduced). The rules that read the check block alone run
-	// first, with the write's other checks of its text, and then those that read the database: the
-	// pointers' targets and a check's recorded result, in the order a new document's seed runs them
-	// (SeedText), and the answers of the asks the readings stand in. The check blocks the write
-	// introduces are found once, for both refusals that read them.
+	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
+	// attribute does not allow, or a reading it introduces stands in an ask that holds no answer,
+	// each compared with the tree before the write (nil when that tree was outside the schema:
+	// every pointer, check block and reading of a repair is introduced). The rules that read the
+	// check block alone run first, with the write's other checks of its text, and then those that
+	// read the database: the pointers' targets and a check's recorded result, in the order a new
+	// document's seed runs them (SeedText), and the answers of the asks the readings stand in. The
+	// check blocks the write introduces are found once, for both refusals that read them.
 	if err := refuseControlCharacters(tree.Node(), weighedFrom); err != nil {
 		return err
 	}

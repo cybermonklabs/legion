@@ -96,6 +96,7 @@ type goingToolRoute struct {
 // and no prose copy is left behind.
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	// A settle is the person's own call (spec requirement r-proposed), and the caller rule a
 	// person's credential passes for a state write's moves is the settle's own.
 	{"dispatch_settle", "a settle written by a person's credential records that the person settled a proposal"},

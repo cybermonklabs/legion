@@ -38,10 +38,9 @@ var removalIndexedColumns = []artifactColumn{
 	{table: "issue_room_blocks", column: "document_id"},
 }
 
-// removalIndexedLockTimeout is the longest lock_timeout the removal's transaction may set: it sets
-// one of the code's two values, '200ms' (embeddingProjectKeysFilledLockWait) or '5s' (store's
-// repoRenameLockTimeout), and the test bounds its wait by the longer, so the bound holds whichever
-// it sets. removalIndexedSlack is what the test allows past it for the refusal to reach its answer.
+// removalIndexedLockTimeout is the lock_timeout the removal's transaction sets once it holds the
+// issue's owner lock: artifactRemovalLockTimeout, 5 s. removalIndexedSlack is what the test allows
+// past it for the refusal to reach its answer.
 const (
 	removalIndexedLockTimeout = 5 * time.Second
 	removalIndexedSlack       = 5 * time.Second
@@ -225,6 +224,7 @@ func requireRemovalIndexMigrations(t *testing.T) {
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	requireRemovalIndexMigrations(t)
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 
 	keys := removalIndexedKeys(t, database)
@@ -236,7 +236,6 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 			t.Errorf("no foreign key on %s", want)
 		}
 	}
-	requireRemovalIndexMigrations(t)
 	scans := []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 	for _, key := range keys {
 		statement := key.statement()

@@ -269,14 +269,15 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7, 8, 11 and 13 add each have a row of their own
+// elements versions 4, 5, 6, 7, 8, 11, 13 and 14 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
-// TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne).
+// TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
+// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -452,23 +453,25 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13 and created from version 15: at N, 14,
-// the version this build raises the manifest to without writing plan_role, it is read from N-1 and
-// created from N+1, since a raise of the version to N by a change that is not an element's writer
-// sets that element's creatable_since to N+1 where it stands at N or below.
-// A build at N-1 or at N reads a stored plan_role, with the headings, lists and code a prompt
-// holds, and writes one only into a document that already holds it, so no write of either puts one
-// into a document that holds none; a build at N+1 writes one into a document that holds none; and
-// a build at N-2, the release before the version that adds it, declares no plan_role, so it creates
-// none and reads a stored document holding one as an element it does not know (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT), while it still reads a plan task carrying parent. Each build is
-// the embedded manifest as of its version (manifestAsOf).
-func TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at four versions.
-	const n = 14
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a later
+// one: none of the raises to 14, 15 and 16 came from a change that writes plan_role, and a raise of
+// the version to V by a change that is not an element's writer sets that element's creatable_since
+// to V+1 where it stands at V or below
+// (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
+// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
+// only into a document that already holds it, so no write of one of them puts one into a document
+// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
+// the release before, declares no plan_role, so it creates none and reads a stored document holding
+// one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
+// requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
+// the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
+// build is 16 or later.
+func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at six versions.
+	const n, creates = 13, 17
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
-	stored := requireReadFromAndWrittenFrom(t, element, n-1, n+1, markdown, "More.\n")
+	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
 	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {
 		t.Fatalf("Parse(%q) = %+v, want one plan_role block", markdown, stored.Children)
 	}
@@ -484,17 +487,17 @@ func TestThePlanRoleIsReadFromNMinusOneAndWrittenFromNPlusOne(t *testing.T) {
 		t.Fatalf("the plan_role block's body = %v, want a heading, a paragraph and a list", body)
 	}
 
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
+	restoreNext, err := UseManifestForTest(manifestAsOf(t, creates))
 	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
+		t.Fatalf("install the manifest as of version %d: %v", creates, err)
 	}
 	t.Cleanup(restoreNext)
 	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", n+1, element, err)
+		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creates, element, err)
 	}
 	restoreNext()
 
-	before := n - 2
+	before := n - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))
 	if err != nil {
 		t.Fatalf("install the manifest as of version %d: %v", before, err)
@@ -693,6 +696,150 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 		if _, err := ParseForWrite(written, nil); err != nil {
 			t.Errorf("this build, at version %d, writing a plan task carrying merges=%q into no document = %v, want it taken", version, value, err)
 		}
+	}
+}
+
+// This build, at version 16, creates the decision and reading blocks, every attribute of decision
+// and an ask's shaped, each read from version 12 and created from version 15, the release of the
+// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
+// check's ci_repo, read from version 14, and creates neither: each is created only from version 17.
+// A raise of the version by a change that is not an element's writer sets that element's
+// creatable_since to the new version plus one, so the raise to 15, which writes neither, moved both
+// from 15 to 16, and the raise to 16, which writes neither, moved both from 16 to 17. This build
+// reads a document that holds one of them and edits beside it; it writes an element of the decision
+// group into a document that holds none, and refuses a write that puts plan_role or ci_repo into
+// one, saying it cannot write it yet (api's
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
+// of the build at 12, which reads the decision group and creates none of it). This case reads the
+// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	decisionGroup := BlockElementVersions{Since: 12, CreatableSince: 15}
+	// want is the version from which this build reads each element and the one from which it
+	// creates it.
+	want := map[Element]BlockElementVersions{
+		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
+	}
+	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
+		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
+	}
+	for element, wanted := range want {
+		if versions, declared := element.Versions(); !declared || versions != wanted {
+			t.Errorf("%s = %+v, %t; want it read from version %d and created from %d", element, versions, declared, wanted.Since, wanted.CreatableSince)
+		}
+	}
+	const ask = "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"
+	const question = ":::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n:::\n"
+	plain, err := Parse(question)
+	if err != nil {
+		t.Fatalf("read an ask: %v", err)
+	}
+	for _, write := range []struct {
+		what     string
+		element  Element
+		markdown string
+	}{
+		{"a decision carrying its attributes", Element{Kind: TypedBlockElement, Name: "decision"}, question + "\n:::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is the only free day.\" shaped=\"dispatch://CORE-1/spec#b-r1\" from_ask=\"" + ask + "\" replaced=\"false\"}\nWe chose Friday.\n:::\n"},
+		{"a reading at the end of an ask", Element{Kind: TypedBlockElement, Name: "reading"}, "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"},
+		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
+		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
+		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
+	} {
+		stored, err := Parse(write.markdown)
+		if err != nil {
+			t.Errorf("this build, at version %d, reading a stored document that holds %s: %v", version, write.what, err)
+			continue
+		}
+		_, err = ParseForWrite(write.markdown, plain)
+		if want[write.element].CreatableSince <= version {
+			if err != nil {
+				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
+			}
+		} else if refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"; !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want ErrSchema saying %q", version, write.what, err, refusal)
+		}
+		if _, err := ParseForWrite(write.markdown+"\nMore.\n", stored); err != nil {
+			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, write.what, err)
+		}
+	}
+}
+
+// checkWithoutCIRepo is a check CI proves that names no repository, and checkWithCIRepo is the same
+// check naming the repository acme/widgets in ci_repo.
+const (
+	checkWithoutCIRepo = ":::check{#k ci_check=\"go-checks\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
+	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
+)
+
+// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
+// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
+// stored check that names a repository and edits a document that holds one, and refuses a write
+// that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
+// reads and writes a check, but it cannot read or write one that holds ci_repo.
+func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at two versions.
+	const reads, creates = 14, 17
+	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
+	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
+		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
+
+	plain, err := Parse(checkWithoutCIRepo)
+	if err != nil {
+		t.Fatalf("read a check without ci_repo: %v", err)
+	}
+	stored, err := Parse(checkWithCIRepo)
+	if err != nil {
+		t.Fatalf("version %d reading a stored check carrying ci_repo: %v", reads, err)
+	}
+	if got := stored.Children[0].Attrs["ci_repo"]; got != "acme/widgets" {
+		t.Fatalf("version %d reads the stored check's ci_repo as %#v, want \"acme/widgets\"", reads, got)
+	}
+	refusal := `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`
+	if _, err := ParseForWrite(checkWithCIRepo, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("adding ci_repo to a document without it = %v, want ErrSchema saying %q", err, refusal)
+	}
+	if _, err := ParseForWrite(checkWithCIRepo, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("writing a check carrying ci_repo into no document = %v, want ErrSchema saying %q", err, refusal)
+	}
+	if _, err := ParseForWrite(strings.Replace(checkWithCIRepo, "The build passes.", "The build and its tests pass.", 1), stored); err != nil {
+		t.Errorf("editing a document that already holds ci_repo: %v", err)
+	}
+	restore()
+
+	const before = reads - 1
+	restoreOlder, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreOlder)
+	if _, declared := attribute.Versions(); declared {
+		t.Fatalf("a build at version %d declares ci_repo, which version %d adds", before, reads)
+	}
+	if _, err := Parse(checkWithoutCIRepo); err != nil {
+		t.Errorf("version %d reading a check without ci_repo: %v", before, err)
+	}
+	if _, err := ParseForWrite(checkWithoutCIRepo, nil); err != nil {
+		t.Errorf("version %d writing a check without ci_repo: %v", before, err)
+	}
+	if _, err := Parse(checkWithCIRepo); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "ci_repo") {
+		t.Errorf("version %d reading a stored check carrying ci_repo = %v, want ErrUnknownElement naming ci_repo", before, err)
+	}
+	if _, err := ParseForWrite(checkWithCIRepo, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "ci_repo") {
+		t.Errorf("version %d writing a check carrying ci_repo = %v, want ErrUnknownElement naming ci_repo", before, err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("version %d validating the stored check carrying ci_repo = %v, want ErrUnknownElement", before, err)
 	}
 }
 
