@@ -47,13 +47,7 @@ var seededMemory = storetest.Built{
 			}
 			var err error
 			issue, err = createSeedIssue(handler, `{"project":"MEM","title":"Memory bound"}`)
-			if err != nil {
-				return err
-			}
-			if issue.Key == "" {
-				return errors.New("POST /api/v1/issues returned no issue key")
-			}
-			return nil
+			return err
 		})
 		if err != nil {
 			return err
@@ -129,19 +123,19 @@ func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseR
 	return answer
 }
 
+// createSeedIssue creates an issue through the seed router. It fails, naming the answer's status
+// and body, unless that answer is a 201 whose body decodes and names the key and primary document.
 func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {
 	created := postMemorySeed(handler, "/api/v1/issues", body)
 	var issue createdIssue
-	var err error
-	if created.Code != http.StatusCreated {
-		err = fmt.Errorf("POST /api/v1/issues: status %d body %s", created.Code, created.Body.Bytes())
-	} else if decodeErr := json.Unmarshal(created.Body.Bytes(), &issue); decodeErr != nil {
-		err = fmt.Errorf("decode /api/v1/issues: %w", decodeErr)
+	var decodeErr error
+	if created.Code == http.StatusCreated {
+		decodeErr = json.Unmarshal(created.Body.Bytes(), &issue)
 	}
-	if err != nil || issue.PrimaryArtifactID == "" {
-		issue.seedReply = &response{status: created.Code, body: created.Body.Bytes()}
+	if created.Code != http.StatusCreated || decodeErr != nil || issue.Key == "" || issue.PrimaryArtifactID == "" {
+		return createdIssue{}, errors.Join(fmt.Errorf("POST /api/v1/issues: status %d body %.300s", created.Code, created.Body.Bytes()), decodeErr)
 	}
-	return issue, err
+	return issue, nil
 }
 
 // memoryTemplate is a database snapshot with a typed result shared by callers of that key.

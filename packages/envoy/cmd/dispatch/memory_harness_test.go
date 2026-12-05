@@ -919,7 +919,7 @@ func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
 	if err != nil {
 		conn.Release()
 		if errors.Is(err, context.DeadlineExceeded) && time.Now().After(deadline) {
-			return nil, &blockIndexLeaseTimeout{deadline, p.outputTail()}
+			return nil, &blockIndexLeaseTimeout{output: p.outputTail()}
 		}
 		return nil, err
 	}
@@ -932,23 +932,22 @@ func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
 	}, nil
 }
 
+// blockIndexLeaseTimeout is the error of a window whose lease wait reached blockIndexLeaseWait,
+// with what the server had written by then.
 type blockIndexLeaseTimeout struct {
-	deadline time.Time
-	output   string
+	output string
 }
 
 func (*blockIndexLeaseTimeout) Error() string { return "the block-index lease timed out" }
 
+// reportMemoryWindowError reports err under the window's name: every error joined in it, and,
+// for a lease that timed out, the lease's own failure with the server's output first.
 func reportMemoryWindowError(t *testing.T, name string, err error) {
 	t.Helper()
 	var timeout *blockIndexLeaseTimeout
 	if errors.As(err, &timeout) {
-		deadline := timeout.deadline
-		if time.Now().After(deadline) {
-			t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
-				docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)
-			return
-		}
+		t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
+			docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)
 	}
 	if name == "" {
 		t.Error(err)
@@ -1386,9 +1385,6 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 type createdIssue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
-
-	// seedReply keeps the raw answer when the quoted issue cannot use its primary document.
-	seedReply *response
 }
 
 // createIssue creates an issue of the memory harness's project whose spec is spec, past the

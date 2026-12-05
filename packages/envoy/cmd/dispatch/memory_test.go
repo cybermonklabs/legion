@@ -420,8 +420,8 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 		err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
 			var err error
 			issue, err = createSeedIssue(handler, `{"project":"MEM","title":"Quotes","spec":"Before.\n"}`)
-			if err != nil || issue.PrimaryArtifactID == "" {
-				return fmt.Errorf("create the quoted issue: status %d body %.300s", issue.seedReply.status, issue.seedReply.body)
+			if err != nil {
+				return fmt.Errorf("create the quoted issue: %w", err)
 			}
 			return nil
 		})
