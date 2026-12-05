@@ -35,6 +35,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   legacyDispatchIssueSubject,
   type SessionAnswer,
+  SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import {
@@ -15640,10 +15641,20 @@ console.log(JSON.stringify(args));
       };
 
       test("runs the line itself: the host is never handed it, and all three answers carry it", async () => {
+        const registrations: unknown[] = [];
         const { agent, delivered, fixture, inputs, replied, replies, sends } =
           await bootShellSession("shell-command-ran", {
             accept: () => ({ accepted: true, body: "!printf hi" }),
+            dispatch: (url, init) => {
+              if (url.pathname === "/v1/interests/subscribe") {
+                registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
+              }
+              return undefined;
+            },
           });
+        expect(registrations).toContainEqual(
+          expect.objectContaining({ capabilities: ["aside", "steer", SHELL_INPUT_CAPABILITY] })
+        );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-ran"));
         await delivered(1);

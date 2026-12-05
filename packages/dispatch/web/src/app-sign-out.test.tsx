@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import {
   act,
@@ -37,6 +37,12 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+// A live draft belongs to an open view, so the rows open its row (`LiveViews.keepOpen`); the
+// list it is kept in for a reload is the tab's, which no other row of this file reads.
+afterEach(() => {
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
 });
 
 /** A message the tabs of this browser post to each other, naming `login`, from whichever tab. */
@@ -107,6 +113,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await waitFor(() => expect(tab.told).toContainEqual(expect.objectContaining({ here: true })));
     const live = liveViewsOf(app.queryClient);
     act(() => {
+      live.keepOpen(LIVE_SESSION);
       live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
       live.startAttachments(LIVE_SESSION, 1);
     });
@@ -297,6 +304,7 @@ test("after another person's sign-in, a reload of the same tab brings back none 
       });
       setAnswerDraft("ask-1", "Alice's unsent answer");
       setReplyDraft("ask-1", { text: "Alice's unsent ask reply", writtenSettled: true });
+      live.keepOpen(LIVE_SESSION);
       live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
       live.startAttachments(LIVE_SESSION, 1);
     });

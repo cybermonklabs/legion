@@ -71,7 +71,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import { type LivePlace, useLiveViews } from "./live-views";
+import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
@@ -162,13 +162,19 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
+  <MarkdownBody
+    markdown={useFrameCoalesced(text)}
+    preservePaintedNodes
+    softBreaks="line"
+    surface="agent-turn-text"
+  />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
     <MarkdownBody
       markdown={useFrameCoalesced(text)}
+      preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-reasoning"
     />
@@ -224,27 +230,24 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
-  if (actor !== undefined) {
-    return (
-      <div
-        className={`mt-4 max-w-[80%] rounded-xl border px-3 py-2 text-sm ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-message-other"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          <AgentName actor={actor} inline />
-          {issue === undefined ? null : ` · ${issue}`}
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
-      </div>
-    );
-  }
+  // Attribution can arrive or disappear after the row is painted. Keep the body in the same
+  // subtree, and change only the alignment, bubble style and byline.
   return (
-    <div className="mt-4 flex justify-end" data-message-id={turn} data-testid="agent-message-user">
+    <div
+      className={actor === undefined ? "mt-4 flex justify-end" : "mt-4"}
+      data-message-id={turn}
+      data-testid={actor === undefined ? "agent-message-user" : "agent-message-other"}
+    >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}`}
       >
+        {actor === undefined ? null : (
+          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+            <AgentName actor={actor} inline />
+            {issue === undefined ? null : ` · ${issue}`}
+            <EditedMark at={edited} deleted={deleted} />
+          </p>
+        )}
         <CorrectedParts deleted={deleted} />
       </div>
     </div>
@@ -700,19 +703,22 @@ export function AgentThread({
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
   // Finish in the session's draft even if its composer went to sleep while the file was out.
+  // Each press carries this opening of the view, so a Close in the meantime takes its reference.
   const views = useLiveViews();
+  const attachmentTarget = views.attachmentTarget(sessionId);
   const attachmentsPending = useSyncExternalStore(views.subscribe, () =>
     views.pendingAttachments(sessionId)
   );
   const interrupted = useSyncExternalStore(views.subscribe, () =>
     views.hasInterruptedAttachment(sessionId)
   );
-  const upload = useDraftUploadWithCounter({
-    add: (count) => views.startAttachments(sessionId, count),
+  const upload = useDraftUploadWithCounter<AttachmentTarget>({
+    add: (count, target) => views.startAttachments(sessionId, count, target),
     pending: attachmentsPending,
-    settle: (reference) =>
+    settle: (reference, target) =>
       views.finishAttachment(
         sessionId,
+        target,
         reference === undefined ? undefined : (text) => appendToDraft(text, reference)
       ),
   });
@@ -835,8 +841,8 @@ export function AgentThread({
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
           // makes the form a drop target at all - without it the browser opens the file.
           onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => upload.drop(event, { session: sessionId })}
-          onPaste={(event) => upload.paste(event, { session: sessionId })}
+          onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
+          onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
           // Where both ways out of this box arrive - the button's press and Enter, which
           // assistant-ui's input turns into this form's own submit - so this is the one place an
           // upload holds the message. The composer root sends only if this handler has not
@@ -852,7 +858,9 @@ export function AgentThread({
           <input
             hidden
             multiple
-            onChange={(event) => upload.selectFiles(event, { session: sessionId })}
+            onChange={(event) =>
+              upload.selectFiles(event, { session: sessionId }, attachmentTarget)
+            }
             ref={fileInputRef}
             type="file"
           />
