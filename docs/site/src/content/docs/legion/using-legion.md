@@ -154,7 +154,8 @@ onto the default branch.
 
 ## Merge
 
-When the task's steps and the retro have passed, the merger merges the pull request itself. It
+When the task's steps and the retro have passed, the merger merges each pull request of the issue
+itself, a linked one only where an approval stands at its head. It
 merges as the implement App, at the head it read, which it names as the head GitHub must match. It
 writes the squash commit's message itself — the pull request's title and number, and an empty
 body — so GitHub's own default, which joins every commit message of the branch, never puts
@@ -166,7 +167,8 @@ only you can give is waited for. Legion turns auto-merge on nowhere, approves no
 your behalf and changes nobody's right to merge.
 
 The merge does not close the issue by itself. Once GitHub reports the pull request merged, the
-issue moves to `verifying`, with the status `testing`, and holds no slot. It closes when each check
+issue moves to `verifying`, with the status `testing`, and holds no slot. While another pull
+request of the issue holds its close, it waits in `merging` instead. It closes when each check
 of its Verification document passes at the newest merge, its production check passes where your
 project runs one, no issue or open child beneath it is in the workflow, no defect waits and no
 next change is open. So a root with work still running beneath it waits there until the rest of
@@ -242,4 +244,4 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. |
-| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: the pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |
+| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

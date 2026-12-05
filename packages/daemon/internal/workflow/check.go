@@ -58,6 +58,10 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
+// merge is the merge of the issue's set whose check this is (dispatch://INFRA-5910 D6): the
+// snapshot the move into verifying wrote (keepMergeOfRun), which the read in verifying and the end
+// of a next change hand it, the merge a leave chooses (checkMergeAtLeave, through carriedMerge), or
+// the later merge that carries a stacked merge on (openStackedChecks).
 // One check for each generation and merge (D6): where the issue's check is of its generation and of
 // this merge (checkOfMerge), open or closed, nothing opens. A check of another merge or of an
 // earlier generation,
@@ -113,23 +117,27 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 	return e.startLook(ctx, tx, issue, &check, wakeMerge, merge.SHA, false)
 }
 
-// mergeOf is the merge a merged issue's check reads: the merge snapshot on the issue's row, or
-// where an issue merged before the snapshot was kept, its merged pull request's row.
-func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
-	if issue.Merge.Merged() {
+// mergeOf is the merge a merged issue's check reads of pr, a merged pull request of its set: the
+// merge snapshot on the issue's row where it names pr (the same repository, under the configured
+// renames, and number), which keeps the merge as its own report gave it, and pr's row otherwise:
+// where the issue merged before the snapshot was kept, and where the snapshot names another merge
+// of the set, or an earlier run's (dispatch://INFRA-5910 D6), so the check is always pr's.
+func (e *Engine) mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
+	if issue.Merge.Merged() && issue.Merge.Number == pr.Number && e.sameRepository(issue.Merge.Repo, pr.Repo) {
 		return issue.Merge
 	}
-	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
+	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo, MergedAt: pr.MergedAt}
 }
 
 // carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
 // carries issue's change into a base that is not another issue's branch, the default branch or a
-// base of the project's own (stackedCheckPath.carrier): the issue's own merge (mergeOf) where
-// carrier is the issue's own pull request, which merged into such a base, and carrier's merge
-// where a later merge of a base the issue merged into carried it there.
-func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
+// base of the project's own (stackedCheckPath.carrier): the issue's merge of carrier (mergeOf)
+// where carrier is a pull request of the issue's set, the issue's own included, which merged into
+// such a base, and carrier's merge where a later merge of a base the issue merged into carried it
+// there.
+func (e *Engine) carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
 	if carrier.Issue == issue.Key {
-		return mergeOf(issue, carrier)
+		return e.mergeOf(issue, carrier)
 	}
 	return record.Merge{Number: carrier.Number, Head: carrier.HeadSHA, SHA: carrier.MergeSHA, Base: carrier.Base, Repo: carrier.Repo,
 		MergedAt: carrier.MergedAt}
@@ -312,7 +320,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	if view := viewSentence(issue); view != "" {
 		text.WriteString(view + "\n")
 	}
-	fmt.Fprintf(&text, "Repository %s, pull request #%d, merge commit %s. Look %d, woken by %s.", check.Repo, check.Number, merge, check.Looks, wokenBy(cause, detail))
+	fmt.Fprintf(&text, "Repository %s, pull request %s, merge commit %s. Look %d, woken by %s.", check.Repo, prName(check.Repo, check.Number), merge, check.Looks, wokenBy(cause, detail))
 	openedAt := check.OpenedAt.UTC().Format(time.RFC3339Nano)
 	fmt.Fprintf(&text, " The check opened at `%s`: your report names it with check_opened_at `%s`.",
 		openedAt, openedAt)

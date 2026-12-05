@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -40,7 +41,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 3, Entry: 3},
 		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2, CompletedAt: done},
 	}}
-	row, owed, err := PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleTester)
+	row, owed, err := PhaseWorkerOwedTurn(context.Background(), store, ghrepo.Renames{}, nil, issue, claim.RoleTester)
 	if err != nil {
 		t.Fatalf("PhaseWorkerOwedTurn(tester): %v", err)
 	}
@@ -48,7 +49,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 		t.Fatalf("PhaseWorkerOwedTurn(tester) = the row on entry %d at place %d, owed %t; want the row on entry 3 at place 3, owed its turn",
 			row.Entry, row.StepPlace, owed)
 	}
-	row, owed, err = PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleReviewer)
+	row, owed, err = PhaseWorkerOwedTurn(context.Background(), store, ghrepo.Renames{}, nil, issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatalf("PhaseWorkerOwedTurn(reviewer): %v", err)
 	}

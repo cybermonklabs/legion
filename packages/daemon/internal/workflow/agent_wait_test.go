@@ -547,7 +547,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerTesterFailed, "")
 				}},
-			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Tester's verdict: fail. Pull request: #42.",
+			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Tester's verdict: fail. Pull request: sjawhar/legion#42.",
 			handoffs: 1,
 		},
 		{
@@ -557,7 +557,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerReviewRejected, changesBody)
 				}},
-			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Pull request: #42. Reason: " + changesBody,
+			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Pull request: sjawhar/legion#42. Reason: " + changesBody,
 			handoffs: 1,
 		},
 		{
@@ -566,7 +566,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					ownersMoveBack(t, pool, engine, key, "w", "the owner sends the work back")
 				}},
-			told: " Pull request: #42. Reason: the owner sends the work back.",
+			told: " Pull request: sjawhar/legion#42. Reason: the owner sends the work back.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

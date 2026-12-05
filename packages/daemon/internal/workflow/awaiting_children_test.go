@@ -848,8 +848,9 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 		stacked bool
 		named   string
 	}{
-		{name: "one merged into main and one into another issue's branch", stacked: true, named: cwChild + " (pull request #43)"},
-		{name: "both merged into main", named: cwChild + " (pull request #43), " + sibling + " (pull request #44)"},
+		// Each pull request is named by its repository and number (dispatch://INFRA-5910 D1).
+		{name: "one merged into main and one into another issue's branch", stacked: true, named: cwChild + " (pull request sjawhar/legion#43)"},
+		{name: "both merged into main", named: cwChild + " (pull request sjawhar/legion#43), " + sibling + " (pull request sjawhar/legion#44)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

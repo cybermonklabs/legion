@@ -130,6 +130,9 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //     its pull request #45 is open.
 //   - openCheckIfMerged, on the pull request a leave reads for it (openCheckOfMerge): no
 //     production check opens, and once #45 merges one opens on #45.
+//   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
+//     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
+//     as the issue's, as the boot's sweep does.
 //   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
 //     open pull request, and is not once #45 merges.
 //   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
@@ -199,7 +202,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 				if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
 					t.Fatalf("a done of LEGION-209 while #45 is open opened the production check %+v, want none", check)
 				}
-				want := "LEGION-209 is done. Its pull request #45 is open"
+				want := "LEGION-209 is done. Its pull request sjawhar/legion#45 is open"
 				if closed := noticesOfKind(t, m.pool, "LEGION-209", "child-closed"); len(closed) != 1 || closed[0].Reason != want {
 					t.Fatalf("the child-closed notices of LEGION-209 are %+v, want one reading %q", closed, want)
 				}
@@ -222,6 +225,23 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Number != 45 || check.MergeSHA != "merge-45" {
 					t.Fatalf("the production check of LEGION-209 = %+v, want one on #45 at merge-45", check)
 				}
+			},
+		},
+		{
+			reader: "closeAwaitingMerge",
+			open: func(t *testing.T, m mergingIssue) {
+				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
+					return err
+				})
+				m.assertMerging(t)
+			},
+			merged: func(t *testing.T, m mergingIssue) {
+				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
+					return err
+				})
+				m.assertVerifyingOnB(t)
 			},
 		},
 		{
@@ -273,7 +293,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 					LookID: "LOOKIDOFANEARLIERRUN000001", LookIDLook: 1, LookIDOpenedAt: checkOpened, OpenedGeneration: 2,
 				})
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus)
+					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus, nil)
 				})
 				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun {
 					t.Fatalf("the check of an earlier run after a done of LEGION-209 while #45 is open = %+v, want it closed as not run", check)
@@ -315,7 +335,7 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var finished bool
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) (err error) {
-		finished, err = PhaseFinished(ctx, m.engine.store, tx, child)
+		finished, err = PhaseFinished(ctx, m.engine.store, m.engine.RepositoryRenames(), tx, child)
 		return err
 	})
 	return finished
@@ -374,7 +394,7 @@ func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	var pr *record.PullRequest
 	var why string
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		_, pr, why, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", 45, "head-b")
+		_, pr, why, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
 		return err
 	})
 	return pr, why

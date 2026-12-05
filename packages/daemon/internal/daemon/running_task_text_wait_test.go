@@ -42,7 +42,7 @@ func mergedOpening(parent string) string {
 // workflow's returnTask adds it after the owner's part: a space, the sentence (mergedOpening,
 // workflow's mergedChildren) and a full stop.
 func mergedDuringTheWait(parent, child string, number int) string {
-	return fmt.Sprintf(" %s%s (pull request #%d).", mergedOpening(parent), child, number)
+	return fmt.Sprintf(" %s%s (pull request %s#%d).", mergedOpening(parent), child, liveRepo, number)
 }
 
 // holdsTextThen fails the test unless task ends with want as the text of its owner's part, between
