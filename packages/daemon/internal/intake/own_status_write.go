@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -70,4 +72,56 @@ func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, eventID, projec
 		return nil, fmt.Errorf("apply Dispatch's answer to the daemon's write of %s %s: %w", written.Key, written.Status, err)
 	}
 	return result.Refusal, nil
+}
+
+// StatusSendAllowed checks the lease and count after waits and Dispatch reads, under the
+// same lock that applies facts. It records an attempt only if the row can send. A drop
+// prevents a new send but cannot withdraw a request that Dispatch already received.
+func StatusSendAllowed(ctx context.Context, pool store.TxPool, records record.Store, row record.OutboxRow,
+	payload record.StatusWrite, readStatus string, attempt *record.OutboxAttempt) (bool, error) {
+	if row.ID == 0 && !payload.CallFenced() {
+		return true, nil
+	}
+	var allowed bool
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		if row.ID != 0 {
+			var err error
+			allowed, err = records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+			if err != nil || !allowed {
+				return err
+			}
+		}
+		if payload.TracksCount || row.ID == 0 {
+			status, owner, found, err := records.StatusForSend(ctx, tx, row.Issue)
+			if err != nil {
+				return err
+			}
+			switch {
+			case !payload.CallFenced():
+				// A tracked phase write cannot send after losing its count, including
+				// when the daemon no longer records the issue.
+				allowed = found && owner == row.ID
+			case !found:
+				allowed = true
+			case row.ID == 0:
+				// An unqueued status request may not replace an already-counted newer stop.
+				allowed = status == payload.Status || status != readStatus || !record.OutOfWorkflow(status)
+			case owner > row.ID:
+				// A phase move does not replace the caller's decision. A later caller does.
+				hasCall, err := records.OutboxRowHasCall(ctx, tx, owner)
+				if err != nil {
+					return err
+				}
+				allowed = !hasCall
+			}
+		}
+		if allowed && row.ID != 0 && attempt != nil {
+			return records.PutOutboxAttempt(ctx, tx, row.ID, row.LeaseToken, *attempt)
+		}
+		return nil
+	})
+	return allowed, err
 }

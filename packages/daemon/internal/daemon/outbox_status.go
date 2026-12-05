@@ -1745,54 +1745,9 @@ func crossesWorkflow(payload record.StatusWrite, shown string) bool {
 }
 
 // statusSendAllowed checks the lease and count after waits and Dispatch reads.
-// A dropped row sends nothing (ruling b3757738, rule 1). A newer caller replaces
-// an older caller, but a newer workflow phase status alone does not. Tests can
-// use an unqueued row (ID zero), which still checks for a counted stop when fenced.
-// This cannot withdraw a request that Dispatch already received.
 func (r *outbox) statusSendAllowed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue, attempt *record.OutboxAttempt) (bool, error) {
-	if r.pool == nil || row.ID == 0 && !payload.CallFenced() {
+	if r.pool == nil {
 		return true, nil
 	}
-	var allowed bool
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		if row.ID != 0 {
-			var err error
-			allowed, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-			if err != nil || !allowed {
-				return err
-			}
-		}
-		if payload.TracksCount || row.ID == 0 {
-			status, owner, found, err := r.records.StatusForSend(ctx, tx, row.Issue)
-			if err != nil {
-				return err
-			}
-			switch {
-			case !payload.CallFenced():
-				// A tracked phase write cannot send after losing its count, including
-				// when the daemon no longer records the issue.
-				allowed = found && owner == row.ID
-			case !found:
-				allowed = true
-			case row.ID == 0:
-				// An unqueued status request may not replace an already-counted newer stop.
-				allowed = status == payload.Status || status != read.Status || !record.OutOfWorkflow(status)
-			case owner > row.ID:
-				// A phase move does not replace the caller's decision. A later caller does.
-				hasCall, err := r.records.OutboxRowHasCall(ctx, tx, owner)
-				if err != nil {
-					return err
-				}
-				allowed = !hasCall
-			}
-		}
-		if allowed && row.ID != 0 && attempt != nil {
-			return r.records.PutOutboxAttempt(ctx, tx, row.ID, row.LeaseToken, *attempt)
-		}
-		return nil
-	})
-	return allowed, err
+	return intake.StatusSendAllowed(ctx, r.pool, r.records, row, payload, read.Status, attempt)
 }

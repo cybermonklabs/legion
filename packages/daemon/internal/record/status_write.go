@@ -45,14 +45,9 @@ const (
 	// the ordinary rule of it, whether the issue is still in the workflow, would drop the row for
 	// being at the status it exists to undo.
 	ReassertStatusRow StatusRowKind = "reassert"
-	// CloseStatusRow is the daemon's own close of an issue: the done a merge or an architect's
-	// close_root writes, queued in the transaction that takes the record out of the workflow. The
-	// ordinary rule cannot judge it, for the reason the re-assert's cannot: one refusal — an
-	// agent's comment, a handoff record, or the done reason this row itself just posted — sends
-	// it to its retry, which would find the record already out of the workflow and drop the write
-	// that puts Dispatch there, leaving the issue open in Dispatch for good while the record stands
-	// closed and frees its slot. Its own rule asks the question that matters instead: the close
-	// still stands in the record at the generation the row names.
+	// CloseStatusRow is the daemon's own close of an issue: the done a merge or an
+	// architect's close_root writes. The close records no count before Dispatch
+	// shows it. Its own rule checks whether it stands at the recorded generation.
 	CloseStatusRow StatusRowKind = "close"
 )
 
