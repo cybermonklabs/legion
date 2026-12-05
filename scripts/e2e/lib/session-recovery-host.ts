@@ -291,16 +291,17 @@ export function hostProof(setup: HostSetup): HostProof {
     await waitFor("the real session consumer to acknowledge every pending frame", () =>
       drained(session)
     );
-    // The live view shows the person the outcome: the Send's row says it was delivered, and no
-    // failure notice remains. The row's receipt reaches the page with the sender's settled event.
+    // The live view shows the person the Send as delivered. It draws a Send its session's own
+    // stream carries as that conversation row, with no notice, and a Send the stream does not
+    // carry as the stored message with its receipt's notice ("Delivered to the session's
+    // conversation."). Either way, no Waiting, Not delivered or Failed notice may remain.
     await waitFor("one visible native Send that the live view shows as delivered", async () => {
       const row = page.getByTestId("agent-message-user").filter({ hasText: token });
       return (
         (await row.count()) === 1 &&
-        (await row.getByText(/Not delivered:/).count()) === 0 &&
         (await row
-          .getByText("Delivered to the session's conversation.", { exact: true })
-          .count()) === 1
+          .getByText(/Not delivered:|Failed:|Waiting for the session to confirm/)
+          .count()) === 0
       );
     });
     requireCondition(counts(token).users === 1, "the Send acquired a second native user row");
