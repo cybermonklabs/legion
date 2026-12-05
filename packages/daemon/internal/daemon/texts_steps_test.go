@@ -17,8 +17,9 @@ import (
 
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, the sentence an earlier release sent, as the Go literal of its builder, with a format
-// verb (%s, %[1]s or %d, and … stand for any text), and the readers, by role and joined by
-// commas, where "architect" stands for the root's architect and a child's alike.
+// verb (%s, %[1]s or %d, and … stand for any text), and the readers, joined by commas: a role,
+// where "architect" stands for the root's architect and a child's alike, or "architect (root)" or
+// "architect (child)" for one of them, whose prompts are composed apart.
 type goldenStep struct {
 	kind     texts.Kind
 	sentence string
@@ -40,8 +41,7 @@ const goldenWorkspaceAfterRelease = "The idle release does not take a pod whose 
 // goldenUnpushedCommits is the command that lists every commit on a working copy or a bookmark
 // that origin does not hold, of which idle-release-declined and pod-kept name the first by id and
 // count the others (more_commit_ids). The command is the same in every text of the two kinds, so
-// it is a step that their readers' prompts give (go/architect-common.md, go/worker-common.md), as
-// the architect decided (dispatch://INFRA-3686/comment/40f9e77a-5761-4d12-ae06-c1a7a8886b65). It is
+// it is a step that their readers' prompts give (go/architect-common.md, go/worker-common.md). It is
 // built from workspace.WorkRevset, the work that the read counts, so its rows of goldenSteps
 // change with the revset, and the reviewer reads those prompts against the command of each row.
 const goldenUnpushedCommits = "jj log -r '" + workspace.WorkRevset + "' --no-graph"
@@ -55,8 +55,10 @@ const goldenOtherProjectChild = "A child of another project is not yours to rele
 
 // goldenSteps is the table of every step taken out of a daemon text, for each of its readers. The
 // reviewer reads each row's step against the prompt of each reader the row names; no test reads a
-// prompt. TestNoGoldenSampleHoldsASentenceTakenOutOfAText holds the daemon's own output to the
-// table: no golden sample says the sentence of a row.
+// prompt. TestEveryStepRowIsOfAKindTheListGivesItsReaders holds each row to the daemon's one list:
+// its kind is on the list and goes to each reader the row names.
+// TestNoGoldenSampleHoldsASentenceTakenOutOfAText holds the daemon's own output to the table: no
+// golden sample says the sentence of a row.
 var goldenSteps = []goldenStep{
 	{texts.PhaseAssignment, " Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "planner, implementer, tester, reviewer, merger"},

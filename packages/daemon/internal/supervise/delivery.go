@@ -2610,10 +2610,10 @@ func (c Claim) sentAgain(d Delivery) bool {
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
-// names the session that was left behind and why, in the words the claim recorded, and the branch
-// of the delivery's task (d.BranchOf(c.Issue)), which outlives a session. The controller is given
-// no branch, since it works no checkout. What the agent reads next, the handoff records among it,
-// is its role prompt's.
+// names the session that was left behind and why, in the words the claim recorded, and branch, the
+// branch of the delivery's task (Delivery.BranchOf), which outlives a session. The controller is
+// given no branch, since it works no checkout. What the agent reads next, the handoff records
+// among it, is its role prompt's.
 //
 // ofAnotherAgent is whether the session was another agent's than the one the claim records now
 // (AbandonedSession.OfAnotherAgent): the agent it is told to is new on its step, so the note says
@@ -2635,9 +2635,6 @@ func AbandonedSessionNote(issue string, role claim.Role, branch, session, why st
 		Why:      validText(why),
 	}
 	if role != claim.RoleController {
-		if branch == "" {
-			branch = claim.IssueBranch(issue)
-		}
 		note.Branch = branch
 		note.OfAnotherAgent = ofAnotherAgent
 	}

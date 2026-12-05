@@ -332,13 +332,13 @@ func unreadReason(failed error) string {
 // readError is a failed workspace read's error as the daemon keeps it, in a notice, a hold record
 // and a log line: the far side's text, bounded keeping both its ends (storetext.FarSideErrorEnds),
 // since the process that made the read cut its middle out and kept its end for its note on a git
-// lock (shimwire.CutAnswerError, the Legion reviewer's point 6 on R6's review fixes), and quoted
+// lock (shimwire.CutAnswerError), and quoted
 // (strconv.Quote). The text is the pod's: jj's words about files a role writes, or a path a role
 // wrote that the guard refusing the read names (workspace's sharedRepository). A notice carries it
 // in its `read_error` field (texts.WorkspaceKeptRecord, texts.WorkspaceTakenRecord, which carry no
 // reason) to the issue's architect and, in its place, to the controller, which relays the notice's
 // fields and quotes `read_error` as the pod's text, so it goes as one quoted string, which no line
-// of it can leave (the Legion reviewer's point 14).
+// of it can leave.
 func readError(failed error) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
 }

@@ -518,11 +518,11 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 // A failed claim of the one task of a plan of one holds that task, and its issue with it, since no
 // other task runs: task a, `implementer reviewer`, at its review. The claim of its reviewer fails:
 // a is held at its review for the failed claim, the issue stands held, and the owner's held notice
-// names no task, since the plan holds no choice of them (heldSummary): its summary is empty, as a
-// run with no plan rows says.
+// names no task, since the plan holds no choice of them (heldNoticeTask): its `task` and `step`
+// fields are absent, as for a run with no plan rows.
 //
 // The fault it catches is a held notice of a plan of one task that names the task (its control:
-// textNamesTask true for every plan with rows, so the summary reads `task a, step 2`).
+// textNamesTask true for every plan with rows, so the notice carries `task` a and `step` 2).
 func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -36,7 +36,8 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // task's returns name the task whatever the plan's count of tasks, for every run with plan rows:
 // the notices and the prompts (noticeTask) and the messages on the issue (taskSentence). Every
 // other reader of the plan's count of tasks decides something only for a plan of several tasks, so
-// before tasks: whom a work-back hook prompts (hookReachesTaskAlone), where a wait on children
+// a plan of one task, and a run with no plan rows, go where they went before tasks: whom a
+// work-back hook prompts (hookReachesTaskAlone), where a wait on children
 // keeps the start it holds (waitsByTask), which steps a CI settlement tells and wakes
 // (settlementReach), where a completion is keyed and judged (api's handoffPosition), which task's
 // branch the start read looks a missing pull request up on (record's

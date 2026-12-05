@@ -457,7 +457,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		}
 		// The controller writes a root's backlog only on a person's word. The notice carries no order
 		// of its own, so it names the restart alone (owner_restart); the controller's prompt says to
-		// ask whether to park the root (prompts' TestAFailingOwnerIsStoppedByAskingAPersonWhetherToParkIt).
+		// ask whether to park the root.
 		if died[0].Reason != "" {
 			t.Fatalf("failure %d told the reason %q, want the restart as the field owner_restart alone", n, died[0].Reason)
 		}

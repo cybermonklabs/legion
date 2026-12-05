@@ -9,15 +9,14 @@ import (
 )
 
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
-// tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
-// sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. A run with no plan rows has no task to name, and its notice and
-// prompts name none (the twin below).
+// tell names the task: the architect's pr-blocked notice at review_round_cap and each prompt a
+// work-back hook sends carry the task in their `task` field (noticeTask), since a run with plan
+// rows can hold more than one task and the owner must know which one went round. A run with no
+// plan rows has no task to name, and its notice and prompts carry no `task` (the twin below).
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
-// cannot say whose review went round. Its control is taskLabel answering "" for every run, under
-// which the notice reads `Issue reached review_round_cap=3: …` and the prompt is the hook's own
-// text alone.
+// cannot say whose review went round. Its control is noticeTask answering "" for every run, under
+// which the notice and the prompt carry no `task` field.
 func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
