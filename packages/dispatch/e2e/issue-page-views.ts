@@ -3464,11 +3464,19 @@ function recordActsInPage(pendingAttribute: string): void {
         }
       }
     }
+    // A press's hit tests (`rowsInViewport`, about a hundred `elementFromPoint` calls) run only once
+    // the target view has drawn a row in the document: before that no row of it can be on the
+    // screen, and each test over the view being left made every frame a long task, from the
+    // press's first click (the menu's, below 1280 px) on, so the press's own click waited out the
+    // rest of a frame of the recorder's (INFRA-6968's SPEC390-DIAG Job).
+    const target = act === null ? undefined : ROWS[act.target];
     if (
       act !== null &&
       act.kind === "press" &&
       act.start !== null &&
       act.seen === null &&
+      target !== undefined &&
+      document.querySelector(target) !== null &&
       rowsInViewport(act.target).length > 0
     ) {
       const mine = act;
