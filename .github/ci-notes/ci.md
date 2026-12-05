@@ -1,8 +1,9 @@
 # Notes for the CI router
 
 The derivations and the history of the CI router, `.github/workflows/ci.yaml`, and of how its
-`changes` job selects jobs and targets with Bazel. Each `# why:` line of ci.yaml names the section
-below that holds the derivation or the record its step, its job or its key rests on. In ci.yaml a
+`changes` job selects jobs and targets with Bazel. Each `# why:` line of ci.yaml names the notes
+section (in this file, or in .github/ci-notes/ci-caches.md) that holds the derivation or the
+record its step, its job or its key rests on. In ci.yaml a
 comment block of at most two lines stays where it is, beside the step or key it is about, until
 ci.yaml stands at the byte limit `.github/scripts/check-workflow-files.sh#LIMIT`: then a
 derivation of two lines moves here too, as that check's refusal says, and its place keeps a
@@ -15,9 +16,12 @@ where every one of these comments first stood.
 
 No file of this repository holds a hand-written path filter or a generated filter table. Every
 modelled test, check, build and harness is a Bazel target in a `BUILD.bazel` beside its code, and
-every job's runner shape is declared as one or more Bazel *units* in the `env:` of the sub-job
-that runs it (in `.github/workflows/ci-job-*.yaml`, `dispatch-browser.yaml`, or inline in
-`ci.yaml`): `BAZEL_UNIT` is `<ci.yaml job id>/<unit>[<legs>]` (default 1 leg) and `BAZEL_TARGETS`
+every job that runs a modelled check (all but changes, priority-conflicts, pr-title,
+private-names, changelog-fragments, cancel-started and ci-ok) declares its runner shape as one or
+more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
+calls, a `.github/workflows/ci-job-*.yaml` file, dispatch-browser.yaml, docs-site.yaml,
+worker-image.yaml or browser-image.yaml, or in a workflow that one calls; an inline job of
+`ci.yaml` may declare one too): `BAZEL_UNIT` is `<ci.yaml job id>/<unit>[<legs>]` (default 1 leg) and `BAZEL_TARGETS`
 its whitespace-separated Bazel target patterns (a leading `-` subtracts); a sub-job running more
 than one unit on the same runner declares `BAZEL_UNIT_<n>` / `BAZEL_TARGETS_<n>` for `<n>` from 2
 to 9. A job's own workflow-step files are declared as `//.github/ci/jobs:<job>_steps`, and a unit
@@ -53,14 +57,15 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   `bazel run //:gazelle -- -mode=diff` checks that every Go package's `BUILD.bazel` matches
   Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel
   test target (or its explicit exclusion list). A failure fails `lint`, which `ci-ok` requires.
-  Every other job waits on this job, and the two checks would be most of its run time (100 to
+  Every job but pr-title, private-names and cancel-started waits on this job, and the two checks
+  would be most of its run time (100 to
   104 s of 113 to 119 s, cold); `lint` sets Bazel up with its caches for its other checks already,
   so there they cost only their own run time, and `lint` waits on this job too, so a run ends no
   later.
 - `answer`: intersects the reached labels with each unit's patterns (marking a job whole when its
   `//.github/ci/jobs:<job>_steps` target was reached, and marking a single unit whole when one of
-  its own `//.github/ci/jobs:<name>_steps` targets was reached while deciding the job's other units
-  as before), splits each unit's sorted reached labels across its `[<legs>]` runners in contiguous
+  its own `//.github/ci/jobs:<name>_steps` targets was reached, while the job's other units run
+  their own reached targets), splits each unit's sorted reached labels across its `[<legs>]` runners in contiguous
   runs of equal count, writes one file per leg into the `bazel-reached` artifact
   (`<job>/<unit>.<leg>.txt`, or `whole` followed by the unit's patterns when run whole), writes each
   job's boolean output (the output ci-ok reads the job as selected by:
@@ -70,8 +75,11 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
   (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
 
-Each unit's sub-job checks `bazel_units` in its `if:` (and uses `bazel_units[<job>][<unit>]` as
-its legs matrix), sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
+A sub-job whose unit may be absent while its caller runs tests the unit's presence in
+`bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
+its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
+as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
+Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
 and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
 the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
@@ -100,7 +108,7 @@ the source, not which files a change touched.
 ## The Claude Envoy job's 12-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
-Two runs of the job on the change that moved it to Bazel restored neither Bazel cache (the repository cache and the disk cache both missed), so each fetched and built all its targets need.
+Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
 The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
@@ -109,7 +117,7 @@ their comment blocks stood in it.
 
 ## The router: every check a pull request or the merge queue runs
 
-The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; each job runs only when its output is true.
+The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
@@ -175,12 +183,12 @@ The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 19 i
 classes, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file
 but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those
 two is named for a check main's ruleset requires, where a skip is a passing required check, so each
-refuses such an attempt in a step of its own instead. `.github/scripts/ci-bazel-jobs.test.sh` and
-`bazel/test-inventory.sh` hold every test target and every Bazel unit to the workflows.
+refuses such an attempt in a step of its own instead. `bazel/test-inventory.sh` holds every test
+file to a Bazel test target, and `.github/scripts/ci-bazel-jobs.test.sh` every test target to a
+unit the workflows declare.
 A job split off another keeps its steps in that job's file instead: its caller passes
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
 actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
@@ -332,6 +340,7 @@ only test that tree again, and .github/workflows/ci-caches.yaml fills the Go cac
 instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
+selects every job there.
 A dispatch of any other branch selects what `bazel/affected.sh` reaches from that branch's merge
 base with main, as a merge group does, unless `every-job` is set
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
@@ -419,17 +428,17 @@ check-workflow-files.sh rule 16 holds its name and its `if:`
 (`.github/scripts/workflow_paths.py#merge_group_check_name` and
 `.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
 
-What a scheduled run ran is the list crb-coverage holds the Bazel targets to: `bazel/coverage-list.py`
-lists every test a run ran, every test the head's targets hold, and each test of the first that
-none of them holds. On a scheduled run of the jobs from before the cut-over, which upload
-go-test-events, bun-test-reports and harness-times, run from the root of a checkout at the head,
-with Bazel on PATH (its header says what each shape maps to).
+What a scheduled run ran is the list `bazel/coverage-list.py --compare` holds the Bazel targets to:
+`bazel/coverage-list.py` lists every test a run ran, every test the head's targets hold, and each
+test of the first that none of them holds. On a scheduled run whose jobs uploaded go-test-events,
+bun-test-reports or harness-times artifacts, run `--from-run` from the root of a checkout at the
+head, with Bazel on PATH (its header says what each shape maps to).
 Every job's log is read too: some tests are in no artifact, only in a step's log (a `go test`
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
 
 ```bash
-# The scheduled run to read (crb-coverage's is the first in which every job finished), by its id:
+# The scheduled run to read, by its id:
 gh run list -R cybermonklabs/legion -w ci.yaml -e schedule --json databaseId,createdAt,status,conclusion
 run=<its databaseId>
 dir=$(mktemp -d)
@@ -451,7 +460,7 @@ job that runs in every merge group), `deleted` (the head has no such file, packa
 the reason) or `MISSING` (with the reason), and exits 1 on any `MISSING`: a test no target of a
 unit holds is a test the merge groups stopped running. `--from-graph` also lists, as `target` lines
 under `no-unit`, each test target no job's unit names, which therefore runs in no job. A scheduled
-run after the cut-over uploads `bazel-bep-<job>-<unit>-<leg>` instead: `gh run download "$run" -p
+run uploads `bazel-bep-<job>-<unit>-<leg>`: `gh run download "$run" -p
 'bazel-bep-*'` and `bazel/coverage-list.py --from-bep "$dir"` list the tests its legs ran in the
 head list's form, so `--compare` of an earlier run's list against it says which of those tests that
 scheduled run ran.
@@ -482,7 +491,7 @@ The changes job's step "Read whether this run selects every job" decides the sco
 does so on a dispatch that names `two-builds-previous`, which selects the two-build job alone
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 On every other run it writes `every_job` empty, which an expression reads as false; it never writes
-`false`, a non-empty string an expression reads as true. Every output opens with
+`false`, a non-empty string an expression reads as true. Every output that selects a job or a step opens with
 `steps.scope.outputs.every_job && 'true' ||`, and every Bazel step is skipped when `every_job` or
 `two_builds_alone` is set. `.github/scripts/ci-router-outputs.test.sh` evaluates ci.yaml's own
 steps and outputs (`.github/scripts/ci_router_outputs.py`) and holds them to this: a dispatch of
@@ -512,7 +521,7 @@ The value is a JSON array of label names: `[]` is a pull request with no label, 
 
 One step reads the input: the changes job's step "Keep the event fields this job reads, and whether this run selects as a pull request" (`id: event`), which runs `bazel/bazel-select.sh event-fields`.
 It records `selects_as_pull_request` in the artifact `event-fields`: true on a `pull_request` event and on such a dispatch, whose `pull_request` field then holds the labels with no number and no base, and false on every other event, an approval's `pull_request_review` among them.
-It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate reads those and nothing else.
+It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate that asks whether the run selects as a pull request reads those (the quality-report check's post step also reads the event's head repository).
 The label terms of the slow suites' outputs and `dispatch_browser_pr` read `steps.event.outputs`, and every job after `changes` reads the job's output `pull_request`, as `needs.changes.outputs.pull_request`, or through `ci-ok-changes` in a called workflow.
 No expression of ci.yaml or of a workflow it calls tests `github.event_name == 'pull_request'` or reads the event's labels, but the base step's `if:` and the concurrency keys.
 Such a dispatch finds its base as any dispatch does (the commit `migration-base` names, else the merge base with main), and a dispatch of a branch has a concurrency group of its own, keyed on its ref.
@@ -539,9 +548,9 @@ It refuses a value that is no JSON array of label names too.
 A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
-`.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects as before.
+`.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
 Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
-It also holds the refusals, the three jobs' starts, and that no other gate reads the event's pull request or labels.
+It also holds the refusals, the three jobs' starts, and that no other gate tests `github.event_name == 'pull_request'` or reads the event's labels.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 
@@ -571,7 +580,7 @@ and a tag dispatch selects every job, about 100 of them, any of which can fail t
 The changes job's scope step writes `two_builds_alone=true` and `every_job` empty on a
 `workflow_dispatch` that names the input. Every Bazel step and "Say what decided each slow suite on
 this run" are skipped, `bazel/bazel-select.sh plan` chooses `two-builds`, and `answer` marks only
-`dispatch-two-builds` whole so every output reads false except `dispatch_two_builds` and
+`dispatch-two-builds` whole so every output that selects a job reads false except `dispatch_two_builds` and
 `dispatch_two_builds_go`, which read `steps.scope.outputs.two_builds_alone && 'true' ||` right
 after the every-job term. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
 `ci-ok (dispatch)` run as on any dispatch off main. The step refuses the input on a dispatch of
@@ -599,8 +608,8 @@ commit this run's change is measured against" finds the last two with
 check by the same rule.
 
 The `pull_request` event's own `base.sha` is not that commit. It is the commit the branch was cut
-from, older than the merge commit's first parent whenever main has moved since: in 98 of the 149
-pull-request runs created 2026-11-26 03:31-05:30 UTC. Measured against it, the diff to the merge
+from, older than the merge commit's first parent whenever main has moved since. Measured against
+it, the diff to the merge
 commit includes main's own commits since then, selecting jobs and targets the pull request never
 touched.
 ## The commit main pointed at before the push the bypass check read
@@ -897,15 +906,6 @@ The session message-wait suite, in a job of its own: it is the one test of the t
 that needs a database, and a Postgres service there would start one for every change
 that selects any of that job's harness steps.
 
-## One list for the test job's step gates
-
-History: before Bazel, each `*.test.sh` step of `test` and the guides layout step of
-`tooling-checks` had a filter of its own packed into one `matched_filters` JSON array output so
-`ci.yaml` stayed below 64,000 bytes. Under Bazel, every `*.test.sh` harness and the guides layout
-test is its own Bazel target in `test/test` or `tooling-checks/tooling-checks`, and
-`bazel/bazel-select.sh` writes only the reached targets into each job's `bazel-reached` file, so
-no `matched_filters` output or per-step `if:` gate exists.
-
 ## Why the browser image's build carries no label term
 
 The browser image's build. No label term, and none is wanted: the image is what the
@@ -916,8 +916,8 @@ ci-images job then refuses.
 ## The browser suite's two outputs, one per lane
 
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.
-Each lane's Bazel targets declare the inputs its Playwright projects read (the full lane also
-covers `packages/envoy/internal/cipher/store`). `dispatch_browser_pr` selects `dispatch-browser-pr`,
+Each lane's Bazel targets declare the inputs its Playwright projects read, and every lane's shard
+targets name the same `:e2e_data`. `dispatch_browser_pr` selects `dispatch-browser-pr`,
 which runs the `pull-request` lane's `@pr` rows on each selected push.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
@@ -927,8 +927,8 @@ requires the selected full lane to succeed and explains the subset's skip as cov
 not work deferred to the merge queue. If the selector runs every job whole, a labelled pull request
 selects the full lane alone.
 `dispatch_browser` selects `dispatch-browser`, which runs the full lane, a slow suite held back as
-the others are, with its own label `lane:dispatch_browser`. A job runs whole or not at all, so the
-two lanes are two jobs, and their checks carry the caller's id: `dispatch-browser-pr / shard (1)`
+the others are, with its own label `lane:dispatch_browser`. The two lanes are two jobs of ci.yaml,
+each with an output of its own, and their checks carry the caller's id: `dispatch-browser-pr / shard (1)`
 on an ordinary pull request; `dispatch-browser / shard (1)` when the full lane is selected, on a
 labelled pull request or in the merge queue.
 `.github/ci-notes/ci.md#what-the-lane-input-reads` says what each lane runs. The reference rows are
@@ -994,16 +994,15 @@ back on the pull request. A large pull request, where a slow failure in the queu
 and costs most, runs its slow suites once more before the queue, at the head a reviewer
 approves (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 
-Why a slow suite runs in the queue and not on every pull request that reaches it, measured on
-2026-11-27 (dispatch://INFRA-3862) over the merge groups of 2026-11-25 and 2026-11-26 (1,085 runs;
-289 pull requests merged) and 420 pull-request runs whose paths verdicts ci-ok logged: a merged
-pull request had 10.98 pull-request runs and 3.75 merge-group runs, rebuilds included. So every
+Why a slow suite runs in the queue and not on every pull request that reaches it: over two days of
+merge groups (1,085 runs; 289 pull requests merged) and 420 pull-request runs, a merged pull
+request had 10.98 pull-request runs and 3.75 merge-group runs, rebuilds included. So every
 slow suite cost fewer runner-minutes in the queue, counting the queue runs a failure threw away,
 than it would on the pull request: per merged pull request, envoy-go 80 in the queue against 265,
 envoy-go-race 82 against 119, dispatch-browser 101 against 567. A pull-request run that ran one
 of envoy's five unit suites reached its ci-ok in 33 minutes at the median (54 at the 90th
-percentile), a run of the fast jobs alone in 11 (22), and envoy-go's paths filter then selected 86% of
-pull-request runs. On a model of the queue's slot-hours, moving those five suites out of it would
+percentile), and a run of the fast jobs alone in 11 (22). On a model of the queue's slot-hours,
+moving those five suites out of it would
 have raised its ceiling by about 4% once their flaky tests are fixed (17 of the 27 queue failures
 they caused in those two days were of a pull request that later merged with no new commit), at
 that cost in runner-minutes and verdict time, and without the queue's run of them on the combined
@@ -1054,8 +1053,8 @@ it only reads.
 ## A citation names a symbol, never a line
 
 A line number names whatever line a later edit moves there, and nothing reads a citation of a
-file the citing change does not touch, so a line-number citation in the CI's own files drifted
-with the next merge that edited the cited file. A citation under .github
+file the citing change does not touch, so a line-number citation in the CI's own files drifts
+with the next merge that edits the cited file. A citation under .github
 is therefore one exact token on one line: a backtick, the path of a tracked file from the
 repository root as git ls-files prints it, a hash, a name, a backtick, as in
 `.github/workflows/ci.yaml#browser_image`. Several names are several tokens, each with its path.
@@ -1134,9 +1133,7 @@ output on where `bazel/bazel-select.sh` selected its job. The sixteen are `daemo
 running the others. The result it needs is that of a test that only that suite runs, or of a
 `ci_check` naming that job; the pull request's body names that need. Each term names its own
 label, so the label that turns a job on is written beside it and nowhere else, and the selector's
-term stays: a lane label never runs a suite the selector did not select. Between 19:40 and 21:35Z on
-2026-11-26 the slow suites took 13,072 of the 24,967 pull-request runner-minutes, and on Legion's
-branches 819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+term stays: a lane label never runs a suite the selector did not select.
 
 No label runs every slow suite. No output carries a `full-ci` term any more, so that label turns
 on nothing on a pull request. A pull request that needs a held-back suite before approval (for
@@ -1405,8 +1402,9 @@ and so reads the same files.
 rewrite the outputs the slow suites run behind. On a pull request without that label each of those
 is `false` whether Bazel reached its targets or not, so a reader of the boolean outputs alone
 cannot tell "Bazel did not reach it" from "the label is absent"; with `bazel_units` beside them
-ci-ok's report tells the two apart and says which (`.github/scripts/ci-ok.jq#selection`). It gates
-no job directly and needs no plumbing of its own: `toJSON(needs.changes)` carries every output of
+ci-ok's report tells the two apart and says which (`.github/scripts/ci-ok.jq#selection`). No gate
+of ci.yaml reads it, but the called workflows' jobs and steps gate on their units in it, and it
+needs no plumbing of its own: `toJSON(needs.changes)` carries every output of
 `changes`, so the ci-ok job, `ci-ok-report.sh`, and every called workflow already have it.
 
 A job a pull request held back did not run at this head, and ci-ok passes over its skip, so
@@ -1821,13 +1819,14 @@ Re-run every job in that case.
 
 The script harnesses and the Bun suites of `scripts/`, a slow suite the merge queue runs
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). Each
-`*.test.sh` harness and each `scripts/` Bun suite is its own Bazel target in the `test/test` unit
+harness and `scripts/` Bun suite the unit's patterns name (the `*.test.sh` harnesses of
+.github/scripts and bazel/ that no other job runs among them) is its own Bazel target in the `test/test` unit
 of `.github/workflows/ci-job-test.yaml`, so `bazel/affected.sh` selects only the targets a change
 reaches, and `.github/actions/bazel-test` runs those targets directly (with `gh_read_test` and
 `dispatch_browser_run_reads_test` tagged `exclusive` and `no-sandbox` so they run alone). When
 `changes` did not succeed, the job runs its unit whole
 (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). The plugin build, the changelog check, the
-guides' layout test, the lints and the typechecks that ran beside these tests are the
+guides' layout test, the lints and the typechecks are the
 `tooling-checks` job's, in the same file.
 
 The Go CPU record reader's harness (`//.github/scripts:go_cpu_record_test`) reads captured CI records and follows Go imports in fixture modules, so it reads no source of the live Envoy module, and a change to one does not reach it.
@@ -1848,13 +1847,14 @@ ci-ok-report step under its own id. A call runs the one job named for its caller
 reads `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
-hold that shape: each caller passes its own id, its job in the shared file carries
-`if: inputs.job == '<its id>'`, and its `BAZEL_UNIT` names the calling job id so
-`bazel/bazel-select.sh` maps each unit to the right caller.
+hold part of that shape: `bazel/bazel-select.sh units`, which ci-bazel-jobs.test.sh runs, holds
+each `BAZEL_UNIT` to name a job of ci.yaml that calls its file, so `bazel/bazel-select.sh` maps
+each unit to the right caller, and rule 16 holds each caller to a job of the shared file whose
+last step reports ci-ok under the caller's id; no check reads the `if:`.
 dispatch-browser.yaml has two callers in ci.yaml,
-dispatch-browser and dispatch-browser-pr, but every job of it runs under
-any of them: it takes the caller's id as `job` for its artifact names, its read of its own jobs
-and its report, never to pick a job
+dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job == ...`: the
+lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
+its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
 
 ## What the tooling-checks job runs
@@ -2055,11 +2055,10 @@ The reference rows: every Chromium row of the eleven spec files the reference fr
 Verification document names and the nine of the reading list's walk, with main's parse-count walk
 beside them (the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh). The
 pull-request lane runs only the few of those rows that carry `@pr`, so without these rows a change
-to the reference framework got the rest from a run by hand.
+to the reference framework would get the rest only from a run by hand.
 
 They run in the shard legs of dispatch-browser-pr, after that lane's own rows, on the same machine:
-one binaries job, one dashboard job and six runners serve both selections, where a job of their own,
-dispatch-references, started a second set of each. The second selection is a Playwright run of its
+one binaries job, one dashboard job and six runners serve both selections. The second selection is a Playwright run of its
 own, so its rows, its row lists and its blob report stay apart from the lane's. Its Bazel unit is
 `dispatch-browser-pr/references`, whose leg `<n>` runs `e2e_references_shard_<n>` in a step that
 follows the lane's own uploads, and the script clears what the lane's run left before it writes; its
@@ -2070,10 +2069,8 @@ own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs i
 (packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
 its own four stacks, which took 13 to 17 s on a leg.
 
-What it costs: as a job of their own, the rows took 1,199 to 1,226 job-seconds a run (binaries 55
-to 59 s, dashboard 60 to 77 s, six legs 1,034 to 1,057 s in all, merge 41 to 46 s); as the step of
-the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s in all in one run), with the
-merge job of their own below.
+What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
+in all in one run), with the merge job of their own below.
 
 Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
 the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
@@ -2085,8 +2082,9 @@ workflow pass: ci.yaml's dispatch-browser-pr job, and ci-ok through it, read no 
 required check runs is the repository owner's decision, and the `@pr` budget the pull-request lane is
 held to (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so these rows add
 rows to no check that gates. A red here does not block a merge: it is a reading for the author and
-the reviewer of the pull request. What gates these rows is the merge queue: every merge group runs
-the dispatch-browser job on the full lane, which holds every one of them, and ci-ok needs that job.
+the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
+change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
+same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
 
 Which changes start them. The unit's targets read what the lane's own do: every lane's shard
 targets name `:e2e_data` (packages/dispatch/BUILD.bazel), and `bazel query 'deps(//packages/dispatch:e2e_references_shard_1)
@@ -2094,7 +2092,7 @@ except deps(//packages/dispatch:e2e_pull_request_shard_1)'` names the target its
 else, as the same query the other way round does. So the first job reaches both units for the
 same changes, and no change starts the reference rows without the pull-request lane: they have no
 output in `changes`, no job in this file, no class of ci-ok's and no list of paths of their own,
-which would be a selector the router no longer has. A list of the files they read is their data,
+which would be a selector the router does not have. A list of the files they read is their data,
 which Bazel holds to the sources (`packages/dispatch/web/src/features/refs/surface-lists.test.ts`
 holds each covered writing box's file to it, and the spec files the arm names to files that exist).
 
@@ -2102,20 +2100,13 @@ Pull requests alone, and not beside the full lane: dispatch-browser-pr runs on a
 the merge queue's full lane holds these rows already, and a pull request that selects the full lane
 (`lane:dispatch_browser`) runs it in place of the pull-request lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
-holds every one of them. Before they shared the pull-request lane's legs, the job ran beside the
-full lane too, and measured over every pull-request run of `ci.yaml` of one day it ran
-in 495 attempts for 7,213 runner-minutes, 346 of those attempts (5,170 runner-minutes) beside the
-full lane, where it ran each row a second time and reported the full lane's own failures again
-under a check that gates nothing: it failed 275 jobs that day, 267 of them in such attempts. In each of the
-eleven attempts read row by row, one per pull request, every row it failed also failed on the full
-lane's `chromium` project, and the other 8 failures were the only browser reading of those rows,
-on two pull requests, neither a flake.
+holds every one of them.
 
-Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step keeps its 17, and
+Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step carries 18, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum). No job's
-`timeout-minutes` rose, and the new job carries 5.
+(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum).
+`merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
 `actions: read` the merge jobs' read of this run's jobs, and `checks: write` the lane's ci-ok report,
@@ -2170,11 +2161,10 @@ It hashes no other rendering: not Go's rendering of the engine's tree, and not
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. They shared a job with envoy-go-build's steps, and took 15.8
-minutes of its 21.5 at the median over the 695 pull-request runs of 2026-11-22; split out, they
-are a slow suite the merge queue runs, and the build and checks beside them stay on the pull request.
-The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
-restore), so no harness loses a tool it reads. Each harness is a Bazel target of the job's one unit
+and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
+build and checks run on the pull request.
+The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
+harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
@@ -2212,7 +2202,7 @@ it, envoy-go was 31.2-32.3 minutes and the slowest job of each, and those groups
 minutes where the four without it took 7.3-14.9, set by daemon-go-race's first leg. envoy-go-race
 took 19.5-21.5 minutes, its one step ending with cmd/listener under the detector.
 
-So each suite runs in legs, one runner per leg, all at the same time. Each sub-job in
+So each suite runs in legs, one runner per leg, all at the same time. Each sub-job that runs tests in
 `.github/workflows/ci-job-envoy-go.yaml` and `.github/workflows/ci-job-envoy-go-race.yaml`
 declares its Bazel unit (`BAZEL_UNIT` and `BAZEL_TARGETS`), and `bazel/bazel-select.sh` spreads
 each unit's reached targets across its legs:
@@ -2223,10 +2213,12 @@ each unit's reached targets across its legs:
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that measure time;
   `envoy-go-race-impossible`, the plain runs the race build cannot make (including the four
   `pg_stat_statements` priorities tests on a second Postgres started on port 5433);
-  `envoy-go-skips`, the skip counter's own test, the store-form count and the two vets; and
+  `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
+  tests and the five tagged vets; and
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
 - `envoy-go-race`'s four units: under `--config=race`, `envoy-go-race/listener[2]`, `cmd/listener`
-  split into two `go_test_part` groups (`packages/envoy/cmd/listener/test_groups.bzl`),
+  split into two groups (`packages/envoy/cmd/listener/test_groups.bzl`), the `go_test_part`
+  `listener_group1_test` and the package's own `listener_test`, which skips that group,
   `envoy-go-race/packages[2]`, the job's other packages (the Dispatch store package itself is the
   store unit's), and `envoy-go-race/store[2]`, `internal/dispatch/store` split into two
   (`packages/envoy/internal/dispatch/store/test_groups.bzl`); and `envoy-go-race/forced-order` on
@@ -2234,9 +2226,11 @@ each unit's reached targets across its legs:
 
 `envoy-go-alone` runs the rows whose assertion is a bound on how long something takes, on a runner
 nothing else loads, since beside a leg's other packages such a row measures the load as much as the
-product. Each package defines a `go_test_part` target with an anchored `-test.run` for its alone
-rows while the package's own `go_test` skips them, held in step by `.github/scripts/go_name_lists.py`
-(rules 1, 3 and 4):
+product. Each of the twelve unit packages defines a `go_test_part` target with an anchored
+`-test.run` for its alone rows while the package's own `go_test` skips them, held in step by
+`.github/scripts/go_name_lists.py` (rules 1, 3 and 4); the race packages' alone parts name the xid
+window rows by their prefix and the API's bound by name, the xid rig's part runs its whole
+package, and the legs' `natscallout_test` runs the auth service's restart storm too:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
   slowest reading (forty-five tests in twelve packages, read over paired runs);
@@ -2278,7 +2272,7 @@ envoy's own:
   `database-skips.sh --report`; a run reaching none of them prints `database_skips=NONE`.
 
 What it costs: each leg repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
-the legs use more runner minutes than two single-runner jobs did, and the job that counts
+the legs use more runner minutes than one runner per suite would, and the job that counts
 envoy-go's legs' database skips waits once more for a runner after the legs finish. Standard
 runners on this public repository bill no money; the cost is runner concurrency and that wait.
 
@@ -2288,7 +2282,8 @@ ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-g
 envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
 the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
 `if:` skipped fails nothing, so the one `if:` a job of those files carries is its own units'
-presence in `bazel_units` ([above](#how-the-changes-job-selects-jobs-and-targets-with-bazel)):
+presence in `bazel_units`, beside, in daemon-go's file, the fail-open term (a `changes` whose
+result is not success), which only adds runs ([above](#how-the-changes-job-selects-jobs-and-targets-with-bazel)):
 it skips a unit the tool reached no target of, which has nothing to fail, and runs each unit the
 first job lists, every unit of the file when the job runs whole. ci-ok.sh then fails a selected
 caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own check
@@ -2303,7 +2298,7 @@ fall in several legs: `envoy-go-database-skips` after envoy-go's legs, and
 `envoy-go-race-api-database-skips` after envoy-go-race-api's. Each runs only when its legs passed
 (a leg that did not fails the caller itself), restates nothing and carries no `if:`.
 `.github/scripts/ci-ok.test.sh` holds each caller to this shape: ci-ok needs it, and its file holds
-no job of its id and no `if:` but its units' presence in `bazel_units`. It also hands ci-ok.sh
+no job of its id and no `if:` but its units' presence in `bazel_units` and the fail-open term. It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
 passes.
@@ -2436,12 +2431,12 @@ In that form the wrapper writes a row for each `rules_go` test executable alone,
 package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the
 readers below read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with
 no row.
-The rows go to `$RUNNER_TEMP/go-test-events/cpu/` as before, through `GO_CPU_DIR`, which a
+The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
 The same action reads each Go test target's `test.log` (`-test.v=test2json`) back into test2json
 events beside them, one `*.jsonl` per target, so `go_cpu_record.py coverage` reads a Bazel run's
-events as it read `go test`'s.
+events.
 A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
 write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
@@ -2497,7 +2492,7 @@ nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image,
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
 percentile as the one job it was), held back behind its `envoy_infra_go` output
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
-the tests the tag adds, one call per package: envoy-infra-build's "Vet and race-test envoy-infra" step
+the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
@@ -2544,7 +2539,7 @@ that walks a live document without its lock races the room's peers, which no ord
 shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits beside
 envoy-go because -race runs these packages several times slower, and each job carries a
 package deadline of its own, since go test's ten-minute default is a whole package's.
-`envoy-go` runs none of these packages plain any more except the NATS auth service,
+`envoy-go` runs none of these packages plain except the NATS auth service,
 whose skips its unit legs count, and the test NATS servers: its `envoy-go/legs` unit subtracts
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
 handful of `//go:build !race` and `raceEnabled` targets that the race detector makes impossible or
@@ -2592,8 +2587,7 @@ so they need none.
 
 `packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` reads
 a fixed corpus, testdata/search-corpus, which the store's test target names in its data.
-It walked every .md file under packages/envoy before, so a change to Markdown elsewhere in
-packages/envoy no longer reaches the store's tests through it.
+A change to Markdown elsewhere in packages/envoy does not reach the store's tests through it.
 
 ## The mention sender's claim model alone, on a runner of its own
 
@@ -2739,12 +2733,7 @@ the previous build's compile had filled the caches first. In the dispatch-two-bu
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
 go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
-twobuild test step is a Bazel run now, whose test binary Bazel's caches hold). Measured, when
-that step ran on the host go, with
-`go list -deps -test -tags twobuild ./cmd/dispatch ./internal/dispatch/store/cmd/connections`
-at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -deps -test ./...`
-holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53
-of the modules, so a restore of go-envoy would still download and compile most of the set. The
+twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
 dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
 modules and the compiled dependencies match, while the tree's own packages, built from the
@@ -2754,23 +2743,16 @@ outside the module cache on its directory.
 ## Why the envoy lanes with a database restore go-envoy-test
 
 dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
-two-builds jobs do; envoy-go-race and envoy-go-race-api restored it too
-until go-envoy-race, which holds the same modules, the ceiling program's objects and their race
-objects, took its place for them (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Until they did, they
-restored no cache at all, so their first go command, the ceiling step's
-`go run ./internal/dispatch/store/cmd/connections`, downloaded 17 modules and compiled the store
-from nothing: a median of 19 to 20 s of the step in each (16 to 23 s), against 1 s in envoy-go,
-which restores the entry (20 green merge groups of 2026-11-25, 18:43Z to 22:37Z). The tests
-after it downloaded more: 66 modules in dispatch-memory's memory step, which then compiled for
-44 s before its first test ran (job 139546656768), and 101 in envoy-go-race's race step (job
-139546656393). Each push to main fills the entry with the test binary of every package of the
-envoy module, so it holds every module those jobs' host go downloads and the objects of every
-package it builds (their own tests are Bazel runs now, whose test binaries Bazel's caches hold).
-Before Bazel, the two plain jobs built cmd/dispatch's tests under `-tags memory` and
-`-tags multiprocess` on the host go, reusing the entry's modules and objects; the two race jobs
-reused its modules and the ceiling step's plain `go run`, until go-envoy-race took its place. The
-restore costs the entry's download: 17 to 21 s in envoy-go on the same arm64 runner (12 jobs of
-that window, before #5600 took the module zips out of the entry, 676 MiB at 2026-11-26T02:56Z).
+two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race, which holds the
+same modules, the ceiling program's objects and their race objects
+(.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Without an entry, a ceiling step's
+`go run ./internal/dispatch/store/cmd/connections` downloads 17 modules and compiles the store
+from nothing, 19 to 20 s of the step at the median against 1 s with go-envoy-test restored. Each
+push to main fills go-envoy-test with the test binary of every package of the envoy module, so it
+holds every module those jobs' host go downloads and the objects of every package it builds
+(their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
+entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
+included, which the fill deletes.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -2896,9 +2878,8 @@ and ./cmd/cipher), and each suite that runs one builds its own, so the first bui
 run compiles it. One step after another, only the first suite that built each paid that compile:
 22.6 s to the first Dispatch suite's first row against 5.9 s for the next (job 140522567454), and
 49.5 s to the first CI-result suite's first row against 11.3 s for the second (job 140850240061).
-Run beside each other, as the harness pool ran them, the four Dispatch suites started
-within 16 s of each other and each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of
-CPU), and a compile beside the suites shares the processors with rows that read
+Run beside each other with nothing built first, each Dispatch suite would compile ./cmd/dispatch
+again, and a compile beside the suites shares the processors with rows that read
 real clocks. So the job
 compiles each command once, before any suite starts, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
@@ -3147,8 +3128,9 @@ holds that measurement).
 
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
-with the next wave. docs/solutions/github/join-a-job-to-the-ci-router.md holds every reading
-of it. This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine, and
+with the next wave; the "Runners" paragraph of
+.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs holds the
+readings of that wait. This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine, and
 that pool queues apart from the x86_64 one and is idle by the time the last need ends: on the
 run the "Runners" paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs measures, it started 14 s after it was created. The shape
 is kept because a late verdict is right while one in another workflow's
@@ -3454,20 +3436,12 @@ holds (via `.github/scripts/ci_workflow_rules.py`): the permission `contents: re
 with no `secrets:`, `with:`, `name:` or `if:`. ci-results.yaml has no push trigger of its own, since a
 push run of it would run the branch's copy, and its schedule runs main's newest commit once a day.
 
-No job of the pair holds a private input. The first form of the workflow wrote each result from
-the job, through the secrets broker: it read the private values that path needs (the tailnet
-identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked
-each part of each value in the log before any step read one, joined the tailnet, and traded the
-job's GitHub ID token at the broker for a grant to write results. Its reasons held for that form:
-a push run runs the pushed branch's workflow files and code, and the log of a run of this public
-repository is public, so every value had to be masked, and rule 19 held each place a value could
-reach. .github/scripts/check-workflow-secrets.py refuses a repository secret for the same reason,
-that a push of any branch runs that branch's files: each stored secret lives in an Environment
-that admits main alone, which a push run of a branch cannot read, so the push could not carry the
-secret at all. With Dispatch reading the run, the private input stays on Dispatch's side, where no
-branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those
-reasons no longer apply. The mask, the script that checked and masked the secret, and the steps
-that joined the tailnet and wrote the results are gone. Rule 19 (q) refuses in either file a read
+No job of the pair holds a private input: with Dispatch reading the run, the private input stays
+on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no
+tailnet and no broker. A push run runs the pushed branch's workflow files and code, and the log of
+a run of this public repository is public, so .github/scripts/check-workflow-secrets.py refuses a
+repository secret: each stored secret lives in an Environment that admits main alone, which a push
+run of a branch cannot read. Rule 19 (q) refuses in either file a read
 of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
 results action, and check-workflow-secrets.py passes over both files with no exemption.
 

@@ -37,7 +37,8 @@
 #       Builds what the job's sub-jobs on that runner run with Bazel, with --config=ci as their
 #       steps run it: each unit a .github/actions/bazel-test step runs (test or build), with each
 #       --config=<x> of that step's flags, batched into one `bazel build` per distinct
-#       (configs, nobuild) pair; and each unit of a sub-job that sets Bazel up (with cache restore
+#       (configs, nobuild) pair, except that each unit with a `-pattern` after the first builds
+#       alone; and each unit of a sub-job that sets Bazel up (with cache restore
 #       enabled) and runs no such step analysed with --nobuild. lint builds //:gazelle (its Gazelle
 #       diff) and skips its own --nobuild unit, which writes nothing to the disk cache.
 #       Each build runs with --keep_going, so a failure reports every target that fails; any
@@ -221,8 +222,9 @@ PY
       echo "::endgroup::"
     }
     "$script_dir/bazel-select.sh" units > "$work/units.json"
-    # Batch units that share identical (configs, nobuild) into one `bazel build`, preserving each
-    # unit's exact target set (no unit's `-pattern` subtracts another unit's targets). For lint,
+    # Batch units that share identical (configs, nobuild) into one `bazel build`, except that each
+    # `-pattern` unit after the first builds alone, so each unit keeps its exact target set (no
+    # unit's `-pattern` subtracts another unit's targets). For lint,
     # skip --nobuild passes with no extra config because they execute no actions and write
     # nothing to the disk cache (bazel-repository fills the shared repository cache).
     python3 - "$work/units.json" "$job" "$runner" "$work/builds.jsonl" <<'PY'

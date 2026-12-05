@@ -5,8 +5,12 @@ name: CI job lint
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -323,10 +327,10 @@ jobs:
       # Here, in a job that holds no credential, never in the release workflow.
       #
       # It runs when `go_notices` is true (Bazel reached its targets), as the restore does, and
-      # whenever `changes` did not succeed. With no `if:` it ran on every change, and on one that
-      # changes no Go file the restore is skipped, so its go list fetched 156 modules (1.2 GB
-      # unpacked) from the proxy. Restoring the cache for it unconditionally would cost every run
-      # 82 s (the restore), where the fetch took 7 s in the build cluster.
+      # whenever `changes` did not succeed. Without the `if:` it would run on every change, and on
+      # one that changes no Go file the restore is skipped, so its go list would fetch 156 modules
+      # (1.2 GB unpacked) from the proxy. Restoring the cache for it unconditionally would cost
+      # every run 82 s (the restore), where the fetch took 7 s in the build cluster.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/check-legion-release-paths.sh

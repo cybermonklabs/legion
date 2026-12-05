@@ -17,8 +17,8 @@
 # both cases. Only a pull request can hold a job back that way - on every other event the label
 # term of those expressions is already true, so the output is the tool's answer and this reading
 # never fires. The verdict itself does not move: such a job was not selected, and ci-ok accepts
-# its skip exactly as before. `gated` marks it, so ci-ok.sh can name it apart from the jobs that
-# ran: the tool reached it and it did not run at this head.
+# its skip as it accepts the skip of any job changes did not select. `gated` marks it, so ci-ok.sh
+# can name it apart from the jobs that ran: the tool reached it and it did not run at this head.
 #
 # One other output reads `false` while the tool reached its job: dispatch_browser_pr, on a pull
 # request whose run selects the full dispatch-browser lane, which runs the subset's rows on the

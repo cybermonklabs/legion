@@ -8,8 +8,12 @@ name: CI job test
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The two are the halves of what was one job, and no step of either reads the event or a label:
 # each step runs wherever its job runs.
@@ -107,9 +111,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # check-biome-tree.test.sh and ci-router-outputs.test.sh run in the checkout itself and read
-      # the node_modules this install writes there (biome, tsgo); every other Bun target runs on
-      # Bazel's own Bun and install.
+      # check-biome-tree.test.sh runs in the checkout itself and reads the node_modules this
+      # install writes there (its Biome); every other Bun target runs on Bazel's own Bun and
+      # install.
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
@@ -136,7 +140,7 @@ jobs:
       # Go, but no Actions cache: what runs go here is the harnesses' own go over scratch modules
       # and fixture workspaces, the held-port build of the envoy listener, and the go.work.sum
       # check's download of the root workspace, none of which the go-daemon entry is filled for.
-      # The daemon's go.mod is still the one Go pin of this repository's three modules that a job
+      # The daemon's go.mod is the one Go pin of this repository's workspace modules that a job
       # without one of its own reads.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -157,12 +161,12 @@ jobs:
       # step runs it alone.
       - name: Read the job's start off the real Runner.Worker
         run: .github/scripts/gh-read.test.sh --runner-worker
-      # Each harness, Bun suite and Python test step this job ran is a target now
-      # (.github/scripts/BUILD.bazel and the packages above), and Bazel runs them beside each
-      # other, no more at once than the runner has cores, as the harness pool did: but the two that
-      # judge waits against the real clock (gh-read.test.sh and dispatch-browser-run-reads.test.sh),
-      # which their `exclusive` tag runs alone. dispatch-browser-run-reads.test.sh's negative
-      # control traces with the strace this job's ubuntu-24.04-arm image carries.
+      # Each harness, Bun suite and Python test of this job is a target (.github/scripts/BUILD.bazel
+      # and the packages above), and Bazel runs them beside each other, no more at once than the
+      # runner has cores: but the two that judge waits against the real clock (gh-read.test.sh and
+      # dispatch-browser-run-reads.test.sh), which their `exclusive` tag runs alone.
+      # dispatch-browser-run-reads.test.sh's negative control traces with the strace this job's
+      # ubuntu-24.04-arm image carries.
       - name: Run the reached test targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

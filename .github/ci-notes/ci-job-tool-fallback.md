@@ -18,8 +18,9 @@ own. The notes on that job,
 .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
 
-The split keeps this job's steps out of ci.yaml, so a change to this file runs this job alone on a
-pull request while a change to ci.yaml runs every job whole.
+The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
+this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
+(test, ci-filters, envoy-go-build), while a change to ci.yaml runs every job whole.
 
 The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -80,18 +81,17 @@ second, as the other shortened fetches of that item do.
 The gotestsum row adds a faulted install, a timed install with nowhere to go and two
 corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
-minutes of headroom, for a 22-minute limit.
+use the shortened ladder. The extra work fits the same budget and its 22-minute limit.
 
 The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
 `setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
 65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
 versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
-cost is those bytes, less than one of the two Bun tarballs: the bytes item goes from 3
-minutes to 4 and the sum to 13.
-The limit stays 22: a job's ceiling stays where it stood unless a
-person approves a raise, so the headroom over the sum is nine minutes here, not ten.
+cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
+minutes and the sum 13.
+The limit is 22, which no change raises unless a person approves it, so the headroom over the
+sum is nine minutes.
 The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
 passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
 

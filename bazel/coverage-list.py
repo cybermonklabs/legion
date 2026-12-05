@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The tests one run of ci.yaml ran, the tests the head's Bazel targets hold, and whether each test
-of the first list is in the second (the check crb-coverage: no test is lost when the jobs choose
-their work through Bazel).
+of the first list is in the second (the check that no test is lost when the jobs choose their work
+through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
     coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
@@ -9,7 +9,7 @@ their work through Bazel).
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
 Each list is one test a line, four tab-separated fields: its kind, the test, where it ran or is
-held, and a detail. A test is, by kind (plan note 14):
+held, and a detail. A test is, by kind:
 
     go       a Go package with its tag set and race flag: `<dir> tags=<a,b or -> race=<on|off>`,
              <dir> the package's directory from the root of the checkout
@@ -129,10 +129,10 @@ root). --units reads the units from a file of `bazel/bazel-select.sh units` inst
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
-Go test package, python test or Lake target (plan note 14: a test the head deleted is not lost),
+Go test package, python test or Lake target (a test the head deleted is not lost),
 or `MISSING` with the reason: a test that no target of a unit holds and no job that runs in every
 merge group runs, one held only by a target no unit names among them, and a step whose job the
-head no longer runs. A harness the pool named from its working directory is held by a head
+head does not run. A harness the pool named from its working directory is held by a head
 harness whose path ends in it. A Go package that no go_test of a unit runs under the run's tags
 and race is held by a harness that tests it with flags of its own (`go-run`), as forced-order.sh's
 runs were and are. A python test is held by a target that runs its module, and deleted where no
@@ -141,7 +141,7 @@ when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
 comparison is about. BAZEL names the Bazel command (default: bazel). Its harness is
-bazel/coverage-list.test.sh; how crb-coverage runs it on a scheduled run is in
+bazel/coverage-list.test.sh; how to run it on a scheduled run is in
 .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip.
 """
 

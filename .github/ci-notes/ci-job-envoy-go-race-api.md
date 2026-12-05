@@ -51,8 +51,10 @@ whole. The package's `EXPECTED_SKIPS` lines name tests of all three legs, and `-
 line to a test the report holds, so no one leg's report could hold them, and a deleted or renamed
 test's line still reads `UNKNOWN`.
 
-Every `packages/envoy` package lands in a Bazel unit (`envoy-go`, `envoy-go-race`,
-`envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `text-checks`, or
-`envoy-go-build`), and a package added later is picked up by `//packages/envoy/...` without a hand
-edit; `bazel/test-inventory.sh` and `.github/scripts/ci-bazel-jobs.test.sh` hold every test target
-to a unit.
+Every `packages/envoy` package lands in a Bazel unit: `envoy-go`'s `//packages/envoy/...` takes
+each package no other unit runs (it subtracts the packages of the others, such as `envoy-go-race`,
+`envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `envoy-go-checks`,
+`text-checks` and `envoy-go-build`), and `envoy-infra-build`'s `//packages/envoy/infra/...` the
+infra module's, so a package added later is picked up without a hand edit;
+`bazel/test-inventory.sh` holds every test file to a test target, and
+`.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit.

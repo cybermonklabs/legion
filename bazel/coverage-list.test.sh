@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests for bazel/coverage-list.py, the comparison crb-coverage runs: each of the five shapes of a
-# run's record parses to the tests it holds, the steps of a job's log list the tests no artifact
-# holds (a go test without -json, a Bun file with no test case, a Lake library, a harness a step
-# runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the list
-# and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran under
-# the race flag and tags they ran with, and --compare passes when every test is held, fails naming
-# a test no target of a unit holds, and lists a test the head deleted with its reason.
+# Tests for bazel/coverage-list.py, the comparison that says no test is lost: each of the five
+# shapes of a run's record parses to the tests it holds, the steps of a job's log list the tests no
+# artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
+# a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
+# list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
+# under the race flag and tags they ran with, and --compare passes when every test is held, fails
+# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the

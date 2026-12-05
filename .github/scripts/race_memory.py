@@ -33,9 +33,10 @@ running tests are known; the command's stderr is not touched and goes straight t
 Under Bazel (`--run_under`, envoy-go-race-docs) the command is a rules_go test binary, whose
 wrapper runs the tests with -test.v=test2json and passes their text through unchanged: there the
 running tests are read from its framing lines (framed_event), and every line goes to the log as
-it came. The same test2json lines are kept as they arrive in
+it came. A `go test -json` stream's lines are kept as they arrive in
 $RUNNER_TEMP/go-test-events/race-memory-*.jsonl for the job's artifact, or in a temporary
-file removed on exit. Lines that are not test2json events go only to the log.
+file removed on exit. Lines that are not test2json events go only to the log, a rules_go binary's
+framing lines among them.
 """
 
 import json

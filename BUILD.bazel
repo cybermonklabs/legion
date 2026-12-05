@@ -14,8 +14,9 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
-# the srcs of its target: rules_go compiles such a file only under a configuration that sets its
-# tag (.bazelrc's --config=<tag>, and --config=race for race and !race).
+# the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
+# --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
+# .bazelrc names the tags a go vet target or the host go sets instead.
 # gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
@@ -47,11 +48,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# What decides the install every Bun target runs on (bazel/bun/repositories.bzl reads each of
+# What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. Every Bun target holds them, so a
-# change to one reaches every Bun target; .github/scripts/ci-bazel-jobs.test.sh's lock-inputs
-# case holds this list to the root manifest.
+# manifest installs, the patches, and the Bun version. Every Bun target with the install holds
+# them, so a change to one reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's
+# lock-inputs case holds this list to the root manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -1086,9 +1087,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), the
-# steps of //.github/ci/jobs that check every checksum is committed, and the worker image's build,
-# which copies them.
+# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), and the
+# worker image's build, which copies them.
 # keep
 exports_files(
     [

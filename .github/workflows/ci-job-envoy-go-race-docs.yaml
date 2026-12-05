@@ -6,8 +6,12 @@ name: CI job envoy-go-race-docs
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -35,7 +39,8 @@ jobs:
   # The document service's tests run in three legs, all at the same time, each over the targets of
   # the package's test groups (packages/envoy/internal/dispatch/docs/test_groups.bzl, one
   # go_test_part a group, the package's own docs_test the rest), so a test added later lands in
-  # docs_test with no edit (.github/ci-notes/ci-job-daemon-go.md says how the groups were cut).
+  # docs_test with no edit (.github/ci-notes/ci-job-envoy-go-race-docs.md says how the groups
+  # were cut, and .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
   # ci-ok reads the legs through ci.yaml's envoy-go-race-docs, which calls this file. Each leg
   # carries the memory sampler and the cleanup detector, as the one job did.
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs

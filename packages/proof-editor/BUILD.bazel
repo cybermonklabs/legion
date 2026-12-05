@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job dispatch-ui (its job dispatch-ui): "Test proof editor", the package's test script
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's test script
 # (`bun run test`: src/tests and tests).
 bun_test(
     name = "bun_test",
@@ -17,7 +17,7 @@ bun_test(
     ],
 )
 
-# Job dispatch-ui (its job dispatch-ui): "Typecheck proof editor" (`bun run typecheck`:
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's typecheck (`bun run typecheck`:
 # contracts' gen-api.ts, then tsc -p tsconfig.check.json, which reads upstream/'s declarations).
 bun_script_test(
     name = "typecheck",

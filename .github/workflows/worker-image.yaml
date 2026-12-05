@@ -338,7 +338,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: worker-image
-      - name: Check the build reads only what the image target declares
+      - name: Build the image target with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/bazel-test
         env:

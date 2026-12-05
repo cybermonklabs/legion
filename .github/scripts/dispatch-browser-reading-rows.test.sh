@@ -8,9 +8,9 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs. Other callers can share the run, such as the full
-# and pull-request lanes. The fixture uses full and pull-request caller names to prove the read
-# does not confuse them or match just a caller's prefix.
+# case holds the script to its caller's jobs. The run holds jobs that are not this caller's
+# (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
+# prove the read does not confuse them or match just a caller's prefix.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no

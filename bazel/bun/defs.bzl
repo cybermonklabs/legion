@@ -2,7 +2,8 @@
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
-  bun_test_<lane>. Its srcs are the test files it runs; bazel/test-inventory.sh reads them there.
+  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
+  where bazel/test-inventory.sh finds them.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
@@ -28,14 +29,13 @@ _INSTALL = [
 ]
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
-# the package's built modules, or a suite whose job builds contracts before it today): the
-# contracts build in the target's own copy, which then holds //packages/contracts:srcs. Nothing
-# commits dist/, and the build takes under a second.
+# the package's built modules): the contracts build in the target's own copy, which then holds
+# //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# A `before` for a typecheck that compiles @legion/contracts' Dispatch API modules and runs no
-# gen-api.ts of its own (the typechecks of the script directories, which CI runs after the
-# install's postinstall wrote them): the root manifest's postinstall, which the install of
+# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules and runs
+# no gen-api.ts of its own (the typechecks of the script directories and the test lanes of
+# packages/dispatch among them): the root manifest's postinstall, which the install of
 # bazel/bun/repositories.bzl does not run (--ignore-scripts), in the target's own copy. The
 # target holds //packages/contracts:api_documents.
 GEN_API = "bun packages/contracts/scripts/gen-api.ts"
@@ -43,9 +43,8 @@ GEN_API = "bun packages/contracts/scripts/gen-api.ts"
 def same_test_script(package, want):
     """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
     target of its BUILD file: it holds the script of package (its directory from the root) to want,
-    the commands those targets run between them, as the package's job step held it before, so a
-    command the script gains fails every lane rather than running in no target. The target holds
-    the package's package.json."""
+    the commands those targets run between them, so a command the script gains fails every lane
+    rather than running in no target. The target holds the package's package.json."""
     return """
 got=$(jq -r .scripts.test {package}/package.json)
 if [ "$got" != '{want}' ]; then

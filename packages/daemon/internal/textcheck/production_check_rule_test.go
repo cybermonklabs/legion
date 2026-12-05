@@ -16,9 +16,9 @@ import (
 // production carries the merge, and the last look's pending is only for an issue with no such
 // requirement. Three pages state that rule, or the part of it they are
 // about, outside a prompt: the concepts page, the walkthrough and the using-Legion page.
-// A test that reads a page puts the page in its job's filter, so this check stays in
-// this package, as every test of it does: an edit of a page alone would otherwise start the whole
-// daemon Go lane.
+// A test that reads a page holds the page in its target's data, so this check stays in this
+// package, as every test of it does: an edit of a page alone would otherwise rerun a larger
+// package's tests.
 //
 // The unit is the clause, cut at `; ` as well as at full stops, never the sentence (ruleClauses):
 // matched sentence by sentence, a test of this rule passed with the concepts page's limit taken

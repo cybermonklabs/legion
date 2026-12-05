@@ -1162,8 +1162,8 @@ check "exits 0: each yields its required name where its condition fails, and so 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # merge_group_file <root> <the private-names job's first name condition> <its if:>: ci.yaml's
 # shape, a required check posted on a merge group alone, and under a name of its own on a
-# scheduled run, beside jobs that run on other events. Its first job is not named `changes`, so
-# the file is no router and rules 12 to 19 hold nothing in it (router_file below holds a router).
+# scheduled run, beside jobs that run on other events. It holds no job named `changes`, so the
+# file is no router and rules 12, 13, 14, 16 and 17 hold nothing in it.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI

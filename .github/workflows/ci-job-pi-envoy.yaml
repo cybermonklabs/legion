@@ -4,8 +4,12 @@ name: CI job pi-envoy
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -50,7 +54,7 @@ jobs:
         //.github/ci/jobs:pi-envoy_steps
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
     # through (LEGION_TEST_NATS_URL above): the copy of nats:2.15.1, the version the deployment
-    # runs, pinned by digest as this file's other service images are.
+    # runs, pinned by digest.
     services:
       nats:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
@@ -78,9 +82,9 @@ jobs:
           job: pi-envoy
       # The contracts build, the typecheck, the tests (LEGION_E2E, the target's own env, runs the
       # docker-backed reply-grant row of extensions/envoy.test.ts, which starts a NATS server from
-      # the image the nats service above pulled) and the release's pack (release.yaml's
-      # pi_envoy_build job; scripts/pack-check.sh checks what the tarball ships), on Bazel's own
-      # Bun and install.
+      # NATS_IMAGE of packages/envoy-client/test/nats-server.ts, the copy of nats:2.10) and the
+      # release's pack (release.yaml's pi_envoy_build job; scripts/pack-check.sh checks what the
+      # tarball ships), on Bazel's own Bun and install.
       - name: Run the reached pi-envoy targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

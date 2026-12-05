@@ -6,7 +6,8 @@ name: CI caches
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
 # `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
 # Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on any but bazel, and every other job on `all` alone.
+# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
+# `all` alone.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -15,8 +16,9 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job. dispatch-builds runs the two Dispatch build jobs alone, as
-          release_publish asks after a release. bazel runs the Bazel fill alone (bazel-units,
+          all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
+          two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
+          Bazel fill alone (bazel-units,
           bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
           of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
           spec-check entries from main, as a merge group does, so the fill saves none of them on the
@@ -361,8 +363,10 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
-  # smoke test, and envoy-infra's host live tests and plugin, all in the root go.work.
+  # go-envoy-smoke: what the host go of ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one
+  # runner - the systemroots probe its smoke test builds and envoy-infra's provider plugin, both in
+  # the root go.work (the smoke and host tests are Bazel targets, whose objects Bazel's caches
+  # hold).
   # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
   envoy-smoke:
     if: (inputs.only || 'all') == 'all'
@@ -426,9 +430,9 @@ jobs:
           KEY: ${{ steps.go-envoy-smoke.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-smoke-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build of the packages envoy's race lane ran before it became Bazel's,
+  # go-envoy-race: the race build of envoy's race-lane packages (the go test of the step below),
   # and the program pg-connection-ceiling.sh runs, on ubuntu-24.04-arm, the lane's runner. What
-  # still reads the race objects is the host go of the forced-order unit of envoy-go-race.
+  # reads the race objects is the host go of the forced-order unit of envoy-go-race.
   # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
@@ -463,16 +467,16 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The lane's packages in the order its step ran them, each test binary built and started as
-      # the lane's go test did, running no test. The lane's tests are Bazel runs now (--config=race),
-      # whose objects Bazel's caches hold, so the host go of the lane reads two parts of this build:
+      # The race lane's packages, each test binary built and started as go test starts it, running
+      # no test. The lane's tests are Bazel runs (--config=race), whose objects Bazel's caches
+      # hold, so the host go of the lane reads two parts of this build:
       # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
       # race standard library, the packages it shares and their vet facts, for the `go test -tags
       # odatrace -race` that forced-order.sh runs on hooktest and cmd/listener against a hooked
       # copy of nats-server in a directory of its own (nats-server, and what imports it, compile
       # there). A fill of only what that `go test` shares leaves no vet facts (the reader then
       # vetted 896 packages, 39.1 s of CPU, in the pod), and the download it saves is not
-      # measured, so the fill stays the lane's race build.
+      # measured, so the fill is the lane's race build.
       - name: Build what the envoy race lane builds
         run: |
           go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/

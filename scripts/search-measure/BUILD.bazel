@@ -1,8 +1,9 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Job test: "Test the search-measure helpers" (`python3 -m unittest -v <the nine modules>` in
-# scripts/search-measure). Stand-ins answer for psql, Dispatch and the model gateway on 127.0.0.1,
-# so the tests need no Postgres and no outside network; pg_test.py reads Envoy's DSN corpus.
+# Job test (unit test/test): the search-measure helpers' test (`python3 -m unittest -v <the nine
+# modules>` in scripts/search-measure). Stand-ins answer for psql, Dispatch and the model gateway
+# on 127.0.0.1, so the tests need no Postgres and no outside network; pg_test.py reads Envoy's DSN
+# corpus.
 harness_test(
     name = "unittest_test",
     src = "//bazel/sh:python-unittest.sh",

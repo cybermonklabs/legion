@@ -919,9 +919,8 @@ check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
 
 echo "case R0 step names: the reader's copied names match named workflow steps"
-# The Bazel cutover removed the harness pool's wait step. The reader keeps its name for the base
-# runs from before the cutover, and it is held absent from the live workflow it stood in
-# ("removed").
+# POOL_WAIT_STEP, the wait step of older runs, is in no live workflow: the reader keeps its name
+# for those runs, and the case holds it absent from the workflow it stood in ("removed").
 step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 
@@ -1503,8 +1502,8 @@ mv "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl" "$work/remove
 rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91001
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
-# Since the Bazel cutover the pg-stat run's events are the file bazel-test writes for the pg-stat
-# unit's target, and the race job's probe declares that name: it reads on the same service.
+# A Bazel run's pg-stat events are the file bazel-test writes for the pg-stat unit's target, and
+# the race job's probe declares that name: it reads on the same service.
 bazel_stat_inv=bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test
 mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
 cp "$race_art/pg/services.tsv" "$work/stat-services"
@@ -2580,7 +2579,7 @@ for variant in missing failed; do
   kept_expect "the callout assertion $variant at head fails by property" 1 "$property #1: $expected"
 done
 
-# The callout proof since the cutover: the natslive-plain unit's target, whose test.log holds the
+# The callout proof of a Bazel run: the natslive-plain unit's target, whose test.log holds the
 # verdicts the captured head natslive log holds, without their timestamps.
 callout_test_log="$work/callout-check-test.log"
 sed -n 's/^.\{28\} \(PASS .*\)$/\1/p' "$fixtures/log-143701406261.kept.excerpt.txt" > "$callout_test_log"

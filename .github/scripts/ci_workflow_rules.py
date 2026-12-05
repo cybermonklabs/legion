@@ -14,11 +14,10 @@ its `changes` job, and the others over the workflow directory, which directory_w
 once for every rule that walks it. Each refusal is an Annotation naming the file it is about;
 check-workflow-files.sh prints each as a workflow command of its own.
 
-The readers below were the filter engine's (ci_filter_coverage.py, deleted with the filters), and
-came here with the rules that still read workflows through them: the loader that refuses a
-repeated key, the calls of a workflow, a step's label and conditions, the lines of a run: script
-that hold a go command, the directory a step runs in, what around a step can change what it
-compiles, and the first line a step's script differs from a pinned text in.
+The readers below serve these rules: the loader that refuses a repeated key, the calls of a
+workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
+directory a step runs in, what around a step can change what it compiles, and the first line a
+step's script differs from a pinned text in.
 """
 
 import json
@@ -44,8 +43,9 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 # a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
 CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW every other job of the router needs, which makes it the router: a ci.yaml
-# without it (a test's fixture of another rule) is held to none of ROUTER_RULES.
+# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
+# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
+# test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
@@ -633,8 +633,9 @@ def restores_of(documents: dict) -> dict:
 
 def action_restores(documents: dict) -> dict:
     """Every restore of the composite actions of this repository that a job of the given workflows
-    uses, as family -> [(where it is, its with:)]: setup-bazel's bazel-repository and bazel-disk,
-    for each job of ci.yaml's run that sets Bazel up. They count as read by that run, so the fill
+    uses, as family -> [(where it is, its with:)]: setup-bazel's bazel-repository and bazel-disk
+    for each job of ci.yaml's run that sets Bazel up, and architecture-check's and spec-check's for
+    the job that runs them. They count as read by that run, so the fill
     that saves them is no fill nobody reads; their paths are paired with the save's, and their key
     is paired too whenever it holds no `inputs.` (such as the shared bazel-repository key; a key
     holding `inputs.`, like bazel-disk's job id, differs in text from the fill's matrix expression
@@ -1185,7 +1186,7 @@ def runs_results_action(steps) -> bool:
 # -test.v of any other value replaces it, so a test could print a line that reads as its own pass.
 # No line here passes one, and each value bash fills in stands in double quotes after the flag
 # that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. A job that needs another
-# command adds its line here, with a row of its own in check-workflow-files.test.sh.
+# command adds its line here, with a row of its own in ci-workflow-rules.test.sh.
 REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
@@ -1309,7 +1310,7 @@ RESULTS_CALL = {
 }
 RESULTS_CALL_USES = re.compile(r"(?:\./|(?i:cybermonklabs/legion/))" + re.escape(CI_RESULTS) + r"(?:@.*)?", re.S)
 # Rule (q): the action that joins the tailnet, which no step of either file uses, as none uses
-# RESULTS_ACTION, which wrote results to Dispatch through the secrets broker.
+# RESULTS_ACTION, which writes results to Dispatch through the secrets broker.
 TAILNET_ACTION = "tailscale/github-action"
 # Why each letter holds what it holds, as each refusal of it says.
 RESULTS_WHY = {
@@ -1791,10 +1792,9 @@ def check_ci_results_workflow(problems: list) -> None:
 # job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
 # keep the shape below.
 #
-# The lists of ci-ok's classes ci.yaml's env carried until each job's class was read off its own
-# if: (ci-ok-classes.jq): a list of every job beside the jobs is the line two pull requests that
-# each add a job both edit. A branch made before keeps its copy when it merges main, and a list
-# nothing reads would stand beside the jobs unremarked.
+# Lists of ci-ok's classes, which nothing reads: ci-ok-classes.jq reads each job's class off its
+# own if:. A list of every job beside the jobs is the line two pull requests that each add a job
+# both edit, and a list nothing reads would stand beside the jobs unremarked.
 OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
@@ -1822,7 +1822,7 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
 # run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
 # branch's own tree, not its merge with the base, and its check runs land on the branch's head,
-# which is a pull request's head: under the plain name that commit carried a second ci-ok with
+# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
 # another tree's verdict.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an

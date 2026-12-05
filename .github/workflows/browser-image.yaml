@@ -3,7 +3,8 @@ name: Browser Image
 on:
   # ci.yaml's browser-image job calls this file on every run of ci.yaml whose changes job sets
   # browser_image: where bazel/bazel-select.sh lists this job's unit (BAZEL_UNIT below), and on a
-  # run of every job; ci.yaml runs on no push to main. This is the one path that pushes this image.
+  # run of every job; ci.yaml runs on no push to main. ci.yaml's call and a manual dispatch of
+  # this file (workflow_dispatch below) are the two paths that push this image.
   # The build decides for itself whether to push (the decide step below), and that decision gates
   # the push's build itself, so a run whose change leaves the image's bytes as they were pushes
   # nothing. The targets of the unit the tool reached run whatever that decision says.
@@ -183,13 +184,12 @@ jobs:
           # `platforms:`, `provenance:` and action pin are as much of the build as the
           # Dockerfile is. The rule is .github/scripts/ci_images.py's recipe_sha256, which rule
           # 10 of .github/scripts/check-ci-images.sh reads the published image's label with, so
-          # the hash this run stamps and the hash that gate demands cannot drift apart. A second
-          # hashing rule here -- `sha256sum` over the Dockerfile alone, which is what stood here
-          # -- left every other part of the recipe out: a change to this file's build step
-          # started the job and then built nothing, because the published label still matched
-          # the one file the hash covered. It is printed from this one run of Python and not a
-          # second one beside it, which is a second import of the same module to say one more
-          # line about the same Dockerfile.
+          # the hash this run stamps and the hash that gate demands cannot drift apart. A hash of
+          # the Dockerfile alone (`sha256sum`) would leave every other part of the recipe out: a
+          # change to this file's build step would start the job and build nothing, because the
+          # published label would still match the one file that hash covers. It is printed from
+          # this one run of Python and not a second one beside it, which is a second import of
+          # the same module to say one more line about the same Dockerfile.
           print(f"source={recipe_sha256(DOCKERFILE, WORKFLOW)}")
           PY
           )
@@ -281,7 +281,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-image
-      - name: Check the build reads only what the image target declares
+      - name: Build the image target with Bazel
         id: image-target
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
         uses: ./.github/actions/bazel-test
@@ -300,7 +300,8 @@ jobs:
       # failure this image exists to remove, so the gate is on the build itself and not on the
       # push alone. The steady state of this step is therefore no build at all: it builds when
       # the recipe's bytes are not the bytes the pinned image was built from, and does nothing
-      # otherwise. The image target above builds only where a change reaches it.
+      # otherwise. The image target above builds wherever ci.yaml's call lists this job's unit:
+      # where a change reaches it, and on a run that runs every job whole.
       #
       # .github/scripts/check-image-trigger-paths.sh refuses a build gated by anything it cannot
       # evaluate against a path filter, because a build a trigger does not cover is a commit no

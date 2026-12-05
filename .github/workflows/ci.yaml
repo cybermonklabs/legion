@@ -33,7 +33,8 @@ on:
         description: >-
           A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
           branch with those labels would, to measure a pull request's selection on a scratch
-          branch. It only holds slow suites back and adds the jobs only a pull request runs.
+          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
+          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
           Empty selects as any dispatch of a branch does.
         type: string
         required: false

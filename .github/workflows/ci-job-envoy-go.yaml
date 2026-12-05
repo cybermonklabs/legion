@@ -6,8 +6,12 @@ name: CI job envoy-go
 # own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
 # target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # Five unit legs and four other jobs run beside one another, and one more counts the legs'
 # database skips once they all passed. ci-ok reads them through the caller's result, which GitHub

@@ -31,8 +31,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which their unit builds
-        # before them: a change to an input of the image reaches these tests too.
+        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which the envoy-smoke job
+        # builds before them (heldport_image): a change to an input of the image reaches these
+        # tests too.
         "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
     ],
     embed = [":host"],

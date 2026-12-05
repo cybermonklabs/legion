@@ -7,5 +7,6 @@ package api
 // race build each walks both its sizes and holds what each walk found, and counts no work, since a
 // count is the same in either build and the race job builds no counted test binary; the plain run
 // that envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-// makes of them counts it (go_name_lists.py holds that each test that reads this constant runs there).
+// makes of them counts it (api_norace_test names them, and go_name_lists.py holds that a plain
+// unit runs each test that reads this constant).
 const raceEnabled = false

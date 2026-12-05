@@ -556,8 +556,9 @@ for shape in '-run=^(.*)$' '-run=^(TestA)|(TestB)$' '-run=TestA'; do
   judge "$([ "$(code leg-shape)" = 1 ] && said leg-shape 'usage:' && echo 0 || echo 1)" \
     "control 7: $shape, no list of whole test names, is refused before any test runs" "$(seen leg-shape)"
 done
-# A name with a non-ASCII letter is a whole test name: a test group lists one, so the
-# counter must take it too. It matches no test here, and the anchor still runs.
+# A name with a non-ASCII letter is a whole test name: Go allows one, and go_name_lists.py reads
+# one in a test group (GROUP_NAME's \w), so the counter must take it too. It matches no test here,
+# and the anchor still runs.
 count leg-unicode bash "$COUNTER" --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL \
   "-run=^($API_ANCHOR|TestÄnderungGibtEsNicht)\$" ./internal/dispatch/api/
 judge "$([ "$(code leg-unicode)" = 0 ] && ! said leg-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/leg-unicode.out" &&

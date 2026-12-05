@@ -13,9 +13,9 @@
 // spelling in the module's source, which is words. It arrived from main inside who_waits_test.go,
 // a behaviour file of this package's Postgres-backed tests, as a subtest of
 // TestOneExpressionDecidesWhoWaits - the one place a module-wide walk ran in the race build. Its
-// job there was envoy-go-race-api, whose filter does not name packages/envoy/** and must not: an
-// edit under packages/envoy/cmd or packages/envoy/infra reaches what this check reads while
-// selecting no job that ran it, so the red landed on whatever pull request next touched that
+// job there was envoy-go-race-api, whose filter did not name packages/envoy/**: an edit under
+// packages/envoy/cmd or packages/envoy/infra reached what this check reads while selecting no job
+// that ran it, so the red landed on whatever pull request next touched that
 // job's own closure, or on none. Here it is the text-check job's to run by name
 // (the text-check targets run it, and envoy-go's targets skip it), once per run of the router.
 //
@@ -33,8 +33,7 @@ package api
 
 // main's #3429 put this check in who_waits_test.go, a behaviour file of this package, where
 // the race job was the only one that ran it and the module walk under it was declared by
-// nobody. It is a file of its own under `//go:build !race` now, so the text-check job runs it
-// and the lines below are the declarations that hold that job's filter to what it reads.
+// nobody. It is a file of its own under `//go:build !race`, so the text-check job runs it.
 
 import (
 	"fmt"

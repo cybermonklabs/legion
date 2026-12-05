@@ -12,7 +12,7 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
-go_vet_darwin is the darwin vet each Go module's job runs as a step of its own.
+go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
 
 load(
@@ -90,7 +90,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
         go_test(data = data, **common)
 
 def go_vet_darwin(name, data = [], tags = []):
-    """The darwin vet of the Go module whose root is this package, as its job's step runs it.
+    """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
     off the module's own build constraints, run in the checkout by the host go (step_test), so its

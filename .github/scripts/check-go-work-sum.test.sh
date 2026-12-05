@@ -49,8 +49,7 @@ for name, version, directives in (
 PY
 
 # tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
-# checkout does, so that the Verification document's negative control can run these cases over
-# an earlier form of the script, which read the tracked go.sum files with `git ls-files`.
+# checkout does.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a"

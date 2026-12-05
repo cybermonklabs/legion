@@ -37,7 +37,7 @@ def first_line(path):
 
 
 def strings(value):
-    """Every string a step's run:, with: and env: hold."""
+    """Every string a value holds, through its mappings and lists (a step's with: and env:)."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):

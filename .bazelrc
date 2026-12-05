@@ -2,8 +2,9 @@
 # data (//:bazel_pins), so a change here reaches every test.
 #
 # `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
-# whose tests need a Go build tag or the race detector adds that configuration too, from its
-# bazel-config: a tag is a configuration of the same go_test target, never a second target.
+# whose tests need a Go build tag or the race detector adds that configuration too, in the flags of
+# its .github/actions/bazel-test step: a tag is a configuration of the same go_test target, never a
+# second target.
 
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
@@ -24,12 +25,12 @@ test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --test_output=errors
 
-# A CI step runs every Bazel command with --config=ci: bazel test, and bazel build, run and cquery
-# too (envoy-go-build's steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
-# .github/workflows/ci-caches.yaml). Bazel refuses a --config that no line defines for the
-# command, and build, run and cquery read build lines, not test lines, so the config is defined
-# for build as well, which test inherits: a failed action prints its command line in the job's
-# log.
+# A CI step runs bazel test with --config=ci, and bazel build, run and cquery too (envoy-go-build's
+# steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
+# .github/workflows/ci-caches.yaml); the queries of ci.yaml's first job run without it. Bazel
+# refuses a --config that no line defines for the command, and build, run and cquery read build
+# lines, not test lines, so the config is defined for build as well, which test inherits: a failed
+# action prints its command line in the job's log.
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
@@ -40,13 +41,13 @@ build:ci --lockfile_mode=error
 test:ci --nocache_test_results
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
-# cap of 1 MiB printed none of a log past it (five jobs of the first run lost their failure so).
+# cap of 1 MiB prints none of a log past it.
 # Bazel 8.9.0's UiOptions takes -1 as no limit.
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
-# test's events (go tool test2json reads them back) and its test.xml every test, passed and
-# skipped ones too: the steps after a run that count skips (database-skips.sh --report) and
-# store-form passes (backend-count.sh) read them, as they read go test -json today.
+# test's events and its test.xml every test, passed and skipped ones too: the steps after a run
+# that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
+# events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable

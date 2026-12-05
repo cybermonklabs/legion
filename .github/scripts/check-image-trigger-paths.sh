@@ -378,8 +378,9 @@ DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
-# The event term that reads the changes job's pull_request output (the GATES paragraph above):
-# true on a run that selects as a pull request. Read so only where the output is EVENT_OUTPUT's.
+# The event term that reads the changes job's pull_request output (the header's paragraph on event
+# terms): true on a run that selects as a pull request. Read so only where the output is
+# EVENT_OUTPUT's.
 PULL_REQUEST_TERM = re.compile(r"needs\.([\w-]+)\.outputs\.pull_request\s*==\s*'true'", re.I)
 # The verb of SELECTOR_SCRIPT that reads the event rather than the change, and the one shape of the
 # changes job's pull_request output PULL_REQUEST_TERM is read through.

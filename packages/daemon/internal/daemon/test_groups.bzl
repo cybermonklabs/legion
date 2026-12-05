@@ -1989,7 +1989,7 @@ GROUPS = [
 ]
 
 # The plugin-pack job's three tests (daemon_plugin_pack_test), which no group holds and the race
-# legs skip, as today's race step does.
+# legs skip (daemon_test's -test.skip).
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",

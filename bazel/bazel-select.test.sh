@@ -299,8 +299,8 @@ YAML
 }
 
 # repo <name> [no-module]: a repository whose base commit holds the router (and MODULE.bazel,
-# but with no-module), with `base` and `head` tags on it; `change <root> <path>` then makes a
-# head commit that edits that one file.
+# but with no-module), with a `base` tag on it; `change <root> <path>` then makes a head commit
+# that edits that one file and tags it `head`.
 repo() {
   local root="$work/$1"
   mkdir -p "$root"
@@ -642,10 +642,10 @@ check "exits 0" "$(is "$status" 0)"
 check "pi-shared runs its Bun test" "$(is "$(value pi_shared)" true)"
 
 echo "case: a unit's own step target (dispatch_two_builds_go_steps) is reached: the unit runs its tests, not the step target alone"
-# bazel-diff's answer for a bun.lock change (fixture F1) reaches //.github/ci/jobs:dispatch_two_builds_go_steps,
-# the step files of the dispatch-two-builds-go unit, and not the unit's test: the step that runs the
-# unit reads //:bun_install_inputs, so a change there changes what that test runs on (plan D21: a
-# reached step target runs its tests whole).
+# bazel-diff's answer for a bun.lock change (bazel/testdata/select/bun-lock.*) reaches
+# //.github/ci/jobs:dispatch_two_builds_go_steps, the step files of the dispatch-two-builds-go
+# unit, and not the unit's test: the step that runs the unit reads //:bun_install_inputs, so a
+# change there changes what that test runs on, and a reached step target runs its unit whole.
 root=$(repo unit-steps)
 change "$root" bun.lock
 run_select "$root" merge_group "$MERGE_GROUP" bun-lock

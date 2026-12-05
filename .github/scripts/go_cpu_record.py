@@ -358,8 +358,8 @@ NO_TEST_FILES = "no test files"
 NOT_RUN = "ran no test binary"
 SHOWS = (RAN, FAILED_BUILD, NO_TEST_FILES, NOT_RUN)
 
-# The step each Go job runs since the Bazel cutover to install Bazel and restore its
-# caches: setup, not test, in that job's steps.
+# The step each Go job runs to install Bazel and restore its caches: setup, not test, in that
+# job's steps.
 BAZEL_SETUP_STEP = "Set up Bazel"
 # The setup steps, by the starts of their names as the jobs API gives them: what a job does before
 # its tests (a leg's steps: `Set up job`, `Initialize containers`, `Run actions/checkout@<sha>`,
@@ -2120,14 +2120,14 @@ CALLOUT_PROOF = "scripts/callout-check.sh"
 # in its step before the Bazel cutover, each proof named by its script.
 DATABASE_SKIPS_PROOF = "scripts/database-skips.sh"
 BACKEND_COUNT_PROOF = "scripts/backend-count.sh"
-# Since the cutover each of these proofs is a Bazel target, whose test.log holds the lines its
-# step printed before.
+# In a Bazel run each of these proofs is a Bazel target, whose test.log holds the lines its step
+# printed in an older run.
 PROOF_TARGETS = {
     f"//{MODULE_DIR}/scripts:database_skips_test": SKIP_HARNESS,
     f"//{MODULE_DIR}/scripts:forced_order_test": FORCED_HARNESS,
     f"//{MODULE_DIR}/scripts:callout_check_stack_test": CALLOUT_PROOF,
 }
-# The store-form rows whose go test backend-count.sh ran before the cutover. Since it they are
+# The store-form rows whose go test backend-count.sh ran in an older run. In a Bazel run they are
 # these targets, whose test.log the skip counter's step "Count the store-form rows on each
 # backend" hands to backend-count.sh --report, which runs no go test: that go test's exit is their
 # Bazel verdict.
@@ -2149,7 +2149,7 @@ TEST_JOB = "test / test"
 # No Bazel run has it.
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
-# The harnesses a Bazel run still runs as steps of their own, outside Bazel, each by its step's
+# The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
 # name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
 # parents, and lint's two. kept judges such a step at head by its conclusion.
 DIRECT_HARNESS_STEPS = {
@@ -2772,7 +2772,7 @@ def kept_command(args: argparse.Namespace) -> int:
                     hint = "; use --head-job for a missing job" if head_missing else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
                     # Its proofs are in its log and its Bazel targets, not in its Go events, which
-                    # the forced-order job keeps none of since the Bazel cutover: judge them still.
+                    # the forced-order job of a Bazel run keeps none of: judge them still.
                     if not proof_job or not kept_job_ran(jobs[head_run].get(head_name)):
                         continue
                 for base, old in sources:

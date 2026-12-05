@@ -76,11 +76,12 @@ step_test(
     ],
 )
 
-# Job typecheck: its step "Vet the Go daemon, its e2e-tagged live proofs included"
-# (.github/workflows/ci-job-typecheck.yaml), today's go vet with its analyzers in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
+# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon for linux (e2e) and darwin"):
+# `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
+# analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
+# in every Go compile of every job. The host go reads this module, the envoy module it imports
+# through go.work, the workspace files and the module cache, so its data are both modules' trees
+# and the workspace files.
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -104,8 +105,8 @@ step_test(
     ],
 )
 
-# Job typecheck: its step "Vet the Go daemon for darwin, its e2e-tagged live proofs included", as
-# the step runs it (bazel/go/defs.bzl, go_vet_darwin).
+# Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
+# included (bazel/go/defs.bzl, go_vet_darwin).
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
@@ -143,7 +144,8 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and
-# //.github/ci/jobs:daemon-go_steps (the race legs' Postgres setup runs `legion-testpg check`).
+# //.github/ci/jobs:daemon-go_steps (daemon-go-race-rest's PostgreSQL 18 install runs
+# `legion-testpg check`).
 # keep
 exports_files(
     [

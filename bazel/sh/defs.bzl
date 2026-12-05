@@ -15,10 +15,10 @@ The harness runs through a runner of this package, with the harness itself in da
   checkout's root, outside the sandbox, and its data still names every file it reads.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
 
-step_test: one step of a job that cannot run in the sandbox (a browser leg, the docs build, an
-image build, the Lean build), as that step runs it today: its command, from its working directory
-of the checkout (checkout.sh), on the runner with the services and tools the job's earlier steps
-set up. It is tagged no-sandbox, and its data names every file the command reads, which is what
+step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
+image build, the Lean build): its command, from its working directory of the checkout
+(checkout.sh), on the runner with the services and tools the job's earlier steps set up. It is
+tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
 job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local

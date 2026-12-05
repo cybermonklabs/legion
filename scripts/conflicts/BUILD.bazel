@@ -1,7 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job conflicts-script: "Test the conflict measurement script" (`bun test --timeout 100000
-# scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
+# script's test (`bun test --timeout 100000 scripts/conflicts` from the root). Its modules import
+# only one another, node: and bun:.
 #
 # Each row's bound is bun's --timeout, in ms. The slowest row of a green job took 742 ms (`fix
 # states > classify M1 against a fix after, at, and before its upstream parent`). On the runner of
@@ -28,9 +29,10 @@ bun_test(
     script = None,
 )
 
-# Job conflicts-script: "Lint the conflict measurement script" (`bunx biome check
-# --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the
-# root), with the root biome.json and .gitignore, which its vcs.useIgnoreFile reads.
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
+# script's lint (`bunx biome check --error-on-warnings --diagnostic-level=warn
+# --max-diagnostics=none scripts/conflicts` from the root), with the root biome.json and
+# .gitignore, which its vcs.useIgnoreFile reads.
 bun_script_test(
     name = "lint",
     command = [
@@ -47,8 +49,9 @@ bun_script_test(
     directory = "",
 )
 
-# Job conflicts-script: "Typecheck the conflict measurement script" (`bunx tsc --noEmit -p
-# scripts/conflicts` from the root, whose manifest pins TypeScript and Bun's types).
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
+# script's typecheck (`bunx tsc --noEmit -p scripts/conflicts` from the root, whose manifest pins
+# TypeScript and Bun's types).
 bun_script_test(
     name = "typecheck",
     command = [

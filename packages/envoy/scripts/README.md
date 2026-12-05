@@ -688,7 +688,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [PACKAGE...]
 
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
 its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
-the packages its `DEFAULT_EXCEPT` takes out of them (empty today: a race-lane package under the
+the packages its `DEFAULT_EXCEPT` takes out of them (it is empty: a race-lane package under the
 broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
@@ -701,7 +701,7 @@ run nor counted as a skip. `--count-table` runs every `PACKAGE` and counts the s
 default table's packages among them alone; the others' skips are not counted and they are not
 held to showing a run, but a failure of theirs fails go test and so the count. A run whose
 packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
-on go test's result. `-run=PATTERN` adds go test's `-run`, in the one shape a leg that runs a group of a package's tests passes,
+on go test's result. `-run=PATTERN` adds go test's `-run`, in one shape only,
 `^(Name|Name|…)$`, each alternative a
 whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the
 rule the test groups list tests by. An `EXPECTED_SKIPS` line whose test the package
@@ -736,7 +736,8 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 
 `ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
 share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
-the five store-form rows in `envoy-go-skips`, and the 38 time-bound rows in `envoy-go-alone`), and
+the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
+list) in `envoy-go-alone`), and
 then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
 artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
 `database-skips.sh --report` over the reached table packages.
@@ -1753,8 +1754,9 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs each group as a pool entry of its own in the `envoy-go-checks` job of
-`.github/workflows/ci.yaml`.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
+of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
+shards.
 
 ## Measuring search on a copy of the corpus
 

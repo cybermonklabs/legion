@@ -2,19 +2,18 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "job_steps_test")
 
 # The files each job of ci.yaml reads through its own steps: one target a modelled job,
-# //.github/ci/jobs:<the job's id in ci.yaml>_steps, in the job's bazel-targets, whose data are
-# the local actions its steps use, the .github/scripts files its steps run, each file a step's
-# with: names, and the files those actions and scripts read in turn (a path an action builds from
-# $GITHUB_ACTION_PATH, a script from $script_dir, a Python module it imports). When the tool
-# reaches one, its job runs its whole bazel-targets, because its own steps changed. The test
-# (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist, a shell
-# script passes bash -n, a Python script compiles.
+# //.github/ci/jobs:<the job's id in ci.yaml>_steps, in the BAZEL_TARGETS of one of the job's
+# units, whose data are the local actions its steps use, the .github/scripts files its steps run,
+# each file a step's with: names, and the files those actions and scripts read in turn (a path an
+# action builds from $GITHUB_ACTION_PATH, a script from $script_dir, a Python module it imports).
+# When the tool reaches one, the job runs all its units whole, because its own steps changed. The
+# test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist, a
+# shell script passes bash -n, a Python script compiles.
 #
 # The walk of .github/scripts/ci-bazel-jobs.test.sh's every-step-file-declared case holds each
 # list to the steps it reads, beside a few files the walk does not reach, each named with the step
 # that reads it. A test file a step runs (a harness, a bun test) is its test target's, not a step
-# file. The case does not fail on a file a list holds that the walk does not ask for; its report
-# names each such file.
+# file. The case neither fails on nor names a file a list holds that the walk does not ask for.
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -1182,9 +1181,9 @@ job_steps_test(
     ],
 )
 
-# The two outputs of the changes job that gate a step and not a job, and stay under their names:
-# each gated step's targets are written beside its job's bazel-targets (bazel-targets-go-notices,
-# bazel-targets-go), and the first job answers them as it answers a job.
+# The two outputs of the changes job that gate a step and not a job: each gated step's targets are
+# a unit of their own in its job's env (lint/go-notices,
+# dispatch-two-builds/dispatch-two-builds-go), and the first job answers them as it answers a job.
 
 # lint's two steps go_notices gates: "Check every Go release archive's third-party notices can be
 # written and the cross-built commands compile" (go-release-notices.sh) and "Check the legion
@@ -1240,12 +1239,11 @@ job_steps_test(
     ],
 )
 
-# dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", and the same suite of
-# dispatch-two-builds-same, which dispatch_two_builds_go gates: their test target is
-# //packages/envoy/cmd/dispatch:dispatch_test (under --config=twobuild), and this target holds the
-# files the two steps read beside it:
-# the tagged-test lister, the two builds' script, the service checks, gotestsum and the events'
-# upload, and the install the twobuild CLI rows run bun from.
+# dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
+# dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
+# (under --config=twobuild), and this target holds the files the step reads beside it:
+# the tagged-test lister, the two builds' script, the service checks, and the install the twobuild
+# CLI rows run bun from.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [

@@ -5,8 +5,8 @@
 # tests among them
 # (`kind(".*_test", ...)`). It prints those tests, one label a line, sorted.
 #
-# It is the one command that asks the question: ci.yaml's first job runs it, and so do a
-# developer and a pre-push hook, from the root of their checkout with <head> checked out. No
+# It is the one command that asks the question: ci.yaml's first job runs it, and so can a
+# developer, from the root of their checkout with <head> checked out. No
 # result is kept between runs: both commits are hashed in this run, into a directory of this run
 # that is removed when it ends, and no hash file of another run is read.
 #

@@ -10,8 +10,12 @@ name: CI job plugin-pack
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -24,9 +28,10 @@ name: CI job plugin-pack
 # release lays them out. That layout is packages/pi-legion/agents copied and each plugin's
 # partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
-# itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
-# by name now: their Bazel target declares bun.lock and skills/, so a change to either runs the
-# plugin-pack tests and no other daemon Go test.
+# itself. The race step of .github/workflows/ci-job-daemon-go.yaml skips them by name (daemon_test's
+# -test.skip): their Bazel target declares bun.lock and skills/, so a change to either runs the
+# plugin-pack tests and step-models-chain's, whose target holds the same data, and no other test
+# of internal/daemon.
 #
 # The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
 # (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets

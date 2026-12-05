@@ -15,10 +15,9 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. So is
    each name a package's test_groups.bzl lists (TEST_GROUPS): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
-   the args alone never showed a name of it that no test declares (24 such names stood there
-   before this held them).
+   the args alone never show a name of it that no test declares.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
-   moved into the plugin-pack job.
+   is the plugin-pack job's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
@@ -32,9 +31,9 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
-module's), and a by-name file (TEXT_CHECK_TESTS, CLAIM_MODEL_TESTS, PG_STAT_STATEMENTS_TESTS) that
-lost its `//go:build !race` (its tests would then run twice, in the race unit and in their part,
-not nowhere).
+module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
+the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
+would then run twice, in the race unit and in their part, not nowhere).
 
 Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -51,7 +50,8 @@ import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
 
-# The build every Go job's runner compiles: ubuntu-24.04's.
+# The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
+# ubuntu-24.04-arm compile linux/arm64).
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"

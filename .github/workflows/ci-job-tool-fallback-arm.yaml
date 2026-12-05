@@ -6,8 +6,12 @@ name: CI job tool-fallback-arm
 # own. .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
 # line names, says what the arm64 half proves and why it needs both jobs.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -324,9 +328,8 @@ jobs:
   # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
   # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
   # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
-  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Measured: the job
-  # above, running these cases with its own, took 90 s whole. Each install step declares
-  # `timeout-minutes: 11`, for the reason the job above gives.
+  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Each install step
+  # declares `timeout-minutes: 11`, for the reason the job above gives.
   tool-fallback-arm-bazel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17

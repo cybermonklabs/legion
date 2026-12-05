@@ -47,8 +47,10 @@ under --steps and --jobs an input of the called workflow), `vars.<name>` (a repo
 read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
 and `steps.<id>.outcome`, and under --steps, --jobs and --ci-jobs `needs.changes.result`, `needs.changes.outputs.<name>`
 and `needs.changes`, and any other job's result and outputs, read as a job that succeeded and wrote
-none; `!`, `==`, `!=`, `&&`, `||` and parentheses; and the functions `contains`,
-`toJSON`, `fromJSON` and `format`. `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
+none; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
+`toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
+and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
+`&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
 'false' is truthy), `==` and `!=` compare strings without regard to case, `contains` of an array
 asks whether an element equals the item, and `contains` of a string whether it holds the item,
 without regard to case. `format` is GitHub's: in its first argument `{0}` is the argument after it
@@ -124,8 +126,10 @@ class Refused(Exception):
 # The contexts an expression may read, whole: the event's name, the run's ref, commit, id and
 # attempt, the pull request's number, draft and base commit, the merge group's base commit, the
 # runner's temporary directory, an input, a repository variable, and a
-# step's outputs or one of them; and under --steps, --jobs and --ci-jobs the changes job's result and outputs, which only
-# those modes' context holds. A read of anything else, `github.event.pull_request` or `github.event`
+# step's outputs, one of them or its outcome; and under --steps, --jobs and --ci-jobs the changes
+# job's result and outputs, and any other needed job's result and outputs (read as a job that
+# succeeded and wrote none), which only those modes' context holds. A read of anything else,
+# `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
 # as-pull-request-labels, off the payload, so no expression decides a second way which labels a

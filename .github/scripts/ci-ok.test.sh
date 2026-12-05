@@ -14,7 +14,7 @@
 # PULL_REQUEST_ONLY turns on; the script takes the event as a string and knows no workflow's
 # triggers. docs also stands for one of the slow suites, whose output a pull request
 # without the job's own `lane:<output>` label holds false whatever the tool
-# answered: six cases hand the run the tool's own answer beside the outputs, bazel_units
+# answered: seven cases hand the run the tool's own answer beside the outputs, bazel_units
 # (with_units below), and hold the report to telling that skip from a job the change never
 # reached, and to naming such a job as not run at this head, with its own lane label, in its log
 # and its job summary, only where the pull request held it back. One case hands it a `changes`
@@ -221,7 +221,7 @@ check "prints worker-image unselected" \
 
 echo "case: a selected job was cancelled"
 # A selected job reads `cancelled` when its own `timeout-minutes` cut it off, when the run was
-# cancelled, or when a force-cancel ended it: none of the three is its filter's doing, so the
+# cancelled, or when a force-cancel ended it: none of the three is its selection's doing, so the
 # error sends the author to the job's log and its limit rather than to its `if:`.
 run_ci_ok "$(needs success "$selects" success typecheck=cancelled envoy-client=skipped worker-image=success docs=skipped)"
 check "fails" "$(is "$status" 1)"

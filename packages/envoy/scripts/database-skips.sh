@@ -29,9 +29,8 @@
 # on time, which envoy-go-alone runs, and the web display fixture's two, which envoy-go-build runs.
 # go test reports nothing for a test -skip leaves out, so it is neither run twice nor counted as a
 # skip here.
-# `-run=PATTERN` is go test's -run, in the one shape a leg passes
-# that runs a group of a package's tests, `^(Name|Name|...)$`, each alternative a whole test
-# name: the leg pipes it in with its package, so this script hands it to its go test. An
+# `-run=PATTERN` is go test's -run, in one shape: `^(Name|Name|...)$`, each alternative a whole
+# test name, as a test group lists them; this script hands it to its go test. An
 # EXPECTED_SKIPS line whose test the package still has and the pattern leaves out is another
 # leg's, and is not held here; without that, a leg running a third of a package would be refused
 # with `database_skips=UNKNOWN` for every expected skip the other two thirds hold. A line whose
@@ -40,13 +39,11 @@
 # other -run shape is refused rather than read, since this script reads the names off the
 # pattern's own text and go test runs the real pattern through Go's regexp.
 # `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less
-# DEFAULT_EXCEPT) among them alone: envoy-go's unit legs run their packages so
-# (each leg a share of the unit's reached targets), and the broker's packages share a leg's
-# -p slots with the rest of it. The other packages' skips are not counted, since a package outside
-# the table skips for reasons this table does not hold, and they are not held to showing a run; a
-# failure of theirs fails go test and so this script. A run whose PACKAGEs hold no package of the
-# table counts nothing, and says so: it prints `database_skips=NONE` and passes or fails on go
-# test's result alone. It needs a PACKAGE.
+# DEFAULT_EXCEPT) among them alone. The other packages' skips are not counted, since a package
+# outside the table skips for reasons this table does not hold, and they are not held to showing
+# a run; a failure of theirs fails go test and so this script. A run whose PACKAGEs hold no
+# package of the table counts nothing, and says so: it prints `database_skips=NONE` and passes or
+# fails on go test's result alone. It needs a PACKAGE.
 # `--report FILE` reads FILE instead: it runs no test and writes no events. The six options
 # that shape a run (--var, --race, --timeout, --skip, --count-table, -run) are refused beside it.
 #
@@ -80,11 +77,10 @@ cd "$(dirname "$0")/.."
 # package of each opens the broker's Postgres, named by BROKER_TEST_DATABASE_URL, or skips.
 # DEFAULT_EXCEPT is a `grep -Ev` pattern over the import paths `go list` prints for
 # DEFAULT_PACKAGES, and a run with no PACKAGE runs the packages it keeps; empty, it takes none out.
-# It is for a race lane package under the broker's tree that opens no database: envoy-go-race runs
-# such a package under the detector, so a run here would be its second in the same CI run, and
-# would count nothing. Today it names none. The auth service's
-# natscallout is in the race lane, and its hold rows open the broker's Postgres and skip without
-# it, so this counter runs it too: that run is its second in CI, the price of counting its skips.
+# It is for a race lane package under the broker's tree that opens no database, whose run here
+# would count nothing. It names none (DEFAULT_EXCEPT is empty). The auth service's natscallout is
+# in the race lane, and its hold rows open the broker's Postgres and skip without it, so this
+# counter runs it too.
 DEFAULT_PACKAGES=(./internal/cipher/... ./cmd/cipherd/ ./internal/holdrecord/)
 DEFAULT_EXCEPT=''
 

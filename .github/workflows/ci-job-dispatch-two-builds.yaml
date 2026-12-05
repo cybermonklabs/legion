@@ -6,8 +6,12 @@ name: CI job dispatch-two-builds
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
 # Go step, which reads the input below; the same-build job also reads the caller's event.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
 # `changes` output of the same name (dispatch_two_builds_go), selected by Bazel from that unit's

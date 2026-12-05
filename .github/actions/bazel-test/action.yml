@@ -12,7 +12,7 @@ description: >-
   labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
   When the first job did not succeed (`changes`' result is not success), or the artifact or this
   leg's file is missing, the leg runs the unit whole in the same way, on the unit's patterns and
-  legs as the workflows write them (the `units` verb of bazel/bazel-select.sh): main's rule that a
+  legs as the workflows write them (the `units` verb of bazel/bazel-select.sh): the rule that a
   job whose `changes` did not succeed runs its unit whole
   (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
@@ -30,8 +30,7 @@ inputs:
     description: >-
       `toJSON(needs.changes)` of the job (a called workflow takes it as an input from its caller,
       `ci-ok-changes`): a result other than success runs the unit whole. Empty, the artifact alone
-      decides: .github/workflows/browser-image.yaml passes none, since that file is part of the
-      browser image's recipe and an edit to it moves the hash .github/ci-images.yaml pins.
+      decides: .github/workflows/browser-image.yaml passes none.
     required: false
     default: ""
   unit:
@@ -171,7 +170,7 @@ runs:
 
     # With the CPU record, each Go test target's test.log (-test.v=test2json, .bazelrc's ci
     # configuration) read back into test2json events under $RUNNER_TEMP/go-test-events/, beside
-    # the record's cpu/, as go test -json wrote them before Bazel, so `go_cpu_record.py coverage`
+    # the record's cpu/, in the form `go test -json` writes, so `go_cpu_record.py coverage`
     # holds each package whose events show a test binary running to a row of the record. A label
     # is a Go test where the BEP file's targetConfigured says its kind is go_test, and its import
     # path is the path of its package under the module of the nearest go.mod.

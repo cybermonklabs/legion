@@ -58,20 +58,20 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion: "Test pi-legion", the package's test script, two `bun run`s, each a lane below:
-# `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the script
-# to those two, as the job's step held it, so a command the script gains fails here rather than
-# running in no target; then it commits its copy (below).
+# Job pi-legion (unit pi-legion/pi-legion): the package's test script, two `bun run`s, each a lane
+# below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
+# script to those two, so a command the script gains fails here rather than running in no target;
+# then it commits its copy (below).
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
     "bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# What both lanes read and how they run, the same for both, as their two commands ran in one step
-# over one tree (the test files a lane does not run stay in its copy, as they stayed on disk). The
-# suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS service
-# (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host go on the
-# daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching what they lack
+# What both lanes read and how they run, the same for both (the test files a lane does not run
+# stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
+# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
+# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
+# what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
 # judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
 # HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
@@ -134,8 +134,8 @@ bun_test(
     ],
 )
 
-# Job pi-legion-build: "Typecheck pi-legion" (`bun run typecheck`: contracts' gen-api.ts, then
-# tsc).
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
+# contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
@@ -143,8 +143,8 @@ bun_script_test(
     ],
 )
 
-# Job pi-legion-build: "Check the skills against their guard" (`bun test src/skills-guard.test.ts`,
-# under Bun's own per-test guard: no --parallel worker).
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
+# src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
     srcs = ["src/skills-guard.test.ts"],
@@ -153,8 +153,9 @@ bun_test(
     script = None,
 )
 
-# Job pi-legion-build: "Pack pi-legion", the release's pack (scripts/pack-check.sh): the tarball
-# goes to the target's undeclared outputs, from which the job uploads pi-legion-pr.
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
+# (scripts/pack-check.sh): the tarball goes to the target's undeclared outputs, from which the job
+# uploads pi-legion-pr.
 bun_script_test(
     name = "pack",
     command = [

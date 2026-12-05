@@ -12,9 +12,9 @@ Each leg runs its reached targets of the `envoy-go/legs` unit through `.github/a
 (which sets `-test.v=test2json` under `--config=ci` and uploads each target's `test.log` in
 `bazel-bep-envoy-go-legs-*`). Once every leg passed, the job `envoy-go-database-skips` downloads
 their `test.log` files, converts each reached table package's log with `go tool test2json`, and
-feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`: this answers
-c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and that none
-skips (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`), failing on any
+feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`, which holds the
+database broker suites (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`)
+to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing, failing on any
 skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
 Lean model of the airlock, and the airlock-lean job runs them). The auth service's `natscallout`
 is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the

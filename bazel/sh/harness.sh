@@ -9,14 +9,14 @@
 # - the harness runs as its own file, not as the target's executable link beside the package's
 #   BUILD.bazel, so one in a subdirectory (vm/vm.test.sh) finds the files beside it, and one that
 #   runs itself again ("$0", BASH_SOURCE[0]) runs itself.
-# HOME is a directory of the test's own, as bazel/bun/runner.sh sets it: Bazel sets none, and the
+# HOME is $TEST_TMPDIR/home, a directory of the test's own, as bazel/bun/runner.sh sets it; the
 # harnesses and the tools they run read it.
 #
 # A harness that runs one part a call (harness_test's parts) is asked for its parts with the flag
-# that lists them, one a line, and each part this shard holds runs in a process of its own, as the
-# job's harness pool runs one entry a part: with the target's shard_count, part i runs on shard i
-# mod TEST_TOTAL_SHARDS. A part the harness adds later is in its own list, so it runs with no edit
-# here. The run fails when any part fails, naming each.
+# that lists them, one a line, and each part this shard holds runs in a process of its own: with
+# the target's shard_count, part i runs on shard i mod TEST_TOTAL_SHARDS. A part the harness adds
+# later is in its own list, so it runs with no edit here. The run fails when any part fails, naming
+# each.
 #
 # Usage (the target's args):
 #   harness.sh <harness from the root> [<argument>...]

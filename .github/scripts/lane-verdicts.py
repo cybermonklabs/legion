@@ -10,9 +10,12 @@ line says the suite runs is the output's own expression, evaluated by ci_router_
 over what this step is handed; the reason beside it is a fact the step is handed too: that the run
 selects every job, that the tool reached the suite's targets (and, where the first job runs the
 job whole, why it does), or the label the pull request carries. A line that would contradict the
-output (the tool reached the suite and the label is carried, and the output false) is written as
-an `::error::` naming both, as is an output the evaluator cannot read. Apart from those it writes no
-annotation: ci-ok's notice names the suites a run held back
+output (true where the tool reached none of the suite's targets, or where the pull request carries
+no label that runs it; false where the run selects every job, or where the tool reached the suite
+and the run selects as no pull request or the label is carried) is written as an `::error::`
+naming the output and the fact, as is an output the evaluator cannot read, and ci-ok's classes
+when it cannot read them off ci.yaml. Apart from those and the answer file's error below it writes
+no annotation: ci-ok's notice names the suites a run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Why a job runs whole is read from the answer file bazel-select.sh writes beside its outputs

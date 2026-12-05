@@ -131,7 +131,9 @@
 # and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
 # to none of them.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
-#      github.ref being a branch ref: ci.yaml runs on no push, and its runs carry no branch ref;
+#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
+#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
+#      changes job's ref step says whether the run is of main;
 #  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
 #      merge-group run, and a job named for a required check that carries one;
 #  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under

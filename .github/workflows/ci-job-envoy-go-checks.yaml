@@ -4,8 +4,12 @@ name: CI job envoy-go-checks
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
 # ci.yaml's envoy_go_checks output carries the event term
@@ -112,9 +116,10 @@ jobs:
       # locale.
       - name: Generate en_US.UTF-8 where the runner lacks it, for the deploy tests' URL cases
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
-      # The last group of the env cases pulled this image inside its own harness run
-      # (2.6 to 3.9 s); pulled once here, before Bazel's step, no harness waits on it. No
-      # continue-on-error: a failed pull is this repository's fault and must be seen.
+      # Without this step, the last group of the env cases would pull this image inside its own
+      # harness run (2.6 to 3.9 s). Pulled once here, before Bazel's step, it keeps every harness
+      # from waiting on it. No continue-on-error: a failed pull is this repository's fault and
+      # must be seen.
       - name: Pull the Compose 2.12.2 image the deploy tests take
         run: . deploy/scripts/compose-2.12.2_test.sh && pull_compose_2_12
         working-directory: packages/envoy

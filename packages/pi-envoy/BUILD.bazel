@@ -29,13 +29,14 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# Job pi-envoy: "Test pi-envoy", the package's test script (`bun run test`), with LEGION_E2E on,
-# which runs the reply-grant row of extensions/envoy.test.ts under the runner's Docker. The four
-# *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci passes), one in a
-# tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
-# extensions/card-delivery-omp.test.ts delivers through the job's NATS service
-# (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the runner's Docker
-# daemon, so the target runs outside the sandbox, as every target that uses Docker does.
+# Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
+# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
+# Docker. The seven *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
+# passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
+# four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
+# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
+# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
+# does.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -48,7 +49,8 @@ bun_test(
     ],
 )
 
-# Job pi-envoy: "Typecheck pi-envoy" (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: contracts'
+# gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
@@ -56,8 +58,8 @@ bun_script_test(
     ],
 )
 
-# Job pi-envoy: "Pack pi-envoy", the release's pack (scripts/pack-check.sh): the tarball goes to
-# the target's undeclared outputs, from which the job uploads pi-envoy-pr.
+# Job pi-envoy (unit pi-envoy/pi-envoy): the release's pack (scripts/pack-check.sh): the tarball
+# goes to the target's undeclared outputs, from which the job uploads pi-envoy-pr.
 bun_script_test(
     name = "pack",
     command = [
@@ -75,8 +77,9 @@ bun_script_test(
 # smoke below, start the natsd and listener the job links before Bazel runs
 # (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
 
-# Job envoy-session-stall: "Stall test of pi-envoy" (the test script on extensions/envoy.test.ts,
-# one test, by name). The `--timeout` after the script's own is the suite's guard: bun takes the
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
+# pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
+# the script's own is the suite's guard: bun takes the
 # last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
 # comment on its Bazel step says how it was sized).
 bun_test(
@@ -103,8 +106,8 @@ bun_test(
     ],
 )
 
-# Job envoy-session-stall: "Role topics across a relaunch" (the test script on
-# extensions/role-topics.test.ts).
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a
+# relaunch (the test script on extensions/role-topics.test.ts).
 bun_test(
     name = "bun_test_role_topics",
     srcs = ["extensions/role-topics.test.ts"],
@@ -123,8 +126,9 @@ bun_test(
     ],
 )
 
-# Job envoy-session-stall: "Role takeover smoke" (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
-# from the root). It builds natsd and the listener with the host go as test/envoy-stack.ts does,
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
+# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd and the
+# listener with the host go as test/envoy-stack.ts does,
 # and drives each row with real clients: Oh My Pi Envoy extension instances
 # (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
 # channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on

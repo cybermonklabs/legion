@@ -291,11 +291,11 @@ case "$mode" in
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
-    # The jobs API lists every job of the run, including other callers of this workflow, whose
-    # legs have the same names after their own caller segment (`dispatch-browser / shard (1)` and
-    # `dispatch-browser-pr / shard (1)`, under an outer job's name or not). Without that segment, a
-    # read could attribute another caller's red legs to this lane or count rows no blob of this
-    # lane holds. A segment that merely starts with the caller's id is another caller's,
+    # The jobs API lists every job of the run, ci.yaml's own and an outer workflow's among them.
+    # The two callers' legs would carry the same names after their caller segment
+    # (`dispatch-browser / shard (1)` and `dispatch-browser-pr / shard (1)`, under an outer job's
+    # name or not), though ci.yaml runs one caller in a run, so the caller is read as a whole
+    # segment. A segment that merely starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
     # name must be one of this workflow's eight jobs, with a matrix leg in brackets after it, and
     # the leg is read from that rest, so it is the same in both forms. `merge-references`, the

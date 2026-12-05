@@ -214,14 +214,14 @@ check "holds it to no rule of the router: the app job's missing re-run term pass
 
 echo "case: a job joins ci-ok's classes by its if: alone"
 # The fixture writes no list of the classes: ci-ok-classes.jq reads app and image off their if:s,
-# image on a pull request only, and lint and changes as the jobs that run on every change.
+# each selected by its own output, and lint and changes as the jobs that run on every change.
 root=$(fixture ci-ok-classes-read)
 run_check "$root"
 check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
 
 echo "case: the env still binds a list of a class"
-# A branch made before the lists went keeps its copy when it merges main, and a list nothing reads
-# would stand beside the jobs, the line two branches that each add a job both edit.
+# A list of a class is read by nothing, and it would stand beside the jobs as the line two
+# branches that each add a job both edit.
 for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_ALWAYS_RUN; do
   root=$(fixture "ci-ok-stale-$list")
   replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT:" "  $list: '[]'
@@ -244,8 +244,8 @@ check "names the job and both outputs" \
 
 echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
 # The second output skips the job on a run that selects both, where ci-ok, which reads the job as
-# selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
-# a term.
+# selected by the first, fails its skip: a job with such a term must be named in CI_OK_EXEMPT,
+# outside ci-ok's accounting.
 root=$(fixture ci-ok-not-true-beside)
 replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
   "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
@@ -374,9 +374,9 @@ check "names the name it carries and the one it must carry" \
   "$(has "$out" "job pr-title carries \`name: PR title\`, and pr-title is a check main's ruleset requires: give it \`name: $prtitle_name\`")"
 
 echo "case: a required check's job carries no name, so a dispatch of a branch would report it"
-# The shape of ci.yaml before this rule: a workflow_dispatch run of a pull request's branch
-# posted its own ci-ok, and its pr-title skipped, on the pull request's head, beside the pull
-# request's own, where a reader by name takes the newer.
+# A required check's job with no name: a workflow_dispatch run of a pull request's branch posts
+# its own ci-ok, and its pr-title skipped, on the pull request's head, beside the pull request's
+# own, where a reader by name takes the newer.
 for job in ci-ok pr-title; do
   want=$ciok_name
   [ "$job" = ci-ok ] || want=$prtitle_name
@@ -417,8 +417,9 @@ for form in "github.ref != 'refs/heads/main'" "github.ref_name != 'main'"; do
 done
 
 echo "case: a job whose name expression can evaluate to a required check's name"
-# A plain-name comparison passed `\${{ … && 'ci-ok' || 'changes' }}`: on a run where the term is
-# true, that job posts the required check under its own result, and a skipped one posts a pass.
+# A plain-name comparison alone passes `\${{ … && 'ci-ok' || 'changes' }}`: on a run where the
+# term is true, that job posts the required check under its own result, and a skipped one posts a
+# pass.
 root=$(fixture ci-ok-in-expression)
 replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
   $'\n  image:\n    name: ${{ github.event_name == \'merge_group\' && \'ci-ok\' || \'image\' }}\n'
@@ -434,8 +435,8 @@ check "a name expression that names no required check passes" "$(is "$status" 0)
 
 echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
 # On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
-# and the step would set each posted one to that run's verdict; `if: always()` alone was the shape
-# before, and the expression's comparison of github.ref read refs/heads/Main as main. The third
+# and the step would set each posted one to that run's verdict; `if: always()` alone runs the step
+# there, and the expression's comparison of github.ref reads refs/heads/Main as main. The third
 # shape runs the step on a merge group's first attempt whose verdict failed too, after the hold
 # step, which must end the job so its check run concludes the moment the group is the front.
 n=0
@@ -651,9 +652,7 @@ check "exits 0" "$(is "$status" 0)"
 
 # cache_workflow <root>: the shape .github/workflows/ci-caches.yaml and ci.yaml have here - a fill
 # job that looks the family's key up, builds only on a miss and saves the entry, and a restore of
-# that same key and those same paths in the job that reads it. The fill's second build is the race
-# one, which must compile exactly what DAEMON_RACE_PACKAGES names (mod/lib here), since it fills
-# the cache a race step of ci.yaml restores.
+# that same key and those same paths in the job that reads it.
 cache_workflow() {
   cat > "$1/.github/workflows/ci-caches.yaml" <<'YAML'
 name: CI caches
@@ -725,7 +724,7 @@ check "names the family nothing restores" \
 
 # changes_cache_workflow <root>: cache_workflow's shape with the second fill workflow,
 # ci-caches-changes.yaml, which alone saves the family go-changes, under the key ci.yaml's second
-# restore names followed by the commit, as that workflow saves changes-git. Rule 11 reads every
+# restore names followed by the commit, as that workflow saves changes-git. Rule 14 reads every
 # fill workflow's saves (CACHE_WORKFLOWS), so a drift of this one is refused naming its file.
 changes_cache_workflow() {
   cache_workflow "$1"
@@ -1100,8 +1099,8 @@ check "fails" "$(is "$status" 1)"
 check "names the job and the step id it cannot find" \
   "$(contains "$out" "job fill saves under .*, but no actions/cache/restore of that job has the id go-other")"
 
-# A save evaluates its own hashFiles() after the build, which can change a file it hashes:
-# go-envoy-infra's save did, and every push missed its lookup.
+# A save evaluates its own hashFiles() after the build, which can change a file it hashes, so the
+# entry can land under a key no lookup asks for.
 echo "case: a save of ci-caches.yaml whose own key holds hashFiles()"
 root=$(fixture cache-save-hashfiles)
 cache_workflow "$root"
@@ -1775,9 +1774,9 @@ check "naming the job and the list" \
   "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
 # binaries_case <name>: a router whose ci-caches.yaml (cache_workflow's) holds the browser-binaries
-# job, beside a dispatch-browser.yaml whose binaries job restores the family it fills: each sets
-# Go up from packages/envoy/go.mod and then runs, in packages/envoy, the two texts rule 17's table
-# (ci_workflow_rules.BINARIES_FILLS) gives its pairs. Sets root.
+# job, beside a dispatch-browser.yaml whose binaries job is that fill's reader, neither with its
+# cache steps: each sets Go up from packages/envoy/go.mod and then runs, in packages/envoy, the two
+# texts rule 17's table (ci_workflow_rules.BINARIES_FILLS) gives its pairs. Sets root.
 binaries_steps() { # binaries_steps <the suffix of each step's name>
   cat <<YAML
       - id: setup-go

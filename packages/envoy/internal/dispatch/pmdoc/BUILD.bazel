@@ -249,9 +249,8 @@ go_test_part(
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
 )
 
-# envoy-go-build's tables in a build without inlining. Today's step passes -gcflags=all=-l; this
-# target compiles pmdoc's own sources and tests with -l (gc_goopts reach this target's packages,
-# not its dependencies).
+# envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
+# and tests with -l (gc_goopts reach this target's packages, not its dependencies).
 # keep
 go_test_part(
     name = "pmdoc_tables_noinline_test",

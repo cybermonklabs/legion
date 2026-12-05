@@ -6,8 +6,12 @@ name: CI job text-checks
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
 # success, which runs the unit whole
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What runs here is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
@@ -32,15 +36,15 @@ name: CI job text-checks
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
-# Every test runs on every call: these tests read files outside their own modules - a guide under
+# A reached test always runs: these tests read files outside their own modules - a guide under
 # docs/, a skill under skills/, the committed extract beside the code it pins - and each one's
 # target names those files in its data, so Bazel reaches the test when one of them changes; the ci
 # configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
 # from a cache.
 #
-# setup-bazel restores the repository and disk caches that ci-caches.yaml's bazel job fills for
-# this job's units (bazel/cache-fill.sh), and setup-go caches nothing (`cache: false`), as in
-# every job of ci.yaml.
+# setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
+# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
+# (`cache: false`), as in every job of ci.yaml.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -116,7 +120,8 @@ jobs:
           export-go-env: 'true'
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
-      # so jj is installed first; the ci config passes the runner's PATH to the tests.
+      # so jj is installed first; .bazelrc passes the runner's PATH to every test
+      # (`test --test_env=PATH`).
       # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
       # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
       # checkout (its target is tagged no-sandbox), which is one commit deep and holds no

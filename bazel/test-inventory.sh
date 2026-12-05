@@ -11,7 +11,8 @@
 # - a Bun test file (*.test.ts, *.test.tsx), a shell harness (*.test.sh) or a Python test
 #   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
 #   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
-#   files in data, and harness_test (bazel/sh/defs.bzl) holds the harness in srcs.
+#   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
+#   in data (a harness of another package in srcs).
 #
 # The labels come from bazel query with --output=label, one label a line, so nothing here parses
 # a structured output. A file a filegroup holds does not count: such a file is an input of the

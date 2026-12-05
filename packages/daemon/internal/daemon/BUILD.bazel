@@ -1028,9 +1028,11 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# The commands the tests build with the host go (cmd/legion with `go build`, the Envoy module's
-# cmd/dispatch through testbuild.EnvoyBinary), as their sources (bazel/go:srcs.bzl): no test runs
-# a binary Bazel built, so a run of daemon_test or of a part of it compiles none of them.
+# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
+# cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
+# The tests also build the Envoy module's cmd/listener and internal/testnats/cmd/natsd through
+# testbuild.EnvoyBinary, and this list does not hold them. No test runs a binary Bazel built, so a
+# run of daemon_test or of a part of it compiles none of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",

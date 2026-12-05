@@ -33,7 +33,9 @@
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
 #                              scripts (its spec-check guard step) is a source file of
-#                              //.github/ci/jobs:envoy-go-build_steps.
+#                              //.github/ci/jobs:envoy-go-build_steps or of a test of
+#                              envoy-go-build's units (except files under a directory REPO.bazel
+#                              ignores).
 #   step-transitive-reads      files a step's script or install reads transitively beyond the
 #                              direct path walk of every-step-file-declared are inputs of its
 #                              target: each row of STEP_TRANSITIVE_READS below names a target, a
@@ -720,7 +722,7 @@ def step_directories_declared():
     held = {path_of(label) for label in sources}
     files = tracked()
     # A directory REPO.bazel's ignore_directories names is outside the graph: no target can hold
-    # its files, and bazel-diff sees no change to them (scripts/nats-census, which the guard reads).
+    # its files, and bazel-diff sees no change to them.
     ignored = tuple(f"{entry}/" for entry in re.findall(r'^\s*"([^"*]+)",', Path("REPO.bazel").read_text(), re.M))
     for directory, why in STEP_DIRECTORIES.items():
         under = sorted(path for path in files if path.startswith(directory) and not path.startswith(ignored))

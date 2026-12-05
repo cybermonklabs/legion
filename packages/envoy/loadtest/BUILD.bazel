@@ -303,8 +303,8 @@ filegroup(
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
 # boundary at either directory would cut off from this package. Each target's comment names the
-# job and the step that run it today; envoy-go-checks runs them from packages/envoy, and each
-# takes its paths from its own (BASH_SOURCE[0]).
+# job that runs it and what it tests; envoy-go-checks runs them through harness.sh, from a copy of
+# their runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
 # sources replay.sh.
@@ -318,8 +318,8 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks: "Lock test for loadtest/common.sh (inherited lock, refusals, holders in
-# another PID namespace; no stack)".
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
+# refusals, holders in another PID namespace; no stack).
 # keep
 harness_test(
     name = "common_test",
@@ -327,8 +327,8 @@ harness_test(
     data = [":common_scripts"],
 )
 
-# Job envoy-go-checks: "One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go
-# and uv; no stack)".
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
+# and run-series.sh (fakes go and uv; no stack).
 # keep
 harness_test(
     name = "run_step_test",
@@ -341,10 +341,10 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks: "Test loadtest/cluster/cluster.sh, part <p> (fakes kubectl, gh and curl; no
-# cluster)", thirteen steps, one pool entry per part that --parts prints, each under a 15-minute
-# bound handed to it as LEGION_PROOF_DEADLINE_MS: harness.sh runs each part, spread over four
-# shards, with that deadline from the shard's own timeout. Part units compares nats.yaml with a
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
+# kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
+# four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
+# own timeout less 30 s. Part units compares nats.yaml with a
 # fresh render by the helm on PATH (the job's install-helm puts the pinned one there), or, where
 # none answers the pinned version, by a go run of that helm, which fetches its module:
 # no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
@@ -372,9 +372,9 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks: "Test loadtest/vm/vm.sh, part <p> (fakes ssh, docker, curl, psql, nc and
-# loadgen; no VMs)", fourteen steps, one pool entry per part that --parts prints: harness.sh runs
-# each part, spread over four shards. vm.sh reads the route mix a deployment file names by a bare
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's fourteen parts (fakes ssh,
+# docker, curl, psql, nc and loadgen; no VMs): harness.sh runs each part that --parts prints,
+# spread over four shards. vm.sh reads the route mix a deployment file names by a bare
 # name from this directory's committed mixes.
 # keep
 harness_test(
@@ -388,8 +388,8 @@ harness_test(
     shard_count = 4,
 )
 
-# Job envoy-go-checks: "Test loadtest/vm/sample.sh, the VM sampler's reader (a prepared cgroup tree
-# and /proc; no VMs)".
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm/sample.sh, the VM sampler's
+# reader (a prepared cgroup tree and /proc; no VMs).
 # keep
 harness_test(
     name = "sample_test",

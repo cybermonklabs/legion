@@ -11,8 +11,8 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
-# Job contracts: "Test contracts", the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
+# Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
+# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
 # without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
 # modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
 bun_test(
@@ -32,8 +32,8 @@ bun_test(
     git_index = True,
 )
 
-# Job contracts: "Typecheck contracts" (`bun run typecheck`: gen-api.ts, then tsc over src/,
-# whose tests import @legion/test-fixtures).
+# Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
+# tsc over src/, whose tests import @legion/test-fixtures).
 bun_script_test(
     name = "typecheck",
     data = glob(
@@ -42,10 +42,9 @@ bun_script_test(
     ) + ["//packages/test-fixtures:srcs"],
 )
 
-# Jobs contracts ("Build contracts"), and every job that builds contracts before its tests today
-# (envoy-client, pi-envoy, pi-legion, pi-legion-build, envoy-session-stall, dispatch-ui's
-# harness): `bun run build` into the copy's dist/. A test that reads dist/ builds it in its own
-# copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
+# each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
+# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
     data = glob(
@@ -54,7 +53,7 @@ bun_script_test(
     ),
 )
 
-# Job envoy-go-build: "Check Go contracts are generated from the shared schema" (`bun run
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
 # check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
 # and compares it with the committed file.
 bun_script_test(
@@ -88,8 +87,7 @@ filegroup(
 )
 
 # The fixtures of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data (the gates of their jobs name
-# each file and its reader).
+# package whose targets read them, named in those targets' data.
 filegroup(
     name = "reads_claude_envoy",
     srcs = [

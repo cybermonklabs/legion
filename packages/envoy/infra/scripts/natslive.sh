@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/infra/scripts/natslive.sh
 #
-# What each package the arguments name adds under the natslive tag, run at once: the one command
-# envoy-infra-go's "Live tests of envoy-infra against nats-server (natslive)" step runs.
+# What each package the arguments name adds under the natslive tag, run at once.
 #
 #   natslive.sh PACKAGE...   one go test -tags natslive per package, each with its own -run
 #
@@ -17,9 +16,6 @@
 # Its -timeout fires before envoy-infra-go's job limit, so a hung test prints its dump.
 # gotestsum keeps one test2json file per package run in $RUNNER_TEMP/go-test-events/ for the
 # job's artifact. Locally the events go in the same temporary directory as the text logs.
-#
-# Why the packages run at once, with the measurements:
-# .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then

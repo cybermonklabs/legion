@@ -389,8 +389,9 @@ happy_page() {
 # every job of the run is named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
 # lane's jobs it holds the legs of ci.yaml's other caller of this workflow under the same
-# outer name, which that run did not have - ci.yaml runs it only on a pull_request event,
-# and an approval's is pull_request_review - and which hold the filter to the caller's segment
+# outer name, which that run did not have - ci.yaml runs it only where the run selects as a pull
+# request (a pull_request event, or a dispatch that gives as-pull-request-labels a list), and an
+# approval's is pull_request_review - and which hold the filter to the caller's segment
 # whole under an outer name as happy_page does without one; and one leg under two outer names,
 # which is deeper than the filter reads.
 outer_page() {

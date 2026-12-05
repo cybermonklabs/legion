@@ -70,7 +70,7 @@ while IFS= read -r line; do
 done < "$log"
 
 # escape_message <text>: text as a workflow command's message, escaped as check-workflow-files.sh's
-# escape_annotation_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
+# escape_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
 escape_message() {
   local text=${1//'%'/%25}
   text=${text//$'\r'/%0D}

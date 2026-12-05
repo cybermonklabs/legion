@@ -4,8 +4,8 @@ load("//bazel/sh:defs.bzl", "step_test")
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
 # (bun_test_web_sign_out) and the harness lane (bun_test_harness). Each lane's `before` holds the
-# script to those four, as dispatch-ui's "Test dispatch dashboard" step held it, so a command the
-# script gains fails here rather than running in no target.
+# script to those four, so a command the script gains fails here rather than running in no
+# target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -34,11 +34,10 @@ _LANE_DATA = glob(
     "//scripts:third-party-notices.ts",
 ]
 
-# The web lanes' data, the same for both, as their two commands ran in one step over one tree:
-# what every target reads, every test file of web/ (the files a lane does not run stay in its
-# copy, as they stayed on disk), and what surface-lists.test.ts reads beside them (this BUILD
-# file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and the
-# references lane's files out of the shard suite's arm, e2e/reference-lane.ts).
+# The web lanes' data, the same for both: what every target reads, every test file of web/ (the
+# files a lane does not run stay in its copy), and what surface-lists.test.ts reads beside them
+# (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts).
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -50,7 +49,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Job dispatch-ui (its job dispatch-ui): "Test dispatch dashboard", the web lane
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the web lane
 # (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
 # workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
 # contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the
@@ -76,7 +75,7 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# Job dispatch-ui (its job dispatch-ui): "Test dispatch dashboard", the sign-out lane
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the sign-out lane
 # (`bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx`): the file alone, under the
 # guard the package's `"//"` note sizes, with the web lane's preloads, copy and generated texts.
 bun_test(
@@ -93,12 +92,11 @@ bun_test(
     script = "test:web",
 )
 
-# Job dispatch-ui (its job dispatch-ui-harness): "Build contracts for the suites that spawn
-# Playwright", then "Test dispatch harness" (`bun run test:harness e2e/__tests__`), eight workers
-# in random order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node
-# resolution reads contracts' built dist/, so the lane builds contracts in its copy first
-# (`bun run build:contracts`, the first command of the test script). Two files run a row under
-# zsh, which skips where zsh is missing from PATH, as today; the database cases of
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the harness lane (`bun run test:harness
+# e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
+# Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
+# its copy first (`bun run build:contracts`, the first command of the test script). Two files run
+# a row under zsh, which skips where zsh is missing from PATH; the database cases of
 # psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
 # LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
 # reads the web lane's test files as text (each reading surface's proof is a test one declares).
@@ -128,7 +126,7 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# Job dispatch-ui (its job dispatch-ui-harness): "Typecheck dispatch dashboard" (`bun run
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
 # typecheck`: contracts' gen-api.ts, then tsc over web/ and e2e/). tsconfig.json's include takes
 # the test files of web/src and e2e too, so the copy holds them and the contracts fixtures they
 # import (reads_dispatch_web: the live frames, the decision blocks, the stop stream).
@@ -144,9 +142,9 @@ bun_script_test(
     ],
 )
 
-# Job dispatch-ui (its job dispatch-ui): "Build dispatch dashboard", "Check Dispatch chunk
-# rules", the removal of the chunk check's manifest and source maps, "Check dispatch dashboard
-# CSS classes" and "Check dispatch dashboard asset sizes", in that order (scripts/build-checks.sh).
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, the
+# removal of the chunk check's manifest and source maps, its CSS class check and its asset-size
+# check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
     command = [
@@ -275,9 +273,8 @@ _SHARDS = 6
     ]
 ]
 
-# The multiprocess job (the full lane): "Browser-test dispatch dashboard against two server
-# processes", then "Browser-test a sign-in across two server processes", against the harness's
-# Postgres in Docker.
+# The multiprocess job (the full lane): the dashboard against two server processes, then a
+# sign-in across them, against the harness's Postgres in Docker.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -295,17 +292,16 @@ step_test(
     ],
 )
 
-# Job dispatch-two-builds: its two browser steps ("Browser-test each build's page against the other
-# build's server" and "... against the first-rollout build's server"), which run
+# Job dispatch-two-builds (unit dispatch-two-builds/browser): its two browser targets, which run
 # cross-build.multiprocess against the earlier builds built by
 # //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Declaring them
 # over :e2e_data puts the web app, contracts, envoy-client and Dispatch server into
 # dispatch-two-builds' Bazel graph so a dashboard or e2e change selects dispatch-two-builds. The
 # unit runs the two at once in one checkout, and a Playwright run empties its output directory when
-# it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), which deleted the other run's
-# trace files mid-row: so each writes under a directory of its own beneath it (--output, which
-# Playwright resolves from this package, the step's working directory), and the job's upload of
-# e2e/test-results holds both.
+# it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), which would delete the other
+# run's trace files mid-row: so each writes under a directory of its own beneath it (--output,
+# which Playwright resolves from this package, the target's working directory), and the job's
+# upload of e2e/test-results holds both.
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",

@@ -1,9 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
-# test:long (bun_test_long). Each holds the script to those two first, as the envoy-client job's
-# "Test Envoy client" step holds it today, so a run the script gains fails here rather than
-# running in no target.
+# test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
+# fails here rather than running in no target.
 _SAME_TEST_SCRIPT = """
 got=$(jq -r .scripts.test packages/envoy-client/package.json)
 if [ "$got" != 'bun run test:main && bun run test:long' ]; then
@@ -45,12 +44,12 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-# Job envoy-client: "Test Envoy client", its first run (`bun run test:main`), with LEGION_E2E on,
-# which turns on the suites that run the NATS image under the runner's Docker
-# (test/nats-server.ts): they talk to the runner's Docker daemon, so the target runs outside the
-# sandbox, as every target that uses Docker does. Its TMPDIR must be empty when it ends ("Check
-# the Envoy client suite left no temporary directory behind"). The session-stall job's suites
-# skip here: the two stack variables are unset.
+# Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
+# test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
+# runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
+# runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
+# it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
+# are unset.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -69,7 +68,8 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client: "Test Envoy client", its second run (`bun run test:long`), as bun_test.
+# Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
+# test:long`), as bun_test.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
@@ -82,8 +82,8 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client: "Typecheck Envoy client" (`bun run typecheck`: contracts' gen-api.ts, then
-# tsc).
+# Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
+# contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
@@ -91,7 +91,7 @@ bun_script_test(
     ],
 )
 
-# Job envoy-client: "Build Envoy client" (`bun run build`).
+# Job envoy-client (unit envoy-client/envoy-client): the build (`bun run build`).
 bun_script_test(
     name = "build",
     data = _PACKAGE + [
@@ -101,8 +101,8 @@ bun_script_test(
 )
 
 # The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
-# each, named after the report each writes today. They run against real stacks the test files
-# start: the host go builds each stack's commands in packages/envoy (test/envoy-stack.ts,
+# each. They run against real stacks the test files start: the host go builds each stack's
+# commands in packages/envoy (test/envoy-stack.ts,
 # test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
 # builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
 # reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
@@ -120,9 +120,9 @@ _STALL_TAGS = [
     "requires-network",
 ]
 
-# Job envoy-session-stall: "Stall test of envoy-client's NATS connection options", through the
-# package's test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says
-# how it was sized).
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
+# envoy-client's NATS connection options, through the package's test:stall:nats, whose --timeout
+# is the suite's one guard (package.json's "//" says how it was sized).
 bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
@@ -135,9 +135,9 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "Session state rig of a stalled session", through the package's
-# test:stall:session, whose --timeout is the suite's one guard (its name holds no .test, so the
-# script runs it by path).
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the session state rig of
+# a stalled session, through the package's test:stall:session, whose --timeout is the suite's one
+# guard (its name holds no .test, so the script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
@@ -150,7 +150,8 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "A CI job's result through the real broker and a real Dispatch".
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): a CI job's result
+# through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
@@ -164,8 +165,9 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "Broker credential tests on a hub behind the auth service" (one test,
-# by name), which builds the auth callout service beside the hub.
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
+# test on a hub behind the auth service (one test, by name), which builds the auth callout service
+# beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
@@ -183,8 +185,9 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "The fixture CI job's results through ci-report", the two files of
-# that step, which build ci-report and spec-check beside the broker's stack.
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
+# results through ci-report, the two files below, which build ci-report and spec-check beside the
+# broker's stack.
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
@@ -206,10 +209,10 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "Delivery of a topic only a newer build's stream subject captures",
-# through the package's test:newer-subject, whose --timeout is the suite's one guard
-# (package.json's "//" says how it was sized); its stack is test/envoy-stack.ts's natsd and
-# listener.
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the delivery of a topic
+# only a newer build's stream subject captures, through the package's test:newer-subject, whose
+# --timeout is the suite's one guard (package.json's "//" says how it was sized); its stack is
+# test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
@@ -222,11 +225,8 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: the live suites against a real Dispatch, one target each, named after
-# the report of its step: "Comment mention of the real CLI against a real Dispatch", "A CI job's
-# refused result prints no workflow command", "Design-gate advice of the real CLI against a real
-# Dispatch", "A refused keyed write resent under its key", "Moved-approval advice", "The role of
-# a recorded result".
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the live suites against
+# a real Dispatch, one target each, bun_test_<lane> for each lane below.
 [
     bun_test(
         name = "bun_test_" + lane,

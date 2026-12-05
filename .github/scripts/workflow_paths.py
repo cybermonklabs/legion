@@ -331,7 +331,7 @@ def one_line(text: object) -> str:
 
 class UniqueKeyLoader(yaml.SafeLoader):
     """yaml.SafeLoader, refusing a mapping that holds one key twice. yaml.safe_load keeps the last
-    copy and reports nothing, so a second `ci_router:` would leave the mapping holding that copy
+    copy and reports nothing, so a second `jobs:` would leave the mapping holding that copy
     and nothing else; js-yaml and GitHub's workflow parser both refuse the file instead, and so
     does this loader, in a mapping at any depth.
 

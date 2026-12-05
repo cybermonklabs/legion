@@ -6,12 +6,17 @@ name: CI job envoy-go-race
 # own `if:` reads only its unit's presence in `bazel_units`, which skips a unit the tool reached no
 # target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
-# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The race unit runs in legs, all at the same time: envoy-go-race-legs runs once per leg, each
-# over its share of the unit's reached targets, which the first job splits across the legs in
-# contiguous runs with no target dropped (.github/actions/bazel-test), each under --config=race.
+# The race units run in legs, all at the same time: envoy-go-race-legs (cmd/listener),
+# envoy-go-race-packages and envoy-go-race-store each run once per leg of their unit. Each leg
+# runs its share of the unit's reached targets under --config=race; bazel/bazel-select.sh splits
+# the targets across the legs in contiguous runs and drops none.
 # The forced-order steps run in a sub-job of their own, which runs no leg's
 # packages. ci-ok reads the legs through the caller's result, which GitHub makes out of every job
 # of this file: a leg that failed or was cancelled fails it, so no job here waits for the legs
@@ -145,10 +150,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other race-lane packages of packages/envoy (2 legs). Its limit, as main's race legs added
-  # theirs up: about 1 minute of setup, up to 5 minutes to compile the leg's race binaries, the 30
-  # minutes each target's --test_timeout allows, and the connections report's own minute: 37,
-  # under 45, the most a new job may hold. Its two legs, cold (no Bazel cache): every other step
+  # The other race-lane packages of packages/envoy (2 legs). A leg needs about 1 minute of setup,
+  # up to 5 minutes to compile the leg's race binaries, the 30 minutes each target's
+  # --test_timeout allows, and the connections report's own minute: 37 minutes. That is under the
+  # limit of 45, the most a new job may hold. Its two legs, cold (no Bazel cache): every other step
   # 41 and 42 s, the race step 646 and 351 s.
   envoy-go-race-packages:
     name: envoy-go-race (packages ${{ matrix.leg }})
@@ -262,9 +267,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). Its limit is the packages legs' 37 minutes,
-  # under 45, for the same reason. Its two legs, cold: every other step 43 and 44 s, the race step
-  # 519 and 803 s.
+  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
+  # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
+  # 44 s, the race step 519 and 803 s.
   envoy-go-race-store:
     name: envoy-go-race (store ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null

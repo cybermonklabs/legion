@@ -10,11 +10,11 @@
 # ci.yaml under, every output reads as a merge group's with the same answer, whatever the labels
 # (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 #
-# The held-back set is read, not listed here, and read apart from the label terms it tests: the
-# outputs a merge group turns on and an unlabelled pull request holds false, the tool answering
-# yes for every one in both. A read that finds none fails, since every case below would then pass
-# over nothing. Copies of ci.yaml, each with one label literal broken, show that a broken term
-# fails its case rather than leaving the set.
+# The held-back set is read from each output's text, by the label read in its term (held_of,
+# ci_router_outputs.py --held-back), so a broken term cannot drop an output from it, and it must be
+# the sixteen names listed below. Each one is checked on for a merge group and a push and off on an
+# unlabelled pull request, the tool answering yes for every one. Copies of ci.yaml, each with one
+# label literal broken, show that a broken term fails its case rather than leaving the set.
 #
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
 # changes job's own steps and the workflow's own `concurrency:`
@@ -41,12 +41,15 @@
 # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), through the changes job's
 # event step, which these cases run (it runs bazel/bazel-select.sh event-fields over the payload
 # the evaluator writes): ["lane:envoy_go"] runs envoy-go's lane alone of the slow suites, [] holds
-# them all back, an empty input selects as before, and no label list makes the dispatch run a slow
-# suite the plain dispatch would not, change any other output, or start any job but the three only
-# a pull request runs, each of which starts as on that pull request (with dispatch-browser-pr's
-# reference rows, worker-image's build without its attestation and lint's pull-request steps). The
-# input is refused where no pull request selects so, and no gate of ci.yaml or a workflow it calls
-# reads the event's pull request or labels but through the changes job.
+# them all back, an empty input selects what the dispatch without it does, and no label list makes
+# the dispatch run a slow suite the plain dispatch would not, change any other output, or start any
+# job but the three only a pull request runs, each of which starts as on that pull request (with
+# dispatch-browser-pr's reference rows, worker-image's build without its attestation and lint's
+# pull-request steps). The input is refused where no pull request selects so. A gate of ci.yaml or
+# a workflow it calls reads whether the run is a pull request, and its labels, through the changes
+# job: the one gate that reads the event's name alone is the base step's `if:`, which finds a
+# dispatch's base as any dispatch's, and each other gate that reads it reads the changes job's
+# pull_request output beside it.
 #
 # It also holds the two step gates, go_notices and dispatch_two_builds_go, through the steps of
 # the called workflows they gate (--steps), the fail-open term of daemon-go's and text-checks'
@@ -1166,7 +1169,7 @@ for blank in "" "  "; do
 done
 
 echo "case: no label list makes a dispatch run a slow suite the same dispatch without it would not"
-# R5: the input holds suites back and adds the jobs only a pull request runs, and nothing else.
+# The input holds suites back and adds the jobs only a pull request runs, and nothing else.
 # limit_breaches <workflow> <mode>...: for each answer (true, false, or half0 and half1, every
 # other output true) and each label list, a line for each breach: `widened` a slow suite on under
 # the input that is off without it, `others` an output but the slow suites, the pull-request
@@ -1221,7 +1224,7 @@ check "a label term that starts its suite where the tool reached nothing fails i
 
 echo "case: the jobs only a pull request runs start on such a dispatch exactly as on that pull request"
 # changelog-fragments, worker-image and dispatch-browser-pr, whose shard legs run the reference
-# rows (dispatch-references) where the answer lists them.
+# rows (the unit dispatch-browser-pr/references) where the answer lists them.
 units='bazel_units={"dispatch-browser-pr": {"shard": [1, 2], "references": [1, 2]}}'
 for list in '[]' '["lane:dispatch_browser"]' '["lane:envoy_go"]'; do
   mapfile -t args < <(as_pr_args "$list")
@@ -1288,12 +1291,13 @@ for bad in 'lane:envoy_go' '[1]' '{"lane:envoy_go": true}' '"lane:envoy_go"'; do
 done
 
 echo "case: no gate of ci.yaml or a workflow it calls reads the event's pull request or labels but through the changes job"
-# Every gate reads whether the run selects as a pull request from the changes job's event step
-# (its outputs, or the job's pull_request output), so the input reaches each one. A gate may also
-# read the event itself, as ci-ok's EVENT does, for a pull request whose changes job failed
-# before it wrote that output, but only in a condition that reads that output too. Left out:
-# concurrency, keyed on the pull request's number, which a dispatch has not got, and which a
-# dispatch of a branch keys on its ref instead.
+# Every gate but the base step's `if:` reads whether the run selects as a pull request from the
+# changes job's event step (its outputs, or the job's pull_request output), so the input reaches
+# each one; the base step's `if:` reads the event's name, and finds a dispatch's base the same way
+# for every dispatch. A gate may also read the event itself, as ci-ok's EVENT does, for a pull
+# request whose changes job failed before it wrote that output, but only in a condition that reads
+# that output too. Left out: concurrency, keyed on the pull request's number, which a dispatch has
+# not got, and which a dispatch of a branch keys on its ref instead.
 # gate_reads <root>: the conditions under <root> (each workflow it lacks read from the
 # repository's) that read the event's pull request or labels, as two lines: `bare:` those that do
 # not read the changes job's pull_request output, and `paired:` those that read the event's

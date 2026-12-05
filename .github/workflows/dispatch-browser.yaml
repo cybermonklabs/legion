@@ -15,9 +15,11 @@ on:
           row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
           `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
           it for the browser step of its lane, and the jobs only one lane runs read it to skip
-          themselves; no job reads it for a browser to install any more, since the image the
-          shard and alone jobs run in carries all three engines. Any other value fails the shard
-          job's browser step by name, before it starts a row.
+          themselves; no job reads it to install a browser, since the image the shard and alone
+          jobs run in carries all three engines. In a call that passes ci-ok-changes, the shard
+          job's browser step runs the job's own unit whatever the value; in a call that passes
+          none, the value names the leg's target, and a value that names no target fails that
+          step before it starts a row.
         type: string
         required: true
       job:
@@ -135,7 +137,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
     # 1,080 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,409 s, 40 min 9 s, 9 s more than the
-    # 40 minutes below, which no change raises unless a person approves it; legs now take up to 1,048 s.
+    # 40 minutes below, which no change raises unless a person approves it; legs take up to 1,048 s.
     # The pull-request lane's sum, with 14 minutes and its reference rows' 3 for browser steps, is
     # 2,366 s (.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step).
     timeout-minutes: 40
@@ -262,7 +264,7 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
-        # 18 minutes, main's bound for this step: legs take up to 1,048 s under it, so less cuts them.
+        # 18 minutes: legs take up to 1,048 s under it, so less cuts them.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
         timeout-minutes: 18
         uses: ./.github/actions/bazel-test
@@ -277,8 +279,9 @@ jobs:
           unit: shard
           leg: ${{ matrix.shard }}
           # The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports
-          # under RUNNER_TEMP and runs the image's browsers (PLAYWRIGHT_BROWSERS_PATH); the section
-          # the `why` above names says why LC_ALL and LANG are passed.
+          # under RUNNER_TEMP and runs the image's browsers (PLAYWRIGHT_BROWSERS_PATH);
+          # .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
+          # says why LC_ALL and LANG are passed.
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
@@ -498,9 +501,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
-        # 141 x 1.15 = 162 s -> 3 min, as before the Bazel steps: a lower bound would cut a leg as
-        # slow as webkit-alone's 141 s. The legs under Bazel took 55 s at most, main's 72 green
-        # legs before them 64 s.
+        # 141 x 1.15 = 162 s -> 3 min: a lower bound would cut a leg as slow as webkit-alone's
+        # 141 s. The legs took 55 s at most.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
@@ -644,12 +646,12 @@ jobs:
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
-      # The target runs both rows, "Browser-test dispatch dashboard against two server processes"
-      # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then "Browser-test a
-      # sign-in across two server processes" (13 s x 1.15 = 15 s -> the two-minute floor): their
-      # budgets add up to this step's, which the job's 22 minutes still leave once the two Bazel
-      # steps above are counted (the step took 73 s). The Chromium the step
-      # above installed is under the runner's HOME.
+      # The target runs the dashboard suite against two server processes
+      # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then the sign-in
+      # across them (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`, 13 s x 1.15 = 15 s -> the
+      # two-minute floor): their budgets add up to this step's, which the job's 22 minutes still
+      # leave once the two Bazel steps above are counted (the step took 73 s). The Chromium the
+      # step above installed is under the runner's HOME.
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
       # why: .github/ci-notes/dispatch-browser.md#what-the-sign-in-row-across-two-processes-reads
       - name: Browser-test dispatch dashboard and a sign-in against two server processes
@@ -917,9 +919,8 @@ jobs:
       # whose configuration is under the runner's HOME.
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
-        # 183 x 1.15 = 211 s -> 4 min, as before the Bazel steps: a lower bound would cut a run as
-        # slow as the 183 s one. A run under Bazel took 120 s, main's 18 green runs before them 130 s
-        # at most.
+        # 183 x 1.15 = 211 s -> 4 min: a lower bound would cut a run as slow as the 183 s one. A
+        # run took 120 s.
         timeout-minutes: 4
         uses: ./.github/actions/bazel-test
         env:

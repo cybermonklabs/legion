@@ -32,8 +32,9 @@
 # Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
 # whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
 # ref's; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO for gh. None is
-# deleted unless KEEP is among REF's entries, so a save that did not land leaves the old entries
-# in place. A cache key is text any build that saves on a ref chose, so no key is split or printed
+# deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode) is among
+# REF's entries, so a save that did not land leaves the old entries in place. A cache key is text
+# any build that saves on a ref chose, so no key is split or printed
 # raw: the list stays JSON, jq selects the numeric ids to delete, and each id is checked to be a
 # number before `gh cache delete` gets it, so a key holding a newline cannot add a line of its own,
 # such as `--all`, to that list. Each gh call waits out a

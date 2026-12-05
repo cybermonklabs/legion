@@ -28,8 +28,8 @@ name: Docs site
 # declares `contents: read` alone; that call passes no `ci-ok-changes`, so the report step skips
 # and the checkout is the whole of what it asks the token for.
 #
-# The docs unit's targets (//docs/site:build and the docs job's steps) name this file in their
-# data, so a change here reaches the job.
+# On a pull request a change here runs the docs job whole (bazel/bazel-select.sh's plan runs whole
+# each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
     inputs:
@@ -69,8 +69,8 @@ jobs:
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
       # screenshots, a unit of their own so the uploads of what the build writes, and the
-      # private-names job, run where it ran. docs-pages.yaml's call passes no ci-ok-changes, lists
-      # no unit, and builds both targets whole (the last Bazel step below).
+      # private-names job's download and check, run where it ran. docs-pages.yaml's call passes no
+      # ci-ok-changes, lists no unit, and builds both targets whole (the last Bazel step below).
       BAZEL_UNIT: docs/docs
       BAZEL_TARGETS: >-
         //docs/site:typecheck
@@ -120,8 +120,7 @@ jobs:
       # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
       # holds the listener and natsd alone, so one key for both let whichever job saved first own
       # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
-      # how every family is kept. This step restores go-docs in the form
-      # docs/solutions/github/join-a-job-to-the-ci-router.md gives: off main by the prefix too, on
+      # how every family is kept. This step restores go-docs off main by the prefix too, and on
       # main by the exact key alone. The save-cache input names the one caller that writes the
       # entry, and that caller is docs-pages.yaml.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

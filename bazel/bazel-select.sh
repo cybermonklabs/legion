@@ -27,7 +27,8 @@
 #       or two-builds-previous, on main, or on a ref that is no branch: each of those selects
 #       every job or the two-build job alone, which no pull request does. Where $GITHUB_OUTPUT is
 #       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
-#       that does not select as a pull request) there: the outputs every gate of ci.yaml reads.
+#       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
+#       its pull-request gates read.
 #       It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and $GITHUB_SHA, as Actions
 #       sets them; the first job uploads the object as event-fields.
 #
@@ -39,8 +40,8 @@
 #                      the two-build job alone, whole, and no Bazel at all.
 #         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
 #                      ref that is no branch): every job, whole, and no Bazel at all.
-#         no-workspace the base holds no MODULE.bazel (the move's own runs, a branch cut before
-#                      it): every job, whole, no query, and no selector_failed.
+#         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
+#                      every job, whole, no query, and no selector_failed.
 #         bazel-version
 #                      the base's .bazelversion and the head's pin different Bazel versions: every
 #                      job, whole, no query, and no selector_failed. bazel-diff would hash the base
@@ -310,8 +311,9 @@ def read_units(runs=None):
                 if runs is not None:
                     runs.setdefault(job, {}).setdefault(unit, []).append(run_of(path, sub_id, sub, unit))
             if runs is not None:
-                # A bazel-test step whose unit no BAZEL_UNIT of its sub-job names never runs: the
-                # step's if: reads that unit in bazel_units, which only a BAZEL_UNIT puts there.
+                # A bazel-test step must run a unit that a BAZEL_UNIT of its own sub-job names:
+                # if the step's if: reads the unit in bazel_units, the step never runs; if it has
+                # no if:, it finds no leg file and no unit to run whole, and fails.
                 for step in (sub or {}).get("steps") or []:
                     if not isinstance(step, dict) or not str(step.get("uses", "")).endswith("/actions/bazel-test"):
                         continue
@@ -524,9 +526,10 @@ def answer():
                         continue
                     todo.append((job, job_units))
                 if todo:
-                    # One whole-graph query for every test unit; a second (//...) only if some unit
-                    # holds no tests (a build unit); per-unit query only as a fallback for patterns
-                    # Graph.names cannot read or that match nothing in the whole-graph sets.
+                    # One whole-graph query for every test unit; a second (//...) only if the first
+                    # gives some unit no tests (a build unit, or a unit with a pattern the first
+                    # cannot read); per-unit query only as a fallback for patterns Graph.names
+                    # cannot read or that match nothing in the whole-graph sets.
                     every_test = Graph(query('tests("//...")'))
                     every_rule = None
                     for job, job_units in todo:

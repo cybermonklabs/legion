@@ -6,9 +6,9 @@
 package main
 
 // The two-build suite's CLI half runs this tree's dispatch command with bun (currentCLI),
-// which loads bin/dispatch.ts and its imports: envoy-client's sources and
-// cipher-client's with them, which are reads here, and some of contracts' modules, which are
-// not reads here.
+// which loads bin/dispatch.ts and its imports: envoy-client's sources and cipher-client's with
+// them, which dispatch_test's data holds (//packages/envoy-client:tree,
+// //packages/cipher-client:tree), and some of contracts' modules, which its data does not hold.
 
 import (
 	"bytes"
