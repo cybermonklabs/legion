@@ -21,10 +21,12 @@ func ghBudgetWithinOneHour(t *testing.T, attempt func() (check func())) {
 	for range 2 {
 		hour := time.Now().UTC().Truncate(time.Hour)
 		check := attempt()
-		if time.Now().UTC().Truncate(time.Hour).Equal(hour) {
+		end := time.Now().UTC().Truncate(time.Hour)
+		if end.Equal(hour) {
 			check()
 			return
 		}
+		t.Logf("an attempt began in the UTC hour of %s and ended in that of %s, so its calls shared no one budget", hour.Format("15:04Z"), end.Format("15:04Z"))
 	}
 	t.Fatal("both attempts crossed the start of a UTC hour, so no attempt's calls shared one hourly budget")
 }
