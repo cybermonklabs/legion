@@ -13,7 +13,7 @@ import {
 import { CONTROL, type ControlSize } from "./control-names";
 import { focusableIn } from "./focus-place";
 import { heldPress } from "./held-press";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { TruncatedText } from "./TruncatedText";
 
 /** Width step (in CSS pixels) shared by Narrower and Wider controls in `ColumnsMenu`. */
@@ -43,20 +43,25 @@ export interface ColumnsMenuEntry {
   readonly wider?: ColumnsMenuAction;
 }
 
-export type ColumnsMenuProps<TData = unknown> =
+export type ColumnsMenuProps<TData = unknown> = {
+  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
+   *  draws the menu, quiet. A menu outside any bar is given none and keeps `PanelTrigger`'s own
+   *  look. */
+  readonly appearance?: PanelTriggerAppearance;
+  readonly size?: ControlSize;
+} & (
   | {
       /** The table's leaf columns, in the order the menu lists them; the ones the reader may not
        *  hide are left out. */
       readonly columns: readonly Column<TData, unknown>[];
       readonly entries?: undefined;
-      readonly size?: ControlSize;
     }
   | {
       readonly columns?: undefined;
       /** Plain-value entries, one per column, with optional visibility and width controls. */
       readonly entries: readonly ColumnsMenuEntry[];
-      readonly size?: ControlSize;
-    };
+    }
+);
 
 const WIDTH_BUTTON_CLASS = `inline-flex min-h-6 min-w-6 items-center justify-center rounded border px-1.5 text-xs font-medium outline-none focus-visible:ring-2 refused:opacity-40 ${focusVisibleRing} ${surfaceBg} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
@@ -143,6 +148,7 @@ export function ColumnsMenu<TData = unknown>(props: ColumnsMenuProps<TData>): Re
   return (
     <PanelTrigger
       align="right"
+      appearance={props.appearance}
       control={CONTROL.columnsMenu}
       label="Columns"
       onOpenChange={setOpen}

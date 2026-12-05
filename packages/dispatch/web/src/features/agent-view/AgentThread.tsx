@@ -152,6 +152,7 @@ function usePartTableKey(): string {
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
   <MarkdownBody
     markdown={useFrameCoalesced(text)}
+    preservePaintedNodes
     softBreaks="line"
     surface="agent-turn-text"
     tableKey={usePartTableKey()}
@@ -162,6 +163,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
     <MarkdownBody
       markdown={useFrameCoalesced(text)}
+      preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-reasoning"
       tableKey={usePartTableKey()}
@@ -218,27 +220,24 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
-  if (actor !== undefined) {
-    return (
-      <div
-        className={`mt-4 max-w-[80%] rounded-xl border px-3 py-2 text-sm ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-message-other"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          <AgentName actor={actor} inline />
-          {issue === undefined ? null : ` · ${issue}`}
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
-      </div>
-    );
-  }
+  // Attribution can arrive or disappear after the row is painted. Keep the body in the same
+  // subtree, and change only the alignment, bubble style and byline.
   return (
-    <div className="mt-4 flex justify-end" data-message-id={turn} data-testid="agent-message-user">
+    <div
+      className={actor === undefined ? "mt-4 flex justify-end" : "mt-4"}
+      data-message-id={turn}
+      data-testid={actor === undefined ? "agent-message-user" : "agent-message-other"}
+    >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}`}
       >
+        {actor === undefined ? null : (
+          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+            <AgentName actor={actor} inline />
+            {issue === undefined ? null : ` · ${issue}`}
+            <EditedMark at={edited} deleted={deleted} />
+          </p>
+        )}
         <CorrectedParts deleted={deleted} />
       </div>
     </div>

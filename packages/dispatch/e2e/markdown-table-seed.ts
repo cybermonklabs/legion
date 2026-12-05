@@ -133,16 +133,23 @@ export function seededWideTable(refs: readonly [string, string, string]): string
 
 export const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
 
-/** A compact 4-column, 6-row table (fits under 240 chars for backlink excerpts). */
+/** A compact 4-column, 6-row table (fits under 240 chars for backlink excerpts). Three
+ *  broad-glyph cells drive overflow alongside the 60-word cell, and its third column is
+ *  right-aligned. For a backlink, 12 glyphs apiece leave room for the citation within the
+ *  server's 240-character excerpt. */
 export function placeTable(citation?: string): string {
   const wideCell = "W".repeat(citation === undefined ? 32 : 12);
-  return markdownTable(PLACE_HEADERS, [
-    [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", citation ?? "d"],
-  ]);
+  return markdownTable(
+    PLACE_HEADERS,
+    [
+      [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", citation ?? "d"],
+    ],
+    { 2: "---:" }
+  );
 }
 
 const SIXTY_WORDS = Array.from({ length: 60 }, (_, index) => `word${index + 1}`).join(" ");

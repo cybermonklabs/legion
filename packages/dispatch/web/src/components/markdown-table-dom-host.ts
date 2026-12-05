@@ -116,6 +116,25 @@ export function frameTableElement(table: HTMLTableElement): HTMLElement {
   return frame;
 }
 
+/** The parts of each frame under `element` that the frame's controls write into
+ *  (`MarkdownTableFrame.tsx`): the bar, the `<colgroup>` and each header's controls and resize
+ *  slots. A paint that keeps its painted nodes (`useRenderedMarkdown`) keeps each such part of a
+ *  frame it keeps whole, and never compares or patches what the controls put in it. */
+export function frameControlParts(element: HTMLElement): HTMLElement[] {
+  return [
+    ...element.querySelectorAll<HTMLElement>(
+      [
+        TABLE_FRAME_MARKS.bar,
+        TABLE_FRAME_MARKS.colgroup,
+        TABLE_FRAME_MARKS.headerControls,
+        TABLE_FRAME_MARKS.headerResize,
+      ]
+        .map((mark) => `[${TABLE_FRAME_MARKS.frame}] [${mark}]`)
+        .join(", ")
+    ),
+  ];
+}
+
 /** What a painted table's frame host needs besides its DOM. */
 export interface DomTableFrameOptions {
   readonly id: string;

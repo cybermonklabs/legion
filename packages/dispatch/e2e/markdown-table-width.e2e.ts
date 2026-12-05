@@ -1,8 +1,13 @@
 /** Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
-import { createIssue, createProject, getArtifactText } from "./api";
-import { documentEditor } from "./editor";
-import { type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
+import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
+import { documentEditor, indexedBlockAsk } from "./editor";
+import {
+  POST_TABLE,
+  SPEC_TABLE_PLACE,
+  type TablePlaceGroup,
+  visitTablePlaces,
+} from "./markdown-table-places";
 import {
   CAP_EM,
   DESKTOP,
@@ -17,6 +22,7 @@ import {
   SEEDED_HEADERS,
   SEEDED_ROW_COUNT,
   seedTableSpecAndComment,
+  shortTable,
 } from "./markdown-table-seed";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
@@ -385,6 +391,65 @@ test("a Markdown table in a comment looks like the table in a document @webkit @
   );
 });
 
+// SLOW(>=2s): stores a spec with a decision block and a reply, then opens the live document.
+// A reply in a decision block's footer is drawn by MarkdownBody inside the footer's not-prose
+// slot, where the footer's own paragraph spacing must not reach the paragraph in a table cell.
+test("a table in a reply under a document's decision block keeps the document's cell spacing", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${shortTable}\n`,
+    title: "A table in a decision reply",
+  });
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            ':::ask{#naming urgency="low" multiple="false" state="open"}\nShould the CLI be called `legion` or `lg`?\n\n- legion\n- lg\n:::\n',
+          op: "insert",
+        },
+      ],
+    },
+    { as: "agent" }
+  );
+  const ask = await indexedBlockAsk(issue.key, "naming");
+  await createComment(issue.key, { ask_id: ask.id, body: shortTable }, { as: "agent" });
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  const block = editor.locator('[data-dispatch-ask-block="naming"]');
+  const replyTable = block.getByTestId(`thread-${ask.id}`).locator(POST_TABLE);
+  // A framed header holds its words in its text slot; a body cell holds them itself.
+  const headerWords = "[data-markdown-table-header-text] > p";
+  await expect(replyTable.locator(headerWords)).toHaveText(["One", "Two", "Three"]);
+  const specTable = editor.locator("table").first();
+  await expect(specTable.locator(headerWords)).toHaveText(["One", "Two", "Three"]);
+  for (const [place, table] of [
+    ["spec", specTable],
+    ["decision reply", replyTable],
+  ] as const) {
+    for (const [cell, words] of [
+      ["th", headerWords],
+      ["td", "td > p"],
+    ] as const) {
+      const paragraph = table.locator(words).first();
+      await expect(paragraph, `${place}: ${cell} paragraph top margin`).toHaveCSS(
+        "margin-top",
+        "0px"
+      );
+      await expect(paragraph, `${place}: ${cell} paragraph bottom margin`).toHaveCSS(
+        "margin-bottom",
+        "0px"
+      );
+    }
+  }
+});
+
 // SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
 // @webkit @firefox: each engine must place the caret in the right cell after a pointer click.
 test("a document table edits the clicked cells and saves their words @webkit @firefox", async ({
@@ -469,7 +534,7 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
   expect(engineTables(stored)).toEqual([[headings, expected, secondRow]]);
 });
 
-async function expectPlaceTable(place: string, table: Locator): Promise<void> {
+async function readPlaceTable(place: string, table: Locator): Promise<Record<string, string>> {
   await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
@@ -477,31 +542,81 @@ async function expectPlaceTable(place: string, table: Locator): Promise<void> {
     table.locator("[data-markdown-table-header-text] > p"),
     `${place}: column headers`
   ).toHaveText([...PLACE_HEADERS]);
-  const width = await table.evaluate(async (element, capEm) => {
+  const probe = { capEm: CAP_EM, place };
+  const measured = await table.evaluate(async (element, { capEm, place }) => {
     await document.fonts.ready;
     const scrollBox = element.closest("[data-markdown-table-scroll]");
     if (!(scrollBox instanceof HTMLElement)) {
-      throw new Error("table has no [data-markdown-table-scroll]");
+      throw new Error(`${place}: table has no [data-markdown-table-scroll]`);
     }
+    // A framed header holds its words in its text slot; a body cell holds them itself.
+    const cells = [
+      ["header cell", "th:first-child", "[data-markdown-table-header-text] > p"],
+      ["body cell", "td:nth-child(2)", ":scope > p"],
+      ["right-aligned cell", "td:nth-child(3)", ":scope > p"],
+    ] as const;
+    const look: Record<string, string> = {};
+    for (const [label, selector, words] of cells) {
+      const cell = element.querySelector(selector);
+      const paragraph = cell?.querySelector(words);
+      if (cell == null || paragraph == null) {
+        throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+      }
+      const style = getComputedStyle(cell);
+      const paragraphStyle = getComputedStyle(paragraph);
+      for (const side of ["top", "right", "bottom", "left"]) {
+        look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
+        look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
+        look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
+        const margin = `margin-${side}`;
+        look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+      }
+      if (label === "header cell") {
+        look[`${label} font-weight`] = style.fontWeight;
+        look[`${label} background-color`] = style.backgroundColor;
+      }
+      if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
+    }
+    // Count only body rows: the editor puts the header in the same tbody.
+    const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
+    const short = shortCell?.querySelector(":scope > p");
+    if (shortCell == null || short == null) {
+      throw new Error(`${place}: no paragraph in the short right-aligned cell`);
+    }
+    const range = document.createRange();
+    range.selectNodeContents(short);
+    const text = range.getBoundingClientRect();
+    const bounds = shortCell.getBoundingClientRect();
+    const shortStyle = getComputedStyle(shortCell);
     const header = element.querySelector("th:nth-child(2)");
     const long = element.querySelector("td:nth-child(2) > p");
-    if (header === null || long === null) throw new Error("table has no long column");
+    if (header === null || long === null) throw new Error(`${place}: no long column`);
     const style = getComputedStyle(header);
     const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
     return {
-      actual: header.getBoundingClientRect().width,
-      client: scrollBox.clientWidth,
-      expected:
-        cap +
-        Number.parseFloat(style.paddingLeft) +
-        Number.parseFloat(style.paddingRight) +
-        Number.parseFloat(style.borderLeftWidth) +
-        Number.parseFloat(style.borderRightWidth),
-      overflow: getComputedStyle(scrollBox).overflowX,
-      scroll: scrollBox.scrollWidth,
-      words: long.textContent?.trim().split(/\s+/u).length,
+      alignment: {
+        leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
+        rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
+      },
+      columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
+      look,
+      width: {
+        actual: header.getBoundingClientRect().width,
+        client: scrollBox.clientWidth,
+        expected:
+          cap +
+          Number.parseFloat(style.paddingLeft) +
+          Number.parseFloat(style.paddingRight) +
+          Number.parseFloat(style.borderLeftWidth) +
+          Number.parseFloat(style.borderRightWidth),
+        overflow: getComputedStyle(scrollBox).overflowX,
+        scroll: scrollBox.scrollWidth,
+        words: long.textContent?.trim().split(/\s+/u).length,
+      },
     };
-  }, CAP_EM);
+  }, probe);
+  const { alignment, columns, look, width } = measured;
+  expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(width.words, `${place}: a 60-word cell`).toBe(60);
   expectPixels(width.actual, width.expected, `${place}: capped column`);
   expect(width.overflow, `${place}: the scroll box allows sideways scrolling`).toBe("auto");
@@ -509,31 +624,48 @@ async function expectPlaceTable(place: string, table: Locator): Promise<void> {
     width.scroll,
     `${place}: table content exceeds its ${width.client}px frame`
   ).toBeGreaterThan(width.client);
-  await assertPageFits(table.page());
+  await test.step(`${place}: page does not scroll sideways`, () => assertPageFits(table.page()));
+  expect(look["right-aligned cell text-align"], `${place}: right-aligned cell text-align`).toBe(
+    "right"
+  );
+  expectPixels(alignment.rightGap, 0, `${place}: short text hugs the right edge`);
+  expect(alignment.leftGap, `${place}: right-aligned text has room to move`).toBeGreaterThan(10);
+  return look;
 }
 
 const placeGroups: Record<Exclude<TablePlaceGroup, "control-posts">, string> = {
-  agents: "Agents rows and broadcast replies",
-  conversation: "Activity, Conversation, and the new issue page's rendered turns",
-  documents: "decision, review, margin, and backlink posts",
+  agents: "Agents rows, live turns, and broadcasts",
+  conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
+  documents: "decision, review, margin, backlink, and component prose",
   editors: "the five editor mounts",
   inbox: "Inbox and Answers posts",
 };
 
 test.describe("the capped Markdown table scrolls inside its frame in each place that draws it", () => {
   for (const [group, title] of Object.entries(placeGroups)) {
-    // SLOW(>=2s): seeds real records and visits the browser routes in one group.
+    // SLOW(>=2s): opens the spec, then writes fixtures and visits the group's browser routes.
     // @webkit @firefox: each engine must keep the capped column inside each host's page.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+      let specLook: Record<string, string> | undefined;
       await visitTablePlaces(
         browser,
         page,
         testInfo.project.name,
         group as TablePlaceGroup,
         placeTable,
-        expectPlaceTable
+        async (place, table) => {
+          const look = await readPlaceTable(place, table);
+          if (place === SPEC_TABLE_PLACE) {
+            specLook = look;
+            return;
+          }
+          if (specLook === undefined) throw new Error(`${place}: spec table was not read first`);
+          for (const [property, value] of Object.entries(specLook)) {
+            expect(look[property], `${place}: ${property}`).toBe(value);
+          }
+        }
       );
     });
   }

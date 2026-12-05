@@ -311,7 +311,7 @@ function EditorFrames({
     <>
       <MarkdownTableFrames hosts={hosts} />
       {[...projections].flatMap(([tableKey, { pictures, references }]) =>
-        anchorPortals(references, pictures, "block", `${tableKey}:`)
+        anchorPortals(references, pictures, "block", { keyPrefix: `${tableKey}:` })
       )}
     </>
   );

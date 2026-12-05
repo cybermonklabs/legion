@@ -26,7 +26,7 @@ import { ControlRow } from "./ControlRow";
 import { controlPadding } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { columnFilterChips, filterChips } from "./filter-chips";
-import { focusLost } from "./focus-place";
+import { ARM_ON_PRESS, focusLost, useFocusPlace } from "./focus-place";
 import type { ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 import { nextSort, useMarkdownTableModel } from "./markdown-table-model";
@@ -38,7 +38,6 @@ import {
   updateTableView,
   useMarkdownTableView,
 } from "./markdown-table-state";
-import { SearchBox } from "./SearchBox";
 import { TableResizeEdge, TableSortButton } from "./TableHeaderControls";
 import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
 
@@ -481,40 +480,63 @@ function MarkdownTableModelParts({
     focusAfter.current = null;
     search.current.focus();
   });
+  // A chip a press takes off hands the focus to the chip now at its place, else to the one
+  // before it, else to the search box.
+  const chipsLine = useRef<HTMLDivElement>(null);
+  const noteChipFocus = useFocusPlace(
+    () => chipsLine.current,
+    () => search.current
+  );
 
   if (!view.open) return null;
   const count = `${model.order.length} of ${rowsText(parsed.rows.length)}`;
+  const chips = columnFilterChips(model.table.getAllLeafColumns());
   return (
     <>
       {createPortal(
-        <ControlRow
-          chips={filterChips(columnFilterChips(model.table.getAllLeafColumns()), "compact")}
-          clearLabel="Clear"
-          onClear={() => update(clearedView)}
-          search={
-            <SearchBox
-              label="Search this table"
-              onChange={(text) => update((current) => ({ ...current, search: text }))}
-              ref={searchBox}
+        // The shared control row holds the search box, **Clear** and the Columns menu; the count
+        // and **Close** follow it, and the chips of the filters that are on take a line of their
+        // own under it, at every width: a frame has no **Filter** whose panel would list them
+        // where the row is too narrow to (`ControlRow`'s `chips`).
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ControlRow
+              className="min-w-0 grow basis-80"
+              clear={() => update(clearedView)}
+              clearLabel="Clear"
+              columns={{ entries }}
+              search={{
+                label: "Search this table",
+                onChange: (text) => update((current) => ({ ...current, search: text })),
+                ref: searchBox,
+                value: view.search,
+              }}
               size="compact"
-              value={view.search}
             />
-          }
-          size="compact"
-        >
-          <span className={BAR_COUNT}>{count}</span>
-          <ColumnsMenu entries={entries} size="compact" />
-          <button
-            className={BAR_BUTTON}
-            onClick={() => {
-              focusAfter.current = "trigger";
-              update((current) => ({ ...clearedView(current), open: false }));
-            }}
-            type="button"
-          >
-            Close
-          </button>
-        </ControlRow>,
+            <span className={BAR_COUNT}>{count}</span>
+            <button
+              className={BAR_BUTTON}
+              onClick={() => {
+                focusAfter.current = "trigger";
+                update((current) => ({ ...clearedView(current), open: false }));
+              }}
+              type="button"
+            >
+              Close
+            </button>
+          </div>
+          {chips.length === 0 ? null : (
+            // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the line took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the line (`armOnPress`), so the line needs no role of its own.
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-2"
+              {...ARM_ON_PRESS}
+              onFocus={noteChipFocus}
+              ref={chipsLine}
+            >
+              {filterChips(chips, "compact")}
+            </div>
+          )}
+        </div>,
         host.bar,
         "bar"
       )}

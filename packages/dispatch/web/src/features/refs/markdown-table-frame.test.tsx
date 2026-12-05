@@ -410,6 +410,71 @@ test("a repaint keeps the focus and the caret in the search box, and an open col
   }
 });
 
+// A body that keeps its painted nodes across a repaint (`preservePaintedNodes`, an agent's turn as
+// it streams) keeps each table's frame and the controls drawn into it: the table stays in one
+// frame, paired with its node, under the view its key keeps, and the frame's line holds its
+// controls once, whether the repaint left the table as it was or added a row to it.
+test("a paint that keeps its nodes keeps each table's frame once, with its controls and its view", async () => {
+  const tableKey = `kept-${crypto.randomUUID()}`;
+  const rows = ["| cherry | stone |", "| apple | pome |", "| banana | berry |"];
+  const body = (lead: string, extra: readonly string[] = []) => (
+    <MarkdownBody
+      markdown={`${lead}\n\n${["| Fruit | Kind |", "| --- | --- |", ...rows, ...extra].join("\n")}\n\nThe table ends here.`}
+      preservePaintedNodes
+      tableKey={tableKey}
+    />
+  );
+  const frames = (container: HTMLElement) => [
+    ...container.querySelectorAll<HTMLElement>("[data-markdown-table-frame]"),
+  ];
+  const trigger = (frame: HTMLElement) =>
+    within(frame).getAllByRole("button", { name: "Search and filter" });
+  const view = render(body("A first lead."));
+  try {
+    await waitFor(() => expectFramed(view.container, [3]));
+    act(() => {
+      updateTableView(`${tableKey}:0`, (current) => ({
+        ...current,
+        sort: { column: "Fruit", desc: false },
+      }));
+    });
+    const [frame] = frames(view.container);
+    if (frame === undefined) throw new Error("the table has no frame");
+    await waitFor(() => expect(shownFirstCells(frame)).toEqual(["apple", "banana", "cherry"]));
+    const [button] = trigger(frame);
+    const sort = frame.querySelector("th [data-markdown-table-header-controls] button");
+
+    // The lead changes: the frame is the one the reader was reading, with its own controls, its
+    // sort and the mark of its node.
+    view.rerender(body("A second lead."));
+    await waitFor(() => expect(view.container.textContent).toContain("A second lead."));
+    await waitFor(() => expectFramed(view.container, [3]));
+    expect(frames(view.container)).toEqual([frame]);
+    expect(trigger(frame)).toEqual([button]);
+    expect(frame.querySelector("th [data-markdown-table-header-controls] button")).toBe(sort);
+    expect(frame.getAttribute("data-markdown-table-node")).toBe("0");
+    expect(frame.querySelector("th")?.getAttribute("aria-sort")).toBe("ascending");
+    expect(shownFirstCells(frame)).toEqual(["apple", "banana", "cherry"]);
+
+    // A row arrives: still one frame, one line of controls, and the new row sorted in its place.
+    view.rerender(body("A second lead.", ["| apricot | stone |"]));
+    await waitFor(() => expectFramed(view.container, [4]));
+    const [grown] = frames(view.container);
+    if (grown === undefined) throw new Error("the grown table has no frame");
+    expect(grown.querySelectorAll("[data-markdown-table-bar]")).toHaveLength(1);
+    expect(trigger(grown)).toHaveLength(1);
+    expect(
+      grown.querySelectorAll("th [data-markdown-table-header-controls] button[aria-label]")
+    ).toHaveLength(2);
+    await waitFor(() =>
+      expect(shownFirstCells(grown)).toEqual(["apple", "apricot", "banana", "cherry"])
+    );
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
 // A table the paint draws that is no table node of its document - here one a stored tree puts in
 // a heading, where the document holds no table - is reported and left as it was painted, with no
 // frame, and the table the document holds is framed with its controls.
