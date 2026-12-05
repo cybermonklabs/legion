@@ -3342,7 +3342,7 @@ A `role_holders_publish` row publishes the session of each role of one issue who
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release or the project release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 A claim that `legion project release` stopped keeps its role too, since the daemon's next boot starts it on that same session, except a claim the boot leaves to its stopped task's restart (`LeftToTaskRestart`), so Dispatch's set names its session through the release and that start ([Releasing a project's pods](#releasing-a-projects-pods)); the project's controller, the one claim that start can give a fresh session, holds no issue's role in the set.
-A claim the boot leaves to its stopped task's restart keeps its role as well, so the set names its session while the claim waits for the task, started again, to reach the step where the task stopped.
+A claim the boot leaves to its stopped task's restart keeps its role only until the stop of its step reaches it and the daemon's suspension takes the release's over, which drops its session from the set.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
 The migration changes no column.
 
