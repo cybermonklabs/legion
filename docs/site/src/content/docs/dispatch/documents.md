@@ -44,13 +44,22 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item moves, the key moves focus instead.
+If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
-The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
-In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
+The same list keys work in a priority description, an issue's Conversation row, and every writing box.
+In a textarea, put the caret on a bullet, numbered or task item's marker line.
+The item and its descendants move together, without changing other lines.
+Dispatch writes nested Markdown: two spaces beneath a bullet marker, or the numbered parent's marker width.
+One undo restores the text before one indent or outdent.
+
+To leave a list with the keyboard, press `Ctrl+M`, then `Tab` or `Shift+Tab`.
+Use the Control key on a Mac too, not Command.
+The box's `?` help also shows this exit.
+Outside a list, both keys move focus as before.
+The existing send and close keys do not change.
 
 ## Versions
 

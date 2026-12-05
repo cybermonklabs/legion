@@ -35,6 +35,8 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { ListTabHelp } from "./ListTabHelp";
+import { LIST_TAB_HELP, textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
 const ON_PAGE = {
@@ -303,7 +305,11 @@ export function MentionField({
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.
     if (inputMethodKey(event)) return;
-    if (!pickerNow.current.open) return;
+    if (!pickerNow.current.open) {
+      const node = element.current;
+      if (node !== null) textareaListKey(event, node);
+      return;
+    }
     // A modified Enter is not the picker's: Ctrl/Cmd+Enter is the host's submit and Shift+Enter
     // the reader's newline, picker or no picker.
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
@@ -380,11 +386,7 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={
-            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
-              " "
-            ) || undefined
-          }
+          aria-describedby={[descriptionId, ...(describedBy ?? [])].join(" ")}
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -461,11 +463,10 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
-      {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId}>
-          {description}
-        </p>
-      )}
+      <p className="sr-only" id={descriptionId}>
+        {description} {LIST_TAB_HELP}
+      </p>
+      <ListTabHelp />
     </>
   );
 }

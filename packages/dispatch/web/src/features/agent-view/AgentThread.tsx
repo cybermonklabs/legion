@@ -47,6 +47,7 @@ import {
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
+import { LIST_TAB_HELP, textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -665,6 +666,7 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
+  const listHelpId = useId();
   // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
   // a direct message on the Agents page is, and its line joins the draft rather than replacing
   // it: the person keeps what they had typed.
@@ -815,13 +817,20 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
+              aria-describedby={listHelpId}
               className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => {
+                referenceKeys.current?.(event);
+                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                  textareaListKey(event, event.currentTarget);
+                }
+              }}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
@@ -830,6 +839,9 @@ export function AgentThread({
               // send waits, which the form's own refusal above gives them (`onSubmit`).
               submitMode="enter"
             />
+            <p className="sr-only" id={listHelpId}>
+              {LIST_TAB_HELP}
+            </p>
             {/* The phone's keyboard, put away while the box has focus and brought back while it
                 holds a draft. A focus the script gives a textarea puts its selection back. A press
                 here keeps the box's focus until the click decides. */}

@@ -1,5 +1,6 @@
 import { schemaCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/kit/ctx";
+import { closeHistory } from "@milkdown/kit/prose/history";
 import { type Node, type NodeType, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
   AllSelection,
@@ -14,6 +15,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
+import { yUndoPluginKey } from "y-prosemirror";
 import { maxBlockNesting } from "./block-nesting";
 import { readThePage } from "./progressive-build";
 
@@ -94,6 +96,7 @@ function moveSelectedItems(
   const command = outdent ? lift : sink;
   const tr = state.tr;
   let relocated: Mapping | undefined;
+  let inList = false;
 
   function appendSteps(move: Transaction): void {
     for (const step of move.steps) {
@@ -155,6 +158,7 @@ function moveSelectedItems(
       left,
       right,
       (item, pos, _parent, index) => {
+        if (touchesParagraph(item, pos, from, to)) inList = true;
         if (
           (outdent || index > 0) &&
           touchesParagraph(item, pos, from, to) &&
@@ -207,7 +211,7 @@ function moveSelectedItems(
   }
 
   visitBlocks(state.doc, 0, 0);
-  if (!tr.docChanged) return undefined;
+  if (!tr.docChanged) return inList ? tr : undefined;
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
   // ProseMirror shows the selection just moved by the reader, not the page's saved location.
   return tr.scrollIntoView();
@@ -219,6 +223,7 @@ function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
     !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
+    event.keyCode !== 229 &&
     !event.isComposing &&
     view.editable &&
     !view.composing &&
@@ -229,6 +234,7 @@ function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
 export const listTabPlugin = $prose((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
   const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
+  let nativeTab = false;
 
   return new Plugin({
     props: {
@@ -243,7 +249,26 @@ export const listTabPlugin = $prose((ctx) => {
         },
       },
       handleKeyDown(view, event) {
+        if (
+          event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          event.key.toLowerCase() === "m" &&
+          !event.isComposing &&
+          event.keyCode !== 229 &&
+          view.editable &&
+          !view.composing &&
+          view.hasFocus()
+        ) {
+          nativeTab = !nativeTab;
+          return true;
+        }
         if (!canHandleTab(view, event)) return false;
+        if (nativeTab) {
+          nativeTab = false;
+          return false;
+        }
         const { state } = view;
         const { selection } = state;
         if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
@@ -251,7 +276,13 @@ export const listTabPlugin = $prose((ctx) => {
         }
         const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
         if (!tr) return false;
-        view.dispatch(tr);
+        if (!tr.docChanged) return true;
+        // A description is imported just before the first edit. Never merge that import or
+        // another list key into this key's undo step, in either of the editor's undo managers.
+        const undo = yUndoPluginKey.getState(state)?.undoManager;
+        undo?.stopCapturing();
+        view.dispatch(closeHistory(tr));
+        undo?.stopCapturing();
         return true;
       },
     },

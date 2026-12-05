@@ -12,8 +12,8 @@ offers.
 (Option). A shortcut written `g i` is a sequence: press `g`, let go, then press `i` within a
 second. While you wait, the keys pressed so far show in the bottom right corner.
 
-While you type in a text field, only `Ctrl+K`, `Escape`, and `Ctrl+Alt+M` in a document work as
-shortcuts, so single letters never interrupt your typing.
+While you type, single-letter page shortcuts do not interrupt your typing.
+Text fields keep their own send, close, reference-picker and list keys.
 
 ## The help and the palette
 
@@ -197,3 +197,9 @@ terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 | `Shift+Enter` in the live view's message box | New line |
 | After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
+| `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
+| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list with the keyboard. On a Mac, use Control, not Command. |
+
+These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+Outside a list, `Tab` and `Shift+Tab` move focus as before.
+The box's own `?` help describes the keyboard exit.

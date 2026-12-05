@@ -9,6 +9,7 @@ import type {
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { ListTabHelp } from "../conversation/ListTabHelp";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -127,18 +128,22 @@ export function DocumentRefPicker({
     };
   }, [bridge, editor, enabled]);
 
-  if (!enabled || caret === undefined || !picker.open) return null;
+  if (!enabled) return null;
   return (
-    // Fixed, by the caret the editor reported: the list belongs to where the reader is typing,
-    // which in a document of any length is nowhere near its foot.
-    <div
-      className="fixed z-50 w-80"
-      style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
-    >
-      <RefPickerList
-        onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
-        picker={picker}
-      />
-    </div>
+    <>
+      <ListTabHelp />
+      {caret === undefined || !picker.open ? null : (
+        // Fixed at the caret, which can be far from the document's foot.
+        <div
+          className="fixed z-50 w-80"
+          style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
+        >
+          <RefPickerList
+            onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
+            picker={picker}
+          />
+        </div>
+      )}
+    </>
   );
 }
