@@ -1080,6 +1080,10 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// walksSteps, while true, has an architect's pane hand the walk each task it is given that
+	// tells a step of a task of a plan (taskStepOf), as the retro of a task with no implementation
+	// step, the owner's (tasksRig), rather than work it in a turn of its own (workAlone).
+	walksSteps atomic.Bool
 	// turnsAtArrival, while true, has the pane begin the turn of each prompt it is given while it
 	// is in no turn as the prompt arrives (beginAtArrival), as Oh My Pi starts a turn on a prompt at
 	// once, for a walk that takes a prompt later than the daemon waits for its turn to start
@@ -1241,10 +1245,12 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
 // Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
 // nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
-// (finish), and for a prompt that arrives while a turn the walk began on the architect's session
-// is open (inTurn), which joins that turn as the pane would run it.
+// (finish), for a prompt that arrives while a turn the walk began on the architect's session
+// is open (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
+// (walksSteps), for a task that tells a step of a task of a plan (taskStepOf), which the walk takes
+// as it takes a role's.
 //
-// The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
+// The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
 // A turn a task of the architect's began and nothing ended, or the architect's send in flight, is
 // what the daemon reads as the issue's shared working copy in use (supervise's IssueInTurn), so the
 // issue's next phase task waited on it, and only a turn's end wakes that task (IssueTurnEnded):
@@ -1260,6 +1266,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // agent_end, so the walk's turn never begins or ends inside one of these.
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
 	if c.role != claim.RoleArchitect {
+		return false
+	}
+	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
 		return false
 	}
 	c.mu.Lock()
@@ -1571,13 +1580,13 @@ func (c *stepClaimant) grant() string {
 	return granted.GrantID
 }
 
-// register registers the claimant's session with the launch of bootToken, as its plugin does, and
-// answers the secret the daemon gave it.
+// register registers the claimant's session with the launch of bootToken, as its plugin does, its
+// file sessionFile's, and answers the secret the daemon gave it.
 func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: c.session, OmpSessionFile: "/sessions/" + c.session + ".jsonl",
+		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
 		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
@@ -1589,6 +1598,9 @@ func (c *stepClaimant) register(bootToken string) string {
 	}
 	return registered.Secret
 }
+
+// sessionFile is the file of the Oh My Pi session session that its agent registers (register).
+func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {

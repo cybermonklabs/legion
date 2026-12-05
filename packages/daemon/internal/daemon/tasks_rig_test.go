@@ -1,35 +1,42 @@
-// The rig of the whole-daemon tests of an owner's plan of several tasks (tasks_test.go): the
-// owner's rig (ownerStepsRig, owner_steps_rig_test.go), with its issue at admitted and its
-// architect the owner, booted under `runtime: kubernetes` over a runtime of its own (tasksPod),
-// with a real git repository behind the fake GitHub (githubtest.GitRepo). The architect gives the
-// plan through register_plan (givePlan's registerPlan) and opens the gate (openGate), and the rig
-// then plays every agent the daemon launches (agentOf), each over the worker stream as the step
-// records' rig plays one (stepClaimant), whatever its name: `implementer-2` and a key's agent
-// as much as a role's own.
+// The rig of the whole-daemon tests of an owner's plan of several tasks (tasks_test.go and the
+// tests of tasks_*_test.go): the owner's rig (ownerStepsRig, owner_steps_rig_test.go), with its
+// issue at admitted and its architect the owner, booted under `runtime: kubernetes` over a runtime
+// of its own (tasksPod), with a real git repository behind the fake GitHub (githubtest.GitRepo).
+// The architect gives a plan through register_plan (giveTasksPlan's registerPlan) and opens the
+// gate (openGate), and the rig then plays every agent the daemon launches (agentOf), each over the
+// worker stream as the step records' rig plays one (stepClaimant), whatever its name:
+// `implementer-2` and a key's agent as much as a role's own, and the owner's own pane at a step of
+// a task it is given, such as the retro of a task with no implementation step
+// (stepClaimant.walksSteps). The rig of an issue the release before left mid-walk
+// (tasks_release_rig_test.go) is this rig over a store that release wrote.
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
 // Sandbox by its name (issueSandboxName), and each create is logged (creates). The pod's disk is a
 // directory of the test (root): the pod's own path of each directory, under sandbox.TreeRoot, is
 // that path under root. The pod's creation makes the issue's clone of the GitHub repository and
-// the issue's working copy (sandbox.WorkspaceDir), as the pod's init container does; each
-// adoption of a task's branch makes that task's working copy beside it (workspace.TaskDir), from
-// the branch as GitHub holds it, as the shim's adoption does (shim.adoptionDir), and logs the
-// commit it started at (copies). Every git command in the pod takes the clone's one lock, as the
-// pod's CloneLock does.
+// the issue's working copy (sandbox.WorkspaceDir) on the issue's branch, as the pod's init
+// container does; each adoption of a task's branch makes that task's working copy beside it
+// (workspace.TaskDir), from the branch as GitHub holds it, as the shim's adoption does
+// (shim.adoptionDir), and logs the commit it started at (copies). Every git command in the pod
+// takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
+// each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
+// pod's launcher refuses a session no store holds (Resume).
 //
 // Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
 // write to its store. An implementer commits in the directory its task's working copy line names,
 // pushes its branch to the repository, opens its pull request through GitHub's API against the
 // base its task names (main where it names none) and completes; a reviewer's step is a person's
-// approval on the stream at the pull request's head and the reviewer's completion at that head; a
-// tester reads its working copy and passes; the retro rates the plan; and the merger's step is the
-// merge on GitHub and GitHub's envelope on the stream. The repository answers a pull request's
-// merge state as GitHub answers a clean one (pullAnswers).
+// approval on the stream at the pull request's head and the reviewer's completion at that head, or
+// a person's request for changes there (requestChanges); a tester reads its working copy and
+// passes; the retro rates the plan; and the merger's step is the merge on GitHub and GitHub's
+// envelope on the stream. The repository answers a pull request's merge state as GitHub answers a
+// clean one (pullAnswers).
 //
 // A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
 // directories each task was told and each adoption made, the commits, every launch with its pod,
-// the pull requests, and the end of the daemon's log.
+// the pull requests, each step the walk took and its agent's session, and the end of the daemon's
+// log.
 package daemon
 
 import (
@@ -39,11 +46,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -123,6 +132,17 @@ type tasksRig struct {
 	// retroBy is the claim the retro's task went to, whose completion of it, with a rating of the
 	// plan, the daemon took (retroOf); "" before the retro.
 	retroBy claim.Token
+	// walked is each step of a task the walk took, in the order it took them (take).
+	walked []walkedStep
+	// changesAsked is how many reviews of each task request changes before one approves it, by
+	// task (workStep): each such review sends its task back to its implementer.
+	changesAsked map[string]int
+	// afterStep, where a test sets it, runs once the walk worked each step of a task, with the
+	// agent that worked it and the step (workStep).
+	afterStep func(c *stepClaimant, step taskStep)
+	// ended is each claim whose pane the test ended, whose next launch the walk meets as a new pane
+	// (attach).
+	ended map[claim.Token]bool
 	// done is whether the issue reached done.
 	done bool
 }
@@ -132,26 +152,71 @@ type toldCopy struct {
 	branch, dir string
 }
 
+// walkedStep is one step of a task the walk took (take): what its prompt told, the claim and the
+// session of the agent that took it, and every task of the plan as the store held it then.
+type walkedStep struct {
+	taskStep
+	token   claim.Token
+	session string
+	tasks   map[string]taskRow
+}
+
+// taskRow is one task of the issue's plan as the store holds it: its state, and what its step
+// waits for (record.StepWait), none where it waits for nothing.
+type taskRow struct {
+	state record.TaskState
+	wait  record.StepWait
+}
+
 // takenPrompt is a prompt an agent was given, with that agent.
 type takenPrompt struct {
 	agent  *stepClaimant
 	prompt shimwire.Prompt
 }
 
-// exampleNeeds is the spec's example plan (dispatch://INFRA-3570/spec) by its needs: c needs b,
-// d needs a and c, e needs d.
-var exampleNeeds = map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}}
+// tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
+// task's id in the order the document lists them, the ids of the tasks each needs, and its steps
+// attribute.
+type tasksPlan struct {
+	order []string
+	needs map[string][]string
+	steps map[string]string
+}
 
-// exampleSteps is the steps of each task of the example plan.
-var exampleSteps = map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
-	"d": "implementer:cd reviewer:r", "e": "tester"}
+// examplePlan is the spec's example plan (dispatch://INFRA-3570/spec): a and b run `implementer
+// reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
+// e, which needs d, runs `tester` alone.
+var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
+	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
+		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
-// newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line,
-// boots its daemon under the Kubernetes runtime's fake (boot) and registers its architect, the
-// issue's owner. conflicting has the implementers of a and c each change that line.
+// newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
+// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
+// architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
+// whose pane the walk plays at each step of a task it is given, as the retro of a task with no
+// implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
+// (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	r := newTasksPodRig(t, &proof, conflicting)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(architect.session)
+	return r
+}
+
+// newTasksPodRig is a tasks rig before its owner's rig, which its caller gives it and boots
+// (newTasksRig, newLeftIssueRig): proof's daemon set to run under `runtime: kubernetes` over the
+// rig's own runtime (tasksPod, which boot builds), a repository whose main holds x.txt with one
+// line behind the rig's fake GitHub, and the print of what the rig saw at a failure (diagnose).
+func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
+	t.Helper()
 	// Boot reads runtime.kubernetes' kubeconfig whatever runtime it is given (readSandbox), so the
 	// rig names an API address, which nothing dials: the runtime the boot is given is the rig's
 	// own (tasksPod), as the pause rig's is.
@@ -164,19 +229,16 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
-		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{}}
+		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
+		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
 	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
 		}
 	})
-	r.boot()
-	r.registerArchitects()
-	r.worker(claim.RoleArchitect).turnsAtArrival.Store(true)
 	return r
 }
 
@@ -204,32 +266,38 @@ func (r *tasksRig) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
-// examplePlan is the plan.md of the spec's example, each task's needs as references to the
-// blocks of the issue's own plan.md, each task's text naming the file its work writes.
-func (r *tasksRig) examplePlan() string {
+// planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
+// plan.md, each task's text naming the file its work writes.
+func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
-	for _, task := range []string{"a", "b", "c", "d", "e"} {
+	for _, task := range p.order {
 		needs := ""
-		if refs := exampleNeeds[task]; len(refs) > 0 {
+		if refs := p.needs[task]; len(refs) > 0 {
 			named := make([]string, len(refs))
 			for i, need := range refs {
 				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, exampleSteps[task], task, task)
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
 	}
 	return text.String()
 }
 
-// giveExamplePlan writes the example plan as the issue's plan.md and has its architect give
-// version 1 of it, which the daemon must take.
+// giveTasksPlan writes p as the issue's plan.md and has its architect give version 1 of it, which
+// the daemon must take.
+func (r *tasksRig) giveTasksPlan(p tasksPlan) {
+	r.t.Helper()
+	artifact := r.document("plan.md", r.planText(p))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		r.t.Fatalf("register_plan of %s's plan of the steps %v = %d %s, want 200", r.key, p.steps, status, body)
+	}
+}
+
+// giveExamplePlan is giveTasksPlan of the spec's example plan.
 func (r *tasksRig) giveExamplePlan() {
 	r.t.Helper()
-	artifact := r.document("plan.md", r.examplePlan())
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		r.t.Fatalf("register_plan of %s's example plan = %d %s, want 200", r.key, status, body)
-	}
+	r.giveTasksPlan(examplePlan)
 }
 
 // issueRepo is the repository the issue's record names.
@@ -275,6 +343,9 @@ type tasksPod struct {
 	copies map[string]podCopy
 	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
 	adoptions []string
+	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
+	// named (Resume), `<claim> <session file>`, in order.
+	refusedResumes []string
 }
 
 // podLaunch is one launch into a pod.
@@ -297,8 +368,21 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	return p.launch("Spawn", spec)
 }
 
-// Resume records the launch (the embedded fake) and puts it in its issue's pod (launch).
+// Resume records the launch (the embedded fake) and puts it in its issue's pod (launch). A Resume
+// of a session file the pod's disk does not hold starts nothing and answers that no session store
+// holds the session (runtime.ErrSessionFileMissing), naming the session and its file, as the pod's
+// launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
+// launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if file := spec.ResumeSessionFile; file != "" {
+		if _, err := os.Stat(p.rig.local(file)); errors.Is(err, fs.ErrNotExist) {
+			p.mu.Lock()
+			p.refusedResumes = append(p.refusedResumes, string(spec.Claim)+" "+file)
+			p.mu.Unlock()
+			return runtime.Locator{}, fmt.Errorf("launcher %s start generation %d: the session %s is in no session store, its file %s is not on the pod's disk: %w",
+				spec.Claim, spec.Generation, spec.ResumeSessionID, file, runtime.ErrSessionFileMissing)
+		}
+	}
 	if _, err := p.Runtime.Resume(ctx, prev, spec); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -327,8 +411,9 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 }
 
 // provision makes the issue's clone of the repository and the issue's working copy on its own
-// branch, at main, as the pod's init container does before the issue's branch is on GitHub. The
-// caller holds mu.
+// branch, as the pod's init container does: at the issue's branch where GitHub holds it, as for an
+// issue the release before left mid-walk, whose pod's disk held that branch's work, and at main
+// before the issue's branch is on GitHub. The caller holds mu.
 func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	located, err := workspace.Location(sandbox.TreeRoot, spec.Repository, spec.Issue)
 	if err != nil {
@@ -341,7 +426,11 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	if _, err := p.gitLocked(filepath.Dir(clone), "clone", "--quiet", "--no-checkout", p.rig.repo.Dir(), clone); err != nil {
 		return err
 	}
-	_, err = p.gitLocked(clone, "worktree", "add", "--quiet", "-B", claim.IssueBranch(spec.Issue), p.rig.local(located.Dir), "origin/main")
+	branch, at := claim.IssueBranch(spec.Issue), "origin/main"
+	if _, err := p.gitLocked(clone, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
+		at = "origin/" + branch
+	}
+	_, err = p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(located.Dir), at)
 	return err
 }
 
@@ -618,30 +707,72 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	return step, true
 }
 
+// role is the role a step of a task runs, read off its phase (phase.RoleFor).
+func (s taskStep) role() string {
+	return string(phase.RoleFor(phase.Phase(s.phase)))
+}
+
+// copyFor is the working copy a step of role on branch is told: for the issue's own branch,
+// legion/<KEY>, the reviewer's own clone of the issue for the reviewer (workspace.ReviewLocation)
+// and the issue's working copy for every other role; for a task's own branch, that task's working
+// copy beside the issue's, for the reviewer too (workspace.TaskDir).
+func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
+	r.t.Helper()
+	if branch != claim.IssueBranch(r.key) {
+		return toldCopy{branch: branch, dir: r.taskDir(branch)}
+	}
+	if role != claim.RoleReviewer {
+		return toldCopy{branch: branch, dir: r.issueDir()}
+	}
+	dir, err := workspace.ReviewLocation(sandbox.TreeRoot, r.issueRepo(), r.key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return toldCopy{branch: branch, dir: dir}
+}
+
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
-// (agentOf).
+// (agentOf), and a new pane of a claim whose pane the test ended (ended) at that claim's next
+// launch. It reads each claim's last launch: the daemon's launch again of a claim whose pane the
+// rig plays and the test did not end fails the walk.
 func (r *tasksRig) attach() {
 	r.t.Helper()
+	last := map[claim.Token]runtime.SpawnSpec{}
+	var order []claim.Token
 	for _, call := range r.rt.Calls() {
 		if call.Method != "Spawn" && call.Method != "Resume" {
 			continue
 		}
-		c, ok := r.claims[call.Spec.Claim]
-		if !ok {
-			r.agentOf(call.Spec)
-			continue
+		if _, seen := last[call.Spec.Claim]; !seen {
+			order = append(order, call.Spec.Claim)
 		}
-		if c.bootToken != call.Spec.BootToken {
-			r.t.Fatalf("the daemon launched %s again (%s at generation %d) after the rig met its agent", call.Spec.Claim, call.Method, call.Spec.Generation)
+		last[call.Spec.Claim] = call.Spec
+	}
+	for _, token := range order {
+		spec := last[token]
+		c, ok := r.claims[token]
+		switch {
+		case !ok:
+			r.agentOf(spec)
+		case c.bootToken == spec.BootToken:
+		case r.ended[token]:
+			delete(r.ended, token)
+			r.agentOf(spec)
+		default:
+			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
 	}
 }
 
 // agentOf is the agent of spec's launch as its pane reaches the daemon, as workerOf makes a
-// role's: the shim connected with the launch's boot token, the session registered under a name
-// of the claim's agent, and the agent ready at the launch's generation. Its pane begins the turn of
-// a prompt that arrives while it is in no turn at once (stepClaimant.turnsAtArrival), which the
-// walk then takes (take).
+// role's: the shim connected with the launch's boot token, the session registered, and the agent
+// ready at the launch's generation. A launch that resumes a session file registers in that
+// session, as the plugin of a resumed process does (the fence refuses another session on a claim
+// that records one); every other launch registers a session of its own, named for the claim's
+// agent. The session's file is kept on the pod's disk (keepSessionFile), where a Resume finds it.
+// An architect's pane hands the walk each step of a task it is given (stepClaimant.walksSteps), and
+// every pane begins the turn of a prompt that arrives while it is in no turn at once
+// (stepClaimant.turnsAtArrival), which the walk then takes (take).
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -649,9 +780,15 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
+	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
+	if spec.ResumeSessionFile != "" {
+		session = strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
+	}
+	r.keepSessionFile(session)
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
-		session: "ses_" + string(name) + "_" + randomSuffix(t)[:6], model: stepRecordsModel, setModel: stepRecordsModel,
+		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
 	c.secret = c.register(spec.BootToken)
 	sh, d := c.sh, r.d
@@ -659,6 +796,19 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	c.ready(spec.Generation)
 	r.claims[spec.Claim] = c
 	return c
+}
+
+// keepSessionFile writes the file of session (sessionFile) on the pod's disk, as the agent's
+// harness writes its session.
+func (r *tasksRig) keepSessionFile(session string) {
+	r.t.Helper()
+	file := r.local(sessionFile(session))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`{"type":"session","id":"`+session+`"}`+"\n"), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // nextPrompt waits for the next prompt any agent of the issue is given, meeting each launch on
@@ -722,6 +872,30 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 	return states
 }
 
+// taskRows is each task of the issue's plan as the store holds it now: its state and what its step
+// waits for.
+func (r *tasksRig) taskRows() map[string]taskRow {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select task, state, step_wait from plan_tasks where issue = $1
+		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key)
+	if err != nil {
+		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
+	}
+	defer rows.Close()
+	tasks := map[string]taskRow{}
+	for rows.Next() {
+		var task, state, wait string
+		if err := rows.Scan(&task, &state, &wait); err != nil {
+			r.t.Fatal(err)
+		}
+		tasks[task] = taskRow{state: record.TaskState(state), wait: record.StepWait(wait)}
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return tasks
+}
+
 // joinConflicts is each need of task that GitHub refused to join, as the store holds it now.
 func (r *tasksRig) joinConflicts(task string) []string {
 	r.t.Helper()
@@ -747,8 +921,9 @@ func (r *tasksRig) observe() {
 
 // take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
-// take does. It keeps the working copy a task's first step names (told) and the needs GitHub
-// refused to join for it then (conflictsAtStart).
+// take does. It keeps the step with the agent that took it and every task as the store holds it
+// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
+// to join for it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -757,6 +932,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.answer()
 		c.startTurn(prompt)
 	}
+	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = toldCopy{branch: step.branch, dir: step.dir}
@@ -819,30 +995,64 @@ func (r *tasksRig) walkFromGate() {
 	starts := r.takeStarts("a", "b")
 	for _, task := range []string{"a", "b"} {
 		step, _ := taskStepOf(starts[task].prompt)
-		r.implement(starts[task].agent, step)
+		r.workStep(starts[task].agent, step)
 	}
-	for !r.done {
-		c, prompt := r.nextPrompt("the next step of " + r.key)
+	r.walkOn(nil)
+}
+
+// walkOn works each step the daemon gives an agent of the issue, in the order given (nextStep,
+// workStep), until the issue is done, or until until, where it is not nil, answers true, which it
+// asks before it waits for each prompt.
+func (r *tasksRig) walkOn(until func() bool) {
+	r.t.Helper()
+	for !r.done && (until == nil || !until()) {
+		c, step := r.nextStep("the next step of " + r.key)
+		r.workStep(c, step)
+	}
+}
+
+// nextStep is the next prompt any agent of the issue is given that tells a step of a task
+// (nextPrompt), passing over each that tells none (passOver), taken (take), with its agent.
+func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	for {
+		c, prompt := r.nextPrompt(what)
 		step, ok := taskStepOf(prompt)
 		if !ok {
 			r.passOver(c, prompt)
 			continue
 		}
 		r.take(c, prompt, step)
-		switch phase.Phase(step.phase) {
-		case phase.Implementing:
-			r.implement(c, step)
-		case phase.Reviewing:
+		return c, step
+	}
+}
+
+// workStep is c's agent working step, a step of a task it took, as the step's phase does: a review
+// requests changes while the walk is to ask for some of its task (changesAsked), and approves
+// otherwise. afterStep then runs, where a test set it.
+func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
+	r.t.Helper()
+	switch phase.Phase(step.phase) {
+	case phase.Implementing:
+		r.implement(c, step)
+	case phase.Reviewing:
+		if r.changesAsked[step.task] > 0 {
+			r.changesAsked[step.task]--
+			r.requestChanges(c, step)
+		} else {
 			r.review(c, step)
-		case phase.Testing:
-			r.test(c, step)
-		case phase.Retro:
-			r.retroOf(c, step)
-		case phase.Merging:
-			r.mergeOf(step)
-		default:
-			r.t.Fatalf("%s was given task %s in %s, a phase the example plan runs no step in: %q", c.token, step.task, step.phase, step.text)
 		}
+	case phase.Testing:
+		r.test(c, step)
+	case phase.Retro:
+		r.retroOf(c, step)
+	case phase.Merging:
+		r.mergeOf(step)
+	default:
+		r.t.Fatalf("%s was given task %s in %s, a phase the rig's plans run no step in: %q", c.token, step.task, step.phase, step.text)
+	}
+	if r.afterStep != nil {
+		r.afterStep(c, step)
 	}
 }
 
@@ -962,6 +1172,20 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
+// requestChanges is the review of step's task that fails: the reviewer ends its turn, and a person
+// requests changes at the head of the task's pull request on the stream, as the step records'
+// walk fails a review (stepRecordsRig.review), which sends the task back to its implementer.
+func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
+	t := r.t
+	t.Helper()
+	number := r.openPullOf(step.branch)
+	if number == 0 {
+		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
+	}
+	c.endTurn()
+	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
+}
+
 // personReviews publishes a person with write access submitting state on pull request number at
 // head, as Envoy relays GitHub's review (stepRecordsRig.publishReviewBy), and answers its event.
 func (r *tasksRig) personReviews(number int, state, head string) string {
@@ -1049,10 +1273,15 @@ func (r *tasksRig) mergeOf(step taskStep) {
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
 // pod's adoptions made, the commits each implementer pushed, every launch with its pod and every
-// pod created, the pull requests, the requests GitHub had no route for, every prompt, and the
-// last of the daemon's log.
+// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
+// for, every prompt, each step the walk took with the claim and the session that took it, and the
+// last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
+// callers) prints what it has.
 func (r *tasksRig) diagnose() string {
 	var out strings.Builder
+	if r.ownerStepsRig == nil {
+		return "the rig failed before its daemon's store and Dispatch were set up\n"
+	}
 	if r.st != nil {
 		rows, err := r.st.Pool().Query(context.Background(), `select task, state, branch, needs, join_conflicts, step_wait from plan_tasks
 			where issue = $1 order by generation, task`, r.key)
@@ -1074,8 +1303,8 @@ func (r *tasksRig) diagnose() string {
 	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
-		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe pods created: %v\nthe launches:\n",
-			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.creates)
+		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
+			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.refusedResumes, r.pod.creates)
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}
@@ -1088,6 +1317,11 @@ func (r *tasksRig) diagnose() string {
 	fmt.Fprintf(&out, "the requests GitHub had no route for: %v\n", r.unserved)
 	r.githubMu.Unlock()
 	fmt.Fprintf(&out, "the prompts:\n  %s\n", strings.Join(r.prompts, "\n  "))
+	fmt.Fprintf(&out, "the steps the walk took:\n")
+	for _, step := range r.walked {
+		fmt.Fprintf(&out, "  task %s, %s step %d on %s in %s, taken by %s in session %s; the tasks then: %v\n",
+			step.task, step.phase, step.place, step.branch, step.dir, step.token, step.session, step.tasks)
+	}
 	if r.logs != nil {
 		lines := strings.Split(strings.TrimSpace(r.logs.String()), "\n")
 		if len(lines) > 120 {
