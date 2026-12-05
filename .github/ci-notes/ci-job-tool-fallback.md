@@ -26,10 +26,6 @@ action reads `github.job` as the id of the job that called it, and .github/actio
 passes no-cache for every job whose id starts with `tool-fallback`, which is what keeps every
 case of this job a reading of an install rather than of the Actions cache.
 
-The job's last step reports ci-ok for the caller: on a merge-group run of the queue's front
-group that this job's own result decides, it posts the failing ci-ok at once
-(.github/actions/ci-ok-report), as every job of ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
-
 ## The job's budget, and the bound every install step carries
 
 The budget, added up from the slowest run this job can have, the way the
@@ -405,10 +401,6 @@ image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.
 step, unlike the elan steps, takes nothing away before it.
 
 ## The twenty corrupted payloads, and case 1 of them
-
-The twenty corrupted payloads, one case at a time: the rig says which rows the origin
-serves with one byte changed, the install meets them through the seams the case's
-own env: names, and the report after it is what passes or fails this job.
 
 Case 1 of 20: crane's primary serves one byte changed, and the second source must stay
 untried — a digest mismatch is a supply-chain signal, never a reason to read elsewhere.
