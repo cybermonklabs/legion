@@ -98,6 +98,7 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_fold", "a fold is a client-side sequence of issue writes, not one operation"},
 }
 
 // goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.

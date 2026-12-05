@@ -7,8 +7,9 @@
 --
 -- merge_window_issue_receipts is the posted verdict's projection, one row for each repository,
 -- pull request head and dependent issue the check run judged, which the window's successful-post
--- recording transaction replaces (delivery.RecordIssueMergeReceipts). It is a display record:
--- readers (delivery.ReadIssueMergeWaits) take a row as current only while its head is the issue's
+-- recording transaction replaces (delivery.RecordIssueMergeReceipts) once the window's posting
+-- code calls it; until then nothing writes either table. It is a display record: readers
+-- (delivery.ReadIssueMergeWaits) take a row as current only while its head is the issue's
 -- attributed head and its relation digest is the issue's merge order as it stands; a missing or
 -- stale row reads UNKNOWN, never an empty wait.
 --   repo             the repository, owner/name lower-cased.

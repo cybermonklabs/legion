@@ -174,7 +174,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// parent or a target that no issue holds, or of a private project that the credential does
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(links.keys()) > 0) {
+	if callerProject != "" && (parentKey != "" || !links.empty()) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, links, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -361,7 +361,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither takes
 	// none. The targets and the parent may each be an issue of another project, whose dependency
 	// lock the write takes too.
-	if len(links.keys()) > 0 || parentKey != "" {
+	if !links.empty() || parentKey != "" {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, links, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

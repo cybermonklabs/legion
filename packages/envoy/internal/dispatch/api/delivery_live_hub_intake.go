@@ -306,7 +306,7 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	// the two apart reads the payload's changed fields for one view's recompute that answers the
 	// same body and sends no delta.
 	switch event.Type {
-	case delivery.MergeWaitChangedEventType, "issue.updated", "issue.pull_request_attribution_changed":
+	case delivery.MergeWaitChangedEventType, "issue.updated", delivery.AttributionEventType:
 		h.dirtyLegionIssueLocked(g, issueKey, now, deliveryMarkEvent)
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {

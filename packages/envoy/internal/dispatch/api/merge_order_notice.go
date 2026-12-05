@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -261,9 +262,9 @@ func (s *server) storedMergeOrderNotice(ctx context.Context, row mergeOrderAtten
 		return mergeOrderNoticeRecipient{}, false, fmt.Errorf("%s %s is not the merge order notice on %s", kind, row.MessageID, row.Dependent)
 	}
 	if kind == "message" {
-		session, ok := strings.CutPrefix(stringValue(target), "session:")
+		session, ok := strings.CutPrefix(messageTarget(target), "session:")
 		if !ok {
-			return mergeOrderNoticeRecipient{}, false, fmt.Errorf("the merge order notice %s targets %q, not a session", row.MessageID, stringValue(target))
+			return mergeOrderNoticeRecipient{}, false, fmt.Errorf("the merge order notice %s targets %q, not a session", row.MessageID, messageTarget(target))
 		}
 		return mergeOrderNoticeRecipient{Kind: "session", ID: session}, true, nil
 	}
@@ -274,31 +275,23 @@ func (s *server) storedMergeOrderNotice(ctx context.Context, row mergeOrderAtten
 	return mergeOrderNoticeRecipient{Kind: "user", ID: person}, true, nil
 }
 
-// stringValue is *value, "" for nil.
-func stringValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
 // mergeOrderNoticeWhat says what happened to row's order, naming both issues as links.
 func mergeOrderNoticeWhat(row mergeOrderAttention) string {
 	dependent, predecessor := "dispatch://"+row.Dependent, "dispatch://"+row.Predecessor
 	switch row.Reason {
-	case "closed_unmerged":
+	case delivery.MergeAttentionClosedUnmerged:
 		return fmt.Sprintf("%s, which %s must merge after, was closed without merging, so %s's merge waits for a merge that will not come.", predecessor, dependent, dependent)
-	case "cancelled":
+	case delivery.MergeAttentionCancelled:
 		return fmt.Sprintf("%s, which %s must merge after, was cancelled, so %s's merge waits for a merge that will not come.", predecessor, dependent, dependent)
-	case "parked":
+	case delivery.MergeAttentionParked:
 		return fmt.Sprintf("%s, which %s must merge after, is parked, so %s's merge waits until it is taken up again.", predecessor, dependent, dependent)
-	case "unreadable":
+	case delivery.MergeAttentionUnreadable:
 		return fmt.Sprintf("The merge window could not read whether %s has merged, so it gives %s's pull request no new success until it can.", predecessor, dependent)
-	case "coverage_lost":
+	case delivery.MergeAttentionCoverageLost:
 		return fmt.Sprintf("%s's repository no longer requires the merge window's check, so nothing holds %s's merge until %s has merged.", dependent, dependent, predecessor)
-	case "unenforceable":
+	case delivery.MergeAttentionUnenforceable:
 		return fmt.Sprintf("%s and %s share a pull request head, or their orders form a cycle, so one queue entry cannot merge %s first.", dependent, predecessor, predecessor)
-	case "queued_alias":
+	case delivery.MergeAttentionQueuedAlias:
 		return fmt.Sprintf("A pull request at %s's head stays queued, so the merge window's check cannot hold %s until %s has merged.", dependent, dependent, predecessor)
 	}
 	return fmt.Sprintf("%s's merge order after %s needs attention (%s).", dependent, predecessor, row.Reason)

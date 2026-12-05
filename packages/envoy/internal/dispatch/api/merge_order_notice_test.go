@@ -419,7 +419,7 @@ func TestMergeOrderNoticeOfAClosedDependentEndsWithWhy(t *testing.T) {
 				if row.delivered || row.recipient != nil || !row.ended || row.endedReason == nil ||
 					!strings.Contains(*row.endedReason, rig.dependent+" is closed") || row.attempts != 1 {
 					t.Fatalf("after pass %d the row = %+v (why %v), want it ended after one try, saying %s is closed",
-						try, row, stringValue(row.endedReason), rig.dependent)
+						try, row, deref(row.endedReason), rig.dependent)
 				}
 			}
 		})
@@ -446,7 +446,7 @@ func TestMergeOrderNoticeThatCannotBeStoredStaysDue(t *testing.T) {
 		if row.delivered || row.recipient != nil || row.ended || row.attempts != try ||
 			row.lastError == nil || !strings.Contains(*row.lastError, "is not the merge order notice") {
 			t.Fatalf("after pass %d the row = %+v (error %v), want it due with %d tries and why it was not stored",
-				try, row, stringValue(row.lastError), try)
+				try, row, deref(row.lastError), try)
 		}
 	}
 }

@@ -5,9 +5,10 @@ package delivery
 // posted verdict (merge_window_issue_receipts), the one notice an abnormal wait gets
 // (merge_order_attention), and the reads that tell a current receipt from a stale one. It is a
 // projection, never a second evaluator: the window's successful-post recording transaction is its
-// one writer (RecordIssueMergeReceipts), nothing here decides a status, a hold or a merge, and a
-// reader takes a receipt as current only while the issue's head and merge order are the ones the
-// window judged. A missing or stale receipt reads UNKNOWN, never an empty wait.
+// one writer (RecordIssueMergeReceipts) once the window's posting code calls it, and until then
+// nothing writes these tables. Nothing here decides a status, a hold or a merge, and a reader
+// takes a receipt as current only while the issue's head and merge order are the ones the window
+// judged. A missing or stale receipt reads UNKNOWN, never an empty wait.
 
 import (
 	"context"
@@ -38,15 +39,32 @@ const (
 	MergeWaitQueuedAlias   = "queued_alias"
 )
 
+// The reasons of a merge_order_attention row, the one notice an abnormal merge wait gets: the
+// predecessor was closed without merging (MergeAttentionClosedUnmerged), was cancelled
+// (MergeAttentionCancelled) or is parked (MergeAttentionParked); the window could not read whether
+// it merged (MergeAttentionUnreadable); the dependent's repository no longer requires the window's
+// check (MergeAttentionCoverageLost); the order cannot be enforced (MergeAttentionUnenforceable);
+// or a request at the dependent's head stays queued (MergeAttentionQueuedAlias). The table's check
+// holds the same seven.
+const (
+	MergeAttentionClosedUnmerged = "closed_unmerged"
+	MergeAttentionCancelled      = "cancelled"
+	MergeAttentionParked         = "parked"
+	MergeAttentionUnreadable     = "unreadable"
+	MergeAttentionCoverageLost   = "coverage_lost"
+	MergeAttentionUnenforceable  = "unenforceable"
+	MergeAttentionQueuedAlias    = "queued_alias"
+)
+
 // mergeWaitNotices is each wait reason with the merge_order_attention reason it reserves a notice
 // under, "" for a wait that is the normal course of a merge order and needs nobody to read it. An
-// order the window could not read is the outbox's `unreadable`.
+// order the window could not read is the outbox's MergeAttentionUnreadable.
 var mergeWaitNotices = map[string]string{
 	MergeWaitOrderPending:  "",
 	MergeWaitSeparateEntry: "",
-	MergeWaitOrderUnknown:  "unreadable",
-	MergeWaitUnenforceable: "unenforceable",
-	MergeWaitQueuedAlias:   "queued_alias",
+	MergeWaitOrderUnknown:  MergeAttentionUnreadable,
+	MergeWaitUnenforceable: MergeAttentionUnenforceable,
+	MergeWaitQueuedAlias:   MergeAttentionQueuedAlias,
 }
 
 // MergeWait is one predecessor a dependent waits on in a posted verdict, and why.
@@ -104,10 +122,10 @@ type storedReceipt struct {
 }
 
 // RecordIssueMergeReceipts replaces, in tx, every receipt of repo's head with receipts, the
-// dependents check run checkRunID judged in the pass of input fingerprint. The window's
-// successful-post recording transaction is its one caller, so a receipt is never written for a
-// verdict GitHub did not take. Each receipt row is new, so its receipt_seq is above every row
-// before it.
+// dependents check run checkRunID judged in the pass of input fingerprint. Its one caller is to be
+// the window's successful-post recording transaction, so a receipt is never written for a verdict
+// GitHub did not take; until the window's posting code calls it, only tests do, and nothing writes
+// these tables. Each receipt row is new, so its receipt_seq is above every row before it.
 //
 // For each wait the window cannot settle by itself (mergeWaitNotices), it reserves the one due
 // notice of that link's generation in merge_order_attention, keyed by the dependent, the
@@ -394,26 +412,40 @@ type repoHead struct{ repo, sha string }
 // stale_head where none of its receipts is at such a head (naming the newest), and stale_relation
 // where the one at its head judged another merge order.
 //
-// It makes three statements; a caller that needs one moment's answer passes a repeatable-read
+// It reads the receipts first, and the digests and heads only of the issues that have one, since
+// an issue with none reads no_receipt whatever they hold: one statement where no issue has a
+// receipt, and three otherwise. A caller that needs one moment's answer passes a repeatable-read
 // transaction, as the issue's Legion read and the project route do.
 func ReadIssueMergeWaits(ctx context.Context, q refs.Queryer, issueKeys []string) (map[string]IssueMergeWaits, error) {
 	answers := make(map[string]IssueMergeWaits, len(issueKeys))
 	if len(issueKeys) == 0 {
 		return answers, nil
 	}
-	digests, err := MergeOrderRelationDigests(ctx, q, issueKeys)
-	if err != nil {
-		return nil, err
-	}
-	heads, err := openAttributedHeads(ctx, q, issueKeys)
-	if err != nil {
-		return nil, err
-	}
 	receipts, err := issueReceipts(ctx, q, issueKeys)
 	if err != nil {
 		return nil, err
 	}
+	received := make([]string, 0, len(receipts))
 	for _, key := range issueKeys {
+		if len(receipts[key]) == 0 {
+			// No digest or head can make an issue with no receipt read other than no_receipt.
+			answers[key] = judgeReceipts(key, "", nil, nil)
+			continue
+		}
+		received = append(received, key)
+	}
+	if len(received) == 0 {
+		return answers, nil
+	}
+	digests, err := MergeOrderRelationDigests(ctx, q, received)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := openAttributedHeads(ctx, q, received)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range received {
 		answers[key] = judgeReceipts(key, digests[key], receipts[key], heads[key])
 	}
 	return answers, nil

@@ -50,13 +50,13 @@ func TestProjectMergeWaitsReadsTheMergeWindowsIssueWaits(t *testing.T) {
 	}
 	current := time.Date(2026, 11, 30, 4, 12, 9, 500_000_000, time.UTC)
 	stale := time.Date(2026, 11, 30, 3, 58, 40, 0, time.UTC)
-	want := ProjectMergeWaits{Project: "ACME", Issues: []IssueMergeWaits{
+	want := []IssueMergeWaits{
 		{Issue: "ACME-7", State: MergeWaitsCurrent, Repo: "acme/widgets", HeadSHA: "4f2a9c1", CheckRunID: 991,
 			ReceiptSeq: 12, PostedAt: &current, Waits: []MergeWait{{Predecessor: "ACME-3", Reason: "order_pending"}},
 			InheritedRank: &InheritedRank{Ranks: []string{"0|hzzzzz:"}, LentBy: []string{"ACME-2"}}},
 		{Issue: "ACME-9", State: MergeWaitsUnknown, Unknown: "stale_head", Repo: "acme/widgets", HeadSHA: "77be010",
 			CheckRunID: 980, ReceiptSeq: 11, PostedAt: &stale, Waits: []MergeWait{}},
-	}}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ProjectMergeWaits(ACME) = %+v, want %+v", got, want)
 	}
@@ -71,7 +71,7 @@ func TestProjectMergeWaitsOfAProjectWithNoIssueIsAnEmptyList(t *testing.T) {
 	defer server.Close()
 
 	got, err := New(server.URL, nil).ProjectMergeWaits(context.Background(), "ACME")
-	if err != nil || got.Issues == nil || len(got.Issues) != 0 {
+	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("ProjectMergeWaits(ACME) = %+v, %v; want an empty, non-nil list", got, err)
 	}
 }
@@ -103,13 +103,13 @@ func TestProjectMergeWaitsRefusesABodyThatIsNotTheRoutesShape(t *testing.T) {
 		{name: "a list", body: `[]`, names: "decode"},
 		{name: "no issues", body: `{"project": "ACME"}`, names: "issues"},
 		{name: "null issues", body: `{"project": "ACME", "issues": null}`, names: "issues"},
-		{name: "no project", body: `{"issues": []}`, names: "project"},
+		{name: "no project", body: `{"issues": []}`, names: "names no project"},
 		{name: "another project", body: `{"project": "OTHER", "issues": []}`, names: "OTHER"},
 		{name: "an issue with no key", body: `{"project": "ACME", "issues": [{"state": "current", "waits": []}]}`, names: "key"},
 		{name: "an issue with no state", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "waits": []}]}`, names: "state"},
 		{name: "a state of no word the route answers", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "pending", "waits": []}]}`, names: "pending"},
-		{name: "an issue with no waits", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "current"}]}`, names: "waits"},
-		{name: "null waits", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "current", "waits": null}]}`, names: "waits"},
+		{name: "an issue with no waits", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "current"}]}`, names: "no waits list"},
+		{name: "null waits", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "current", "waits": null}]}`, names: "no waits list"},
 		{name: "an unknown issue with no reason", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "unknown", "waits": []}]}`, names: "unknown"},
 		{name: "an unknown issue with a wait", body: `{"project": "ACME", "issues": [{"issue": "ACME-7", "state": "unknown", "unknown": "no_receipt",
 			"waits": [{"predecessor": "ACME-3", "reason": "order_pending"}]}]}`, names: "unknown"},
@@ -138,7 +138,7 @@ func TestProjectMergeWaitsRefusesABodyThatIsNotTheRoutesShape(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.names) {
 				t.Fatalf("ProjectMergeWaits of %s = %v, want an error naming %q", tc.body, err, tc.names)
 			}
-			if !reflect.DeepEqual(got, ProjectMergeWaits{}) {
+			if got != nil {
 				t.Fatalf("ProjectMergeWaits of %s answered %+v beside its error, want nothing", tc.body, got)
 			}
 		})

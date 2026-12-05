@@ -194,8 +194,11 @@ func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 // mergeAfterLinks is every (issue, predecessor) merge order the seed writes: every twentieth issue
 // merges after the issue its project numbered just before it, and at the least one issue does, so
 // a scale small enough to round the twentieths away still fills the arm. A pair whose predecessor
-// is blocked_by the issue (blockedBy) is left out, since the two links would make a ring of the
-// start, the merge and the completion that Dispatch refuses (api's assertNoWaitPath).
+// is blocked_by the issue (blockedBy), or is the issue's parent, is left out, since either would
+// make a ring of the start, the merge and the completion that Dispatch refuses (api's
+// assertNoWaitPath): a parent's merge waits on each child's completion. The parent is the only
+// ancestor that can be numbered just before the issue, since planIssues lays each issue out after
+// its parent.
 func (p *seedPlan) mergeAfterLinks(blockedBy [][2]int) [][2]int {
 	reverse := make(map[[2]int]struct{}, len(blockedBy))
 	for _, pair := range blockedBy {
@@ -208,7 +211,7 @@ func (p *seedPlan) mergeAfterLinks(blockedBy [][2]int) [][2]int {
 			continue
 		}
 		pair := [2]int{index, p.projects[issue.Project].FirstIssue + issue.Number - 2}
-		if _, ring := reverse[pair]; ring || pair[0] == pair[1] {
+		if _, ring := reverse[pair]; ring || pair[0] == pair[1] || issue.Parent == pair[1] {
 			continue
 		}
 		if first[0] < 0 {

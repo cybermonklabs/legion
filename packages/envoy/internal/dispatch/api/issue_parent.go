@@ -159,9 +159,14 @@ func (links issueLinks) keys() []string {
 	return append(slices.Clone(links.blockedBy), links.mergeAfter...)
 }
 
+// empty is whether the write names no key in either list.
+func (links issueLinks) empty() bool {
+	return len(links.blockedBy) == 0 && len(links.mergeAfter) == 0
+}
+
 // issueLinkKind is one kind of issue_links: its name, the code its input refusals answer, and the
-// two halves of the wait graph its link joins (assertNoWaitPath): the dependent's half that waits,
-// and the half of each target it waits for.
+// two phases of the wait graph its link joins (assertNoWaitPath): the dependent's phase that
+// waits, and the phase of each target it waits for.
 type issueLinkKind struct {
 	name   string
 	input  apicode.Code
@@ -260,7 +265,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // exclusively whatever they said. Reading a target's or the parent's project unlocked is sound
 // because no route moves an issue between projects (project_scope.go's file doc), and a key
 // created between that read and the lock is still refused by the write's own read inside the
-// transaction (writeBlockedBy's, validateIssueParent's and the create's read of its parent).
+// transaction (writeIssueLinks's, validateIssueParent's and the create's read of its parent).
 //
 // A caller whose credential names one project links a target, and puts its issue under a parent,
 // of every project that access.CredentialCovers covers. The one exception is a private project
@@ -272,8 +277,8 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
-// locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
+// does not exist (parentNotFound, linkTargetNotFound). The write reads each key again under the
+// locks, which is the final check: writeIssueLinks for a target, and validateIssueParent or the
 // create's own read for the parent.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, links issueLinks, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, links, parent)
@@ -647,7 +652,7 @@ func seenForeignChildren(children []foreignChildOpen, caller string) []foreignCh
 	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
 }
 
-// waitPhase is one of the three halves of an issue in the dependency graph, in the order each
+// waitPhase is one of the three phases of an issue in the dependency graph, in the order each
 // waits on the one before: its start, its merge and its completion.
 type waitPhase int
 
@@ -748,31 +753,35 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 		var starts, merges []string
 		for _, node := range frontier {
 			for phase := node.phase; phase >= waitStart; phase-- {
-				half := waitNode{key: node.key, phase: phase}
-				if half == goal {
+				reached := waitNode{key: node.key, phase: phase}
+				if reached == goal {
 					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by, merge_after and parent links", goal.key)
 				}
-				if seen[half] {
+				if seen[reached] {
 					continue
 				}
-				seen[half] = true
+				seen[reached] = true
 				switch phase {
 				case waitStart:
-					starts = append(starts, half.key)
+					starts = append(starts, reached.key)
 				case waitMerge:
-					merges = append(merges, half.key)
+					merges = append(merges, reached.key)
 				}
 			}
 		}
+		// Each arm is one edge of waitNode's graph, answering the phase it waits for: a start
+		// waits on its parent's start and on each blocked_by target's phase (blockedByLink), and a
+		// merge on each merge_after target's phase (mergeAfterLink) and on each child's completion.
 		rows, err := tx.Query(ctx, `
-			select parent_key, 0 from issues where key = any($1) and parent_key is not null
+			select parent_key, $3::int from issues where key = any($1) and parent_key is not null
 			union
-			select target_key, 2 from issue_links where issue_key = any($1) and kind = 'blocked_by'
+			select target_key, $5::int from issue_links where issue_key = any($1) and kind = $4
 			union
-			select target_key, 1 from issue_links where issue_key = any($2) and kind = 'merge_after'
+			select target_key, $7::int from issue_links where issue_key = any($2) and kind = $6
 			union
-			select key, 2 from issues where parent_key = any($2)
-		`, starts, merges)
+			select key, $8::int from issues where parent_key = any($2)
+		`, starts, merges, int(waitStart), blockedByLink.name, int(blockedByLink.target),
+			mergeAfterLink.name, int(mergeAfterLink.target), int(waitDone))
 		if err != nil {
 			return err
 		}

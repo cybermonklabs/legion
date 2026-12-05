@@ -1166,9 +1166,9 @@ func (k callerKind) askedBody(t *testing.T, handler http.Handler, target string,
 // this, hold and write the same set.
 //
 // The state and the record come from the routes that answer them: this package's own test server
-// answers both with no credential of any kind, so each body goes through the whole of
-// writeAnswerFrom — contractsFor over the caller's own request and the claims of the state's own
-// snapshot, shapeAnswer, and the one writer.
+// answers both with no credential of any kind, so each body goes through contractsFor over the
+// caller's own request and the claims of its route's own snapshot, then the whole of
+// writePlacedAnswer: shapeAnswer and the one writer.
 //
 // Every other answer goes through shapeAnswer at the pair contractsFor gives a request built like
 // the caller's own, from its address and with its header, and with the claims its writer hands

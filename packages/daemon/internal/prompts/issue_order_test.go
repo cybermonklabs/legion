@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,7 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 	for _, part := range []string{"architect-root.md", "architect.md"} {
 		t.Run(part, func(t *testing.T) {
 			body := rolePart(t, part)
+			lines := strings.Split(body, "\n")
 			if !strings.Contains(body, "skill://legion-architect/references/waits.md") {
 				t.Errorf("roles/%s does not point to skill://legion-architect/references/waits.md, which says how", part)
 			}
@@ -36,11 +38,11 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 				{"records the wait with --blocked-by after a 409 MERGE_ORDER_UNAVAILABLE, and writes no other --merge-after", teachesRefusalRule},
 				{"says a listed order alone gets no link", teachesNoLinkForListOrder},
 			} {
-				if !anyLine(body, rule.holds) {
+				if !slices.ContainsFunc(lines, rule.holds) {
 					t.Errorf("roles/%s has no line that %s", part, rule.what)
 				}
 			}
-			for _, line := range strings.Split(body, "\n") {
+			for _, line := range lines {
 				if mentionsListOrder(line) && strings.Contains(line, "--blocked-by") {
 					t.Errorf("roles/%s ties a listed order to --blocked-by: %q", part, line)
 				}
@@ -64,16 +66,6 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 			t.Errorf("go/architect-common.md does not %s: it has no %q", says.what, says.text)
 		}
 	}
-}
-
-// anyLine says whether holds is true of a line of body.
-func anyLine(body string, holds func(line string) bool) bool {
-	for _, line := range strings.Split(body, "\n") {
-		if holds(line) {
-			return true
-		}
-	}
-	return false
 }
 
 // teachesStartWait says whether line holds a child's start on --blocked-by because it needs

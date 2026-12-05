@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -24,8 +25,9 @@ import (
 // one, so the two reading routes share the transaction, the read and the refusals and differ only
 // in what each answers from the value.
 //
-// The claims are the snapshot's own, which is what a caller's contract is read from
-// (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
+// The claims are the snapshot's own, which is what a caller's contract is read from (writeAnswerFrom
+// for the record, contractsFor then writePlacedAnswer for the whole state): a claim and the state
+// it was projected into cannot come from two moments.
 func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
@@ -98,7 +100,7 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 //
 // http.TimeoutHandler is not the way to do this and must not be added: it buffers the whole
 // response into a buffer of its own before writing it, and the state's body is buffered once
-// already — writeAnswerFrom hands the body to json.Marshal, which materialises all of it before
+// already — writePlacedAnswer hands the body to json.Marshal, which materialises all of it before
 // a byte is written — so the handler would hold a second full copy of a body that measured
 // 4,055,424 bytes on the production deployment on 2026-11-12. One such copy per concurrent read
 // is a second resource failure inside the first one this bounds.
@@ -184,7 +186,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 // workflow needs, since nothing of the workflow reads it, so the route asks its client for it: a
 // client that has no such read is a daemon with none (mergeWaitsNoClient).
 type mergeWaitsReader interface {
-	ProjectMergeWaits(ctx context.Context, project string) (dispatch.ProjectMergeWaits, error)
+	ProjectMergeWaits(ctx context.Context, project string) ([]dispatch.IssueMergeWaits, error)
 }
 
 // The client the daemon serves with has the read: one that lost it would show every state's waits
@@ -196,7 +198,8 @@ var _ mergeWaitsReader = (*dispatch.HTTPClient)(nil)
 // holds no transaction open, and it runs under mergeWaitsBound inside reading, the route's own
 // bound, so it never holds the answer past either. A request its caller gave up on ends the read
 // with it, since reading is the request's context. Nothing of this read can fail the state: the
-// waits are display only, and an unread read is a reason, never an empty list.
+// waits are display only, and an unread read is a reason, never an empty list. The reason keeps
+// the client's error text as the daemon keeps any far side's (storetext.FarSideError).
 func (s *server) mergeWaitsOf(reading context.Context, state *State) {
 	reader, ok := s.dispatch.(mergeWaitsReader)
 	if !ok {
@@ -208,13 +211,13 @@ func (s *server) mergeWaitsOf(reading context.Context, state *State) {
 	waits, err := reader.ProjectMergeWaits(bounded, s.dispatchProject)
 	switch {
 	case err == nil:
-		state.MergeWaits = MergeWaitsViewsOf(waits.Issues)
+		state.MergeWaits = MergeWaitsViewsOf(waits)
 	case reading.Err() != nil:
-		state.MergeWaitsUnread = "the state's request or its own bound ended before Dispatch answered the merge window's issue waits: " + err.Error()
+		state.MergeWaitsUnread = "the state's request or its own bound ended before Dispatch answered the merge window's issue waits: " + storetext.FarSideError(err.Error())
 	case bounded.Err() != nil:
-		state.MergeWaitsUnread = "Dispatch did not answer the merge window's issue waits within " + mergeWaitsBound.String() + ": " + err.Error()
+		state.MergeWaitsUnread = "Dispatch did not answer the merge window's issue waits within " + mergeWaitsBound.String() + ": " + storetext.FarSideError(err.Error())
 	default:
-		state.MergeWaitsUnread = "the read of the merge window's issue waits from Dispatch failed: " + err.Error()
+		state.MergeWaitsUnread = "the read of the merge window's issue waits from Dispatch failed: " + storetext.FarSideError(err.Error())
 	}
 }
 

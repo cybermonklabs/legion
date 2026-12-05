@@ -212,7 +212,7 @@ func TestAMergeWaitsReadThatFailsLeavesTheWaitsUnread(t *testing.T) {
 		// names is a part of the reason the read's failure gives.
 		names string
 	}{
-		{name: "a stopped Dispatch", url: func(*testing.T) string { return stoppedURL }, names: "Dispatch"},
+		{name: "a stopped Dispatch", url: func(*testing.T) string { return stoppedURL }, names: "from Dispatch failed"},
 		{name: "a Dispatch without the route", url: func(t *testing.T) string {
 			server, _ := mergeWaitsDispatch(t, answering(http.StatusNotFound, `{"code": "NOT_FOUND", "error": "no route for GET `+mergeWaitsRead+`"}`))
 			return server.URL

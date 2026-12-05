@@ -367,7 +367,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// validateIssueParent under them. A status change asks the same about each issue a step of it
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(links.keys()) > 0) {
+	if callerProject != "" && (parentKey != "" || !links.empty()) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, links, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -812,12 +812,18 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// A change of the issue's repository or of its parent can carry it, and each issue under it
 	// that takes its repository from it, to a repository whose merge window does not enforce a
 	// merge order one of them holds: what each of them resolves to is read here, before the write,
-	// and again after it (refuseUnenforcedMove).
+	// and again after it (refuseUnenforcedMove). The issues under it are the server's one
+	// descendant walk (refs.IssueDescendantRows).
 	var moving mergeOrderMove
 	if repoProvided || parentChanged {
-		subtree, err := issueSubtree(ctx, tx, key)
+		below, err := refs.IssueDescendantRows(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
+		}
+		subtree := make([]string, 0, 1+len(below))
+		subtree = append(subtree, key)
+		for _, issue := range below {
+			subtree = append(subtree, issue.Key)
 		}
 		if moving, err = readMergeOrderMove(ctx, tx, subtree); err != nil {
 			return issueWriteResult{}, err

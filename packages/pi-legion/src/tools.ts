@@ -1034,12 +1034,14 @@ export function createLegionTool(deps: {
         "End a fold by the rules that follow instead. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
         "End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each open issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
-        "It does not carry the child's own blocked_by: give the carrier each start prerequisite of the child it still needs, with --blocked-by, before the fold. " +
+        "It does not carry the child's own blocked_by: before the fold, send the carrier's whole blocked_by with --blocked-by and --expected-sequence, its own prerequisites with each of the child's that it still needs. " +
         "A plain done starts each issue that is blocked_by the child, and leaves each issue that merges after the child waiting for a merge that never comes. " +
         "When dispatch fold --help answers that there is no such command, do the fold's work by hand. " +
-        "For each open issue that waits on the child in blocked_by or merge_after, replace the child with the carrier in the same list. " +
-        "Give the carrier the child's merge_after targets. " +
-        "Make each write one dispatch api --method PATCH --path /api/v1/issues/<KEY>, whose body holds both lists and the issue's expected_sequence from a read made just before it: an older dispatch has no --merge-after flag, and dispatch api sends any field the server takes. " +
+        "Take the child out of the carrier's blocked_by and merge_after, and give the carrier each start prerequisite of the child that it still needs. " +
+        "Give the carrier the child's merge_after targets other than the carrier itself. " +
+        "For each open issue other than the carrier that waits on the child in blocked_by or merge_after, replace the child with the carrier in the same list. " +
+        "Make each write one dispatch api --method PATCH --path /api/v1/issues/<KEY>, whose body holds both lists and expected_sequence: an older dispatch has no --merge-after flag, and dispatch api sends any field the server takes. " +
+        "Just before each write, read the issue's last_seq with dispatch api --path /api/v1/issues/<KEY>, and send it as expected_sequence. " +
         "Read each issue back. " +
         "Then write done with a reason that names the carrier. " +
         "Before done or dispatch fold on a running child, have its worker push the work that the carrier needs. " +

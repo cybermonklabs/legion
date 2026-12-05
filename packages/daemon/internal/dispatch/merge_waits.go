@@ -24,14 +24,6 @@ const (
 	MergeWaitsUnknown = "unknown"
 )
 
-// ProjectMergeWaits is the merge window's receipts of one project as Dispatch reads them: every
-// open issue of the project that holds a merge_after link or has a receipt, by issue key. Issues is
-// never nil in a read, so an empty list is a project with no such issue and never a failed read.
-type ProjectMergeWaits struct {
-	Project string
-	Issues  []IssueMergeWaits
-}
-
 // IssueMergeWaits is one issue's receipt as Dispatch reads it: its state (MergeWaitsCurrent or
 // MergeWaitsUnknown), why an unknown one is unknown, the receipt's repository, head, check run,
 // sequence and posting time where it has one, what the issue waits on (never nil, and empty for an
@@ -64,19 +56,22 @@ type InheritedRank struct {
 	LentBy []string
 }
 
-// ProjectMergeWaits reads GET /api/v1/projects/{key}/merge-window/issue-waits. A Dispatch without
-// the route, and one that does not show the project, answers 404, which Missing reports. A body
-// that is not the route's shape is an error naming what is wrong, and never a value: a reader must
-// never take a body it could not read for a project whose issues wait on nothing.
-func (c *HTTPClient) ProjectMergeWaits(ctx context.Context, project string) (ProjectMergeWaits, error) {
+// ProjectMergeWaits reads GET /api/v1/projects/{key}/merge-window/issue-waits: the merge window's
+// receipts of every open issue of the project that holds a merge_after link or has a receipt, by
+// issue key. The list is never nil in a read, so an empty list is a project with no such issue and
+// never a failed read. A Dispatch without the route, and one that does not show the project,
+// answers 404, which Missing reports. A body that is not the route's shape is an error naming what
+// is wrong, and never a value: a reader must never take a body it could not read for a project
+// whose issues wait on nothing.
+func (c *HTTPClient) ProjectMergeWaits(ctx context.Context, project string) ([]IssueMergeWaits, error) {
 	route := "/api/v1/projects/" + url.PathEscape(project) + "/merge-window/issue-waits"
 	var response projectMergeWaitsResponse
 	if err := c.request(ctx, http.MethodGet, route, nil, &response); err != nil {
-		return ProjectMergeWaits{}, err
+		return nil, err
 	}
 	waits, err := response.read(project)
 	if err != nil {
-		return ProjectMergeWaits{}, fmt.Errorf("read Dispatch GET %s: %w", route, err)
+		return nil, fmt.Errorf("read Dispatch GET %s: %w", route, err)
 	}
 	return waits, nil
 }
@@ -113,27 +108,27 @@ type inheritedRankResponse struct {
 
 // read is the body as the client answers it, for the read of project, or the first way it is not
 // the route's shape.
-func (r projectMergeWaitsResponse) read(project string) (ProjectMergeWaits, error) {
+func (r projectMergeWaitsResponse) read(project string) ([]IssueMergeWaits, error) {
 	if r.Project == nil || *r.Project == "" {
-		return ProjectMergeWaits{}, errors.New("the body names no project")
+		return nil, errors.New("the body names no project")
 	}
 	// The route answers the project's key as Dispatch writes it, and the daemon's setting may
 	// spell it in another case.
 	if !strings.EqualFold(*r.Project, project) {
-		return ProjectMergeWaits{}, fmt.Errorf("the body is of project %s, not %s", *r.Project, project)
+		return nil, fmt.Errorf("the body is of project %s, not %s", *r.Project, project)
 	}
 	if r.Issues == nil {
-		return ProjectMergeWaits{}, errors.New("the body holds no issues list")
+		return nil, errors.New("the body holds no issues list")
 	}
 	issues := make([]IssueMergeWaits, len(*r.Issues))
 	for i, issue := range *r.Issues {
 		read, err := issue.read()
 		if err != nil {
-			return ProjectMergeWaits{}, fmt.Errorf("issue %d (%q) of the body: %w", i, issue.Issue, err)
+			return nil, fmt.Errorf("issue %d (%q) of the body: %w", i, issue.Issue, err)
 		}
 		issues[i] = read
 	}
-	return ProjectMergeWaits{Project: *r.Project, Issues: issues}, nil
+	return issues, nil
 }
 
 func (r issueMergeWaitsResponse) read() (IssueMergeWaits, error) {

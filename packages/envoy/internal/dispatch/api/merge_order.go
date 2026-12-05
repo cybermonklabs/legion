@@ -193,23 +193,3 @@ func sameRepo(left, right *string) bool {
 	}
 	return strings.EqualFold(*left, *right)
 }
-
-// issueSubtreeStatement is the key $1 and every issue under it, up to parentDepthCap links down:
-// the issues a change of $1's repository or parent can move to another repository.
-var issueSubtreeStatement = `
-	with recursive subtree as (
-		select key, 0 as depth from issues where key = $1
-		union
-		select i.key, s.depth + 1 from issues i join subtree s on i.parent_key = s.key
-		where s.depth < ` + parentDepthCapSQL + `
-	)
-	select coalesce(array_agg(key order by key), '{}') from subtree`
-
-// issueSubtree reads issueSubtreeStatement for key through q.
-func issueSubtree(ctx context.Context, q queryer, key string) ([]string, error) {
-	var keys []string
-	if err := q.QueryRow(ctx, issueSubtreeStatement, key).Scan(&keys); err != nil {
-		return nil, fmt.Errorf("read the issues under %s: %w", key, err)
-	}
-	return keys, nil
-}
