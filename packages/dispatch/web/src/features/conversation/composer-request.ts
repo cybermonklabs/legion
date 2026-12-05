@@ -1,4 +1,3 @@
-import type { DraftParties } from "../refs/party-references";
 import { carriedIdsOf, type FollowedBlocks } from "./block-spans";
 import { type AskOptionDraft, type SeededMention, submittedAskOptions } from "./composer-draft";
 import type { HeldSend } from "./held-sends";
@@ -88,12 +87,4 @@ export function sentRequestOf(
     !hosted && refused?.status === "refused" ? refused.refusal : undefined,
     composed
   );
-}
-
-/** The Inbox's issue comment as its host prepares it, with its required recipient and its send
- *  refusal (`MentionComposerProps.hostDraft`). */
-export interface PreparedComment {
-  readonly body: string;
-  readonly parties: DraftParties;
-  readonly refusal: string | null;
 }

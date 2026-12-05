@@ -1,5 +1,6 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
+import type { Agent } from "../../api/types";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -61,7 +62,7 @@ export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: bo
 /** Whether the composer reads the agents itself: not where its host hands them, nor in a
  *  session's own thread, whose one party needs no list. */
 export function composerReadsAgents(
-  suppliedAgents: readonly unknown[] | undefined,
+  suppliedAgents: readonly Agent[] | undefined,
   owner: ComposerOwner
 ): boolean {
   return suppliedAgents === undefined && owner.kind !== "session";

@@ -86,7 +86,8 @@ interface SubmitReasonInput {
   readonly kind: ComposerKind;
   readonly body: string;
   readonly replacement: string;
-  /** Why the host refuses the comment it prepared from the draft (`PreparedComment.refusal`). */
+  /** Why the host refuses the comment it prepared from the draft: the `refusal` of what
+   *  `HostDraft.prepareComment` returns (MentionComposer.tsx). */
   readonly preparedRefusal: string | null | undefined;
   readonly refusalWords: ComposerWords["refusals"];
 }

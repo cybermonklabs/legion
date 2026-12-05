@@ -237,13 +237,9 @@ function ComposerSendHint({
   readonly submitReason: string | undefined;
 }): ReactNode {
   return (
-    <>
-      {/* While Send refuses, the line under it says why - on screen, for a reader with no
-          pointer to hover it - and once the draft can go, how to send it. */}
-      <p className={`text-xs ${footTone}`} id={footId}>
-        {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
-      </p>
-    </>
+    <p className={`text-xs ${footTone}`} id={footId}>
+      {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+    </p>
   );
 }
 
@@ -1159,23 +1155,10 @@ export function MentionComposer({
     held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
       ? held.pickedDelivery
       : undefined;
-  const outbound = resolveOutbound(preparedBody, {
-    heldPicked,
-    owner,
-    parties: sendParties,
-    plainMode,
-    replyTo,
-  });
+  const delivery = { heldPicked, owner, parties: sendParties, plainMode, replyTo };
+  const outbound = resolveOutbound(preparedBody, delivery);
   const { outboundMode, unsupportedOptions, unsupported, deaf, plainNotice, alternatives } =
-    resolveOutboundDelivery(outbound, {
-      body,
-      heldPicked,
-      owner,
-      parties: sendParties,
-      plainMode,
-      replyTo,
-      targetOptions,
-    });
+    resolveOutboundDelivery(outbound, { ...delivery, body, targetOptions });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   // Where a refusal held for another address than the one shown was written for (`elsewhere`),
   // in the box's own sentence where its host gives one: the held send is that refusal.
@@ -1339,9 +1322,6 @@ export function MentionComposer({
     />
   );
   const sendBusy = composerSendBusy(sending, upload.pending, outline);
-  const sendHint = (
-    <ComposerSendHint footId={footId} footTone={tones.foot} submitReason={submitReason} />
-  );
   const controls: SharedControls = {
     body,
     bodyLabel,
@@ -1360,11 +1340,9 @@ export function MentionComposer({
     pickerIssue,
     pickerProject,
     sendBusy,
-    sendHint,
     sending,
     sendState,
     setPickerOpen,
-    submitReason,
     writes,
   };
   // A composer closed to its kind, or a finishing one, stays mounted, keeping its draft, and shows
@@ -1426,6 +1404,7 @@ export function MentionComposer({
           quietTone={quietTone}
           refusedPress={refusedPress}
           statementLook={statementLook}
+          submitReason={submitReason}
           takeAway={takeAway}
           text={text}
         />
@@ -1457,6 +1436,7 @@ export function MentionComposer({
           setConfirmingDiscard={setConfirmingDiscard}
           setReplacement={setReplacement}
           standing={standing}
+          submitReason={submitReason}
           title={title}
           tones={tones}
         />
@@ -1620,12 +1600,9 @@ interface SharedControls {
   readonly pickerIssue: string | undefined;
   readonly pickerProject: string | undefined;
   readonly sendBusy: string | undefined;
-  /** The line under Send (`ComposerSendHint`). */
-  readonly sendHint: ReactNode;
   readonly sending: boolean;
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
-  readonly submitReason: string | undefined;
   readonly writes: DispatchWriting;
 }
 
@@ -1650,6 +1627,7 @@ function OutlineControls({
   quietTone,
   refusedPress,
   statementLook,
+  submitReason,
   takeAway,
   text,
 }: {
@@ -1668,6 +1646,7 @@ function OutlineControls({
   readonly quietTone: string;
   readonly refusedPress: () => void;
   readonly statementLook: OutlineLook["statements"];
+  readonly submitReason: string | undefined;
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
   readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
@@ -1749,9 +1728,9 @@ function OutlineControls({
             busy={controls.sendBusy}
             look="page-send"
             onRefusedPress={refusedPress}
-            refusal={controls.submitReason ?? null}
+            refusal={submitReason ?? null}
             refusalShownBy={
-              outlineReason !== undefined && controls.submitReason === outlineReason
+              outlineReason !== undefined && submitReason === outlineReason
                 ? controls.footId
                 : pressedReasonId
             }
@@ -1939,6 +1918,7 @@ function ComposerControls({
   setConfirmingDiscard,
   setReplacement,
   standing,
+  submitReason,
   title,
   tones,
 }: {
@@ -1959,6 +1939,7 @@ function ComposerControls({
   readonly setConfirmingDiscard: (value: boolean) => void;
   readonly setReplacement: (value: string) => void;
   readonly standing: boolean;
+  readonly submitReason: string | undefined;
   readonly title: string;
   readonly tones: (typeof TONES)[keyof typeof TONES];
 }): ReactNode {
@@ -2057,10 +2038,16 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
-        hint={controls.sendHint}
+        hint={
+          <ComposerSendHint
+            footId={controls.footId}
+            footTone={tones.foot}
+            submitReason={submitReason}
+          />
+        }
         pills={pills}
         sendBusy={controls.sendBusy}
-        submitReason={controls.submitReason}
+        submitReason={submitReason}
         title={title}
       >
         {controls.sendState}
