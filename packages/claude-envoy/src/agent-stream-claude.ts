@@ -113,7 +113,6 @@ interface ObservedEffort {
 
 export interface ClaudeAgentStreamDeps {
   readonly publisher: AgentStreamPublisher
-  /** The clock a step's timestamp is allocated from, and every other message is stamped with. */
   readonly now: () => number
   readonly noteRow?: (identity: ClaudeRowIdentity) => void
   /**
@@ -252,7 +251,6 @@ function roleOf(message: ModAppendMessage): "assistant" | "user" {
  *  (`packages/daemon/internal/claudebridge/bridge.go:210-213`), which names the pane. */
 const PANE_SEEDED_COMMAND = "/rename"
 
-/** Whether a line is the command a pane is seeded with, with or without the title it names. */
 function isPaneSeededRename(line: string): boolean {
   return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
 }
@@ -284,8 +282,6 @@ function callArguments(args: string): unknown {
 function listedModels(rows: readonly ModConfigRow[]): string[] {
   const row = rows.find((candidate) => candidate.key === "model")
   const options = row?.options ?? []
-  // A nameless option is no reference a pick could send back, and `modelReference` is the rule
-  // for what a `provider/id` is.
   return options.flatMap((option) => modelReference(CLAUDE_PROVIDER, option) ?? [])
 }
 
@@ -320,7 +316,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   const { isPane, publisher, now } = deps
   /** Reuse the same timestamp for every snapshot of a step. */
   const stepAt = new Map<string, number>()
-  /** The last timestamp assigned to a visible entry in this process. */
   let allocated = 0
   let activeStep: { readonly at: number; readonly id: string; readonly turnId: string } | undefined
   let observed: ObservedEffort | undefined
@@ -565,8 +560,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
                 ? null
                 : { level: String(observed.effort), levels: CLAUDE_EFFORT_LEVELS }
               : { level: null, levels: CLAUDE_EFFORT_LEVELS },
-        // Absent when the session has no model selected, which is `modelReference`'s own answer
-        // for a name that is empty (`AgentStreamSettingsReported.model`).
         ...(reference === undefined ? {} : { model: reference }),
       }
     },

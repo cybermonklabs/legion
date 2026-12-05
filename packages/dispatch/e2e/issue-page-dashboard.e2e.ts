@@ -6,7 +6,7 @@
  *  addresses that open Dashboard and Conversation, the reads Dashboard and Details send, and what
  *  each act in place writes. */
 
-// The DOM contract these rows read, which the Dashboard tasks build (dispatch://INFRA-5702). For
+// The DOM contract these rows read, which the Dashboard tasks build. For
 // Dashboard itself it is the contract `e2e/issue-dashboard-today.e2e.ts` states, drawn inside the
 // new page's root `[data-issue-page]` rather than in today's tab panel:
 //
@@ -28,13 +28,13 @@
 //   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
 //   `section[data-node-references]` with the `button` that opens what references the ask. These
 //   are the names part M's `FocusedNodeFacts.tsx` and `node-references/NodeReferences.tsx` give
-//   them (dispatch://INFRA-3948), so the Details row runs only where the head holds part M's file
+//   them, so the Details row runs only where the head holds part M's file
 //   (c-dashboard-new (4)); `features/dashboard/`'s unit tests read that the item sets the focus.
 // - Dashboard at rest draws neither part L's writing box `[data-testid="issue-composer"]`
 //   (`IssueComposer.tsx`, which the foot keeps mounted and `hidden` while it is not drawn) nor the
 //   issue's read mark `[data-outline-end]` (`IssueReadMark.tsx`), and Conversation at rest draws
 //   both: `slots/foot.tsx` draws them at rest in Conversation alone. These are the names part L
-//   gives them (dispatch://INFRA-3949), so the row that reads them runs only where the head holds
+//   gives them, so the row that reads them runs only where the head holds
 //   part L's `IssueComposer.tsx` (c-dashboard-new (2)).
 // - Dashboard's own region on the new page is `[data-dashboard]` (`slots/view-dashboard.tsx`), and
 //   every text it draws carries one of the page's two marks (`page-structure.ts`): the page's
@@ -81,27 +81,36 @@ import {
   type DashboardSeed,
   type ItemKind,
   READER,
+  type RoundIds,
   SEEDED_LEGION,
   seedDashboard,
+  seedPhaseIssue,
   type WaitingItem,
+  writeRounds,
 } from "./dashboard-seed";
 import {
   beyondShell,
   countOf,
   drawEveryItem,
   drawnItems,
+  expectLinkedSteps,
   itemOf,
   itemsOf,
+  LINKED_STEPS,
   literal,
   mainOfThisRun,
   namedByR8,
+  newestOf,
   nextFive,
+  olderOf,
+  phaseLink,
   ROLE_WORDS,
-  STEP_ROWS,
+  roundsTrack,
   shellPollsOf,
   shellRoutesOf,
   TILES,
   testIdOf,
+  trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -122,19 +131,22 @@ import {
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
 import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { expectHandoffLanded, historyPanel } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
 
-/** Whether the head holds part M's Details facts of a focused node (dispatch://INFRA-3948), which
+/** Whether the head holds part M's Details facts of a focused node, which
  *  the Details row reads; c-dashboard-new (4) gates that row on the file, not on part M's merge. */
 const PART_M_DETAILS = existsSync(
   fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
 );
 
-/** Whether the head holds part L's writing box (dispatch://INFRA-3949, #4246), which the foot's
+/** Whether the head holds part L's writing box, which the foot's
  *  row reads with the issue's read mark; c-dashboard-new (2) gates that row on the file, not on
  *  part L's merge. */
 const PART_L_FOOT = existsSync(
@@ -156,6 +168,13 @@ const thisMain = mainOfThisRun();
 /** The Dashboard seed on the main this run's server is. */
 function seeded(): Promise<DashboardSeed> {
   return seedDashboard(thisMain());
+}
+
+/** An issue Legion runs, planning (`SEEDED_LEGION`), with the seed's rounds (`writeRounds`): its
+ *  key, and the ids of each phase's handoffs, oldest first. */
+async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
+  const key = await seedPhaseIssue(SEEDED_LEGION);
+  return { key, rounds: await writeRounds(key) };
 }
 
 /** The name of the view the row has on: its pressed toggle's from 1280 px up, and the one
@@ -328,9 +347,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
     ).toEqual({ beside: true, drawn: [true, true], sameLine: true });
 
     // The track marks Planning, and the counted steps carry the seed's rounds.
-    const track = issuePage(page).getByRole("region", { exact: true, name: "Phase" });
-    await expect(track, "Dashboard draws no phase track").toBeVisible();
-    await expect(track.getByRole("listitem")).toHaveText(STEP_ROWS);
+    const track = await roundsTrack(issuePage(page));
     await expect(track.locator('[aria-current="step"]')).toHaveText(/^Planning\b/);
     await expect(track.getByRole("button")).toHaveCount(0);
 
@@ -638,8 +655,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
 // link and waited on until Threads opens the thread's record.
 test("a thread item's link opens the thread", async ({ browser }) => {
   await phase(browser, seeded, async (page, seed) => {
-    // On the new page the link opens the thread's record in Threads, `/threads/<id>`
-    // (dispatch://INFRA-5704/spec#b-r-addresses, R12).
+    // On the new page the link opens the thread's record in Threads, `/threads/<id>`.
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -667,8 +683,8 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
   test.skip(
     !PART_M_DETAILS,
-    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx " +
-      "(dispatch://INFRA-3948), which this head does not hold; part M's branch runs this row"
+    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
+      "which this head does not hold; part M's branch runs this row"
   );
   await phase(browser, seeded, async (page, seed) => {
     const ask = seed.asks.byOption.id;
@@ -747,9 +763,8 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
 }) => {
   test.skip(
     !PART_L_FOOT,
-    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx " +
-      "(dispatch://INFRA-3949, #4246), which this head does not hold; the row runs once this " +
-      "branch holds part L"
+    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx, " +
+      "which this head does not hold; the row runs once this branch holds part L"
   );
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
@@ -1118,8 +1133,8 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
   }, Object.keys(PAGE_COLORS));
 }
 
-// R13 of dispatch://INFRA-3940 (INV-3): on the new page at 1440 px, with every item drawn,
-// Dashboard uses only page colours. First check that the reported controls are present:
+// On the new page at 1440 px, with every item drawn,
+// Dashboard uses only page colours. First check that the controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
 // options, descriptions and Decline action. On the old runtime these draw off the palette.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
@@ -1167,4 +1182,175 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
         .toEqual({ items: read, off: [] });
     }
   });
+});
+
+// A press on the track, on the new page with the setting on, at 1440 px and, in the `iphone`
+// project, at 390 px, where Details is a drawer over the page. Before any press, Dashboard sends
+// each read of the issue once and shows the handoffs only as the track's counts and links; then
+// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
+// which has no round, and the four steps that take no handoff are neither a link nor a button. A
+// press on Implementing opens that handoff's address with Details at the entry that holds it,
+// marked, open and in view, and no older handoff of the phase marked.
+// SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
+// for 1.5 s, and one press followed into Details.
+test("pressing a counted phase opens its newest handoff in Details @phone", async ({ browser }) => {
+  await phase(browser, seededRounds, async (page, { key, rounds }) => {
+    const width = test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH;
+    const at = `at ${width} px`;
+    await page.setViewportSize(viewportAt(width));
+    const reads = watchApiRequests(page);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const view = issuePage(page).locator("[data-dashboard]");
+    const track = await trackBeforePress(view, reads, key, rounds);
+
+    const implementing = newestOf(rounds, "Implementing");
+    await phaseLink(track, "Implementing").click();
+    await expect(
+      page,
+      `pressing Implementing ${at} did not open its newest handoff's address`
+    ).toHaveURL(
+      new RegExp(`${literal(buildIssuePath({ handoffId: implementing, key, kind: "handoff" }))}$`)
+    );
+    await expectHandoffLanded(
+      page,
+      `handoff:${implementing}`,
+      implementing,
+      `pressing Implementing ${at}`
+    );
+    for (const id of olderOf(rounds, "Implementing")) {
+      const entry = historyPanel(page).locator(`[data-history-entry="handoff:${id}"]`);
+      await expect(entry, `Details draws no entry of the older ${id} ${at}`).toHaveCount(1);
+      await expect(entry, `pressing Implementing ${at} marked the older ${id}`).not.toHaveAttribute(
+        "aria-current"
+      );
+    }
+  });
+});
+
+// With the setting off, `?issue_page=new` opens the new page, and each link of the track keeps
+// it, so a press on Implementing opens its newest handoff's address with `?issue_page=new` kept,
+// the new page's Details at the handoff's entry, and not today's page, which the setting gives an
+// address without it. Before the press the row reads what the press row with the setting on reads.
+// SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
+// for 1.5 s, and one press followed into Details.
+test("with the setting off, a press from ?issue_page=new keeps the new page", async ({
+  browser,
+}) => {
+  const { key, rounds } = await seededRounds();
+  const context = await asUser(browser, READER);
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+    const reads = watchApiRequests(page);
+    await gotoIssue(page, `${presetPath(key, "dashboard")}?issue_page=new`);
+    const view = issuePage(page).locator("[data-dashboard]");
+    const track = await trackBeforePress(view, reads, key, rounds, "?issue_page=new");
+
+    const implementing = newestOf(rounds, "Implementing");
+    const address = buildIssuePath({ handoffId: implementing, key, kind: "handoff" });
+    await phaseLink(track, "Implementing").click();
+    await expect(page, "the press from ?issue_page=new does not keep ?issue_page=new").toHaveURL(
+      new RegExp(`${literal(`${address}?issue_page=new`)}$`)
+    );
+    await expectHandoffLanded(
+      page,
+      `handoff:${implementing}`,
+      implementing,
+      "the press from ?issue_page=new"
+    );
+    await expect(
+      page.locator("#issue-dashboard-panel"),
+      "the press from ?issue_page=new opened today's Dashboard"
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("tablist", { name: "Issue detail" }),
+      "the press from ?issue_page=new opened today's page"
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// A phase link takes the floor `styles.css` gives a control where a pointer is coarse, and no
+// floor of its own. With touch, in the `iphone` project at 390 px, each link is at least 44 by
+// 44 px, and its `min-height` and `min-width` are those of a bare link added beside it in
+// Planning's item. With a mouse, at 1024 by 800 px, no link takes a 44 px floor, and each is
+// under 44 px tall. At both, the link's words stand at the vertical centre of its box.
+// SLOW(>=2s): six handoffs written, a sign-in, and one load of Dashboard.
+test("a phase link takes the application's control floor and no floor of its own @phone", async ({
+  browser,
+}, testInfo) => {
+  const { key } = await seededRounds();
+  const touch = testInfo.project.name === "iphone";
+  const viewport = touch ? viewportAt(PHONE_WIDTH) : { height: 800, width: 1024 };
+  const at = `at ${viewport.width} px`;
+  const context = await asUser(browser, READER, { hasTouch: touch });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize(viewport);
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const track = await roundsTrack(issuePage(page).locator("[data-dashboard]"));
+    await expectLinkedSteps(track);
+
+    // The floor a bare link takes in Planning's item, read and taken out again.
+    const bare = await phaseLink(track, "Planning").evaluate((link) => {
+      const item = link.closest("li");
+      if (item === null) throw new Error("Planning's link stands in no list item");
+      const probe = document.createElement("a");
+      probe.href = "#";
+      item.append(probe);
+      const style = getComputedStyle(probe);
+      const floor = { minHeight: style.minHeight, minWidth: style.minWidth };
+      probe.remove();
+      return floor;
+    });
+    for (const step of LINKED_STEPS) {
+      // The link's box, its floor, and the box of its words, read in one layout.
+      const read = await phaseLink(track, step).evaluate((link) => {
+        const box = link.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(link);
+        const words = range.getBoundingClientRect();
+        const style = getComputedStyle(link);
+        return {
+          height: box.height,
+          minHeight: style.minHeight,
+          minWidth: style.minWidth,
+          offCentre: Math.abs(words.top + words.height / 2 - (box.top + box.height / 2)),
+          width: box.width,
+        };
+      });
+      if (touch) {
+        expect(
+          read.height,
+          `${step}'s link is under 44 px tall with touch ${at}`
+        ).toBeGreaterThanOrEqual(44);
+        expect(
+          read.width,
+          `${step}'s link is under 44 px wide with touch ${at}`
+        ).toBeGreaterThanOrEqual(44);
+        expect(
+          { minHeight: read.minHeight, minWidth: read.minWidth },
+          `${step}'s link takes a floor other than a bare link's with touch ${at}`
+        ).toEqual(bare);
+      } else {
+        expect(read.minHeight, `${step}'s link has a 44 px floor with a mouse ${at}`).not.toBe(
+          "44px"
+        );
+        expect(read.minWidth, `${step}'s link has a 44 px floor with a mouse ${at}`).not.toBe(
+          "44px"
+        );
+        expect(read.height, `${step}'s link is 44 px tall or more with a mouse ${at}`).toBeLessThan(
+          44
+        );
+      }
+      expect(
+        read.offCentre,
+        `${step}'s words stand off the vertical centre of its link's box ${at}`
+      ).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    await context.close();
+  }
 });

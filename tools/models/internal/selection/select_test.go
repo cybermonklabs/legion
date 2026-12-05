@@ -264,7 +264,7 @@ esac
 
 func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	for _, path := range []string{".github/workflows/formal-models-deep.yaml", ".github/scripts/edited-migrations-base.sh", ".github/scripts/fetch-depth-if-shallow.sh"} {
+	for _, path := range []string{".github/workflows/formal-models-deep.yaml", ".github/scripts/edited-migrations-base.sh"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{path}, nil, io.Discard); len(got) != 0 {
 			t.Errorf("%s selected %v", path, got)
 		}
@@ -272,14 +272,18 @@ func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 }
 
 func TestPostgresSettingsSelectOnlyModelsNeedingPostgres(t *testing.T) {
-	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	paths := []string{".github/scripts/postgres-service-settings.sh"}
-	if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); len(got) != 0 {
-		t.Fatal(got)
-	}
-	models[0].GoTests[0].Postgres = true
-	if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); !reflect.DeepEqual(got, models[:1]) {
-		t.Fatal(got)
+	for _, path := range []string{".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh"} {
+		t.Run(path, func(t *testing.T) {
+			models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
+			paths := []string{path}
+			if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); len(got) != 0 {
+				t.Fatal(got)
+			}
+			models[0].GoTests[0].Postgres = true
+			if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); !reflect.DeepEqual(got, models[:1]) {
+				t.Fatal(got)
+			}
+		})
 	}
 }
 
