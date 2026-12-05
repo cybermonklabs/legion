@@ -141,8 +141,10 @@ type Conn interface {
 	Shutdown(ctx context.Context) error
 	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
 	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
-	// itself. This release's shim adopts the issue's own working copy alone and refuses a task's
-	// branch, and its daemon sends none (shimwire.AdoptWorkingCopy).
+	// itself. The daemon sends the branch of the delivery's task (supervise.Delivery.Branch), and
+	// the shim adopts the issue's own working copy for "" and the issue's branch, makes or brings
+	// up to date the working copy of a task's own branch beside it and adopts there, and refuses a
+	// branch of another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
 	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
 	// StartAtBranch makes the agent's side start the working copy of its workspace at the
 	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).

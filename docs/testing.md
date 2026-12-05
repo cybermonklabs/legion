@@ -277,6 +277,13 @@ itself, whose tests import its sources by relative path.
   default (`requireStartedAtDefault` in the same file). A skip there would leave `go test` green
   with nothing proved, since CI runs it without `-v`.
 
+- A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
+  gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
+  A wait that tries a lock at each tick (`workspace.CloneLocker.LockContext`, and the wait for the lock of a task's working copy, `workspace.lockTaskCopy`) never waits in the kernel, so `/proc/locks` never lists it.
+  The line a waiter logs before such a wait shows only that it found the lock held, not that it waited.
+  A test of such a wait proves the wait by what the waiter does not do while the lock is held: in `TestTwoProvisionsOfOneCloneTakeTurns` (`packages/daemon/internal/workspace`), the waiter runs no git and no jj while another process holds the clone's lock, and wrappers of git and jj log each run.
+  `TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpNoOther`, beside it, proves the wait for the lock of a task's working copy the same way, and first proves that the other process holds the lock jj takes: a `jj status` in that working copy has not ended within its bound.
+
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the
   container. Remove it with `docker rm -f

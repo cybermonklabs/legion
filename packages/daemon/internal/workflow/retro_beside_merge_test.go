@@ -33,8 +33,10 @@ func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 }
 
-// readOnlyWalk is the walk of key's run as the store holds it now, read in a transaction that
-// writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf runs one).
+// readOnlyWalk is the walk of the task of key's run that merges (mergingScope: the one task of
+// each rig's plan here, whose line holds the merge), as the store holds it now, read in a
+// transaction that writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf
+// runs one).
 func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	t.Helper()
 	ctx := context.Background()
@@ -47,11 +49,11 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	if err != nil || issue == nil {
 		t.Fatalf("read %s: %+v, %v", key, issue, err)
 	}
-	w, err := engine.walk(ctx, tx, *issue)
+	s, err := engine.mergingScope(ctx, tx, *issue)
 	if err != nil {
 		t.Fatalf("read the walk of %s: %v", key, err)
 	}
-	return w
+	return s.walk
 }
 
 // assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and,
@@ -434,8 +436,11 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(engine.now())}) {
 			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from merging for its children since %s", root.Key, held.Phase, held.Hold, engine.now())
 		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-			t.Fatalf("task a after the approval is %s at %+v, want running at its merge", task.State, task.Place)
+		// The hold holds the task with its parent, for its children, at its merge's place (arrive's
+		// holdTask, which every hold of a run with plan rows writes on the task row).
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+			t.Fatalf("task a after the approval is %s (%q) at %+v, want held for its children at its merge", task.State, task.HoldReason, task.Place)
 		}
 		everything := supervisesSince(t, pool, root.Key, 0)
 		if got := append(phaseStartsOf(everything, phase.Merging), retroStartsOf(everything)...); len(got) != 0 {

@@ -59,7 +59,7 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 }
 
 // A person's todo on a root held because its owner stopped its task starts the task again at its
-// first step, in one transaction (restartTask): the hold is cleared, the task runs at step 1 with
+// first step, in one transaction (startAtFirstStep): the hold is cleared, the task runs at step 1 with
 // its stop's reason gone, the issue stands in the phase of step 1, and that step's role is
 // started at a raised entry with a task that names why; the task's pass rises by one, and no
 // pair, round or hook is counted. The step the stop ended is not ended again, and the start of
@@ -278,9 +278,65 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 }
 
+// A todo on a root held for its stopped task starts the task again at its first step whatever role
+// that step names, a role the deployment defines among them: of the plan `critic implementer`, the
+// critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
+// it, and the person's todo restarts a at step 1, starting the critic again with the restart's
+// reason. The gate's start of the critic was never sent, so the restart's start takes its place in
+// the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of step at
+// entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
+// Walk.endingRole), the step's own role.
+//
+// The fault it catches is a restart that starts no worker where the first step's phase names no
+// role (its control: startAtFirstStep reading the role of the phase alone, phase.RoleFor(first),
+// which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
+// at entry 1 with no restart reason, and the test fails).
+func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+		t.Fatalf("store the type of the critic: %v", err)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 {
+		t.Fatalf("the critic's starts at the gate's opening = %+v, want one", starts)
+	}
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from step for the stopped task since the engine's %s",
+			root.Key, held.Phase, held.Hold, engine.now())
+	}
+
+	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the todo was refused: %+v", result.Refusal)
+	}
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
+		t.Fatalf("%s after the todo holds %+v, want no hold", root.Key, issue.Hold)
+	}
+	// The gate's start of the critic was never sent, so the restart's start takes its place in the
+	// queue (Store.EnqueueStart): the one start that stands is the restart's.
+	starts := roleStartsOf(t, pool, root.Key, critic)
+	if len(starts) != 1 {
+		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
+	}
+	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
+		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
+	}
+}
+
 // A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
 // phase (transition), so after its start it acts on the pull request's merge forward as a move
-// does there (restartTask, mergeForwardOnEntry): a move into implementing drops the record's ask,
+// does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
 // since the implementer works the head there, so an ask made before the stop no longer holds back
 // a later ask of that head (mergeForward asks once for each head). The news a restart queues is
 // TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the
@@ -312,7 +368,7 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
 // approved while it was held would reach the holder of the phase entered with no change set
 // recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (restartTask); the retry of any other hold back into the phase it is from
+// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
 // the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
 // a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took

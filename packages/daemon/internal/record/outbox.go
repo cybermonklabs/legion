@@ -1418,6 +1418,21 @@ type SuperviseRequest struct {
 	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
+	// rows, and of the task that merges for the start of the retro beside the merge of such a run
+	// (workflow's handRetroTask); Task is that start's text, whose owner's part the send rewrites
+	// with that task's text in force (workflow.SentTask). Every other request names none: a start
+	// of a run with no plan rows, the retro after a close, every other op, and a row the release
+	// before wrote. EnqueueStart takes out only a pending start of a phase of the same plan task,
+	// one that names none, or one of a task the plan no longer holds, so the starts of two tasks'
+	// steps stand side by side.
+	PlanTask string `json:"planTask,omitempty"`
+	// Branch is the start's task branch, whose working copy its delivery adopts: the branch of the
+	// plan task of a phase start (workflow's nameStartBranch) or of the retro beside the merge
+	// (workflow's handRetroTask), where it is not the issue's own. Empty means the issue's own
+	// branch.
+	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -3732,6 +3747,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
+		}
+		if value.Branch != "" {
+			key, slug, ok := claim.BranchTask(value.Branch)
+			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
+				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
+			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")

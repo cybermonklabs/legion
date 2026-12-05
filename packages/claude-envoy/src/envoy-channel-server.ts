@@ -193,9 +193,7 @@ const CHANNEL_INSTRUCTIONS =
   "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `dispatch` skill teaches them). Dispatch asks stay on Dispatch."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
-/** How often the handoff file is checked for a `/clear`. */
 const HANDOFF_POLL_MS = 250
-/** How long a handoff waits for NATS to confirm the new direct subject before retrying. */
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 /** `promise`, or a rejection naming `what` once `ms` pass. Its text is this server's own, so a
@@ -268,7 +266,6 @@ export interface ChannelNotifier {
   notification(notification: ChannelNotification): Promise<void>
 }
 
-/** Why the heartbeat regained this session's role (`ChannelSession.onRoleRegained`). */
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
 
@@ -421,7 +418,6 @@ export interface ChannelSessionOptions {
    * Dispatch URL and token read from it at that moment.
    */
   readonly configFile: SessionConfigFile
-  /** How long a handoff waits for NATS to confirm the new direct subject before it retries. */
   readonly handoffFlushTimeoutMs?: number
   /**
    * Moves the NATS connection to the broker token of the id now bound and returns once the
@@ -431,8 +427,6 @@ export interface ChannelSessionOptions {
    * alone. A failed move leaves the relay closed and the next registration retries it.
    */
   readonly followSession?: () => Promise<void>
-  /** Has a refused trade of the connection's own told the session's outage report: the relay
-   *  socket's (`ListenerRelay.reportOutagesTo`); absent for NATS. */
   readonly reportOutagesTo?: (outage: RelayOutage) => void
   /**
    * Told each `/clear` this session adopts from the handoff file, as it moves from `previous` to
@@ -463,9 +457,6 @@ export interface ChannelSessionOptions {
    * this server's and names `claude-envoy/<version>`.
    */
   readonly userAgent?: string
-  /** How long a deregistration waits for a registration already on the wire (default
-   *  `REGISTRATION_SETTLE_MS`), past which the DELETE goes out anyway. The shutdown path spends
-   *  at most `SHUTDOWN_SETTLE_MS` of it, over both of its waits. */
   readonly registrationSettleMs?: number
   /**
    * Schedules the one extra registration a failed heartbeat makes, at the delay it is handed
@@ -504,10 +495,6 @@ export interface ChannelSessionOptions {
    * My Pi session; omitted, nothing is written.
    */
   readonly stampTitle?: (sessionId: string, title: string) => void
-  /**
-   * The build every registration names (`installedPluginVersion` of the bundle Claude Code runs,
-   * or `source` for a bundle outside its plugin cache).
-   */
   readonly pluginVersion: string
   /**
    * The package every registration names: `@sjawhar/claude-envoy` under Claude Code, and
@@ -554,14 +541,12 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
 }
 
-/** A tool's answer as MCP content: the value as one JSON text block. */
 export function mcpResult(value: unknown): {
   readonly content: readonly { readonly type: "text"; readonly text: string }[]
 } {
   return { content: [{ type: "text", text: JSON.stringify(value) }] }
 }
 
-/** Writes one line to the server's warning log, its stderr. */
 function warnOnStderr(line: string): void {
   process.stderr.write(`envoy-channel: ${line}\n`)
 }
@@ -678,7 +663,6 @@ export function createChannelDelivery(input: {
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
 
-  /** Runs `work` behind everything queued before it, keeping the frames in order. */
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
     const run = tail.then(work)
     tail = run.then(
@@ -809,33 +793,20 @@ export function createChannelDelivery(input: {
   }
 }
 
-/** How long the startup flush waits before asking again after a redial rejected it, and how often
- *  it looks whether the connection was closed for good meanwhile. */
 const REDIAL_FLUSH_RETRY_MS = 250
 
-/** Why a start that `flushThroughRedials` ended did not come up: its connection closed for good,
- *  where nothing could replace it. */
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
-/** Why a session holds no live NATS connection: the error it closed with, and the last dial of a
- *  new one that failed. */
 interface LostConnection {
   readonly closeError: unknown
   dialError: unknown
 }
 
-/**
- * Why a session holds no live NATS connection, as a log and a notice may print it
- * (`natsFailureReason`): the error its connection closed with, else the last dial of a new one
- * that failed, else this plugin's own words for a close that named no error (a `close()`).
- */
 function lostConnectionReason(lost: LostConnection): string {
   const why = lost.closeError ?? lost.dialError
   return why === undefined ? "it closed and named no error" : natsFailureReason(why)
 }
 
-/** A start's flush that the connection's close for good ended, with the flush error that showed
- *  the close where one did (`flushThroughRedials`). */
 interface ClosedBeforeFlush {
   readonly error: unknown
 }
@@ -849,7 +820,6 @@ function closedStart(closed: ClosedBeforeFlush): Error {
     : new Error(`${START_CLOSED}: ${natsFailureReason(closed.error)}`)
 }
 
-/** How long the start waits for nats.js to settle a closed connection's `closed()`. */
 const CLOSE_ERROR_WAIT_MS = 1_000
 
 /**
@@ -943,11 +913,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * relay meanwhile, naming why (`relayMissing`).
    */
   let connectionLost: LostConnection | undefined
-  /** Whether a new connection is being dialed or set up now (`reopenConnection`): one at a time. */
   let reopening = false
-  /** The connections whose close for good the session has taken up (`connectionClosed`), and
-   *  those it watches (`watchConnection`): each once, whether the start found the connection
-   *  closed, its watch did, or a reopen opened it while the session was still starting. */
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
   /**
@@ -978,7 +944,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     { once: true },
   )
-  // Whether `shutdown()` has run, which it does once, also where the abort above came first.
   let shutdownStarted = false
   // The stop gates (`./stop-gates`): once the stop has begun, the tell gate drops every notice
   // card (`notice`) and stderr line (`sessionStderr`) of this session's own, and the write gate
@@ -1034,11 +999,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    *  record behind where one that races a slow registration only may. */
   const settleMs = options.registrationSettleMs ?? REGISTRATION_SETTLE_MS
 
-  /** The shutdown path's whole settling budget, over both its waits (`SHUTDOWN_SETTLE_MS`). A
-   *  test that shortens `settleMs` shortens this with it. */
   const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
 
-  /** Resolves when `settling` settles, or when `ms` have passed. */
   const settledOrGivenUp = async (settling: Promise<unknown>, ms = settleMs): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>()
     const timer = setTimeout(resolve, ms)
@@ -1082,16 +1044,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** The writer of the bound id's state file (`replayStateWriter`), set by `restoreDelivery`. */
   let stateWriter: ReplayStateWriter | undefined
 
-  /** A handoff's relay still needs its new credential and delivery state before registration. */
   let handoffDeliveryPending = false
 
-  /**
-   * What this session was already shown, and the notice naming a frame it could not be shown
-   * (`@legion/envoy-client/delivery-ledger`), with its state in the session id's file.
-   */
   const ledger: DeliveryLedger = createDeliveryLedger({
     host: {
       sessionID: () => (shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
@@ -1119,12 +1075,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
   })
 
-  /**
-   * Loads the current id's state file: the ledger's record, and the consumer delivery snapshot
-   * into a new relay for the id, whose subject it subscribes (`openRelay`). Returns the topics it
-   * followed that a restore follows again (`rememberedTopics`). A file that cannot be read starts
-   * the session's record over; its next write replaces the file.
-   */
   const restoreDelivery = async (): Promise<readonly string[]> => {
     const sessionId = identity.id
     const file = replayStateFile(options.stateDirectory, sessionId)
@@ -1178,16 +1128,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   interface Relay {
     readonly sessionID: string
     readonly delivery: ConsumerDelivery
-    /** The id's state file, which also holds the relay's snapshot. */
     readonly state: ReplayStateWriter
-    /** Undefined while the session holds no live connection (`connectionLost`), and once the
-     *  subscription ended with an error of its own (`stopped`). */
     subscription: ChannelTopicSubscription | undefined
-    /**
-     * The error the relay subscription ended with on a live connection: the server refused it, say.
-     * Until the heartbeat takes the subject again (`resubscribeRelay`), the session holds no relay
-     * subject, and its registration is refused naming why (`relayMissing`).
-     */
     stopped: { readonly error: unknown } | undefined
   }
   let relay: Relay | undefined
@@ -1253,14 +1195,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     owner.delivery.persist()
   }
 
-  /**
-   * A new relay for session `sessionID`, its snapshot `restored` (before any `setFollowed`), its
-   * subject subscribed at once; another id's relay is closed first. Its epoch begins as it is
-   * made, on the session's NATS connection; a reconnect begins another (`renewRelayEpoch`), and so
-   * does a new connection in place of one closed for good (`connectionClosed`). Every later
-   * change of its snapshot goes into the id's state file: after a frame is written, after the
-   * followed topics change, and after a registration answer moves the stream.
-   */
   const openRelay = (
     sessionID: string,
     state: ReplayStateWriter,
@@ -1404,10 +1338,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     owner.delivery.beginEpoch()
   }
 
-  /**
-   * The relay's session left (a `/clear`) or shuts down: its unsettled frames are answered `nak`,
-   * its subject is unsubscribed, and nothing is relayed until the next registration is answered.
-   */
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
@@ -1453,10 +1383,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // the one NATS subscription this process makes is the relay's (`openRelay`).
   const followedTopics: ChannelTopics = createChannelTopics(() => connection)
 
-  /**
-   * Drops removed topics from the followed set and the registry entry, its failure reported
-   * here: what a removal frame takes out of the registry (`closeReplayedRemoval`).
-   */
   function unfollowRemovedTopics(topics: readonly string[]): void {
     // Dispatch has already removed them from the entry, but a registration in
     // flight at that moment adds them back; removing them again behind it undoes
@@ -1560,7 +1486,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // registrations', which only a registration the listener accepted ends.
   options.reportOutagesTo?.(inboundOutage)
 
-  /** The title last stamped, so a heartbeat stamps nothing new. */
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
   /** Whether a failure to stamp the title has been reported since the last success. */
   let stampFailureReported = false
@@ -1606,7 +1531,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription of ${identity.id} — ${natsFailureReason(error)}\n`,
         )
       })
-      // A stop that began during the handoff's waits registers nothing either.
       if (shuttingDown) return
     }
     const title = options.title?.(identity.id) ?? ""
@@ -1630,8 +1554,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
     const sessionID = identity.id
-    // While no connection is live, or the relay's subscription ended with an error of its own, the
-    // session holds no relay subject, and the refusal names why.
     const lost = connectionLost
     const stopped = relay?.stopped
     // The subscription's own error, in the words Oh My Pi names it in (`Relay.missing`).
@@ -1729,18 +1651,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Removes the role record `file`, through the write gate (`writeRoleRecord`). */
   const removeRoleRecord = async (file: string): Promise<void> => {
     if (shuttingDown) return
     await rm(file, { force: true })
   }
 
-  /**
-   * The id whose role record is still to be taken back, read by `transferRole` on every
-   * heartbeat: a handoff has moved away from it, a restore of it failed, or a restore of it was
-   * refused by a standing claim under this session's own id. Written by each caller of
-   * `restoreRole` from what that call answered, and by `adoptHandoff` for the id it left.
-   */
   let roleTransferFrom: string | undefined
 
   /**
@@ -1802,7 +1717,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       previousSessionID: persisted.session_id,
       clientInstanceID: options.clientInstanceID,
     })
-    // A claim answered after the shutdown began changes nothing here, granted or not.
     if (shuttingDown) return "pending"
     if (!claim.claimed) {
       if (claim.holder === identity.id) return "pending"
@@ -1832,7 +1746,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
   }
 
-  /** Whether a failure to refresh the role record has been reported since the last success. */
   let roleRefreshFailureReported = false
   /**
    * Marks the role record of a holder the heartbeat has just confirmed, so its mtime is the last
@@ -1846,14 +1759,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * the record it could not touch is still there to restore from until the sweep's age.
    */
   const refreshRoleRecord = async (): Promise<void> => {
-    // Through the write gate (`writeRoleRecord`): a stopping session touches no record.
     if (shuttingDown) return
     const roleFile = roleStateFile(options.stateDirectory, identity.id)
     try {
       await touchStateFile(roleFile)
       roleRefreshFailureReported = false
     } catch (error) {
-      // Said once per failure run: every heartbeat retries it.
       if (!roleRefreshFailureReported) {
         roleRefreshFailureReported = true
         sessionStderr(
@@ -1935,9 +1846,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
       roleTransferFailureReported = false
     } catch (error) {
-      // A failure once the shutdown has begun is said nowhere (the tell gate): no heartbeat
-      // retries it. `roleTransferFrom` is untouched, so the next heartbeat asks again.
-      // Said once per failure run.
       if (!roleTransferFailureReported) {
         roleTransferFailureReported = true
         sessionStderr(
@@ -2020,12 +1928,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     // process, which `/clear` would otherwise add one of per session.
     forgetBrokerSession(previous)
     directSubject = nextSubject
-    // The old relay closes before moving credentials. Registration retries a failed move,
-    // even though the identity already names the new session, and only then opens its relay.
     closeRelay()
     handoffDeliveryPending = true
-    // `unfollow` only takes the subject out of the topic list a registration carries: nothing is
-    // subscribed per topic, so there is nothing to drain and nothing to wait for.
     followedTopics.unfollow([previousSubject])
     // The new id takes a record of its own: an attempt the old id handled is the old id's, and
     // the rows of a conversation a `/clear` ended name nothing in the new one.
@@ -2138,9 +2042,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // "no holder" for a session whose registry entry lapsed, and only that warrants a
   // `"reregistered"` regain. Cleared once a whole tick has succeeded.
   let registrationFailed = false
-  // Whether the one extra call a failed tick buys is already owed, and how to drop it: armed by
-  // a failed interval tick, spent by the call it schedules, and cleared by a tick that succeeds
-  // or by shutdown.
   let retryArmed = false
   let dropRetry: (() => void) | undefined
   const scheduleRetry: NonNullable<ChannelSessionOptions["scheduleRetry"]> =
@@ -2158,7 +2059,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
-    // A session left with no connection, its last dial failed for good, dials again each tick.
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
@@ -2231,7 +2131,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     retryArmed = true
     const delayMs = heartbeatRetryDelayMs()
     dropRetry = scheduleRetry(() => {
-      // A tick settled while the delay ran: the registration is fresh and the call is dropped.
       if (!retryArmed) return
       retryArmed = false
       dropRetry = undefined
@@ -2273,7 +2172,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // through any redial the connection is making as the session starts.
   const closedBeforeFlush = await flushThroughRedials(connection, options.startSignal)
   if (closedBeforeFlush !== undefined) {
-    // A session with no way to replace its connection cannot start without it.
     if (options.reopen === undefined) throw closedStart(closedBeforeFlush)
     // Neither Claude Code nor Codex starts a channel server again, so failing the start here would
     // leave the session without Envoy for its life: the start goes on, and the connection is
@@ -2342,7 +2240,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     () => pruneStaleSessionHandoffs(options.stateDirectory),
     () => pruneStaleSessionTitles(options.stateDirectory),
     () => pruneStaleSessionTurns(options.stateDirectory),
-    // The role sweep is told whose session this is: see `pruneStaleSessionRoles`.
     () => pruneStaleSessionRoles(options.stateDirectory, identity.id),
   ]) {
     if (shuttingDown) break
@@ -2383,7 +2280,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (shuttingDown || closed !== connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
     connectionLost = { closeError, dialError: undefined }
-    // Ended with its connection: nothing is relayed until a new one takes the subject again.
     if (relay !== undefined) relay.subscription = undefined
     sessionStderr(
       `envoy-channel: the NATS connection closed for good (${lostConnectionReason(connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
@@ -2414,13 +2310,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /**
-   * `options.reopen` dials until a connection opens or the server stops, each failed dial's error
-   * kept as why the session holds no relay subject. On the connection it opens the relay's subject
-   * is subscribed again and a new epoch begins, so the listener restarts the relay at its ack
-   * floor, and the registration it accepts tells the session it receives again. A dial that
-   * failed for good is said once per failure, and the next heartbeat dials again.
-   */
   async function reopenFor(lost: LostConnection, reopen: ReopenConnection): Promise<void> {
     let reopened: ReopenedConnection
     try {
@@ -2437,7 +2326,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     const live = reopened.connection
     if (shuttingDown) {
-      // The server stopped as the dial opened it: nothing will use this connection.
       void live.close().catch(() => undefined)
       return
     }
@@ -2574,7 +2462,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     capabilitiesChanged() {
       if (shuttingDown) return
-      // The same path a reconnect takes: one more registration, behind whatever is queued.
       serialized(register).catch((error: unknown) => {
         // A registration that fails once the stop has begun is retried by no heartbeat.
         if (shuttingDown) return
@@ -2648,8 +2535,6 @@ export interface ChannelToolRuntime {
   readonly identity: SessionIdentity
   readonly client: EnvoyClient
   readonly session: ChannelSession
-  /** The process the tools act as: the id every registration and every claim of this channel
-   *  server carries (`ChannelSessionOptions.clientInstanceID`). */
   readonly clientInstanceID: string
 }
 export async function executeEnvoyTool(
@@ -2840,11 +2725,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // the same moment (`startSignal`).
   let stopping = false
   const serverStderr = gatedStderr(() => stopping)
-  /** One line of the pane's Legion log (`logLegion`), through the server's tell gate. */
   const logLegionLine = (line: string): void => {
     if (!stopping) logLegion(line)
   }
-  /** What ends the pane (`stopPane`) reads: the server's stop, and its gated Legion log. */
   const paneServer = { stopping: () => stopping, log: logLegionLine }
   // The session's envoy.json, by Claude Code's rule (`$CLAUDE_CONFIG_DIR/envoy.json` when that is
   // set), worked out once as the server starts; Dispatch's URL and token are re-read from it on each
@@ -2890,7 +2773,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // command acts as the override's id when it is set (`runDispatchCli` in envoy-client): a QA
   // session's Dispatch writes carry no session title unless its shell sets DISPATCH_SESSION_TITLE.
   const stamping = dispatch.enabled && configuredValue(overrideSessionId) === undefined
-  /** Stamp the title for the session id `resolveId` names, once, where nothing will register it. */
   const stampOnce = (resolveId: () => string): void => {
     if (!stamping) return
     try {
@@ -3141,7 +3023,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }).then(
     (link) => {
       modLink = link
-      // The server was already stopping when the bind finished: nothing will read this link.
       if (stopping) void link.close().catch(() => undefined)
       else linked.resolve(link)
     },

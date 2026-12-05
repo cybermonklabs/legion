@@ -15,9 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps: the
-// three agents the review round cap prompted (capPrompted).
-const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer of task default to agree on one list" +
+// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps with no
+// plan rows: the three agents the review round cap prompted, with no task named, as the message's
+// task sentence names none on such a run (capPrompted, taskSentence). Each agent's prompt still
+// names its task (defaultCapPrompt).
+const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer to agree on one list" +
 	" of every finding still open, which the implementer records on the issue and closes with one final patch."
 
 // capTopicOf is how the review round cap's prompt names role of key: the role, and the role topic of
@@ -232,8 +234,10 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer," +
 			" the checker and the reviewer of task a to agree on one list of every finding still open, which the implementer records" +
 			" on the issue and closes with one final patch."
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, want)
+		// The notice names the task before its reason, as every notice of a task's returns does on a
+		// run with plan rows (taskLabel).
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
 		}
 	})
 
@@ -257,8 +261,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the coder" +
 			" and the reviewer of task a to agree on one list of every finding still open, which the coder records" +
 			" on the issue and closes with one final patch."
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, want)
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
 		}
 	})
 }

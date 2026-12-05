@@ -600,11 +600,11 @@ func heldParentReaders() []heldParentReader {
 			var answers []string
 			for _, ask := range noneAndEachAsk {
 				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, _ *record.PullRequest) error {
-					w, err := h.r.engine.walk(ctx, tx, issue)
+					s, err := h.r.engine.mergingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForwardOnEntry(ctx, tx, issue, w)
+					return h.r.engine.mergeForwardOnEntry(ctx, tx, s)
 				}))
 			}
 			return answers
@@ -614,7 +614,11 @@ func heldParentReaders() []heldParentReader {
 			for _, ask := range noneAndEachAsk[1:] {
 				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 					pr.HeadSHA = "merged-head"
-					return h.r.engine.mergeForwardLanded(ctx, tx, issue, pr)
+					s, err := h.r.engine.mergingScope(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					return h.r.engine.mergeForwardLanded(ctx, tx, s, pr)
 				}))
 			}
 			return answers
@@ -693,10 +697,11 @@ func heldParentReaders() []heldParentReader {
 		}},
 		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				w, err := h.r.engine.walk(ctx, tx, issue)
+				s, err := h.r.engine.mergingScope(ctx, tx, issue)
 				if err != nil {
 					return nil, err
 				}
+				w := s.walk
 				var answers []string
 				for _, role := range roles {
 					token := claim.Token(treeRoleToken(t, key, role))
@@ -710,7 +715,7 @@ func heldParentReaders() []heldParentReader {
 					}
 					answer := fmt.Sprintf("%s left %t, past report of", role, left)
 					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, issue, w, row, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
+						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
 						if err != nil {
 							return nil, err
 						}
@@ -767,6 +772,10 @@ func heldParentReaders() []heldParentReader {
 					}
 					mark := lastOutboxID(t, tx)
 					role := ask.Asked()
+					s, err := h.r.engine.mergingScope(ctx, tx, issue)
+					if err != nil {
+						return nil, err
+					}
 					workers, err := h.r.engine.workersOf(ctx, tx, issue)
 					if err != nil {
 						return nil, err
@@ -775,7 +784,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, role, token, 7, h.r.engine.now(), &workers)
+					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), &workers)
 					if err != nil {
 						return nil, err
 					}
@@ -784,7 +793,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					clause, err := h.r.engine.owedAskClause(ctx, tx, issue, role)
+					clause, err := h.r.engine.owedAskClause(ctx, tx, s, role)
 					if err != nil {
 						return nil, err
 					}
@@ -792,7 +801,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					if err := h.r.engine.holdSentWorker(ctx, tx, issue, claim.RoleMerger, &workers); err != nil {
+					if err := h.r.engine.holdSentWorker(ctx, tx, issue, s.plan, claim.RoleMerger, &workers); err != nil {
 						return nil, err
 					}
 					rows, err := mergeForwardRowsSince(ctx, tx, mark)
@@ -872,7 +881,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return intake.Result{}, err
 					}
-					return intake.Result{}, h.r.engine.transition(ctx, tx, *issue, trigger, "", record.PhaseRow{}, pr, "the head drops the migration")
+					s, err := h.r.engine.mergingScope(ctx, tx, *issue)
+					if err != nil {
+						return intake.Result{}, err
+					}
+					return intake.Result{}, h.r.engine.transition(ctx, tx, s, trigger, "", record.PhaseRow{}, pr, "the head drops the migration")
 				})))
 			}
 			return answers
@@ -1029,10 +1042,11 @@ func heldParentReaders() []heldParentReader {
 			// The parent this row's own move holds, in a transaction that is then rolled back.
 			p := heldParent{r: parentInReviewOn(t, h.onOldLine())}
 			return p.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				w, err := p.r.engine.walk(ctx, tx, issue)
+				s, err := p.r.engine.mergingScope(ctx, tx, issue)
 				if err != nil {
 					return nil, err
 				}
+				w := s.walk
 				pr, err := p.r.engine.store.PullRequest(ctx, tx, key)
 				if err != nil {
 					return nil, err
@@ -1041,10 +1055,11 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := p.r.engine.arrive(ctx, tx, &issue, &w, TriggerReviewApproved, w.afterSteps(), PhaseStatus(phase.Held),
+				if _, _, err := p.r.engine.arrive(ctx, tx, &s, TriggerReviewApproved, w.afterSteps(),
 					&record.Hold{Reason: record.HoldForChildren}, handoff, pr, ""); err != nil {
 					return nil, err
 				}
+				issue = s.issue
 				fresh, err := p.r.engine.store.Issue(ctx, tx, key)
 				if err != nil || fresh == nil {
 					return nil, fmt.Errorf("read %s after the move that holds it: %+v, %w", key, fresh, err)

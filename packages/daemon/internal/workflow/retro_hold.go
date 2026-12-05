@@ -253,10 +253,19 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, parent)
+	// The task held for the issues beneath the parent is the one whose copy stands held for them
+	// (scopeStanding), whatever the plan's count of tasks: the task whose line runs a retro, or a
+	// running task at its retro whose issue the release before held for them.
+	scopes, err := e.scopes(ctx, tx, parent)
 	if err != nil {
 		return false, err
 	}
+	at := slices.IndexFunc(scopes, func(s TaskScope) bool { return record.HeldForChildren(s.issue) })
+	if at < 0 {
+		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
+	}
+	s := scopes[at]
+	w := s.walk
 	// A parent whose plan rows a way back dropped is held by no plan (planHold): it is a plain
 	// hold, which a retry releases, and nothing starts a retro its task cannot stand at.
 	if !w.Stored {
@@ -285,7 +294,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	pr, err := e.store.PullRequestRow(ctx, tx, parent.Key)
+	// The pull request is the held task's own (scopePullRequestRow), the task that merges, whose
+	// merge is the issue's: on a plan of several tasks the issue's own branch holds another task's,
+	// and the merger's task, the merge a move into merging finds made (record.MergedInMerging,
+	// mergeClosesAtMove) and the retro's task each read this one.
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return false, err
 	}
@@ -293,19 +306,23 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
-	// The hold read the parent's running steps at its retro (record.RunningOf), and the release
-	// moves no task (moveTask): where it puts back another phase, merging, the parent in hand
-	// reads the steps of that phase, as a fresh read of it does once the hold is gone.
-	stood := record.StandsAt(parent)
-	parent.Phase, parent.Hold, parent.Status = into, nil, status
-	if stood != into {
-		if err := e.readRunning(ctx, tx, &parent); err != nil {
-			return false, err
-		}
-	}
-	if err := e.WriteIssue(ctx, tx, parent); err != nil {
+	// The task held with its parent where it stands runs again there (releaseTask, the scope's
+	// release of its own task), as the parent does: the release moves no task (moveTask). The hold
+	// read the parent's running steps at its retro (record.RunningOf), each marked held with its
+	// task (record.RunningStep.Held), so the copy in hand reads them again with the hold gone, as a
+	// fresh read of it does: at its retro, or, where the release puts back merging, the steps of that
+	// phase.
+	if err := e.releaseTask(ctx, tx, &s); err != nil {
 		return false, err
 	}
+	s.issue.Phase, s.issue.Hold, s.issue.Status = into, nil, status
+	if err := e.readRunning(ctx, tx, &s.issue); err != nil {
+		return false, err
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return false, err
+	}
+	parent = s.issue
 	// The release takes the issue out of held into a phase, which is a movement (the rule in
 	// dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {
@@ -324,8 +341,8 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// (dispatch://INFRA-3320). It differs in three ways, each for its own reason. The role it starts,
 	// and whose handoff it clears, is the role of the phase the release puts back (phase.RoleFor):
 	// the implementer of the retro, or the merger of the merge. The release enters only those two
-	// phases, whose roles their phase names, where transition reads the role on the issue it moved
-	// (record.Issue.WorkerAt), because a move of the table can enter a step of a role the deployment
+	// phases, whose roles their phase names, where transition reads the role from the walk it moved
+	// (Walk.endingRole), because a move of the table can enter a step of a role the deployment
 	// defines (phase.Step), which phase.RoleFor names no role for. The release sends no notice of
 	// its move: the notice of the hold told the owner what its release starts (retroHeldNotice,
 	// intake.HeldParentRetroStarts), and the log line above names the release. And a release into
@@ -335,9 +352,10 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// the move into merging, which asks the merger, and the merge policy of the retro
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
-	// conflict.
-	if err := e.startMove(ctx, tx, parent, w, pr, moveStart{into: into, role: phase.RoleFor(into),
-		task: func(at Standing) string { return task(parent, at, last, pr, "") }, from: phase.Held,
+	// conflict. The start is the release's own, of a step that never ran, from held, with the report
+	// of the task's last step and the pull request (startReport).
+	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: phase.RoleFor(into),
+		start:             record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held},
 		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err
 	}

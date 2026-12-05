@@ -169,7 +169,8 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.WorkerAt).
+// checker's at step 2 of `implementer checker`, the role read on the walk of the task that stands
+// there (standingScope, Walk.endingRole).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -183,11 +184,45 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, err = engine.startAgent(ctx, tx, issue, phase.Step)
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
 		return err
 	})
 	if got != want {
 		t.Fatalf("the agent of the checker's step = %q, want %q", got, want)
+	}
+}
+
+// The start of a step of a role the deployment defines names the role of its own task's step, even
+// where another task stands at step too: of tasks a, `implementer checker`, and b, `implementer
+// critic`, each running at its step 2, the start of b's step names the critic's claim, the role of
+// b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
+//
+// The fault it catches is the role read from the running steps of the copy read for b, which keeps
+// every task's (its control: startAgent naming the claim of issue.WorkerAt(at), the checker's).
+func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "critic"}, agents: []claim.Agent{"implementer-2", "critic"}, state: record.TaskRunning, place: stepPlace(2)})
+	want, err := claim.NewToken("legion", root.Key, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got claim.Token
+	onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		var err error
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
+		return err
+	})
+	if got != want {
+		t.Fatalf("the agent of task b's critic step = %q, want %q, the critic's own claim", got, want)
 	}
 }
 
@@ -215,13 +250,14 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 }
 
 // This release walks one step of a role the deployment defines in a task: the table of a line
-// moves by phases, so two steps that both run as step would read as one place. The walk of a run
-// whose stored plan rows hold such a task (readWalk, which every reader of a run's walk reads) is
-// refused, naming both steps; a task with one such step beside Legion's own is walked, on its
-// stored line.
+// moves by phases, so two steps that both run as step would read as one place. The walks of a run
+// whose stored plan rows hold such a task (readWalks, whose walkOfTask every reader of a run's
+// walks reads) are refused, naming both steps; a task with one such step beside Legion's own is
+// walked, on its stored line.
 func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
 	t.Parallel()
-	// walkOf is the walk of LEGION-208's run whose plan rows hold task a on the steps roles.
+	// walkOf is the walk of task a, the one task of LEGION-208's run whose plan rows hold it on the
+	// steps roles.
 	walkOf := func(t *testing.T, roles ...string) (Walk, error) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -232,7 +268,14 @@ func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(t.Context())
-		return readWalk(t.Context(), record.NewStore(), tx, root)
+		_, walks, err := readWalks(t.Context(), record.NewStore(), tx, root)
+		if err != nil {
+			return Walk{}, err
+		}
+		if len(walks) != 1 {
+			t.Fatalf("the walks of `%s` = %+v, want the one of task a", strings.Join(roles, " "), walks)
+		}
+		return walks[0], nil
 	}
 	if _, err := walkOf(t, "implementer", "checker", "linter"); err == nil || !strings.Contains(err.Error(), "steps 2 (checker) and 3 (linter) of task a both run as step") {
 		t.Fatalf("the walk of `implementer checker linter`: %v, want it refused naming steps 2 and 3", err)

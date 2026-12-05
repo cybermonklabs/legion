@@ -1413,11 +1413,12 @@ type Deps struct {
 	// every task as it was queued.
 	DesignNews func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	// TaskText is what a worker's held task says of its task's text now: the task with the owner's
-	// part it ends with holding the text of the task's block as the plan of the task's run gives
-	// it, re-read from the record at the moment the task is about to be sent, and the news it
-	// carries with the start's own text (record.DeliveryNews.Task) rewritten the same way. The task
-	// is a phase worker's start, of the run it names, or the task of a retro of no phase, after the
-	// close or beside the merge, of the retro's run (Delivery.RetroRun). A later version of the plan
+	// part it ends with holding the text of the block of its own task, the plan task its start
+	// named (Delivery.PlanTask), as the plan of the task's run gives it, re-read from the record at
+	// the moment the task is about to be sent, and the news it carries with the start's own text
+	// (record.DeliveryNews.Task) rewritten the same way. The task is a phase worker's start, of the
+	// run it names, or the task of a retro of no phase, after the close or beside the merge, of the
+	// retro's run (Delivery.RetroRun). A later version of the plan
 	// can change the text of a running task while its task waits, or after a turn of it was cut
 	// off and taken back (interrupted), and the task sent again, a fresh session's first among
 	// them, carries the text the plan holds then. A task that holds no owner's part, or the text

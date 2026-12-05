@@ -141,12 +141,12 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 // the same phase.
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
-	today, beside := Line(steps), LineBesideMerge(steps)
+	today, beside := Line(steps, true, false), Line(steps, true, true)
 	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Retro, phase.Merging}; !slices.Equal(today, want) {
 		t.Fatalf("Line = %v, want %v", today, want)
 	}
 	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Merging}; !slices.Equal(beside, want) {
-		t.Fatalf("LineBesideMerge = %v, want %v", beside, want)
+		t.Fatalf("Line beside the merge = %v, want %v", beside, want)
 	}
 	for _, line := range [][]phase.Phase{today, beside} {
 		if got, want := LineSteps(line), []phase.Phase{phase.Implementing, phase.Testing}; !slices.Equal(got, want) {

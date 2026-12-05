@@ -119,11 +119,6 @@ What it costs:
   runner sits partly idle when one package sets its time, so a kind's legs use more runner
   minutes than one job did: 1,705 runner seconds (29 billed minutes) in merge group 45553934471,
   1,939 and 2,135 s (37 and 39 billed minutes) in this change's runs 45586895835 and 45601893438;
-- the two jobs daemon-go and daemon-go-race, which until 2026-11-30 kept the steps' old check-run
-  names by waiting for their kind's legs, were each a second wait for a runner after the last leg
-  and before ci-ok could start: in run 45601893438 `daemon-go / daemon-go-race` waited 79 s for a
-  runner after the race legs ended at 11:23:39Z, then ran 6 s, and ci-ok started after it. They
-  are gone, and the wait with them.
 
 Standard runners on this public repository bill no money; the cost is runner concurrency.
 
