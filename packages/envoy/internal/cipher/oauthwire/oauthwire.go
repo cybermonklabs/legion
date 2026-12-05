@@ -85,7 +85,7 @@ const (
 	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
 	// entry that fixes it for its own project as a Legion daemon's own
 	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
-	// entry (exchange's daemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
+	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
 	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
 	// for the Legion daemon of P (cmd/listener's daemonCaller): one spelling for every end of this
 	// module. The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), another Go
@@ -647,8 +647,9 @@ func ResultPrincipal(repository, workflow string) string {
 // TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no
 // longer holds as live with (unknown, revoked or expired): Dispatch's (internal/dispatch/api) and
 // the Envoy listener's (cmd/listener's refuseBrokerToken). The Go token transport drops the token
-// it presented on it and trades again (internal/cipherclient's tokenTransport). The TypeScript
-// clients spell it again (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the two
+// it presented on it and trades again (internal/cipherclient's tokenTransport). Dispatch's code
+// table spells it again (apicode.BrokerTokenNotActive, internal/dispatch/api/apicode), and so do
+// the TypeScript clients (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the three
 // spellings change together.
 const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 

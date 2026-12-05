@@ -90,11 +90,10 @@ type Runtime struct {
 	streamURL, daemonURL, envoyURL string
 	dispatchURL                    string
 	dispatch                       DispatchCredential
-	// listenerBroker is Options.ListenerBroker.
-	listenerBroker bool
-	natsURLs       []string
-	tools          Tools
-	pod            Pod
+	listenerBroker                 bool
+	natsURLs                       []string
+	tools                          Tools
+	pod                            Pod
 	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
 	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
 	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once

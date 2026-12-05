@@ -1236,10 +1236,7 @@ func notRegisteredAfter(r *http.Request) (millis int64, named, valid bool) {
 // now. A malformed value is no stop: the route then answers it as any other token's request, 403
 // for another session and otherwise the 400 it gives such a value.
 func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) bool {
-	if _, daemon := daemonCaller(r); !daemon {
-		return false
-	}
-	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli()
+	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
 }
 
 // deleteSessionHandler removes a live session registration at shutdown, and answers 200 whether or

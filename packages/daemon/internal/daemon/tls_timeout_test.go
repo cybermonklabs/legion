@@ -132,7 +132,7 @@ func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing
 	checkBrokerCallRecorded(t, stderr, tlstimeouttest.Silent(t), recorded, &bare)
 }
 
-// The daemon's Dispatch credential trade: Token on the client daemonBrokerClient makes for the
+// The daemon's broker credential trade: Token on the client daemonBrokerClient makes for the
 // daemon's pod identity, against a broker that takes the connection and never answers TLS, fails
 // after http.DefaultTransport's 10 s with net/http's TLS handshake timeout, and the record under it
 // (tlsTimeouts, put there by RecordBrokerTLSTimeouts) writes one line naming legion, the host and

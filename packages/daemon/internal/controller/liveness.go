@@ -44,8 +44,8 @@ type ProberOptions struct {
 	// Transport, when set, carries every lookup and presents the daemon's credential itself: its
 	// own broker token, `Authorization: DPoP` beside a proof of the lookup's URL
 	// (cipherclient.NewTokenTransport), where the daemon holds no Envoy bearer
-	// (config.Config.ListenerPresentsBrokerToken). EnvoyToken is then "", and the Prober follows no
-	// redirect, so the token and its proof reach the listener's URL alone.
+	// (config.Config.ListenerPresentsBrokerToken). EnvoyToken is then "". The Prober follows no
+	// redirect (NewProber), so the token and its proof reach the listener's URL alone.
 	Transport http.RoundTripper
 	// Project is the project token (claim.ProjectToken): the lookup is its controller token.
 	Project string
@@ -72,10 +72,8 @@ type Prober struct {
 	lookup, shown, host, port string
 	user                      *url.Userinfo
 	token                     string
-	// presents is whether a lookup carries any credential: the bearer, or what the transport sets.
-	presents bool
-	log      *slog.Logger
-	client   *http.Client
+	log                       *slog.Logger
+	client                    *http.Client
 }
 
 // NewProber is a Prober over opts. An envoy_url that does not parse, which the loader refuses
@@ -84,7 +82,7 @@ type Prober struct {
 // client copies to a redirect's target on the same host or a subdomain, and the listener answers
 // the lookup itself, so a redirect is an answer the probe reads as Unknown.
 func NewProber(opts ProberOptions) *Prober {
-	p := &Prober{token: opts.EnvoyToken, presents: opts.EnvoyToken != "" || opts.Transport != nil, log: opts.Log, client: &http.Client{
+	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
 		Timeout:       probeTimeout,
 		Transport:     opts.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -194,7 +192,7 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		if response.StatusCode >= 300 && response.StatusCode < 400 {
 			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
 		}
-		if !p.presents {
+		if p.token == "" && p.client.Transport == nil {
 			reason += " with no bearer token sent"
 		}
 		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)

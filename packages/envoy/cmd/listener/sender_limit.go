@@ -117,7 +117,7 @@ func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCha
 	if l == nil || item.Source != "agent" {
 		return nil, nil
 	}
-	if _, daemon := daemonCaller(r); daemon {
+	if daemonCaller(r) {
 		return nil, nil
 	}
 	sender := strings.TrimSpace(item.SourceSession)

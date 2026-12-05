@@ -488,29 +488,25 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
-// daemonCaller is the project of the Legion daemon whose own broker token r presented, and
-// whether r presented one at all: a token whose session is legion-daemon:<P>
-// (ciphertoken.LegionDaemonSessionPrefix), whose scope is the named one only an exchange entry
-// mints, and whose one project is P. The broker issues such a session only as the fixed session of
-// an entry, which the configuration reserves for that entry's principal (exchange.DaemonNamed), so
-// only the daemon's own exchange row mints it; a session that named itself legion-daemon:<P>, or a
-// person's token whose trade listed P, is no daemon's. A read-only token names no project, so it is
-// none either.
+// daemonCaller reports whether r presented a Legion daemon's own broker token: a token whose
+// session is legion-daemon:<P> (ciphertoken.LegionDaemonSessionPrefix), whose scope is the named
+// one only an exchange entry mints, and whose one project is P. The broker issues such a session
+// only as the fixed session of an entry, which the configuration reserves for that entry's
+// principal (exchange.DaemonNamed), so only the daemon's own exchange row mints it; a session that
+// named itself legion-daemon:<P>, or a person's token whose trade listed P, is no daemon's. A
+// read-only token names no project, so it is none either.
 //
 // What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
 // no more: make the clean stop of another session's registration (deleteSessionHandler), and send
 // its notices uncounted by the sender limit (senderLimit.take), since they have no sender. Each
 // route that reads it says which of the two it is.
-func daemonCaller(r *http.Request) (project string, ok bool) {
+func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return "", false
+		return false
 	}
-	project = caller.Projects[0]
-	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
-		return "", false
-	}
-	return project, true
+	project := caller.Projects[0]
+	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
 }
 
 // sessionNotBound is the refusal a write that acts as session gets from the credential the

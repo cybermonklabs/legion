@@ -28,19 +28,8 @@ func noEnvoyBearerSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
 	spec.Secrets = maps.Clone(spec.Secrets)
-	delete(spec.Secrets, "ENVOY_TOKEN")
+	delete(spec.Secrets, envoyTokenKey)
 	return spec
-}
-
-// starts is how many start commands the tester's launcher has been sent.
-func starts(g *rig) int {
-	n := 0
-	for _, frame := range g.sent(workerToken) {
-		if _, ok := frame.(shimwire.LauncherStart); ok {
-			n++
-		}
-	}
-	return n
 }
 
 // TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer: the runtime refuses ListenerBroker beside
@@ -93,7 +82,7 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 		g := newRig(t, nil, withOptions(dispatchBearer))
 		loc := g.spawn(workerSpec(t))
 		r2 := restartedOver(t, g, loc, listenerBroker)
-		before := starts(g)
+		before := len(startsSent(g, workerToken, 0))
 		g.clearActions()
 		_, err := r2.Resume(g.ctx, &loc, noEnvoyBearerSpec(t))
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -108,7 +97,7 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 		if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
 			t.Fatalf("the refusal %v names no locator of the kept pod %s, want a runtime.AwaitingPodRound naming it", err, loc.Sandbox.PodUID)
 		}
-		if after := starts(g); after != before {
+		if after := len(startsSent(g, workerToken, 0)); after != before {
 			t.Errorf("the pod's launcher was sent %d start commands by the refused launch, want none", after-before)
 		}
 		if writes := g.writes(); len(writes) > 0 {
@@ -124,7 +113,7 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 		if next.Sandbox.PodUID != loc.Sandbox.PodUID {
 			t.Fatalf("Resume replaced the pod; this case is about the pod a launch keeps")
 		}
-		if start := startSent(t, g, 2); start.Files["ENVOY_TOKEN"] != "envoy-bearer" {
+		if start := startSent(t, g, 2); start.Files[envoyTokenKey] != "envoy-bearer" {
 			t.Fatalf("the launch into the kept pod carries files %v, want the bearer as ENVOY_TOKEN", slices.Sorted(maps.Keys(start.Files)))
 		}
 	})
@@ -139,14 +128,14 @@ func TestAPodWithTheExchangeIdentityStartsWithNoEnvoyBearer(t *testing.T) {
 	g := newRig(t, nil, withOptions(listenerBroker))
 	spec := workerSpec(t)
 	spec.Secrets = maps.Clone(spec.Secrets)
-	delete(spec.Secrets, "ENVOY_TOKEN")
+	delete(spec.Secrets, envoyTokenKey)
 	loc := g.spawn(spec)
 	if found := exchangeTokenVolumes(g.pod(loc.Sandbox.Name).Spec, testExchangeAudience); len(found) != 1 {
 		t.Fatalf("the fresh pod projects %+v for the exchange, want its one token", found)
 	}
 	wantNoEnvoyBearer := func(what string, start shimwire.LauncherStart) {
 		t.Helper()
-		if _, carried := start.Files["ENVOY_TOKEN"]; carried {
+		if _, carried := start.Files[envoyTokenKey]; carried {
 			t.Errorf("%s carries ENVOY_TOKEN among its files", what)
 		}
 		if pointer, told := startEnv(start)["ENVOY_TOKEN_FILE"]; told {

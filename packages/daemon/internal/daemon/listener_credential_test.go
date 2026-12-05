@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,7 +54,7 @@ func newCredentialListener(t *testing.T) *credentialListener {
 		l.mu.Lock()
 		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
 		l.mu.Unlock()
-		written := jsonNumber(time.Now().Add(-time.Second).UnixMilli())
+		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 			w.Header().Set("Content-Type", "application/json")
@@ -69,11 +68,6 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	}))
 	t.Cleanup(l.Close)
 	return l
-}
-
-func jsonNumber(n int64) string {
-	encoded, _ := json.Marshal(n)
-	return string(encoded)
 }
 
 // received is every request the stand-in has received, in order.
@@ -369,26 +363,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	}
 	requireDPoP(t, listener.URL, publishes[0], token)
 
-	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/introspect", strings.NewReader(url.Values{"token": {token}}.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Authorization", "Bearer "+rig.ListenerToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("introspect the daemon's token: %v", err)
-	}
-	defer response.Body.Close()
-	var read struct {
-		Active       bool     `json:"active"`
-		Session      string   `json:"session"`
-		ProjectScope string   `json:"project_scope"`
-		Projects     []string `json:"projects"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&read); err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("introspect the daemon's token: %d (%v)", response.StatusCode, err)
-	}
+	read := rig.Introspect(t, token)
 	if !read.Active || read.Session != "legion-daemon:EXAMPLE" || read.ProjectScope != "named" || !slices.Equal(read.Projects, []string{"EXAMPLE"}) {
 		t.Fatalf("the broker reads the daemon's token as %+v, want an active token of the session legion-daemon:EXAMPLE, the named scope and the one project EXAMPLE", read)
 	}
