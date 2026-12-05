@@ -46,7 +46,7 @@
     },
     "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts": {
       "category": "timing-as-subject",
-      "reason": "Keeps two 300 ms incomplete-JSON401 silence spans and one 100 ms queued-body-to-cut span on native Bun HTTP connections."
+      "reason": "Keeps two 300 ms incomplete-JSON401 silence spans, one 100 ms queued-body-to-cut span and one 100 ms pipelined-fetch span on native Bun HTTP connections."
     },
     "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts": {
       "category": "outside-process-or-server",
