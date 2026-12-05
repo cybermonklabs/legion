@@ -1084,7 +1084,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
-| `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and no `XDG_*`, the runtime sets `off` all the same. |
+| `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
 | `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
 | `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`. |
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
@@ -1797,7 +1797,7 @@ The end's helper is the pane user's too, so a pane can stop it or have it fail a
 However the end goes, the daemon sends the sudo it started SIGCONT, kills it where it has not exited two seconds later, and reaps it, so no process of the daemon's is left stopped; what of the pane user's the end did not reach can outlive the act.
 The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go when the act returns, whether or not its helper was ended.
 An act's wait for the store lock of its repository is spent within that act's own bound, so an act queued behind a stopped helper waits no longer than its bound either, and one that gives up takes the lock from nobody.
-A provision, a review clone and a removal also take the lock of the repository's shared clone, an exclusive `flock` of the clone's `.git` directory, which a pane's shim holds while it adds the working copy of a task to the clone.
+A provision, a review clone and the removal of a workspace also take the lock of the repository's shared clone, an exclusive `flock` of the clone's `.git` directory, which a pane's shim holds while it adds the working copy of a task to the clone.
 With no pane user the daemon takes that lock itself, after the store lock.
 Under a pane user the clone and its `.git` directory are the pane user's, so a pane can hold that lock for as long as it likes, and the daemon takes no lock on a file of the pane user's.
 The helper takes that lock as the owner of the clone, after the store lock, and it waits for the lock only within the act's bound.

@@ -156,8 +156,8 @@ func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store 
 }
 
 // CloneLockAcross is the clone's own lock across processes (workspace.CloneLock), which the
-// daemon takes after its store lock of the clone, as it always has: every clone is the daemon's
-// own, and a pane's shim holds that lock while it adds a task's working copy to the clone.
+// daemon takes after its store lock of the clone: every clone is the daemon's own, and a pane's
+// shim holds that lock while it adds a task's working copy to the clone.
 func (ownActs) CloneLockAcross(clone string) sync.Locker {
 	return workspace.CloneLock(clone)
 }

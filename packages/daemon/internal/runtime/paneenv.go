@@ -94,9 +94,10 @@ const SessionExclusiveValue = "1"
 // pane user, and the controller `legion controller start` runs, each keep the operator's HOME and
 // XDG_STATE_HOME, where that record lives, so without it each would act in Dispatch as the person
 // who signed in: the controller would write Dispatch and speak on Envoy in its operator's name.
-// Under a pane user a pane has that user's HOME and no XDG_* (tmux.PaneUserEnvironment), and the
-// runtime sets it there all the same. Both set it, which is why the name and its value are here
-// and not in either of them (tmux's panePairs, cmd/legion's controllerEnvironment).
+// Under a pane user a pane has that user's HOME and none of the daemon's XDG_*
+// (tmux.PaneUserEnvironment), and the runtime sets it there all the same. Both set it, which is
+// why the name and its value are here and not in either of them (tmux's panePairs, cmd/legion's
+// controllerEnvironment).
 //
 // agent-secrets neither reads the variable nor strips it (its name lies outside the
 // AGENT_SECRETS_ prefix that the exec form drops from its child: sessionIdentityVars and

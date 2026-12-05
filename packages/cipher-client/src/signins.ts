@@ -137,9 +137,9 @@ export interface SignInFlow {
  * those sign-ins is the trade the runtime turns off on every pane ({@link PERSON_TRADE_VAR} =
  * `off`: `runtime.PersonTradeVariable`, `packages/daemon/internal/runtime/paneenv.go`, which
  * `packages/daemon/internal/runtime/tmux/spawn.go` sets on every pane). Under a pane user
- * (`runtime.tmux.pane_user`), a pane's `HOME` is that user's and no `XDG_*` reaches it, and the
- * trade is off there all the same. The values are taken as they are set, untrimmed, so both
- * clients name one directory for one environment.
+ * (`runtime.tmux.pane_user`), a pane's `HOME` is that user's and the daemon's `XDG_*` do not reach
+ * it, and the trade is off there all the same. The values are taken as they are set, untrimmed,
+ * so both clients name one directory for one environment.
  */
 export function signInDirectory(env: Environment): string {
   const named = env[SIGNIN_DIR_VAR] ?? "";
