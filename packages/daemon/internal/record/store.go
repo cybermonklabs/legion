@@ -1847,6 +1847,11 @@ func collectPullRequests(rows pgx.Rows, describe, readBy string) ([]PullRequest,
 	return open, nil
 }
 
+// pullRequestsOfIssues reads every pull request of the issues $1 names, by issue and then by
+// branch: PullRequestsOf keeps the first row of each issue's merge, and ProjectionPullRequests
+// that row and each task's.
+const pullRequestsOfIssues = "select " + pullRequestColumns + " from pull_requests where issue = any($1) order by issue, branch"
+
 // PullRequestsOf is the pull request of each of issues' merge, by issue key, in one query whatever
 // the number of issues: a caller that must name the pull request of every issue of a tree makes no
 // read per issue (admit's tellStalledTrees), and the state's build reads every issue's in one
@@ -1872,7 +1877,7 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 	if len(issues) > 1 {
 		describe = fmt.Sprintf("read the pull requests of %d issues from %s", len(issues), issues[0])
 	}
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = any($1) order by issue, branch", issues)
+	rows, err := tx.Query(ctx, pullRequestsOfIssues, issues)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1904,7 +1909,7 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = any($1) order by issue, branch", issues)
+	rows, err := tx.Query(ctx, pullRequestsOfIssues, issues)
 	if err != nil {
 		return nil, fmt.Errorf("list the pull requests for the projection: %w", err)
 	}
