@@ -42,9 +42,10 @@
 # git at /usr/bin/git (>= 2.42, from the debian:trixie-slim runtime base — jj's
 # git backend requires it); GNU tar at /usr/bin/tar in place of trixie's, which writes outside the
 # extraction folder through a link an earlier archive left (CVE-2025-45582): the tar stage builds
-# it statically on musl from Ubuntu's fixed tar source, with gnulib's openat2, so it refuses that
-# traversal and works where openat2 answers ENOSYS, as a gVisor without openat2 does, and
-# dpkg-divert keeps a later install of Debian's tar package off that path; gh; trixie's socat,
+# it statically on musl from Ubuntu's fixed tar source, with gnulib's openat2 — patched by this
+# repository to retry the kernel's EAGAIN on a concurrent rename — so it refuses that traversal
+# and works where openat2 answers ENOSYS, as a gVisor without openat2 does, and dpkg-divert keeps
+# a later install of Debian's tar package off that path; gh; trixie's socat,
 # which carries a connection over `kubectl exec` to a
 # loopback port inside the pod, trixie's xz-utils, bzip2, pigz and zstd, which a repository's
 # binary-scan tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh
@@ -86,7 +87,8 @@
 # runs every tar option this repository calls, under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
-# runs GNU tar's test suite and the same checks on the binary before the runtime stage copies it.
+# runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
+# case while 2 processes rename files) on the binary before the runtime stage copies it.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -295,17 +297,34 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches both from Launchpad's +sourcefiles address, which serves every version Ubuntu
-# published, a superseded one too, where the archive's pool drops it, and checks each against its
-# SHA-256 here before anything reads it. The three lines move together, in one commit, pasting
-# the three that scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed
-# Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
-# holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
-# script=tar-pin` prints them at any time. A commit that moves one line without the others fails
-# the tar stage's `sha256sum --check --strict`.
+# The stage fetches each file from Launchpad's +sourcefiles address, which serves every version
+# Ubuntu published, a superseded one too, where the archive's pool drops it. When Launchpad fails,
+# it fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
+# and when that fails too, from the third, the archive's pool. It checks each file against its
+# SHA-256 here, whichever address served it, before anything reads it. The three lines move
+# together, in one commit that also moves ARG UBUNTU_SNAPSHOT below, pasting the three that
+# scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed Sources index: its
+# proof in e2e.yaml's nightly fails and prints them once resolute-security holds a newer tar, and
+# `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
+# at any time. A commit that moves one of the three lines without the other two fails the tar
+# stage's `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+# UBUNTU_SNAPSHOT is a Snapshot ID of Ubuntu's snapshot service (https://snapshot.ubuntu.com): a
+# UTC time in the form YYYYMMDDTHHMMSSZ. The address
+# https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
+# was at that time, so it keeps serving TAR_VERSION's two files after the archive's own pool drops
+# a superseded version. The tar stage fetches them there when Launchpad fails, and from the
+# archive's pool (archive.ubuntu.com) when that fails too. At this ID the pool held both files of
+# TAR_VERSION: the SHA-256s above are what it serves. When the three tar lines move, this line
+# moves in the same commit, to a time after resolute-security published the new version, such as
+# the time of that commit. An ID older than the new version makes only the snapshot address fail.
+# The archive's pool then serves the version resolute-security holds. The name is UBUNTU_SNAPSHOT,
+# not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
+# `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
+# pasted over.
+ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
@@ -314,7 +333,11 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
-# commit.
+# commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
+# Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
+# first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
+# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
+# checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -949,7 +972,10 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # where openat2 answers ENOSYS, as a gVisor without openat2 does. musl has no wrapper, so this
 # build compiles gnulib's openat2, whose fallback does the walk itself when the call answers
 # ENOSYS, and ac_cv_func_openat2=no keeps it so whatever a later musl holds: the build checks
-# config.h and the binary's symbols, not the setting alone. One static binary also runs on any C
+# config.h and the binary's symbols, not the setting alone. A patch of this repository makes
+# gnulib's openat2 retry the kernel's EAGAIN (at most 16 calls in all) when a concurrent rename
+# or mount anywhere on the system races a lookup of ".." under RESOLVE_BENEATH or RESOLVE_IN_ROOT,
+# so an unrelated rename does not fail an extraction. One static binary also runs on any C
 # library, so an image of another base can copy it from this image's digest. What the static build
 # lacks against Debian's tar: SELinux contexts (`--selinux` says "SELinux support is not
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
@@ -965,6 +991,15 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # the two libraries the binary links statically, each named with the version apk prints, for the
 # notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
 # release of that version, since Alpine's musl ships none.
+# Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
+# TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
+# one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
+# server's Retry-After header asks for. --retry-max-time would cut that wait short, but this curl
+# (8.23.0, before curl's fix 72a6045296) then exits 0 with no file, which fetch() would take for a
+# download. So `timeout 125` ends each address's two attempts and that wait (125 s holds both
+# 60-second attempts and the second between them), and fetch() tries the next address on its exit
+# 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
+# 19, of the 30 minutes of worker-image.yaml's build job.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -981,10 +1016,18 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # the RUN prints only the last lines of a failed step and the failed tests' part of
 # tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
 # result and every check.
+# The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
+# 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
+# tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
+# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, or
+# if every run passed but no rename ran or a renamer stopped early or wrote no count. The number of
+# runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
+# showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
+# temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
 # A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
-# of any layer before it. A change to openat2-enosys.c or tar-check.sh leaves the build's key
-# unchanged. Because this stage never binds tar-options.sh, a change to that script leaves
-# every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
+# of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
+# build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
+# leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
@@ -1007,9 +1050,25 @@ RUN set -eu; \
     acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
     [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
+    branch="$(cut -d. -f1-2 /etc/alpine-release)"; \
+    bad() { echo "tar: the first two fields of /etc/alpine-release are '$branch', which is no <digits>.<digits> Alpine branch, so no address is fetched" >&2; exit 1; }; \
+    case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
+    case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
-    url="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
+    fetch() { \
+      dest=$1; name=$2; shift 2; \
+      for url in "$@"; do \
+        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+      done; \
+      return 1; \
+    }; \
+    fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
+      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
+      "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
+      "https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz" \
+      || { echo "tar: musl's release did not download from any of its addresses" >&2; exit 1; }; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
@@ -1021,15 +1080,31 @@ USER 1000:1000
 ARG TAR_VERSION
 ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
+ARG UBUNTU_SNAPSHOT
 RUN set -eu; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
+    case "$UBUNTU_SNAPSHOT" in \
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; \
+      *) echo "tar: ARG UBUNTU_SNAPSHOT is '$UBUNTU_SNAPSHOT', which is no Snapshot ID of 8 digits, T, 6 digits and Z, so no address is fetched" >&2; exit 1 ;; \
+    esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
+    fetch() { \
+      dest=$1; name=$2; shift 2; \
+      for url in "$@"; do \
+        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+      done; \
+      return 1; \
+    }; \
     for file in "$orig" "$debian"; do \
-      url="https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}"; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "/src/$file" "$url" || { echo "tar: $file did not download from $url (curl exit $?)" >&2; exit 1; }; \
-      echo "tar: $url"; \
+      fetch "/src/$file" "$file" \
+        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
+        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
+        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}" \
+        || { echo "tar: $file did not download from any of its addresses" >&2; exit 1; }; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
     sha256sum --check --strict /src/SHA256SUMS
@@ -1089,10 +1164,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
     sh /tmp/tar/tar-check.sh --imports /out/tar; \
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
+    sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
 # ------------------------------------------------------------------------------------------------
