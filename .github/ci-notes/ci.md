@@ -4830,6 +4830,28 @@ the permission contents: read and the call, with no secrets:, with:, name: or if
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 
+ci-results.yaml's job formal-models runs the checks of model properties: the model each program
+check that names it gives as the first word of its selector, run with INFRA-6551's models
+command and --enforce-limit at the run's depth, ci on a push and deep on the daily schedule, so
+the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner ci-caches.yaml fills the
+elan home for and the runner [INFRA-6551's own job](#what-formal-models-runs) runs the same
+checks on, where each model's limit was measured. Its select step asks the models command for
+the legs of those models before step checks, since rule 27 (j) puts no step between checks,
+tests and upload, and the job installs what a leg needs from that answer: the elan home for a
+Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
+models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
+Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
+saves Bun to the Actions cache on a run of main, while rule 27 (c) admits one save in the file,
+the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
+check and its runner, since such a check gives it no model to run. The job restores the newest
+Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
+it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
+branch's deep call saves to that branch's cache scope, which no run of main reads. Its timeout is
+one number per depth, twice the time the job took on the measured runs, rounded up to the next
+10 minutes and at most 360 minutes, GitHub's cap, and the last line of its step summary names the
+minutes and seconds the job had run, its timeout and the depth, so each run shows how near its
+limit it came.
+
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet
 identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked

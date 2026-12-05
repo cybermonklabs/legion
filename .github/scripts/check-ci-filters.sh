@@ -522,11 +522,14 @@
 #      it passes, naming the file and the job, since a call runs the called jobs on the caller's
 #      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
-#      so the schedule starts no run of it; (i) each job runs on ubuntu-24.04, a GitHub-hosted
-#      runner, which ends with its job, so nothing a branch's code wrote outlives it; (c) no step
-#      saves a cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a
-#      local action whose steps save one), since a save carries what a step wrote, a branch's test
-#      code among them, into an entry later runs restore, but job formal-models' step corpus-save,
+#      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
+#      the runner ci-caches.yaml fills the elan home on and INFRA-6551's own formal-models job
+#      runs the same checks on, and each other job on ubuntu-24.04, each a GitHub-hosted runner,
+#      which ends with its job, so nothing a branch's code wrote outlives it, the refusal naming
+#      the job and the runner it runs on; (c) no step saves a cache (actions/cache,
+#      actions/cache/save, a setup-go whose cache is not false, or a local action whose steps
+#      save one), since a save carries what a step wrote, a branch's test code among them, into
+#      an entry later runs restore, but job formal-models' step corpus-save,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
 #      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
 #      saves at the depth deep alone, the schedule's, which runs main's commit. Each job that

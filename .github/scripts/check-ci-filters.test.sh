@@ -6810,16 +6810,17 @@ check "and reads the .yml spelling GitHub reads too" \
 
 echo "case: ci-results.yaml and its caller hold rule 27, letter by letter, and each program check names a job of it"
 # The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
-# schedule; it has both reporting jobs, go-checks (at the depth ci alone) and formal-models (with
-# its corpus-save after upload, at the depth deep alone), each uploading its report as the
-# artifact named for it, and a spec file with one program check naming go-checks. The passing
-# ci-results-push.yaml runs on a push, and its one job calls main's copy of ci-results.yaml with
-# contents: read and nothing more. Neither file holds a stored secret, an ID token or a join of the
-# tailnet. A stand-in for the results action, which saves no cache, is there for the step of rule
-# (q) that uses it. Each refusal below starts from a fresh copy of both files, makes one change in
-# one of them, and asserts the check fails naming the rule's letter, the file and the job or step.
-# go-checks' tests step and formal-models' both run the go -C "$dir" test -json line, the one line
-# of ci_report_rule.py's REPORT_FORMS, word for word, so rule 27 (j), which holds each job that
+# schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
+# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
+# each uploading its report as the artifact named for it, and a spec file with one program check
+# naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
+# copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
+# secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
+# cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
+# copy of both files, makes one change in one of them, and asserts the check fails naming the
+# rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
+# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
+# ci_report_rule.py's REPORT_FORMS, each word for word, so rule 27 (j), which holds each job that
 # reports to a line of that list as rule 26 holds a job that runs the results action, passes over
 # both.
 root=$(fixture ci-results)
@@ -6879,7 +6880,7 @@ jobs:
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
   formal-models:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -6887,7 +6888,8 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+        run: |
+          "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -7045,11 +7047,15 @@ results_refused "a vars expression" "$refused_at job go-checks step checks's env
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-# (i)
-results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where every job runs on ubuntu-24.04: rule 27 (i)" \
+# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
+results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 27 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
+results_refused "formal-models on ubuntu-24.04" \
+  "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 27 (i)" \
+  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
 # (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
-# and the go test lines: a -v in go-checks' tests line, and a job none of whose lines is listed.
+# and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
+# formal-models tests line with the `--` before the model ids left out, which no go test is.
 results_refused "a step between tests and upload" \
   "$refused_at job go-checks runs checks, tests, extra, upload, where steps checks, tests, upload run in that order with no other step between them: rule 27 (j)" \
   "$(results_step upload)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload)"
@@ -7092,6 +7098,9 @@ results_refused "a -v in go-checks' tests line" \
 results_refused "a reporting job that runs no listed go test line" \
   "$refused_at job go-checks runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
   "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
+results_refused "a formal-models tests line with no -- before the model ids" \
+  "$refused_at job formal-models runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
+  '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
 # (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
 # one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs" \
