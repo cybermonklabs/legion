@@ -3566,10 +3566,13 @@ the tests boot and the server each Dispatch they start makes a database of its o
 image of internal/testnats, pulled first; git and gh, the runner image's, and jj 0.38 or later
 (.github/actions/install-jj), which the daemon resolves at boot and refuses to start without; Bun
 and the frozen install, for the dispatch CLI five of them run and for
-scripts/e2e/completion-head.ts; gotestsum; and the pinned bpftrace
-(.github/actions/install-bpftrace), which .github/scripts/go-test.sh runs each test binary under
-for the trace of its reads (#the-trace-of-each-go-test-binary). No tmux, no Oh My Pi and no uv:
-the package's fake runtime launches every claim, so no agent and no pane runs.
+scripts/e2e/completion-head.ts. No tmux, no Oh My Pi and no uv: the package's fake runtime
+launches every claim, so no agent and no pane runs. The step itself needs two more, which no test
+names: gotestsum, which .github/scripts/go-test.sh runs the go test under, and the pinned
+bpftrace (.github/actions/install-bpftrace), which it runs each test binary under for the trace of
+its reads (#the-trace-of-each-go-test-binary). A runner without gotestsum, or without bpftrace
+where go-test.sh traces (on GitHub Actions, or under GO_TEST_TRACE=on), fails the whole step
+before any test runs.
 
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
 Dispatch server and the Envoy listener internal/testbuild builds among them, and what the ten
