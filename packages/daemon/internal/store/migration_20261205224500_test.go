@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,20 +63,17 @@ func (s tableScan) String() string {
 // tableScans is each node under n that reads pod_resumes or pod_releases. A Bitmap Index Scan names
 // no table: it reads the one its Bitmap Heap Scan names, which heap carries down to it.
 func tableScans(n planNode, heap string, out []tableScan) []tableScan {
-	table := n.Relation
-	switch n.NodeType {
-	case "Bitmap Index Scan", "BitmapAnd", "BitmapOr":
-		table = heap
-	}
-	if (table == "pod_resumes" || table == "pod_releases") && n.NodeType != "BitmapAnd" && n.NodeType != "BitmapOr" {
-		out = append(out, tableScan{planNode: n, table: table})
-	}
-	below := ""
+	table, below := n.Relation, ""
 	switch n.NodeType {
 	case "Bitmap Heap Scan":
 		below = n.Relation
+	case "Bitmap Index Scan":
+		table = heap
 	case "BitmapAnd", "BitmapOr":
-		below = table
+		table, below = "", heap
+	}
+	if table == "pod_resumes" || table == "pod_releases" {
+		out = append(out, tableScan{planNode: n, table: table})
 	}
 	for _, child := range n.Plans {
 		out = tableScans(child, below, out)
@@ -86,14 +82,24 @@ func tableScans(n planNode, heap string, out []tableScan) []tableScan {
 }
 
 // readMeasure is one call of a form of podResumesWithoutAFirstTurn on project legion: the shared
-// blocks the call read, hit or not, from the top node of its plan; its index descents on
-// pod_resumes and pod_releases, the Actual Loops of its index scans of the two; each of its scans
-// of the two; and the ids the read itself answers.
+// blocks the call read, hit or not, from the top node of its plan; each of its scans of
+// pod_resumes and pod_releases; and the ids the read itself answers.
 type readMeasure struct {
-	blocks   int64
-	descents int64
-	scans    []tableScan
-	ids      []int64
+	blocks int64
+	scans  []tableScan
+	ids    []int64
+}
+
+// descents is the measured call's index descents on pod_resumes and pod_releases, the Actual Loops
+// of its index scans of the two.
+func (m readMeasure) descents() int64 {
+	var n int64
+	for _, scan := range m.scans {
+		if scan.isIndexScan() {
+			n += int64(scan.Loops)
+		}
+	}
+	return n
 }
 
 // unbounded is each scan of the measured plan that reads its table through no index condition.
@@ -107,11 +113,8 @@ func (m readMeasure) unbounded() []tableScan {
 	return out
 }
 
-// measureResumesRead explains the form of podResumesWithoutAFirstTurn that unmarked names, with
-// the arguments the read binds, and reads the form's answer through the read itself:
-// StuckPodResumes for the stuck form, UnfinishedPodResumesTx for the unfinished one.
-//
-// It first analyzes and vacuums pod_releases and pod_resumes. ANALYZE gives the planner the
+// settleResumeTables analyzes and vacuums pod_releases and pod_resumes, once the rows of a size are
+// written and before measureResumesRead measures the reads of them. ANALYZE gives the planner the
 // tables' sizes, from every row: the seed keeps each table under the 30,000 rows ANALYZE samples
 // at the default statistics target, so the statistics, and the plan they choose, are the same at
 // each run. VACUUM marks the pages all-visible, which lets an index-only scan of pod_releases
@@ -120,12 +123,12 @@ func (m readMeasure) unbounded() []tableScan {
 // flushed, which on a server that commits asynchronously (synchronous_commit off) is a moment
 // after the commit, so it runs again until every page of both tables is marked: a page left out
 // would read its heap at every descent onto it, which no index level explains.
-func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time) readMeasure {
+func settleResumeTables(t *testing.T, st *Store) {
 	t.Helper()
 	ctx := t.Context()
 	// VACUUM runs in no transaction, so it goes to the pool, whose Exec with no argument sends it
 	// alone over the simple protocol. ANALYZE commits before the first VACUUM, and a VACUUM commits
-	// nothing, so a VACUUM that runs again waits for no commit of this measure's own.
+	// nothing, so a VACUUM that runs again waits for no commit of this helper's own.
 	if _, err := st.Pool().Exec(ctx, `analyze pod_releases, pod_resumes`); err != nil {
 		t.Fatalf("analyze pod_releases and pod_resumes: %v", err)
 	}
@@ -140,6 +143,15 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 		}
 		return whole
 	})
+}
+
+// measureResumesRead explains the form of podResumesWithoutAFirstTurn that unmarked names, with
+// the arguments the read binds, and reads the form's answer through the read itself:
+// StuckPodResumes for the stuck form, UnfinishedPodResumesTx for the unfinished one. Its caller
+// settles the tables first (settleResumeTables).
+func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time) readMeasure {
+	t.Helper()
+	ctx := t.Context()
 	var raw []byte
 	if err := st.Pool().QueryRow(ctx, `explain (analyze, buffers, format json) `+podResumesWithoutAFirstTurnQuery(unmarked),
 		"legion", bound).Scan(&raw); err != nil {
@@ -150,11 +162,6 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 		t.Fatalf("read the plan (unmarked %t): %d plans, %v\n%s", unmarked, len(plans), err, raw)
 	}
 	m := readMeasure{blocks: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead, scans: tableScans(plans[0].Plan, "", nil)}
-	for _, scan := range m.scans {
-		if scan.isIndexScan() {
-			m.descents += int64(scan.Loops)
-		}
-	}
 	var resumes []PodResume
 	var err error
 	if unmarked {
@@ -171,6 +178,18 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 	return m
 }
 
+// endedPause records on st a pause of project LEGION, for reason, that an operator began at began
+// and ended at ended, and returns its id.
+func endedPause(t *testing.T, st *Store, reason string, began, ended time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := st.Pool().QueryRow(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+		values ('LEGION', $1, 'operator', $2, $3, 'operator', '') returning id`, began, reason, ended).Scan(&id); err != nil {
+		t.Fatalf("record the ended pause: %v", err)
+	}
+	return id
+}
+
 // seedUnfinishedReads writes on st the base the plan test measures, 1,000 releases and 2,701
 // resumes. Project legion has 100 issues, LEGION-1001 up, each with 10 releases that suspended a
 // role, at ids from 1,000,001 up so that older releases of the same issues fit below them, and 3
@@ -185,7 +204,7 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 // grow adds ten times the base's rows to each table, rows neither form judges: of resumes, ones a
 // first turn or a close ended of the base's issues and of another project, and that project's
 // open ones; of releases, older ones of the base's issues, newer ones of 200 other issues of
-// legion and another project's. Each table then holds under 30,000 rows (measureResumesRead).
+// legion and another project's. Each table then holds under 30,000 rows (settleResumeTables).
 func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool][]int64, grow func()) {
 	t.Helper()
 	const (
@@ -222,20 +241,19 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	count := func(table string) int {
-		t.Helper()
-		var n int
-		if err := st.Pool().QueryRow(ctx, `select count(*) from `+table).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		return n
-	}
 	clock := woke.Add(-time.Hour)
-	var pause int64
-	if err := st.Pool().QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-		values ('LEGION', $1, 'operator', 'a pause the held resume waited out', $2, 'operator', '') returning id`,
-		clock.Add(-time.Hour), clock.Add(-30*time.Minute)).Scan(&pause); err != nil {
-		t.Fatalf("record the ended pause: %v", err)
+	pause := endedPause(t, st, "a pause the held resume waited out", clock.Add(-time.Hour), clock.Add(-30*time.Minute))
+	// endedResumes records ofIssue resumes of each of the base's issues, in roles of prefix then 1 up,
+	// each naming its issue's newest release and ended by a first turn, one in closedEvery a close.
+	endedResumes := func(what, prefix string, ofIssue int) {
+		t.Helper()
+		exec(what, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
+				first_turn_at, closed_at)
+			select $1::bigint + i, 'legion', 'LEGION-' || (1000 + i), $6::text || j, 'delivery', $4::timestamptz, $4::timestamptz, $1::bigint + i,
+				case when j % $5::int <> 0 then $4::timestamptz + interval '1 minute' end,
+				case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end
+			from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
+			newestFloor, issues, ofIssue, clock, closedEvery, prefix)
 	}
 	exec("record the base's releases", `insert into pod_releases (id, project, issue, generation, roles, at)
 		select $1::bigint + (k - 1) * $2::int + i, 'legion', 'LEGION-' || (1000 + i), 1, 'implementer',
@@ -249,18 +267,11 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 		newestFloor, issues, judgedOfIssue, olderJudged, clock, stuckJudged)
 	exec("record the held resume", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, pause_id)
 		values (0, 'legion', 'LEGION-1001', 'held', 'delivery', $1, $1, $2, $3)`, clock, newestFloor+1, pause)
-	exec("record the base's ended resumes", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
-			first_turn_at, closed_at)
-		select $1::bigint + i, 'legion', 'LEGION-' || (1000 + i), 'ended-' || j, 'delivery', $4::timestamptz, $4::timestamptz, $1::bigint + i,
-			case when j % $5::int <> 0 then $4::timestamptz + interval '1 minute' end,
-			case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end
-		from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
-		newestFloor, issues, endedOfIssue, clock, closedEvery)
-	exec("move pod_releases' sequence past the base", `select setval(pg_get_serial_sequence('pod_releases', 'id'), (select max(id) from pod_releases))`)
-	if got := count("pod_releases"); got != baseReleases {
+	endedResumes("record the base's ended resumes", "ended-", endedOfIssue)
+	if got := countRows(t, st, "pod_releases"); got != baseReleases {
 		t.Fatalf("the base holds %d releases, want %d", got, baseReleases)
 	}
-	if got := count("pod_resumes"); got != baseResumes {
+	if got := countRows(t, st, "pod_resumes"); got != baseResumes {
 		t.Fatalf("the base holds %d resumes, want %d", got, baseResumes)
 	}
 
@@ -284,13 +295,7 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 
 	grow = func() {
 		t.Helper()
-		exec("record the base issues' ended resumes", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at,
-				seen_release, first_turn_at, closed_at)
-			select $1::bigint + i, 'legion', 'LEGION-' || (1000 + i), 'gone-' || j, 'delivery', $4::timestamptz, $4::timestamptz, $1::bigint + i,
-				case when j % $5::int <> 0 then $4::timestamptz + interval '1 minute' end,
-				case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end
-			from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
-			newestFloor, issues, goneOfIssue, clock, closedEvery)
+		endedResumes("record the base issues' ended resumes", "gone-", goneOfIssue)
 		exec("record another project's open resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at)
 			select 'widgets', 'WIDGETS-' || i, 'role-' || lpad(j::text, 2, '0'), 'delivery', $3::timestamptz, $3::timestamptz
 			from generate_series(1, $1::int) i, generate_series(1, $2::int) j order by i, j`,
@@ -313,11 +318,10 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 			select 3000000 + n, 'widgets', 'WIDGETS-' || (n % $2::int + 1), 1, 'implementer', $3::timestamptz + n * interval '1 second'
 			from generate_series(1, $1::int) n order by n`,
 			otherReleases, otherIssues, clock)
-		exec("move pod_releases' sequence past the growth", `select setval(pg_get_serial_sequence('pod_releases', 'id'), (select max(id) from pod_releases))`)
-		if got := count("pod_releases"); got != 11*baseReleases {
+		if got := countRows(t, st, "pod_releases"); got != 11*baseReleases {
 			t.Fatalf("after the growth pod_releases holds %d rows, want %d: the base's and ten times as many", got, 11*baseReleases)
 		}
-		if got := count("pod_resumes"); got != 11*baseResumes {
+		if got := countRows(t, st, "pod_resumes"); got != 11*baseResumes {
 			t.Fatalf("after the growth pod_resumes holds %d rows, want %d: the base's and ten times as many", got, 11*baseResumes)
 		}
 	}
@@ -349,40 +353,39 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 	for _, schema := range []struct {
 		name    string
 		indexed bool
-		migrate func(t *testing.T, st *Store)
+		open    func(t *testing.T) *Store
 	}{
-		{name: "before the migration", migrate: func(t *testing.T, st *Store) {
+		{name: "before the migration", open: func(t *testing.T) *Store {
+			st := emptyStore(t)
 			migrateThrough(t, st, podReleasesIssueSuspendingVersion-1)
+			return st
 		}},
-		{name: "migrated whole", indexed: true, migrate: func(t *testing.T, st *Store) {
-			if _, err := st.Migrate(t.Context()); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
-		}},
+		{name: "migrated whole", indexed: true, open: migratedStore},
 	} {
 		t.Run(schema.name, func(t *testing.T) {
 			t.Parallel()
-			st := emptyStore(t)
-			schema.migrate(t, st)
+			st := schema.open(t)
 			want, grow := seedUnfinishedReads(t, st, now)
+			settleResumeTables(t, st)
 			before := map[bool]readMeasure{}
 			for _, form := range forms {
 				before[form.unmarked] = measureResumesRead(t, st, form.unmarked, form.bound)
 			}
 			grow()
+			settleResumeTables(t, st)
 			for _, form := range forms {
 				small, large := before[form.unmarked], measureResumesRead(t, st, form.unmarked, form.bound)
 				t.Logf("%s, the %s form: %d shared blocks a call at the base, %d after the growth; %d index descents; scans at the base %v, after the growth %v",
-					schema.name, form.name, small.blocks, large.blocks, large.descents, small.scans, large.scans)
-				if !reflect.DeepEqual(small.ids, want[form.unmarked]) || !reflect.DeepEqual(large.ids, want[form.unmarked]) {
+					schema.name, form.name, small.blocks, large.blocks, large.descents(), small.scans, large.scans)
+				if !slices.Equal(small.ids, want[form.unmarked]) || !slices.Equal(large.ids, want[form.unmarked]) {
 					t.Errorf("%s, the %s form answers %v at the base and %v after the growth, want %v at both: the growth holds no row the read judges",
 						schema.name, form.name, small.ids, large.ids, want[form.unmarked])
 				}
 				growth := large.blocks - small.blocks
 				if !schema.indexed && !form.unmarked {
-					if growth <= large.descents {
+					if growth <= large.descents() {
 						t.Errorf("%s, the %s form's blocks grew by %d (%d to %d), within its %d descents: the control proves nothing",
-							schema.name, form.name, growth, small.blocks, large.blocks, large.descents)
+							schema.name, form.name, growth, small.blocks, large.blocks, large.descents())
 					}
 					if !slices.ContainsFunc(large.unbounded(), func(s tableScan) bool { return s.table == "pod_releases" }) {
 						t.Errorf("%s, the %s form's plan reads pod_releases only through an Index Cond (%v): the control proves nothing",
@@ -390,9 +393,9 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 					}
 					continue
 				}
-				if growth > large.descents {
+				if growth > large.descents() {
 					t.Errorf("%s, the %s form's blocks grew by %d (%d to %d) over rows it does not judge, past one more level for each of its %d index descents",
-						schema.name, form.name, growth, small.blocks, large.blocks, large.descents)
+						schema.name, form.name, growth, small.blocks, large.blocks, large.descents())
 				}
 				for size, m := range map[string]readMeasure{"at the base": small, "after the growth": large} {
 					if unbounded := m.unbounded(); len(unbounded) != 0 || len(m.scans) == 0 {
@@ -411,7 +414,7 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 // times, each answers the ids the case table says it keeps, and the migration adds an index and
 // changes no row. The negative control is in the table: each case a form leaves out is a resume
 // that form would answer had it lost the condition the case is for, and the store before the
-// migration answers as the daemon answers today.
+// migration answers as the release before it answers.
 func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -421,12 +424,7 @@ func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T)
 	unfinishedBound, stuckBound := now, now.Add(-10*time.Minute)
 	woke := now.Add(-time.Hour)
 
-	var ended int64
-	if err := st.Pool().QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-		values ('LEGION', $1, 'operator', 'a pause its held resumes waited out', $2, 'operator', '') returning id`,
-		woke.Add(-time.Hour), woke.Add(-30*time.Minute)).Scan(&ended); err != nil {
-		t.Fatalf("record the ended pause: %v", err)
-	}
+	ended := endedPause(t, st, "a pause its held resumes waited out", woke.Add(-time.Hour), woke.Add(-30*time.Minute))
 	if _, err := st.Pool().Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
 		values ('PAUSED', $1, 'operator', 'a pause that holds its project now')`, woke.Add(-time.Hour)); err != nil {
 		t.Fatalf("record the open pause: %v", err)
@@ -542,18 +540,17 @@ func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T)
 		for _, form := range []struct {
 			name      string
 			got, want []int64
-			keeps     func(int) bool
 		}{
-			{"the stranded read", unfinished, wantUnfinished, func(i int) bool { return cases[i].keptUnfinished }},
-			{"the stuck read", stuck, wantStuck, func(i int) bool { return cases[i].keptStuck }},
+			{"the stranded read", unfinished, wantUnfinished},
+			{"the stuck read", stuck, wantStuck},
 		} {
-			if reflect.DeepEqual(form.got, form.want) {
+			if slices.Equal(form.got, form.want) {
 				continue
 			}
 			var wrong []string
-			for i, c := range cases {
-				if slices.Contains(form.got, c.id) != form.keeps(i) {
-					wrong = append(wrong, fmt.Sprintf("%s (%d, kept %t)", c.name, c.id, form.keeps(i)))
+			for _, c := range cases {
+				if kept := slices.Contains(form.want, c.id); slices.Contains(form.got, c.id) != kept {
+					wrong = append(wrong, fmt.Sprintf("%s (%d, kept %t)", c.name, c.id, kept))
 				}
 			}
 			t.Errorf("%s, %s answers %v, want %v; the cases it answers otherwise than the table: %s",
