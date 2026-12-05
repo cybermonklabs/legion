@@ -253,6 +253,44 @@
       "cancels": [47540500100]
     },
     {
+      "name": "started: a replacement whose group's merge_group run has completed is cancelled",
+      "mode": "started",
+      "asking": {
+        "id": 47541100300,
+        "headBranch": "gh-readonly-queue/main/pr-6911-d10d4cc2d62a236af7aba9f62756350c1836b9ab",
+        "headSha": "4d4858ae8888683ff42d19ded0527128d301f4ff"
+      },
+      "runs": [
+        {
+          "databaseId": 47541100100,
+          "event": "merge_group",
+          "headBranch": "gh-readonly-queue/main/pr-6911-cd9f12a503ffb64f58df4d6d26c97621c92c7422",
+          "headSha": "0a82ec30be83112d3cc6697d674441fca6e1eeeb",
+          "status": "completed",
+          "createdAt": "2026-12-05T18:40:00Z"
+        },
+        {
+          "databaseId": 47541100200,
+          "event": "workflow_dispatch",
+          "headBranch": "gh-readonly-queue/main/pr-6911-cd9f12a503ffb64f58df4d6d26c97621c92c7422",
+          "headSha": "0a82ec30be83112d3cc6697d674441fca6e1eeeb",
+          "status": "in_progress",
+          "createdAt": "2026-12-05T18:43:00Z",
+          "displayTitle": "CI replacement: run 47541100100, work test, attempt 1, head 0a82ec30be83112d3cc6697d674441fca6e1eeeb",
+          "actor": "github-actions[bot]"
+        },
+        {
+          "databaseId": 47541100300,
+          "event": "merge_group",
+          "headBranch": "gh-readonly-queue/main/pr-6911-d10d4cc2d62a236af7aba9f62756350c1836b9ab",
+          "headSha": "4d4858ae8888683ff42d19ded0527128d301f4ff",
+          "status": "in_progress",
+          "createdAt": "2026-12-05T18:45:00Z"
+        }
+      ],
+      "cancels": [47541100200]
+    },
+    {
       "name": "started: a dispatch on the older group's branch whose title names no run of it is kept",
       "mode": "started",
       "asking": {
