@@ -463,11 +463,6 @@ jobs:
           .github/scripts/postgres-roundtrips.sh start
           --invocation race-impossible-internal-dispatch-api-pg-stat=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
-      # The tests the race detector makes impossible that hold no bound on the wall clock, in their
-      # plain run: the -run lists are derived in .github/scripts/ci_job_reads.py, so a test missing
-      # here fails the ci-filters job naming this step.
-      # The Go tests start at once through .github/scripts/harness-pool.sh. The pool's wait is
-      # the step's verdict.
       # why: .github/ci-notes/ci.md#what-envoy-go-race-impossible-runs-in-its-plain-run
       - name: Test what the race build cannot run at all or at full size
         run: |

@@ -2373,9 +2373,9 @@ def by_name_job(path: Path) -> str:
 # server loads that module only at its start, and every Postgres service starts on the one command
 # line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
 # preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that the
-# job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package it
-# holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
+# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
+# PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it holds on the service.
+# They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
 # named here that does not carry the tag, or whose tests are not exactly the names here, is refused
 # (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
 # (race_impossible_tests).
@@ -2556,7 +2556,7 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
 # (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
 # judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
 # storms, upload past the decode cap and settlement past ygo's default queue. The priorities
-# tests use the Postgres that the job's preceding step starts (PG_STAT_STATEMENTS_STEP).
+# tests use the Postgres that PG_STAT_STATEMENTS_STEP starts.
 # The 1 MB bound compares two judgments by the ratios of its own thread's CPU time and its own
 # process's heap allocation. The heap ratio reads only this process's allocations. The CPU ratio,
 # which load on the cores can move, read 1.1 times the work against the bound of 3 while the step's
