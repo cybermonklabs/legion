@@ -42,32 +42,47 @@
  * table edit), answers 403 REBUILD_WRITE_RECORDED and is kept with `answered: false` and its
  * reason (`NotAnswered`).
  *
+ * A write that leaves a document's text (a filing's spec, an upload, an edit) is refused as
+ * Dispatch refuses it on its block schema, under the case's own schema (block-schema.ts
+ * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`): a block id the text gives
+ * two blocks, a malformed `:::` line, a typed block left open at the top level, and a typed block
+ * of a type the schema does not declare (markdown-blocks.ts textRefusal, applyOps). A filing and an
+ * upload answer 400 INVALID_MARKDOWN, `markdown is not a Proof document: outside Proof schema:
+ * <reason>` (docs/tree.go uploadedInput, api/handler_errors.go writeHandlerError), and an edit 400
+ * INVALID_OP naming its op and field (docs/edits.go ErrInvalidOp); the refused write stores
+ * nothing, and its outcome names the refusal (`schemaRefusal`).
+ *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
  * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
  * document the case never captured from a good one. Each answered 2xx write that leaves a
- * document's text (a filing's spec, an upload, an edit) names, beside its answer, each pointer it
- * introduced that Dispatch would refuse, as far as the run's memory and the capture tell
- * (`#brokenPointers`, block-pointers.ts brokenPointers); the answer is the same whatever it names.
+ * document's text names, beside its answer, each pointer it introduced that Dispatch would refuse,
+ * as far as the run's memory, the capture and the case's schema tell (`#brokenPointers`,
+ * block-pointers.ts brokenPointers); the answer is the same whatever it names.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { brokenPointers } from "./block-pointers";
+import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
 import { parsedJson } from "./json-text";
 import {
   applyOps,
+  blockIdCounts,
   blockType,
   EditNotApplied,
   EditRefused,
   type HeldBlock,
   joinBlocks,
+  NOT_A_PROOF_DOCUMENT,
   newBlocks,
   openerId,
   splitBlocks,
+  textRefusal,
   typedBlocks,
 } from "./markdown-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
+import type { SchemaRefusal } from "./scored-runs-contracts";
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -88,12 +103,14 @@ export type WriteRequest = {
 
 /** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not; on
  *  an answered 2xx write that introduced any, the block pointers Dispatch would refuse
- *  (`#brokenPointers`), each once in document order. */
+ *  (`#brokenPointers`), each once in document order; and on a write answered with Dispatch's
+ *  refusal of its text on the block schema, that refusal (`schemaRefusal`). */
 export type WriteOutcome = {
   readonly response: Response;
   readonly answered: boolean;
   readonly reason?: string;
   readonly brokenPointers?: readonly string[];
+  readonly schemaRefusal?: SchemaRefusal;
 };
 
 /** A read the run itself answers. */
@@ -109,13 +126,15 @@ type Json = Record<string, unknown>;
  *  `answered: false` and this reason. */
 class NotAnswered extends Error {}
 
-/** An answer as Dispatch gives it, and the block pointers the write introduced that Dispatch would
- *  refuse (`#brokenPointers`), which change nothing of it. */
+/** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
+ *  refuse (`#brokenPointers`), which change nothing of it, and the refusal of the write's text on
+ *  the block schema it is, where it is one. */
 class Answer {
   constructor(
     readonly status: number,
     readonly body: unknown,
-    readonly brokenPointers: readonly string[] = []
+    readonly brokenPointers: readonly string[] = [],
+    readonly schemaRefusal?: SchemaRefusal
   ) {}
 }
 
@@ -128,6 +147,27 @@ class Refused extends Error {
 
 function refusal(status: number, code: string, error: string, extra: Json = {}): Refused {
   return new Refused(new Answer(status, { code, error, ...extra }));
+}
+
+/** The refusal of a filing's or an upload's `markdown` Dispatch's parse makes, judged against
+ *  `schema` and `held`, the ids of the document it replaces (markdown-blocks.ts textRefusal): 400
+ *  INVALID_MARKDOWN (docs/tree.go uploadedInput, api/handler_errors.go writeHandlerError). */
+function refusedText(
+  markdown: string,
+  schema: CaseBlockSchema,
+  held?: ReadonlyMap<string, number>
+): Refused | undefined {
+  const refused = textRefusal(markdown, schema.names, held);
+  return refused === undefined
+    ? undefined
+    : new Refused(
+        new Answer(
+          400,
+          { code: "INVALID_MARKDOWN", error: `${NOT_A_PROOF_DOCUMENT}${refused.reason}` },
+          [],
+          refused.kind
+        )
+      );
 }
 
 function isJson(value: unknown): value is Json {
@@ -242,9 +282,11 @@ type IssueState = {
   writes: number;
 };
 
-/** Dispatch's writes and the reads of what they wrote, for one run of a staged case. */
+/** Dispatch's writes and the reads of what they wrote, for one run of a staged case, under the
+ *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema). */
 export class ReplayWrites {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
+  readonly #schema: CaseBlockSchema;
   readonly #at: number;
   readonly #started = performance.now();
   readonly #filed: string[];
@@ -254,6 +296,7 @@ export class ReplayWrites {
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
+    this.#schema = stagedBlockSchema(reads);
     this.#at = Date.parse(world.at);
     this.#filed = [...(world.filed ?? [])];
     this.#spares = [...(world.spareKeys ?? [])];
@@ -587,16 +630,17 @@ export class ReplayWrites {
 
   /** The block pointers `doc`'s text after a 2xx write introduces over `prior`, its text before the
    *  write (undefined for a document the write made), that Dispatch's `pmdoc.CheckBlockPointers`
-   *  would refuse, as far as the run's memory and the capture tell (block-pointers.ts
-   *  brokenPointers): it looks a named document up with `#pointedDocument`, and the issues above
-   *  `doc`'s with `#above`. */
+   *  would refuse, as far as the run's memory, the capture and the case's schema tell
+   *  (block-pointers.ts brokenPointers): it looks a named document up with `#pointedDocument`, and
+   *  the issues above `doc`'s with `#above`. */
   #brokenPointers(doc: HeldDocument, prior: string | undefined): string[] {
     return brokenPointers(
       { issueKey: doc.issueKey, id: doc.artifact.id, markdown: doc.markdown, prior },
       {
         pointedDocument: (key, document) => this.#pointedDocument(key, document),
         above: (key) => this.#above(key),
-      }
+      },
+      this.#schema
     );
   }
 
@@ -689,8 +733,9 @@ export class ReplayWrites {
   }
 
   /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
-   *  answer, with `Idempotency-Key` named back as Dispatch's keyed layer does, and the block
-   *  pointers an answered write introduced that Dispatch would refuse (`#brokenPointers`). */
+   *  answer, with `Idempotency-Key` named back as Dispatch's keyed layer does, the block pointers
+   *  an answered write introduced that Dispatch would refuse (`#brokenPointers`), and the refusal
+   *  of its text on the block schema an answer is, where it is one. */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
@@ -698,6 +743,7 @@ export class ReplayWrites {
       readonly status: number;
       readonly body: unknown;
       readonly brokenPointers?: readonly string[];
+      readonly schemaRefusal?: SchemaRefusal;
     };
     try {
       answer = await this.#route(request);
@@ -716,6 +762,7 @@ export class ReplayWrites {
       response: Response.json(answer.body, { status: answer.status, headers }),
       answered: true,
       ...(broken.length === 0 ? {} : { brokenPointers: broken }),
+      ...(answer.schemaRefusal === undefined ? {} : { schemaRefusal: answer.schemaRefusal }),
     };
   }
 
@@ -770,6 +817,12 @@ export class ReplayWrites {
       throw new NotAnswered("a filing from an external reference is not answered");
     const title = text(input.title) ?? "";
     if (!title.trim()) throw refusal(400, "INVALID_ISSUE", "title is required");
+    // The spec is seeded as a new document, whose refusal leaves the issue unfiled and its number
+    // untaken (issue_create.go SeedText, docs/mutation.go seedRendering).
+    const spec = text(input.spec);
+    const markdown = spec !== undefined && spec.trim() !== "" ? spec : "";
+    const unseeded = refusedText(markdown, this.#schema);
+    if (unseeded !== undefined) throw unseeded;
     const key = this.#nextKey(project);
     if (key === undefined) {
       throw new NotAnswered(
@@ -853,8 +906,6 @@ export class ReplayWrites {
       updated_at: created,
       verification_artifact_id: "",
     };
-    const spec = text(input.spec);
-    const markdown = spec !== undefined && spec.trim() !== "" ? spec : "";
     const doc = this.#create(key, project, "spec.md", "spec", "doc", actor, true);
     this.#writeVersion(doc, actor, { markdown }, null);
     state.filed.primary_artifact_id = doc.artifact.id;
@@ -1122,6 +1173,12 @@ export class ReplayWrites {
           `${JSON.stringify(name)} gives the slug ${slug}, the slug of the issue's ${role} document, which Dispatch makes itself; give this document another name`
         );
       }
+      // A new document is seeded from its text (docs/mutation.go SeedText, seedRendering).
+      const unseeded =
+        input.content.markdown === undefined
+          ? undefined
+          : refusedText(input.content.markdown, this.#schema);
+      if (unseeded !== undefined) throw unseeded;
       const doc = this.#create(key, project, name, slug, input.kind, input.actor);
       const version = this.#writeVersion(doc, input.actor, input.content, input.summary);
       state.writes++;
@@ -1171,6 +1228,14 @@ export class ReplayWrites {
         );
       }
     }
+    // The replacement is parsed against the document it replaces once its token is checked, so a
+    // block id the document already names twice is no refusal (docs/mutation.go ReplaceText,
+    // pmdoc.ParseForWrite).
+    const unreplaced =
+      input.content.markdown === undefined
+        ? undefined
+        : refusedText(input.content.markdown, this.#schema, blockIdCounts(holder.blocks));
+    if (unreplaced !== undefined) throw unreplaced;
     // A document whose text the capture lacks has no prior text to tell its new pointers by.
     const prior = holder.markdown;
     const version = this.#writeVersion(holder, input.actor, input.content, input.summary);
@@ -1249,7 +1314,7 @@ export class ReplayWrites {
       }
     }
     const prior = doc.markdown;
-    const { blocks, unchanged, written } = applyOps(doc.blocks, ops);
+    const { blocks, unchanged, written } = applyOps(doc.blocks, ops, this.#schema.names);
     const markdown = joinBlocks(blocks);
     const changed = markdown !== joinBlocks(doc.blocks);
     const version = changed

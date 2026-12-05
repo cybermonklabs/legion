@@ -209,6 +209,26 @@ export const BrokenPointer = z.strictObject({
   pointer: nonEmpty,
 });
 export type BrokenPointer = z.infer<typeof BrokenPointer>;
+/** The refusals of a write's text that Dispatch makes on its block schema and the replay stand-in
+ * makes as Dispatch does (markdown-blocks.ts textRefusal): a block id the text gives two blocks, a
+ * malformed `:::` line, a typed block left open at the top level, and a typed block of a type the
+ * case's schema does not declare. */
+export const SCHEMA_REFUSALS = [
+  "repeated-block-id",
+  "malformed-directive",
+  "unclosed-typed-block",
+  "undeclared-block-type",
+] as const;
+export type SchemaRefusal = (typeof SCHEMA_REFUSALS)[number];
+/** A write the replay stand-in refused as Dispatch refuses it on its block schema, as it names the
+ * refusal on the write's line of `case/dispatch-writes.jsonl` (`schemaRefusal`): the write's
+ * method, its path with its query, as the request sent it, and the refusal (SCHEMA_REFUSALS). */
+export const SchemaRefusedWrite = z.strictObject({
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  refusal: z.enum(SCHEMA_REFUSALS),
+});
+export type SchemaRefusedWrite = z.infer<typeof SchemaRefusedWrite>;
 
 /** What a run of a replayed case did and met beside its clauses, changing none of them
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
@@ -218,10 +238,12 @@ export type BrokenPointer = z.infer<typeof BrokenPointer>;
  * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
  * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
- * `case/dispatch-writes.jsonl`), in log order; `ownerTextReads`, each path of one of the arm's
- * texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run named, each
- * once in the order first named; `brokenPointers`, each block pointer the answered rows of
- * `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
+ * `case/dispatch-writes.jsonl`), in log order; `schemaRefusals`, each write the stand-in answered
+ * with Dispatch's refusal on its block schema (the rows of `case/dispatch-writes.jsonl` that name a
+ * `schemaRefusal`, SchemaRefusedWrite), in log order; `ownerTextReads`, each path of one of the
+ * arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run
+ * named, each once in the order first named; `brokenPointers`, each block pointer the answered rows
+ * of `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
  * once with the path of the write that first names it. */
 const replayRecords = {
   planned: count.optional(),
@@ -229,6 +251,7 @@ const replayRecords = {
   withheld: z.array(nonEmpty).optional(),
   noRoute: z.array(nonEmpty).optional(),
   refusedWrites: z.array(RefusedWrite).optional(),
+  schemaRefusals: z.array(SchemaRefusedWrite).optional(),
   ownerTextReads: z.array(nonEmpty).optional(),
   brokenPointers: z.array(BrokenPointer).optional(),
 };

@@ -522,6 +522,7 @@ const OWNER_CASES_ROW = {
   withheld: [],
   noRoute: [],
   refusedWrites: [],
+  schemaRefusals: [],
   ownerTextReads: [],
   brokenPointers: [],
 };
@@ -754,12 +755,13 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 });
 
 // Catches: the scorer refusing the rows the replay stand-in writes for a case whose writes are
-// answered (answered, status, reason, from), a read of the run's own session it answers (from:
-// "session"), or a round trip it keeps as a read, so every such run is a rig error; or a row the
-// stand-in never writes (a refusal with no reason or another status than 403, an answered write
-// with no status or with a reason, another POST kept as a read, broken pointers on a refused or
-// unanswered write, or an empty list of them) taken; or a write with no answer taken as an
-// answered one; or an owner-cases row with no refusedWrites, planned or ownerTextReads record.
+// answered (answered, status, reason, from, schemaRefusal), a read of the run's own session it
+// answers (from: "session"), or a round trip it keeps as a read, so every such run is a rig error;
+// or a row the stand-in never writes (a refusal with no reason or another status than 403, an
+// answered write with no status or with a reason, another POST kept as a read, broken pointers or
+// a schema refusal on a refused or unanswered write, an empty list of pointers, or a schema refusal
+// of no kind the stand-in makes) taken; or a write with no answer taken as an answered one; or an
+// owner-cases row with no refusedWrites, schemaRefusals, planned or ownerTextReads record.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -792,6 +794,10 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 409 },
       ],
+      "a write Dispatch refuses on its block schema, answered": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 400, schemaRefusal: "malformed-directive" },
+      ],
       "a refused write": [ReplayWriteLine, { ...write, answered: false, status: 403, reason }],
     })
   ).toEqual([
@@ -804,6 +810,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "an answered write",
     "an answered write with its broken pointers",
     "a write Dispatch refuses, answered",
+    "a write Dispatch refuses on its block schema, answered",
     "a refused write",
   ]);
   expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
@@ -846,6 +853,18 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [] },
       ],
+      "a schema refusal on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, schemaRefusal: "repeated-block-id" },
+      ],
+      "a schema refusal on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, schemaRefusal: "repeated-block-id" },
+      ],
+      "a schema refusal of no kind the stand-in makes": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 400, schemaRefusal: "undeclared-attribute" },
+      ],
     })
   ).toEqual([]);
   const row = {
@@ -856,6 +875,7 @@ test("the replay's read and write rows parse with and without the answered case'
     uncaptured: [],
     withheld: [],
     noRoute: [],
+    schemaRefusals: [],
     ownerTextReads: [],
     brokenPointers: [],
   };
@@ -868,7 +888,19 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...row, refusedWrites: [], withheld: ["/api/v1/artifacts/art-1/versions/1"] },
       ],
+      "an owner-cases row with its writes refused on the block schema": [
+        RunRow,
+        {
+          ...row,
+          refusedWrites: [],
+          schemaRefusals: [{ method: "POST", path: write.path, refusal: "unclosed-typed-block" }],
+        },
+      ],
       "an owner-cases row with no refusedWrites record": [RunRow, row],
+      "an owner-cases row with no schemaRefusals record": [
+        RunRow,
+        { ...without(row, "schemaRefusals"), refusedWrites: [] },
+      ],
       "an owner-cases row with no withheld record": [
         RunRow,
         { ...without(row, "withheld"), refusedWrites: [] },
@@ -889,9 +921,17 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...row, refusedWrites: [without(refused, "reason")] },
       ],
+      "a write refused on the block schema with no refusal": [
+        RunRow,
+        { ...row, refusedWrites: [], schemaRefusals: [{ method: "POST", path: write.path }] },
+      ],
       "an owner-walk row with a refusedWrites record": [
         RunRow,
         { ...SCORED_ROW, refusedWrites: [] },
+      ],
+      "an owner-walk row with a schemaRefusals record": [
+        RunRow,
+        { ...SCORED_ROW, schemaRefusals: [] },
       ],
       "an owner-walk row with an ownerTextReads record": [
         RunRow,
@@ -906,6 +946,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "an owner-cases row with its refused writes",
     "an owner-cases row with none",
     "an owner-cases row with its withheld reads",
+    "an owner-cases row with its writes refused on the block schema",
   ]);
 });
 

@@ -21,6 +21,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
+import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
@@ -88,6 +89,11 @@ const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
 const plantedToken = `ghp_${randomBytes(18).toString("hex")}`;
 const escapedToken = plantedToken.replace(/^g/, "\\u0067");
 const wordBoundedPlantedShape = /\bghp_[A-Za-z0-9]{36}\b/;
+/** The repository's block schema file, which the fixture's stage reads as the case's commit's. */
+const repositorySchema = new URL(
+  "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json",
+  import.meta.url
+);
 
 function fixture(task = "Decide the next action.") {
   const dir = fresh();
@@ -104,6 +110,8 @@ function fixture(task = "Decide the next action.") {
         fetches.push(commits);
         await mkdir(directory);
       },
+      blockSchema: async (_commit: string, _directory: string) =>
+        readFile(repositorySchema, "utf8"),
       async dispatch(_: unknown, paths: readonly string[]) {
         return {
           answers: paths.map((route) =>
@@ -179,6 +187,83 @@ test("rebuild refuses a case of another repository", async () => {
     rebuild({ ...kase, issue: { ...kase.issue, repository } }, dir, {}, deps)
   ).rejects.toThrow(repository);
   expect(fetches).toEqual([]);
+});
+
+// Catches: a bundle that holds no block schema, so its replay judges the run's writes by today's
+// file and answers a run's read of Dispatch's schema route 404; one that holds the repository's file
+// or another commit's rather than the case's commit's; a case's own read of that route (an
+// override) replaced by the commit's file; or a case staged with a schema read that holds no block
+// schema. Dispatch's answer: GET /api/v1/schema/blocks serves the schema it holds
+// (api/route_api_v1_schema_blocks+get.go, pmdoc.SchemaJSON), the file its build embeds
+// (pmdoc/schema.go blockSchemaJSON).
+test("rebuild stages the case's block schema: its own read of the schema route, else the file at its commit", async () => {
+  const { dir, deps, objects } = fixture();
+  const atCommit = JSON.stringify({ version: 2, types: [{ name: "callout", attributes: {} }] });
+  const asked: string[][] = [];
+  let served: { status: number; body: string } | undefined;
+  await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      async blockSchema(commit, directory) {
+        asked.push([commit, path.basename(directory)]);
+        return atCommit;
+      },
+      async runJobs(object) {
+        await runStagedCase(
+          stagedObject(objects, object),
+          path.join(dir, "run"),
+          {},
+          async (_cwd, agent) => {
+            const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
+            served = { status: response.status, body: await response.text() };
+          },
+          checkout
+        );
+      },
+    }
+  );
+  expect(asked).toEqual([[kase.commit, "repository"]]);
+  expect(served).toEqual({ status: 200, body: atCommit });
+
+  const own = fixture();
+  const captured = JSON.stringify({ version: 1, types: [{ name: "ask", attributes: {} }] });
+  let staged: StagedCase | undefined;
+  await rebuild(
+    {
+      ...kase,
+      world: { ...kase.world, dispatch: [{ path: BLOCK_SCHEMA_ROUTE, body: captured }] },
+    },
+    own.dir,
+    {},
+    {
+      ...own.deps,
+      async blockSchema(): Promise<never> {
+        throw new Error("the stage read the commit's schema of a case that holds its own");
+      },
+      async runJobs(object) {
+        staged = StagedCase.parse(JSON.parse(stagedObject(own.objects, object)));
+      },
+    }
+  );
+  expect(staged?.dispatch.filter((read) => read.path === BLOCK_SCHEMA_ROUTE)).toEqual([
+    { path: BLOCK_SCHEMA_ROUTE, status: 200, contentType: "application/json", body: captured },
+  ]);
+
+  const broken = fixture();
+  const refused = await rebuild(
+    kase,
+    broken.dir,
+    {},
+    {
+      ...broken.deps,
+      blockSchema: async () => JSON.stringify({ version: 1 }),
+    }
+  ).catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(Error);
+  expect(broken.uploads).toEqual([]);
 });
 
 test("rebuild reads Dispatch as of the case's time", async () => {
@@ -1875,7 +1960,7 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   ]);
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
-  expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami"]);
+  expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami", BLOCK_SCHEMA_ROUTE]);
   expect(JSON.parse(textOf(answers.get(plansRoute)) ?? "")).toMatchObject({
     issues: [{ issue: "DEMO-5" }],
   });
@@ -1936,7 +2021,11 @@ test.each([
       mode === "query" ? `${boardRoute}?${atTheCut}` : boardRoute
     );
     expect(uploads).toHaveLength(1);
-    expect(staged?.dispatch.map((read) => read.path)).toEqual([...planningReads, "/api/v1/whoami"]);
+    expect(staged?.dispatch.map((read) => read.path)).toEqual([
+      ...planningReads,
+      "/api/v1/whoami",
+      BLOCK_SCHEMA_ROUTE,
+    ]);
     expect(record).toEqual([
       { case: input.id, event: "dispatch", result: "uncaptured", path: boardRoute, reason: code },
       { case: input.id, event: "scan", result: "clean" },
@@ -1983,6 +2072,7 @@ test("rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TI
   expect(timedOut.staged?.dispatch.map((read) => read.path)).toEqual([
     ...planningReads,
     "/api/v1/whoami",
+    BLOCK_SCHEMA_ROUTE,
   ]);
   expect(timedOut.record).toEqual([
     {

@@ -10,6 +10,7 @@ import {
 } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { BLOCK_SCHEMA_ROUTE, REPOSITORY_BLOCK_SCHEMA } from "./block-schema";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { applyOps, openerId, splitBlocks } from "./markdown-blocks";
@@ -97,8 +98,8 @@ const Refusal = z.looseObject({
 });
 
 /** What a write's answer was: its status and JSON body, whether the stand-in answered it as
- *  Dispatch does, the Idempotency-Key it named back, the one the write sent, and the block
- *  pointers it named that Dispatch would refuse. */
+ *  Dispatch does, the Idempotency-Key it named back, the one the write sent, the block pointers
+ *  it named that Dispatch would refuse, and the refusal on the block schema it named. */
 type Sent = {
   status: number;
   body: unknown;
@@ -106,6 +107,7 @@ type Sent = {
   key: string | null;
   sentKey: string;
   brokenPointers: readonly string[] | undefined;
+  schemaRefusal: string | undefined;
 };
 
 /** The writes sent so far, which give each its own Idempotency-Key. */
@@ -142,6 +144,7 @@ async function send(
     key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
     sentKey,
     brokenPointers: outcome.brokenPointers,
+    schemaRefusal: outcome.schemaRefusal,
   };
 }
 
@@ -323,6 +326,8 @@ test("replay writes give each filing the next key of its project, then a spare k
 
 const blocks = (markdown: string) =>
   splitBlocks(markdown).map((text, index) => ({ id: `b${index}`, markdown: text }));
+/** The typed blocks the repository's schema declares, which a case that stages none takes. */
+const declared = REPOSITORY_BLOCK_SCHEMA.names;
 const joined = (result: { blocks: { markdown: string }[] }) =>
   result.blocks.map((block) => block.markdown).join("\n\n");
 
@@ -350,14 +355,18 @@ test("replay writes apply doc-edit ops to a document's top-level blocks", () => 
     ":::check{#c-one}\nThe check.\n\nMore.\n:::",
     "The last rule.",
   ]);
-  const result = applyOps(start, [
-    { op: "replace", find: "first rule", with: "first rule, kept" },
-    { op: "insert", after: "block:b1", markdown: "A new rule.\n\nAnother." },
-    { op: "delete", block: "b4" },
-    { op: "move", block: "b0", after: "end" },
-    { op: "retype", block: "b3", type: "check", attributes: { run: "bun test" } },
-    { op: "replace", find: "first rule, kept", with: "first rule, kept" },
-  ]);
+  const result = applyOps(
+    start,
+    [
+      { op: "replace", find: "first rule", with: "first rule, kept" },
+      { op: "insert", after: "block:b1", markdown: "A new rule.\n\nAnother." },
+      { op: "delete", block: "b4" },
+      { op: "move", block: "b0", after: "end" },
+      { op: "retype", block: "b3", type: "check", attributes: { run: "bun test" } },
+      { op: "replace", find: "first rule, kept", with: "first rule, kept" },
+    ],
+    declared
+  );
   expect(joined(result)).toBe(
     [
       "The first rule, kept.",
@@ -370,11 +379,11 @@ test("replay writes apply doc-edit ops to a document's top-level blocks", () => 
   );
   expect(result.unchanged).toEqual([5]);
   const twice = blocks("A rule.\n\nA rule again.\n");
-  const ambiguous = refusalOf(() => applyOps(twice, [{ op: "delete", find: "A rule" }]));
+  const ambiguous = refusalOf(() => applyOps(twice, [{ op: "delete", find: "A rule" }], declared));
   expect(ambiguous.status).toBe(409);
   expect(undeclared("POST", "/api/v1/artifacts/art-1/edits", ambiguous)).toEqual([]);
   expect(ambiguous.body.code).toBe("TARGET_AMBIGUOUS");
-  expect(joined(applyOps(twice, [{ op: "delete", find: "A rule", occurrence: 1 }]))).toBe(
+  expect(joined(applyOps(twice, [{ op: "delete", find: "A rule", occurrence: 1 }], declared))).toBe(
     "A rule.\n\n again."
   );
   for (const [ops, code] of [
@@ -384,7 +393,7 @@ test("replay writes apply doc-edit ops to a document's top-level blocks", () => 
     [[{ op: "replace", find: "A rule." }], "INVALID_OP"],
     [[{ op: "split" }], "INVALID_OP"],
   ] as const) {
-    expect(refusalOf(() => applyOps(twice, ops)).body.code).toBe(code);
+    expect(refusalOf(() => applyOps(twice, ops, declared)).body.code).toBe(code);
   }
 });
 
@@ -840,5 +849,288 @@ test("the stand-in keeps the pointers an answered write named on its line of dis
   expect(lines.map((line) => ("brokenPointers" in line ? line.brokenPointers : "none"))).toEqual([
     [missing, outside],
     "none",
+  ]);
+});
+
+/** The words Dispatch's answer of a text its parse refuses begins with (docs/tree.go
+ *  uploadedInput, pmdoc.ErrSchema). Each refusal below is `{code, error}`, the body of every
+ *  refusal api/server.go writeError answers (errorBody), which the OpenAPI document declares as
+ *  each route's `default` answer. */
+const notAProofDocument = "markdown is not a Proof document: outside Proof schema: ";
+const uploadRoute = "/api/v1/issues/DEMO-21/artifacts";
+
+/** `content` uploaded through `writes` as DEMO-21's `name`, whatever the stand-in answers. */
+const upload = (writes: ReplayWrites, content: string, name = "plan.md") =>
+  send(writes, "POST", uploadRoute, { name, content, actor });
+
+/** Whether the run's writes hold a document of DEMO-21 of `slug`. */
+const holds = (writes: ReplayWrites, slug: string) =>
+  writes.read(`/api/v1/issues/DEMO-21/artifacts/${slug}`, new URLSearchParams()) !== undefined;
+
+/** A check block of id `id`. */
+const check = (id: string, text = "The check.") => `:::check{#${id}}\n${text}\n:::`;
+
+// Catches: a text that names one block id on two blocks stored, as an upload or as an edit's
+// insert, where Dispatch refuses it, refused with another status, code or words, or stored in
+// part. Dispatch's answer: pmdoc/block_ids.go RepeatedBlockID, which pmdoc/parse.go
+// parseForWriteHolding makes an ErrSchema refusal of a new document's text; docs/tree.go
+// uploadedInput names it ErrInvalidMarkdown and api/handler_errors.go writeHandlerError answers it
+// 400 INVALID_MARKDOWN (api/testdata/text-refusals.json, "a block id named on two blocks"). An
+// insert that names an id the document holds is refused after its splice, docs/edits.go
+// applyOperation `insert` (RepeatedBlockID, ErrInvalidOp on `markdown`), which writeHandlerError
+// answers 400 INVALID_OP.
+test("a write that names one block id on two blocks is refused as Dispatch refuses it", async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const twice = await upload(writes, `# Plan\n\n${check("c1")}\n\n${check("c1", "Again.")}\n`);
+  const repeated =
+    'block id "c1" would name two blocks; give one of them another id, or omit {#c1} to have one minted';
+  expect([twice.status, twice.body, twice.schemaRefusal]).toEqual([
+    400,
+    { code: "INVALID_MARKDOWN", error: `${notAProofDocument}${repeated}` },
+    "repeated-block-id",
+  ]);
+  expect(holds(writes, "plan-md")).toBe(false);
+  const plan = await uploaded(writes, `# Plan\n\n${check("c1")}\n`);
+  const edits = `/api/v1/artifacts/${plan.id}/edits`;
+  const inserted = await send(writes, "POST", edits, {
+    ops: [{ op: "insert", after: "end", markdown: check("c1", "Again.") }],
+    actor,
+  });
+  expect([inserted.status, inserted.body, inserted.schemaRefusal]).toEqual([
+    400,
+    {
+      code: "INVALID_OP",
+      error: `operation 0: invalid document operation field "markdown": ${repeated}`,
+    },
+    "repeated-block-id",
+  ]);
+  expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+    markdown: `# Plan\n\n${check("c1")}\n`,
+    version: 1,
+  });
+});
+
+// Catches: a `:::` line Dispatch reads as no typed block (a Pandoc fenced div, an opening line whose
+// attributes it cannot read) stored, where Dispatch refuses the text, or refused with another
+// status, code or words; such a line refused inside a fenced code block, where it is code; or a
+// filing whose spec holds one given its key, which Dispatch leaves untaken. Dispatch's answer:
+// pmdoc/directive.go unsupportedDirectiveParser opens on the line, and unsupportedDirectiveReason
+// names it malformedDirectiveReason; pmdoc/refusals.go blockRefusal makes that an ErrSchema
+// refusal, docs/tree.go uploadedInput names it ErrInvalidMarkdown, and api/handler_errors.go
+// writeHandlerError answers it 400 INVALID_MARKDOWN, a spec's as an upload's (api/issue_create.go,
+// docs/mutation.go SeedText).
+test("a malformed ::: line is refused as Dispatch refuses it, and one in code is not", async () => {
+  const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] });
+  const malformed = {
+    code: "INVALID_MARKDOWN",
+    error: `${notAProofDocument}typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported`,
+  };
+  for (const content of [
+    "# Plan\n\n::: note\nA Pandoc div.\n:::\n",
+    '# Plan\n\n:::plan_task{id=t1 steps="implementer reviewer"}\nOn Claude.\n:::\n',
+  ]) {
+    const sent = await upload(writes, content);
+    expect([sent.status, sent.body, sent.schemaRefusal]).toEqual([
+      400,
+      malformed,
+      "malformed-directive",
+    ]);
+  }
+  expect(holds(writes, "plan-md")).toBe(false);
+  const quoted = await uploaded(writes, "# Plan\n\n```md\n::: note\nA Pandoc div.\n:::\n```\n");
+  expect(quoted.schemaRefusal).toBeUndefined();
+  const child = { project: "DEMO", title: "A child", actor };
+  const spec = await send(writes, "POST", "/api/v1/issues", { ...child, spec: "::: note\n:::\n" });
+  expect([spec.status, spec.body, spec.schemaRefusal]).toEqual([
+    400,
+    malformed,
+    "malformed-directive",
+  ]);
+  const filed = await send(writes, "POST", "/api/v1/issues", child);
+  expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
+});
+
+// Catches: a typed block no line closes stored at the top level of a text, as an upload or an
+// edit's insert, where Dispatch refuses it, or refused with another status, code or words.
+// Dispatch's answer: pmdoc/refusals.go typedDirectiveRefusal refuses a typed block at the
+// document's level that is not Closed (pmdoc/directive.go typedDirectiveParser.Continue closes one
+// at a line of at least its colons); an upload answers it 400 INVALID_MARKDOWN (docs/tree.go
+// uploadedInput, api/handler_errors.go writeHandlerError), an insert 400 INVALID_OP on its
+// `markdown` (docs/edits.go applyOperation `insert`, parseFragmentInput, invalidMarkdownOp).
+test("a typed block left open at the top level is refused as Dispatch refuses it", async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const open = await upload(
+    writes,
+    '# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n'
+  );
+  expect([open.status, open.body, open.schemaRefusal]).toEqual([
+    400,
+    {
+      code: "INVALID_MARKDOWN",
+      error: `${notAProofDocument}typed block "plan_task" is unclosed at document level`,
+    },
+    "unclosed-typed-block",
+  ]);
+  expect(holds(writes, "plan-md")).toBe(false);
+  const inserted = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
+    ops: [{ op: "insert", after: "end", markdown: ":::check{#c1}\nThe check.\n" }],
+    actor,
+  });
+  expect([inserted.status, inserted.body, inserted.schemaRefusal]).toEqual([
+    400,
+    {
+      code: "INVALID_OP",
+      error: `operation 0: invalid document operation field "markdown": ${notAProofDocument}typed block "check" is unclosed at document level`,
+    },
+    "unclosed-typed-block",
+  ]);
+  expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
+    markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
+    version: 1,
+  });
+});
+
+// Catches: a typed block of a type the schema does not declare stored, as an upload or a retype,
+// where Dispatch refuses it, or refused with other words than Dispatch's, which name the types the
+// schema declares, or a retype to it refused for its block first. Dispatch's answer:
+// pmdoc/refusals.go typedDirectiveRefusal refuses it naming pmdoc/schema.go typedBlockNames (the
+// words pmdoc/typed_blocks_test.go holds for this schema), answered 400 INVALID_MARKDOWN as above;
+// pmdoc/retype.go RetypeBlock refuses a retype to it (ErrUnknownBlockType) before it looks its
+// block up, which docs/edits.go applyOperation `retype` answers 400 INVALID_OP on its `type`.
+test("a typed block of a type the schema does not declare is refused as Dispatch refuses it", async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const note = await upload(writes, "# Notes\n\n:::note{#n1}\nA note.\n:::\n", "notes.md");
+  expect([note.status, note.body, note.schemaRefusal]).toEqual([
+    400,
+    {
+      code: "INVALID_MARKDOWN",
+      error: `${notAProofDocument}unknown typed block "note" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)`,
+    },
+    "undeclared-block-type",
+  ]);
+  expect(holds(writes, "notes-md")).toBe(false);
+  const retyped = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
+    ops: [{ op: "retype", block: "nowhere", type: "note" }],
+    actor,
+  });
+  expect([retyped.status, retyped.body, retyped.schemaRefusal]).toEqual([
+    400,
+    {
+      code: "INVALID_OP",
+      error:
+        'operation 0: invalid document operation field "type": outside Proof schema: unknown typed block "note"',
+    },
+    "undeclared-block-type",
+  ]);
+});
+
+// Catches: a case's writes judged by the repository's block schema rather than the one its bundle
+// holds (the stage's read of Dispatch's schema route, block-schema.ts): a type the case's schema
+// lacks and today's declares taken, a type only the case's declares refused, or the pointers of an
+// attribute only the case's declares left unread. Dispatch's answer: the schema it held at the
+// case's time decides (pmdoc/schema.go typedBlock and typedBlockNames, which pmdoc/refusals.go
+// typedDirectiveRefusal reads), and pmdoc.CheckBlockPointers reads that schema's pointer
+// attributes (pmdoc/pointers.go).
+test("a case's writes are judged by the block schema its bundle holds", async () => {
+  const caseSchema = {
+    version: 9,
+    types: [
+      ...REPOSITORY_BLOCK_SCHEMA.names
+        .filter((name) => name !== "decision")
+        .map((name) => ({ name, attributes: {} })),
+      { name: "legacy_note", attributes: { cites: { kind: "block[]", targets: ["requirement"] } } },
+    ],
+  };
+  const decision = "# Notes\n\n:::decision{#d1}\nWe keep it.\n:::\n";
+  const gone = "dispatch://DEMO-21/spec#b-r-gone";
+  const note = `# Notes\n\n:::legacy_note{#n1 cites="${gone}"}\nOn the rule.\n:::\n`;
+  const atCommit = new ReplayWrites([...capture, capturedAnswer(BLOCK_SCHEMA_ROUTE, caseSchema)], {
+    at,
+  });
+  const refused = await upload(atCommit, decision, "decision.md");
+  expect([refused.status, refused.body]).toEqual([
+    400,
+    {
+      code: "INVALID_MARKDOWN",
+      error: `${notAProofDocument}unknown typed block "decision" (known types: ask, callout, check, legacy_note, plan_role, plan_task, reading, requirement)`,
+    },
+  ]);
+  const taken = await upload(atCommit, note, "note.md");
+  expect([taken.status, taken.brokenPointers]).toEqual([201, [gone]]);
+  const today = new ReplayWrites(capture, { at });
+  expect((await upload(today, decision, "decision.md")).status).toBe(201);
+  expect((await upload(today, note, "note.md")).schemaRefusal).toBe("undeclared-block-type");
+});
+
+// Catches: a list whose items stand apart (a loose list) split at each blank line into blocks of
+// its own, so that the blocks read lists each item and an edit anchored on an item lands inside
+// the list where Dispatch lands it after the list; a list that follows a text line read as that
+// line's block; or a list continued by an item of another marker. Dispatch's answer: goldmark's
+// parser/list.go listParser.Continue, which pmdoc/parse.go blockParsers reads with, continues a
+// list across a blank line and opens its next item at an item of its marker
+// (ast.List.CanContinue), and closes it at any other line below its items' text; an item holding
+// text interrupts a paragraph (pmdoc/empty_item_guard.go emptyItemGuard); and docs/edits.go
+// applyOperation `insert` lands a paragraph anchored in a list at the document-level boundary of
+// the block holding its anchor, after the whole list (ValidDocument.BlockBoundary).
+test("a loose list is one block, and an edit anchored on one of its items lands after it", async () => {
+  expect(
+    splitBlocks("The steps:\n- One.\n\n- Two.\n\n  More of two.\n* Three.\n\nAfter.\n")
+  ).toEqual(["The steps:", "- One.\n\n- Two.\n\n  More of two.", "* Three.", "After."]);
+  const writes = new ReplayWrites(capture, { at });
+  const plan = await uploaded(
+    writes,
+    "# Plan\n\n- One.\n\n- Two.\n\n- Three.\n\nAfter the list.\n"
+  );
+  expect(listedBlocks(writes, plan.id).map(([type]) => type)).toEqual([
+    "heading",
+    "bullet_list",
+    "paragraph",
+  ]);
+  const inserted = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [{ op: "insert", after: "Two.", markdown: "Next." }],
+    actor,
+  });
+  expect(inserted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+  expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+    markdown: "# Plan\n\n- One.\n\n- Two.\n\n- Three.\n\nNext.\n\nAfter the list.\n",
+  });
+});
+
+// Catches: a write the stand-in answered with Dispatch's refusal on the block schema kept on its
+// line of dispatch-writes.jsonl without the refusal, or as a write the stand-in refused, or a line
+// of a write it stored given one.
+test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal on the block schema it answered", async () => {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: new ReplayWrites(capture, { at }),
+  });
+  try {
+    for (const content of ["# Plan\n\n::: note\n:::\n", "# Plan\n"]) {
+      await fetch(new URL(uploadRoute, server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "plan.md", content, actor }),
+      });
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => ReplayWriteLine.parse(JSON.parse(line)));
+  expect(
+    lines.map((line) => [
+      "answered" in line && line.answered,
+      "status" in line && line.status,
+      "schemaRefusal" in line ? line.schemaRefusal : "none",
+    ])
+  ).toEqual([
+    [true, 400, "malformed-directive"],
+    [true, 201, "none"],
   ]);
 });

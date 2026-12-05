@@ -2,14 +2,16 @@
  * A markdown text as Dispatch reads it in top-level blocks, and the doc-edit ops applied to those
  * blocks (docs/edits.go applyOperation): what the replay stand-in's answered writes hold of a
  * document (replay-writes.ts), the one fence rule every reader of this directory uses
- * (`fenceOpener`, `closesFence`), and the typed blocks a text holds at any depth (`typedBlocks`).
- * Each reader here reads a typed block's opening line with @legion/envoy-client's typedOpenerAt,
- * that package's one copy of Dispatch's reader of the line (`typedOpenerOn`), and ends a typed
- * block where Dispatch ends it (`closesContainer`).
+ * (`fenceOpener`, `closesFence`), the typed blocks a text holds at any depth (`typedBlocks`), and
+ * the refusals of a write's text Dispatch makes on its block schema (`textRefusal`). Each reader
+ * here reads a typed block's opening line with @legion/envoy-client's typedOpenerAt, that
+ * package's one copy of Dispatch's reader of the line (`typedOpenerOn`), ends a typed block where
+ * Dispatch ends it (`closesContainer`), and ends a list where goldmark does (`listEnd`).
  */
 import { randomUUID } from "node:crypto";
 import { typedBlockIdAttribute } from "@legion/contracts";
 import { type TypedOpener, typedOpenerAt } from "@legion/envoy-client/typed-block-opener";
+import type { SchemaRefusal } from "./scored-runs-contracts";
 
 type Json = Record<string, unknown>;
 
@@ -75,7 +77,7 @@ function indentWidth(line: string, from = 0): number {
 
 /** A list item's marker as goldmark reads it (parser/list.go parseListItem): at most 3 spaces, a
  *  bullet, or 1 to 9 digits and `.` or `)`, then a space, a tab or the line's end. */
-const LIST_MARKER = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?=[ \t]|$)/;
+const LIST_MARKER = /^ {0,3}(?:([-*+])|(\d{1,9})([.)]))(?=[ \t]|$)/;
 /** A thematic break, which goldmark reads before a list item. */
 const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 /** An ATX heading, which is one line. */
@@ -83,51 +85,98 @@ const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 /** A line of a block quote. */
 const QUOTE = /^ {0,3}>/;
 
-/** The list item `line` opens, as goldmark reads it: the column its text starts at (parser/list.go
- *  calcListOffset: past the marker and 1 to 4 columns of white space, or 1 column past the marker
- *  where more stand there or no text follows), whether no text follows the marker, and the number
- *  an ordered item starts at. */
-function listItem(
-  line: string
-): { readonly text: number; readonly empty: boolean; readonly start?: number } | undefined {
+/** A list item as goldmark reads its line (parser/list.go parseListItem, calcListOffset): the
+ *  column its text starts at (past the marker and 1 to 4 columns of white space, or 1 column past
+ *  the marker where more stand there or no text follows), whether no text follows the marker, its
+ *  marker (the bullet, or the `.` or `)` after an ordered item's number), which a list continues
+ *  with alone (ast.List.CanContinue), and the number an ordered item starts at. */
+type ListItem = {
+  readonly text: number;
+  readonly empty: boolean;
+  readonly marker: string;
+  readonly start?: number;
+};
+
+/** The list item `line` opens, as goldmark reads it (ListItem), or undefined. */
+function listItem(line: string): ListItem | undefined {
   if (THEMATIC_BREAK.test(line)) return undefined;
-  const marker = LIST_MARKER.exec(line);
-  if (marker === null) return undefined;
-  const end = marker[0].length;
+  const found = LIST_MARKER.exec(line);
+  if (found === null) return undefined;
+  const end = found[0].length;
   const empty = line.slice(end).trim() === "";
   const gap = indentWidth(line, end);
   const text = end + (empty || gap > 4 ? 1 : gap);
-  return marker[1] === undefined ? { text, empty } : { text, empty, start: Number(marker[1]) };
+  const bullet = found[1];
+  return bullet === undefined
+    ? { text, empty, marker: found[3] ?? "", start: Number(found[2]) }
+    : { text, empty, marker: bullet };
+}
+
+/** Whether `item` opens a list on a line that would otherwise continue a paragraph: it holds text
+ *  and, ordered, starts at 1 (goldmark's listParser.Open, pmdoc's emptyItemGuard). */
+function interruptsParagraph(item: ListItem): boolean {
+  return !item.empty && (item.start ?? 1) === 1;
 }
 
 /**
  * The index past the last line of a block of text that starts at line `start` (a paragraph, a
- * heading, a list, a block quote, a table): the next blank line, or the line before it on which
- * Dispatch opens a typed block or a fenced code block at the top level. Either can interrupt a
- * paragraph (pmdoc/directive.go typedDirectiveParser.CanInterruptParagraph, and goldmark's fenced
- * code parser, which pmdoc/parse.go blockParsers reads with), and a heading is one line, so a line
- * that opens one (typedOpenerOn, fenceOpener) opens it at the top level wherever no open block
- * takes the line. A list takes each line indented as far as its last item's text (goldmark's
- * listItemParser.Continue), and a fenced code block that opens there takes its lines to its
- * closing fence; a line of text below that column continues the paragraph open in the item, and
- * any other line ends the list. A list item interrupts a paragraph only where it holds text and,
- * ordered, starts at 1 (goldmark's listParser.Open, pmdoc's emptyItemGuard).
+ * heading, a block quote, a table), or of a list that starts there: the next blank line, or the
+ * line before it on which Dispatch opens a block at the top level. A typed block or a fenced code
+ * block can interrupt a paragraph (pmdoc/directive.go typedDirectiveParser.CanInterruptParagraph,
+ * and goldmark's fenced code parser, which pmdoc/parse.go blockParsers reads with), as a list item
+ * that interruptsParagraph does, and a heading is one line, so a line that opens one opens it at
+ * the top level wherever no open block takes the line. A list (listEnd) is a block of its own.
  */
 function textEnd(lines: readonly string[], start: number): number {
   const first = lines[start] ?? "";
-  let item = listItem(first);
-  // A fenced code block open in the list's last item; and whether a paragraph is open, in that
-  // item or at the top level, which a line of text continues.
-  let fence: string | undefined;
-  let paragraph =
-    item === undefined
-      ? !ATX_HEADING.test(first) && !THEMATIC_BREAK.test(first) && indentWidth(first) < 4
-      : !item.empty;
+  const item = listItem(first);
+  if (item !== undefined) return listEnd(lines, start, item);
+  // Whether a paragraph is open, which a line of text continues.
+  let paragraph = !ATX_HEADING.test(first) && !THEMATIC_BREAK.test(first) && indentWidth(first) < 4;
   for (let at = start + 1; at < lines.length; at++) {
     const line = lines[at] ?? "";
     if (line.trim() === "") return at;
+    const marker = listItem(line);
+    if (marker !== undefined && (!paragraph || interruptsParagraph(marker))) return at;
+    if (typedOpenerOn(line) !== undefined || fenceOpener(line) !== undefined) return at;
+    if (ATX_HEADING.test(line) || THEMATIC_BREAK.test(line) || QUOTE.test(line)) {
+      paragraph = QUOTE.test(line);
+    } else if (!paragraph) {
+      paragraph = indentWidth(line) < 4;
+    }
+  }
+  return lines.length;
+}
+
+/**
+ * The index past the last line of the list whose first item `first` opens at line `start`, as
+ * goldmark ends it (parser/list.go listParser.Continue and list_item.go listItemParser.Continue,
+ * which pmdoc/parse.go blockParsers reads with). The list takes each line indented as far as its
+ * last item's text, and a fenced code block that opens there takes its lines to its closing
+ * fence; an item of its marker (ast.List.CanContinue) opens its next item; and a blank line ends
+ * none of it, so a list whose items stand apart, a loose list, is one block. A line of text below
+ * that column continues the paragraph open in the last item, where one is open and no blank line
+ * stands before it. Any other line ends the list: after blank lines, the list ends at the first
+ * of them, and so it does where its last item holds nothing (goldmark's
+ * emptyListItemWithBlankLines) for every line but its next item.
+ */
+function listEnd(lines: readonly string[], start: number, first: ListItem): number {
+  let item = first;
+  // Whether the last item holds anything yet; a fenced code block open in it; whether a paragraph
+  // is open in it, which a line of text continues; and the first of the blank lines just read.
+  let held = !item.empty;
+  let fence: string | undefined;
+  let paragraph = held;
+  let blank: number | undefined;
+  for (let at = start + 1; at < lines.length; at++) {
+    const line = lines[at] ?? "";
+    if (line.trim() === "") {
+      blank ??= at;
+      if (fence === undefined) paragraph = false;
+      continue;
+    }
     const indent = indentWidth(line);
-    if (item !== undefined && indent >= item.text) {
+    if ((blank === undefined || held) && indent >= item.text) {
       const inner = indent - item.text < 4 ? line.replace(/^[ \t]+/, "") : undefined;
       if (fence !== undefined) {
         if (inner !== undefined && closesFence(inner, fence)) fence = undefined;
@@ -136,28 +185,33 @@ function textEnd(lines: readonly string[], start: number): number {
         fence = inner === undefined ? undefined : fenceOpener(inner);
         paragraph = fence === undefined;
       }
+      held = true;
+      blank = undefined;
       continue;
     }
     fence = undefined;
     const marker = listItem(line);
-    if (
-      marker !== undefined &&
-      (item !== undefined || !paragraph || (!marker.empty && (marker.start ?? 1) === 1))
-    ) {
+    if (marker !== undefined && marker.marker === item.marker) {
       item = marker;
-      paragraph = !marker.empty;
+      held = !marker.empty;
+      paragraph = held;
+      blank = undefined;
       continue;
     }
-    if (typedOpenerOn(line) !== undefined || fenceOpener(line) !== undefined) return at;
-    if (ATX_HEADING.test(line) || THEMATIC_BREAK.test(line) || QUOTE.test(line)) {
-      item = undefined;
-      paragraph = QUOTE.test(line);
-    } else if (!paragraph) {
-      item = undefined;
-      paragraph = indent < 4;
-    }
+    if (blank !== undefined) return blank;
+    // A line on which no block opens continues the paragraph open in the last item (goldmark's
+    // lazy continuation); a list item opens on it only where it interruptsParagraph.
+    const opens =
+      marker === undefined
+        ? ATX_HEADING.test(line) ||
+          QUOTE.test(line) ||
+          THEMATIC_BREAK.test(line) ||
+          typedOpenerOn(line) !== undefined ||
+          fenceOpener(line) !== undefined
+        : interruptsParagraph(marker);
+    if (!paragraph || opens) return at;
   }
-  return lines.length;
+  return blank ?? lines.length;
 }
 
 /** The index past the last line of the top-level block that starts at line `start`: a fenced code
@@ -188,22 +242,31 @@ function frontMatterEnd(lines: readonly string[]): number {
   return lines[0] === "---" ? lines.indexOf("---", 1) + 1 : 0;
 }
 
-/** A text's top-level blocks, each its markdown as written. */
-export function splitBlocks(markdown: string): string[] {
-  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
-  const blocks: string[] = [];
+/** The top-level blocks of a text's `lines` past its front matter, each by the index of its first
+ *  line and the index past its last (blockEnd). */
+function topLevelBlocks(lines: readonly string[]): { start: number; end: number }[] {
+  const blocks: { start: number; end: number }[] = [];
   let at = frontMatterEnd(lines);
-  if (at > 0) blocks.push(lines.slice(0, at).join("\n"));
   while (at < lines.length) {
     if ((lines[at] ?? "").trim() === "") {
       at++;
       continue;
     }
     const end = blockEnd(lines, at);
-    blocks.push(lines.slice(at, end).join("\n"));
+    blocks.push({ start: at, end });
     at = end;
   }
   return blocks;
+}
+
+/** A text's top-level blocks, each its markdown as written. */
+export function splitBlocks(markdown: string): string[] {
+  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const front = frontMatterEnd(lines);
+  return [
+    ...(front > 0 ? [lines.slice(0, front).join("\n")] : []),
+    ...topLevelBlocks(lines).map(({ start, end }) => lines.slice(start, end).join("\n")),
+  ];
 }
 
 /**
@@ -243,6 +306,140 @@ export function typedBlocks(markdown: string): TypedOpener[] {
   return found;
 }
 
+/** pmdoc.ErrSchema's words, which begin each refusal its parse and its tree operations make. */
+const OUTSIDE_SCHEMA = "outside Proof schema: ";
+
+/** The words Dispatch puts before the reason it refuses a write's text for (docs/tree.go
+ *  uploadedInput names pmdoc's ErrSchema refusal ErrInvalidMarkdown): an upload's and a filing's
+ *  400 INVALID_MARKDOWN answer says them, and so does an edit's 400 INVALID_OP answer of an
+ *  operation whose markdown the parse refuses (docs/edits.go invalidMarkdownOp). */
+export const NOT_A_PROOF_DOCUMENT = `markdown is not a Proof document: ${OUTSIDE_SCHEMA}`;
+
+/** pmdoc/directive.go malformedDirectiveReason. */
+const MALFORMED_DIRECTIVE =
+  "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
+
+/** A refusal of a write's text that the stand-in makes as Dispatch does (textRefusal): its kind,
+ *  and pmdoc's words for it, which Dispatch's answer says after NOT_A_PROOF_DOCUMENT. */
+export type TextRefusal = { readonly kind: SchemaRefusal; readonly reason: string };
+
+/** pmdoc/block_ids.go RepeatedBlockID's words for a block id `id` a write would give two blocks. */
+export function repeatedBlockId(id: string): string {
+  return `block id ${JSON.stringify(id)} would name two blocks; give one of them another id, or omit {${typedBlockIdAttribute(id)}} to have one minted`;
+}
+
+/** A block quote's marker, and the space after it, which goldmark's blockquote parser takes. */
+const QUOTE_MARKER = /^ {0,3}> ?/;
+
+/** The text a block opens on in `line`, as pmdoc's parsers read the line past its containers'
+ *  prefixes (typedDirectiveParser.Open, unsupportedDirectiveParser.Open): past each block quote's
+ *  `>`, with `items` each list item's marker too, and at most 3 spaces; undefined where 4 or more
+ *  columns stand before it, which indented code or a paragraph's line holds. */
+function blockText(line: string, items = false): string | undefined {
+  let rest = line;
+  for (;;) {
+    const quote = QUOTE_MARKER.exec(rest);
+    if (quote !== null) {
+      rest = rest.slice(quote[0].length);
+      continue;
+    }
+    const item = items ? LIST_MARKER.exec(rest) : null;
+    if (item === null) break;
+    rest = rest.slice(item[0].length);
+    rest = indentWidth(rest) <= 4 ? rest.replace(/^[ \t]+/, "") : rest.slice(1);
+  }
+  const text = rest.replace(/^ {0,3}/, "");
+  return /^[ \t]/.test(text) ? undefined : text;
+}
+
+/**
+ * The first refusal Dispatch's parse of a write's text makes, of the four the stand-in makes, or
+ * undefined: `markdown` read as pmdoc.ParseForWrite reads it (pmdoc/parse.go parseForWriteHolding),
+ * against `declared`, the typed blocks the case's block schema declares (block-schema.ts `names`),
+ * and `held`, how many blocks of each id the document the text replaces holds (blockIdCounts; none
+ * for a new document or a fragment an edit writes). Its block refusals come first, in document
+ * order (pmdoc/refusals.go refuseBlocks), each a pmdoc.ErrSchema:
+ * - `malformed-directive`: a line that opens with `:::` where a block can open (blockText), outside
+ *   code, that is neither a typed block's opening line Dispatch reads (typedOpenerOn) nor `:::`
+ *   alone, nor the line that closes the typed block around it (pmdoc/directive.go
+ *   unsupportedDirectiveParser, unsupportedDirectiveReason, malformedDirectiveReason);
+ * - `unclosed-typed-block`: a typed block at the top level that no line closes
+ *   (pmdoc/refusals.go typedDirectiveRefusal);
+ * - `undeclared-block-type`: a typed block of a type `declared` does not name (typedDirectiveRefusal,
+ *   which names the types the schema declares, sorted, pmdoc/schema.go typedBlockNames).
+ * Then `repeated-block-id`: the first id its typed blocks name, in document order, on more blocks
+ * than one and than `held` (pmdoc/block_ids.go RepeatedBlockID). The text is read by this module's
+ * rules: its top-level blocks (topLevelBlocks), the lines of a typed block read by the same rule
+ * through the line that closes it (closesContainer), and a fenced code block's lines passed over. A
+ * line holding its text 4 or more columns in is passed over, so such a line that continues a
+ * paragraph, which Dispatch refuses too, is not refused, nor is a list item's own line that opens
+ * with `:::` past its marker; every line refused here is one Dispatch refuses.
+ */
+export function textRefusal(
+  markdown: string,
+  declared: readonly string[],
+  held: ReadonlyMap<string, number> = new Map()
+): TextRefusal | undefined {
+  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const malformed: TextRefusal = { kind: "malformed-directive", reason: MALFORMED_DIRECTIVE };
+  const undeclared = (name: string): TextRefusal => ({
+    kind: "undeclared-block-type",
+    reason: `unknown typed block ${JSON.stringify(name)} (known types: ${declared.join(", ")})`,
+  });
+  let refusal: TextRefusal | undefined;
+  // Reads lines `start` to `end`; the line at `start` stands at the top level where `top` says so.
+  const read = (start: number, end: number, top: boolean): void => {
+    let at = start;
+    while (at < end && refusal === undefined) {
+      const line = lines[at] ?? "";
+      const colons = CONTAINER.exec(line)?.[1]?.length;
+      if (colons !== undefined) {
+        const opener = typedOpenerOn(line);
+        const next = Math.min(blockEnd(lines, at), end);
+        const closed = next - 1 > at && closesContainer(lines[next - 1] ?? "", colons);
+        if (opener === undefined) refusal = malformed;
+        else if (top && at === start && !closed)
+          refusal = {
+            kind: "unclosed-typed-block",
+            reason: `typed block ${JSON.stringify(opener.name)} is unclosed at document level`,
+          };
+        else if (!declared.includes(opener.name)) refusal = undeclared(opener.name);
+        else read(at + 1, closed ? next - 1 : next, false);
+        at = next;
+        continue;
+      }
+      const fence = fenceOpener(blockText(line, true) ?? "");
+      if (fence !== undefined) {
+        do at++;
+        while (at < end && !closesFence(blockText(lines[at] ?? "", true) ?? "", fence));
+        at++;
+        continue;
+      }
+      const text = blockText(line);
+      if (text?.startsWith(":::")) {
+        const opener = typedOpenerAt(text, 0);
+        if (opener !== undefined && !declared.includes(opener.name))
+          refusal = undeclared(opener.name);
+        else if (opener === undefined && text !== ":::") refusal = malformed;
+      }
+      at++;
+    }
+  };
+  for (const { start, end } of topLevelBlocks(lines)) {
+    read(start, end, true);
+    if (refusal !== undefined) return refusal;
+  }
+  const ids = typedBlocks(markdown).flatMap(({ id }) =>
+    id === undefined || id === "" ? [] : [id]
+  );
+  const written = new Map<string, number>();
+  for (const id of ids) written.set(id, (written.get(id) ?? 0) + 1);
+  const repeated = ids.find((id) => (written.get(id) ?? 0) > Math.max(1, held.get(id) ?? 0));
+  return repeated === undefined
+    ? undefined
+    : { kind: "repeated-block-id", reason: repeatedBlockId(repeated) };
+}
+
 /** One top-level block of a document: its id and its markdown. */
 export type HeldBlock = { readonly id: string; readonly markdown: string };
 
@@ -250,6 +447,22 @@ export type HeldBlock = { readonly id: string; readonly markdown: string };
  *  the line (typedOpenerOn), if any. */
 export function openerId(markdown: string): string | undefined {
   return typedOpenerOn(markdown.split("\n", 1)[0] ?? "")?.id;
+}
+
+/** How many of `blocks`, a document's top-level blocks, and of the typed blocks inside them name
+ *  each block id, as pmdoc/block_ids.go blockIDCounts counts a tree's: each top-level block's id,
+ *  and the id of each typed block a block's text holds below its own opening line (typedBlocks). */
+export function blockIdCounts(blocks: readonly HeldBlock[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  const count = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const block of blocks) {
+    count(block.id);
+    const openers = typedBlocks(block.markdown);
+    for (const { id } of openerId(block.markdown) === undefined ? openers : openers.slice(1)) {
+      if (id !== undefined && id !== "") count(id);
+    }
+  }
+  return counts;
 }
 
 /** A block's type as Dispatch's block read names it: a typed block's name, its opening line read
@@ -280,12 +493,26 @@ export function joinBlocks(blocks: readonly HeldBlock[]): string {
 }
 
 /** Dispatch's refusal of an edit batch, which writes nothing: the status and the body it answers
- *  the edit with. */
+ *  the edit with, and the kind of a refusal of the edit's text (TextRefusal) where it is one. */
 export class EditRefused extends Error {
-  readonly answer: { readonly status: number; readonly body: Json };
-  constructor(status: number, code: string, error: string, extra: Json = {}) {
+  readonly answer: {
+    readonly status: number;
+    readonly body: Json;
+    readonly schemaRefusal?: SchemaRefusal;
+  };
+  constructor(
+    status: number,
+    code: string,
+    error: string,
+    extra: Json = {},
+    schemaRefusal?: SchemaRefusal
+  ) {
     super(`Dispatch refuses the edit: ${status}`);
-    this.answer = { status, body: { code, error, ...extra } };
+    this.answer = {
+      status,
+      body: { code, error, ...extra },
+      ...(schemaRefusal === undefined ? {} : { schemaRefusal }),
+    };
   }
 }
 
@@ -389,15 +616,52 @@ function typedOpener(type: string, id: string, attributes: Json): string {
  * blocks): `replace` (find, with), `insert` (markdown before or after start, end, `block:<id>` or
  * a quote), `delete` (block or find), `move` (block before or after an anchor) and `retype` (block
  * to type with attributes). A refusal (`EditRefused`) refuses the batch, which writes nothing; a
- * table edit (`delete_row`, `delete_column`) is not applied (`EditNotApplied`).
+ * table edit (`delete_row`, `delete_column`) is not applied (`EditNotApplied`). The text an op
+ * writes is judged as Dispatch judges it under `declared`, the typed blocks the case's block schema
+ * declares (block-schema.ts `names`), each refusal 400 INVALID_OP naming the op's field
+ * (ErrInvalidOp) and the kind of refusal (TextRefusal): an insert's markdown and a replace's `with`
+ * outside code are refused where Dispatch's parse refuses them (textRefusal; applyOperation's
+ * parseFragmentInput and applyReplace's ParseFragmentHolding, named by invalidMarkdownOp), then
+ * where a block id they name stands on two blocks of the document they leave and on more than it
+ * stood on before (pmdoc.RepeatedBlockID after the insert's splice, and refuseWrittenBlocks after
+ * the replace); a retype to a type `declared` does not name is refused before its block is looked
+ * up (pmdoc/retype.go RetypeBlock, ErrUnknownBlockType, which applyOperation names the field
+ * `type`).
  */
 export function applyOps(
   start: readonly HeldBlock[],
-  ops: readonly EditOp[]
+  ops: readonly EditOp[],
+  declared: readonly string[]
 ): { readonly blocks: HeldBlock[]; readonly unchanged: number[]; readonly written: string[] } {
   let blocks = [...start];
   const unchanged: number[] = [];
   const written: string[] = [];
+  const refused = (index: number, field: string, kind: SchemaRefusal, reason: string) =>
+    new EditRefused(
+      400,
+      "INVALID_OP",
+      `operation ${index}: invalid document operation field ${JSON.stringify(field)}: ${reason}`,
+      {},
+      kind
+    );
+  // The refusal of `text`, which op `index` writes in `field`, by Dispatch's parse.
+  const parsed = (index: number, field: string, text: string) => {
+    const refusal = textRefusal(text, declared);
+    if (refusal !== undefined)
+      throw refused(index, field, refusal.kind, `${NOT_A_PROOF_DOCUMENT}${refusal.reason}`);
+  };
+  // The refusal of a block id `text` names on two of `next`, the blocks the op leaves, and on
+  // more of them than of `blocks`.
+  const repeated = (index: number, field: string, text: string, next: readonly HeldBlock[]) => {
+    const named = typedBlocks(text).flatMap(({ id }) =>
+      id === undefined || id === "" ? [] : [id]
+    );
+    if (named.length === 0) return;
+    const live = blockIdCounts(blocks);
+    const left = blockIdCounts(next);
+    const id = named.find((each) => (left.get(each) ?? 0) > Math.max(1, live.get(each) ?? 0));
+    if (id !== undefined) throw refused(index, field, "repeated-block-id", repeatedBlockId(id));
+  };
   ops.forEach((op, index) => {
     const before = joinBlocks(blocks);
     const occurrence = typeof op.occurrence === "number" ? op.occurrence : undefined;
@@ -408,6 +672,9 @@ export function applyOps(
         const replacement = stringOf(op.with);
         if (replacement === undefined) throw invalidOp(index, "replace takes with");
         const { index: at, at: offset, block } = locate(blocks, find, occurrence);
+        // A match in code is replaced by the text as code, which no parse reads (codeReplacement).
+        const code = blockType(block.markdown) === "code_block";
+        if (!code) parsed(index, "with", replacement);
         const changed = `${block.markdown.slice(0, offset)}${replacement}${block.markdown.slice(offset + find.length)}`;
         const [first, ...rest] = splitBlocks(changed);
         const replaced =
@@ -417,7 +684,9 @@ export function applyOps(
                 { id: block.id, markdown: first },
                 ...rest.map((markdown) => ({ id: openerId(markdown) ?? randomUUID(), markdown })),
               ];
-        blocks = [...blocks.slice(0, at), ...replaced, ...blocks.slice(at + 1)];
+        const next = [...blocks.slice(0, at), ...replaced, ...blocks.slice(at + 1)];
+        if (!code) repeated(index, "with", replacement, next);
+        blocks = next;
         written.push(...replaced.map((entry) => entry.markdown));
         break;
       }
@@ -425,8 +694,11 @@ export function applyOps(
         const markdown = stringOf(op.markdown);
         if (!markdown) throw invalidOp(index, "insert takes markdown");
         const position = anchorAt(blocks, op, index);
+        parsed(index, "markdown", markdown);
         const inserted = newBlocks(markdown);
-        blocks = [...blocks.slice(0, position), ...inserted, ...blocks.slice(position)];
+        const next = [...blocks.slice(0, position), ...inserted, ...blocks.slice(position)];
+        repeated(index, "markdown", markdown, next);
+        blocks = next;
         written.push(...inserted.map((entry) => entry.markdown));
         break;
       }
@@ -472,6 +744,13 @@ export function applyOps(
         const type = stringOf(op.type);
         if (!id) throw invalidOp(index, "retype takes block");
         if (!type) throw invalidOp(index, "retype takes type");
+        if (!declared.includes(type))
+          throw refused(
+            index,
+            "type",
+            "undeclared-block-type",
+            `${OUTSIDE_SCHEMA}unknown typed block ${JSON.stringify(type)}`
+          );
         const block = blocks.find((entry) => entry.id === id);
         if (block === undefined) {
           throw new EditRefused(404, "TARGET_NOT_FOUND", `block ${id} not found`);

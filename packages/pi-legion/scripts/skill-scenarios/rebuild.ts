@@ -15,6 +15,7 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
+import { BLOCK_SCHEMA_FILE, BLOCK_SCHEMA_ROUTE, stagedBlockSchema } from "./block-schema";
 import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
 import {
   append,
@@ -232,7 +233,9 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
 /** The Job's trusted step reads `task` to check the case's role and moment against its row;
  * `runStagedCase` hands it to the launcher only when `world.task` is `stored`. `withheld` names
  * each read the stage held out of `dispatch` under the rule bet-992 (bet-992.ts withheldRead),
- * which the replay answers as uncaptured and logs as withheld. */
+ * which the replay answers as uncaptured and logs as withheld. `dispatch` holds the case's block
+ * schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts); a bundle staged before the
+ * stage put it there holds none, and its replay takes the repository's. */
 export const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,
@@ -273,6 +276,9 @@ type DispatchCapture = { answers: CapturedRead[]; uncaptured: UncapturedRead[] }
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
+   *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
+  blockSchema: (commit: string, directory: string) => Promise<string>;
   dispatch: (
     env: Environment,
     paths: readonly string[],
@@ -491,6 +497,23 @@ export async function rebuild(
       }
       dispatch = [...byPath.values()];
     }
+    // The case's block schema, which the replay's answered writes are refused on and a run's read
+    // of Dispatch's schema route is answered with (block-schema.ts): the case's own read of that
+    // route where it holds one, which only an override can be, since the route keeps no history
+    // and the capture refuses it; else the schema file at the case's commit. The bundle holds it, so
+    // the run reads no git for it; one that holds no block schema refuses the case.
+    if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
+      dispatch = [
+        ...dispatch,
+        {
+          path: BLOCK_SCHEMA_ROUTE,
+          status: 200,
+          contentType: "application/json",
+          body: await deps.blockSchema(input.commit, repository),
+        },
+      ];
+    }
+    stagedBlockSchema(dispatch);
     // The rule bet-992 (bet-992.ts) comes before the session store is read and before the scan: a
     // case it refuses is not staged, whatever the scan would answer.
     const refusal = bet992Refusal(dispatch, input.dispatchReads);
@@ -1225,6 +1248,8 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
+    blockSchema: (commit, repository) =>
+      caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     scan: (file) => {
