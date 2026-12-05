@@ -19,9 +19,9 @@
  * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
  * while the loads run, so no row's data changes under them.
  *
- * It is the measurement of c-redraw-once, not a row of the browser lane: twenty loads of seven
- * views, eight seconds each, are about twenty minutes. So it runs only when
- * `DISPATCH_E2E_COLD_LOADS` names how many loads each view makes, alone and in Chromium:
+ * It is a measurement, not a row of the browser lane: twenty loads of seven views, eight seconds
+ * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
+ * loads each view makes, alone and in Chromium:
  *
  *   DISPATCH_E2E_COLD_LOADS=20 bunx playwright test --config e2e/playwright.config.ts \
  *     --project=chromium --workers=1 e2e/inbox-cold-loads.e2e.ts
@@ -41,7 +41,21 @@ import { asSession, seedAgentThread, seedCommentThread, THREAD_SESSION } from ".
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
 
-const LOADS = Number(process.env.DISPATCH_E2E_COLD_LOADS ?? 0);
+/** How many cold loads each view makes: `DISPATCH_E2E_COLD_LOADS`, a whole number above 0 written
+ *  in decimal digits alone, or 0 where it is unset or empty, which skips the rows. Any other text
+ *  is refused as this module loads, rather than read as `NaN` or as a fraction. */
+function coldLoadCount(): number {
+  const requested = process.env.DISPATCH_E2E_COLD_LOADS;
+  if (requested === undefined || requested === "") return 0;
+  if (/^[1-9][0-9]*$/.test(requested)) return Number(requested);
+  throw new Error(
+    "DISPATCH_E2E_COLD_LOADS must be a whole number above 0 written in digits alone, such as 20, " +
+      `or unset, not ${JSON.stringify(requested)}. Leave it unset to skip the cold loads, or set ` +
+      "it to the number of cold loads each view makes."
+  );
+}
+
+const LOADS = coldLoadCount();
 const CLONE = process.env.DISPATCH_E2E_COLD_LOAD_CLONE === "1";
 /** How long each load is recorded for, from the navigation's start. */
 const RECORD_MS = 8_000;
@@ -52,8 +66,9 @@ const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
 
-/** The views R2 names: the Inbox, each type's filter, and the old Replies address. Each one lands
- *  on the Inbox's own address, `/`, with its type in the query, or with no type for `/`. */
+/** The Inbox's views: the Inbox, each type's filter, and the old Replies address, which goes to
+ *  `/?type=reply`. Each one lands on the Inbox's own address, `/`, with its type in the query, or
+ *  with no type for `/`. */
 const VIEWS: readonly { path: string; type: InboxRowType | undefined }[] = [
   { path: "/", type: undefined },
   { path: "/?type=reply", type: "reply" },
@@ -423,7 +438,8 @@ async function coldLoad(
 test.skip(LOADS < 1, "Set DISPATCH_E2E_COLD_LOADS to the number of cold loads of each view");
 
 for (const view of VIEWS) {
-  // SLOW(>=2s): the seed of fifty rows, then twenty cold loads of eight seconds each.
+  // SLOW(>=2s): the seed of fifty rows, then DISPATCH_E2E_COLD_LOADS cold loads of eight seconds
+  // each.
   test(`a cold load of ${view.path} draws each painted element once`, async ({
     browser,
   }, testInfo) => {
