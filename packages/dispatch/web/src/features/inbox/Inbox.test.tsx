@@ -12772,9 +12772,7 @@ describe("the Dismissed window", () => {
         const bar = screen.getByRole("toolbar", { name: "Selected rows" });
         // The phone bar extends below the page's header clearance, as a wrapped bar does.
         bar.getBoundingClientRect = () =>
-          phone
-            ? new DOMRect(0, 56, 800, 450)
-            : new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
+          phone ? new DOMRect(0, 56, 800, 450) : new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
         await scrollDismissed(scroller, 0);
         expect(rowIds()).not.toContain(marked);
         if (phone) {
