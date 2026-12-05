@@ -267,11 +267,13 @@ func TestScanSpecifiersDeclaredName(t *testing.T) {
 
 // TestScanSpecifiersLineStart reads the token that starts a line as TypeScript 5.9.3 does. A "!"
 // there is a prefix one: the type of an as expression before it ends, and in a type the "{" after
-// it opens an object type. as and satisfies there are names, not operators, at which a type can
-// end; a "<" there ends the type of an as expression, and compares where no type argument list
-// closes after it (y as const, then < b and a line whose "||" no type holds); and in or
-// instanceof after a name is an operator, whose "{" opens an object literal. Each import after it
-// is a call.
+// it opens an object type. So are a "++" and a "--" there, before an operand (TypeScript reads
+// no postfix one after a line break), after which a "/" starts a regular expression, also after a
+// type argument list that the line break ends. as and satisfies there are names, not operators, at
+// which a type can end; a "<" there ends the type of an as expression, and compares where no type
+// argument list closes after it (y as const, then < b and a line whose "||" no type holds); and in
+// or instanceof after a name is an operator, whose "{" opens an object literal. Each import after
+// it is a call.
 func TestScanSpecifiersLineStart(t *testing.T) {
 	const probe = `a < b || c > /'/.test(s) ? import("./real") : 0 // '` + "\n"
 	const regex = `/'/.test(s); import("./real"); //'` + "\n"
@@ -287,6 +289,9 @@ func TestScanSpecifiersLineStart(t *testing.T) {
 		{"as_type_name", "y as\nas\nimport(\"./real\")\n"},
 		{"less_than_after_as_type", "y as const\n< b\n" + probe},
 		{"in_after_declare", "declare\nin {} / 2 + import(\"./real\") / '/'\n"},
+		{"prefix_increment", "x\n++ " + regex},
+		{"prefix_decrement", "x\n-- " + regex},
+		{"prefix_increment_after_type_arguments", "const v = new C<?(string)>\n++ /'/.test(s) ? import(\"./real\") : 0 // '\n"},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
@@ -296,16 +301,21 @@ func TestScanSpecifiersLineStart(t *testing.T) {
 // TestScanSpecifiersConditionalTypeArguments reads a "?" or ":" between a "<" and a ">" as
 // TypeScript 5.9.3 does: outside every bracket of a type argument list, a ":" comes only in a
 // conditional type, after its extends and "?", and a "?" that is no type's only there too
-// (TestScanSpecifiersNullableTypeArguments holds the types). So in a < b ? 1 : 2 > c and in
-// { k: a < b, c: d > e } the "<" and ">" compare and the "/" after ">" starts a regular
-// expression, while f<A extends B ? C : D>(1) holds type arguments, after whose call a "/"
-// divides. Each import is a call.
+// (TestScanSpecifiersNullableTypeArguments holds the types). So in a < b ? 1 : 2 > c, in
+// a < b ? c > d and in { k: a < b, c: d > e } the "<" and ">" compare and the "/" after ">"
+// starts a regular expression, while f<A extends B ? C : D>(1) holds type arguments, after whose
+// call a "/" divides. After a "." or "?." extends is a member's name, which starts no conditional
+// type, so a < b.extends ? c : d > e compares too. Each import is a call.
 func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 	rows := []struct {
 		name string
 		src  string
 	}{
 		{"ternary_comparison", `const q = a < b ? 1 : 2 > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"ternary_with_comparison", `const v = a < b ? c > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"},
+		{"member_extends", `const v = a < b.extends ? c : d > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"optional_member_extends", `const v = a < b?.extends ? c : d > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"member_extends_with_comparison", `const v = a < b.extends ? c > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"},
 		{"object_literal_comparison", `const o = { k: a < b, c: d > /'/.test(s) ? import("./real") : 0 } // '` + "\n"},
 		{"conditional_type_argument", `const v = f<A extends B ? C : D>(1) / 2 + import("./real") / '/'` + "\n"},
 	}
@@ -315,11 +325,16 @@ func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 }
 
 // TestScanSpecifiersNullableTypeArguments reads a "?" type in a type argument list as TypeScript
-// 5.9.3 does: a "?" where a type starts is a type of its own (?string, or ? alone), and one on a
-// type's line before a ">", a "," or a conditional type's ":" is that type's (string?), also in a
-// nested list, after an array or a tuple, in a union, and in a conditional type's branches. Each
-// list holds type arguments, which end the expression at the line break, so the "/" that starts
-// the next line divides and the import after it is a string's text. Where a "?" is a ternary's
+// 5.9.3 does: a "?" where a type starts is a type of its own (?string, or ? alone): after the
+// list's "<", a "," of it or of a nested list, a "|" or "&", a conditional type's extends, "?" or
+// ":", a function type's "=>", a type parameter's "=", a type predicate's is, a template literal
+// type's "${", a prefix "!" or "?" ("??" is two), and a type operator (keyof, readonly, unique);
+// a type starts after a tuple's "..." too (-1 there).
+// One on a type's line before a ">", a "," or a conditional type's ":" or extends, or before the
+// end of a template literal type's substitution, is that type's (string?), also in a nested list,
+// after an array or a tuple, in a union, and in a conditional type's branches. Each list holds
+// type arguments, which end the expression at the line break, so the "/" that starts the next line
+// divides and the import after it is a string's text. Where a "?" is a ternary's
 // (a < b ? c : d > e), the list ends at it: the "<" and ">" compare, the "/" after ">" starts a
 // regular expression, and the import after it is a call.
 func TestScanSpecifiersNullableTypeArguments(t *testing.T) {
@@ -337,12 +352,170 @@ func TestScanSpecifiersNullableTypeArguments(t *testing.T) {
 		{"tuple", "const v = f<[string, number]?>"},
 		{"conditional_true_type", "const v = f<A extends B ? C? : D>"},
 		{"conditional_false_type", "const v = f<A extends B ? C : D?>"},
+		{"after_comma", "const v = f<string, ?number>"},
+		{"after_union", "const v = f<string | ?number>"},
+		{"after_intersection", "const v = f<string & ?number>"},
+		{"nested_list_leading", "const v = f<Map<?string, number>>"},
+		{"conditional_extends_type", "const v = f<A extends ?B ? C : D>"},
+		{"conditional_true_type_leading", "const v = f<A extends B ? ?C : D>"},
+		{"conditional_false_type_leading", "const v = f<A extends B ? C : ?D>"},
+		{"function_return_type", "const v = f<() => ?string>"},
+		{"type_parameter_default", "const v = f<<T = ?string>() => T>"},
+		{"rest_element_number", "const v = f<[...-1]?>"},
+		{"template_head", "const v = f<`a${?string}`>"},
+		{"template_middle", "const v = f<`a${string}b${?string}`>"},
+		{"prefix_bang", "const v = f<!?string>"},
+		{"double_question", "const v = f<?(??-1)>"},
+		{"keyof", "const v = f<keyof ?T>"},
+		{"readonly", "const v = f<readonly ?T>"},
+		{"unique", "const v = f<unique ?T>"},
+		{"predicate", "const v = f<(x: any) => x is ?string>"},
+		{"asserts_predicate", "const v = f<(x: any) => asserts x is ?string>"},
+		{"this_predicate", "const v = f<() => this is ?string>"},
+		{"this_predicate_alone", "const v = f<this is ?string>"},
+		{"trailing_before_comma", "const v = f<string?, number>"},
+		{"trailing_before_extends", "const v = f<A? extends B ? C : D>"},
+		{"template_tail_trailing", "const v = f<`a${string?}`>"},
+		{"template_middle_trailing", "const v = f<`a${string?}b${number}`>"},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireNoSpecifier(t, "src/a.ts", tc.line+"\n"+probe) })
 	}
 	t.Run("ternary", func(t *testing.T) {
 		requireOneSpecifier(t, "src/a.ts", "const v = a < b ? c : d >\n"+probe, transform.FormImportCall)
+	})
+}
+
+// TestScanSpecifiersTypeListEnds reads a type argument list as TypeScript 5.9.3 does: the list
+// ends at a token that TypeScript's type grammar never holds where it stands, so its "<" compares,
+// and a "?" before that token is a ternary's or one in an expression's type. Such a token is an
+// operator no type holds ("/", "++", "--", "?.", a "-" or "*" after a type, a "+", "??" or "*"
+// after a type in a parenthesized type, a token other than a number after a "-"), a "..." outside
+// a tuple, a "=" other than a type parameter's default, a "=>" after no ")", a ">" in a bracket
+// that no "<" in it opened, and after a type: as or satisfies, a "(", a literal or a template
+// (after a line break too), a name other than extends after a ">", a "." after a bracket, and a
+// "[" on a new line; a list with no "?" ends there too (a < g<T>(x) > e). The tokens after a "{"
+// in a template literal type's substitution are read as before ({} | c(d) is no substitution).
+// No type starts at a "?" after a "-" (b - unique ?), after a postfix "!" (b! ?), or after a keyof
+// that a prefix "!" or typeof makes a name (!keyof ?, typeof keyof ?), and in an indexed access a
+// "?" that is neither postfix nor a conditional type's ends the list too (c[d ? e : f]). In each
+// row the "<" and ">" compare, the "/" after ">" starts a regular expression, and the import after
+// it is a call.
+func TestScanSpecifiersTypeListEnds(t *testing.T) {
+	// The rest of each row: a ">" that compares, then a regular expression.
+	const tail = ` > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"
+	const regex = ` > /'/.test(s) ? import("./real") : 0 // '` + "\n"
+	rows := []struct {
+		name string
+		src  string
+	}{
+		{"generic_call_without_question", "const v = a < g<T>(x)" + regex},
+		{"minus_without_question", "const v = a < b - c" + regex},
+		{"as_without_question", "const v = a < b as c" + regex},
+		{"string_after_line_break", "const v = a < b\n\"s\"" + regex},
+		{"number_after_line_break", "const v = a < b\n1" + regex},
+		{"object_then_call", "const v = a < keyof ? {} | c(d)" + tail},
+		{"tagged_template_substitution", "const v = a < keyof ? c`a${d}`" + tail},
+		{"comparison_in_parentheses_in_list", "const v = a < b < keyof ? (c > d) >> /'/.test(s) ? import(\"./real\") : 0 : 1 // '\n"},
+		{"comparison_before_index_in_list", "const v = a < b < keyof ? (c > [d]) >> /'/.test(s) ? import(\"./real\") : 0 : 1 // '\n"},
+		{"assignment_in_nested_list", "const v = (a < b, c < d, e = f >> /'/.test(s) ? import(\"./real\") : 0) // '\n"},
+		{"minus_unique", "const v = a < b - unique ? c" + tail},
+		{"prefix_bang_keyof", "const v = a < !keyof ? b" + tail},
+		{"typeof_keyof", "const v = a < typeof keyof ? c" + tail},
+		{"postfix_bang", "const v = a < b! ? c" + tail},
+		{"division", "const v = a < keyof ? c / d" + tail},
+		{"increment", "const v = a < keyof ? c++" + tail},
+		{"decrement", "const v = a < keyof ? c--" + tail},
+		{"optional_chain", "const v = a < keyof ? c?.d" + tail},
+		{"plus_in_parentheses", "const v = a < keyof ? (c + d)" + tail},
+		{"coalesce_in_parentheses", "const v = a < keyof ? (c ?? d)" + tail},
+		{"times_in_parentheses", "const v = a < keyof ? (c * d)" + tail},
+		{"minus_after_type", "const v = a < keyof ? c - d" + tail},
+		{"minus_number_after_type", "const v = a < keyof ? c - 1" + tail},
+		{"minus_before_name", "const v = a < keyof ? -c" + tail},
+		{"times_after_type", "const v = a < keyof ? c * d" + tail},
+		{"spread", `f(a < b, ...keyof ? c > /'/.test(s) ? import("./real") : 0 : 1) // '` + "\n"},
+		{"assignment", `const v = (a < b, c = keyof ? d > /'/.test(s) ? import("./real") : 0 : 1) // '` + "\n"},
+		{"arrow", `const v = (a < b, c => keyof ? d > /'/.test(s) ? import("./real") : 0 : 1) // '` + "\n"},
+		{"comparison_in_parentheses", "const v = a < keyof ? (c > d)" + tail},
+		{"name_after_type_arguments", "const v = a < b < keyof ? c > d" + tail},
+		{"name_after_type_parameters", `const v = a < <T?>x > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"as", `const v = a < b as C? > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"satisfies", `const v = a < b satisfies C? > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"call", "const v = a < keyof ? c(d)" + tail},
+		{"generic_call", `const v = a < g<T?>(x) > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"tagged_template", "const v = a < keyof ? c`t`" + tail},
+		{"member_after_index", "const v = a < keyof ? c[0].d" + tail},
+		{"member_after_parentheses", "const v = a < keyof ? (c).d" + tail},
+		{"index_on_new_line", "const v = a < keyof ? c\n[0]" + tail},
+		{"ternary_in_index", "const v = a < keyof ? c[d ? e : f]" + tail},
+		{"member_extends_in_index", "const v = a < keyof ? c[d.extends ? e : f]" + tail},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
+	}
+}
+
+// TestScanSpecifiersQuestionTypeLists reads type argument lists that hold a "?" type (?A) next to
+// type grammar TypeScript 5.9.3 holds, at none of which the list ends: as as a name after asserts
+// and after a type parameter's const, in or out; a "(" in function(…), in import(…), whose "."
+// goes on, and after a function type's type parameters (<T>(x: T) => T, new <T>() => T); function
+// types, also with a parameter's default, which no parenthesized type holds, where TypeScript
+// tells their "(" from a parenthesized type's by the parameter it holds first (a name, after a
+// modifier or a modifier alone, before a ":", ",", "?" or "="; a binding pattern; a "...")
+// (isUnambiguouslyStartOfFunctionType); extends after a bracket; a "-" before a number and a "*"
+// where a type starts; a nested list, a "-", a "?" type, postfix "?"s and a conditional type in a
+// tuple; a parenthesized union, also with a postfix "?" before its ")", and a postfix "?" before
+// an indexed access's "]"; and an object type in a template literal type's substitution,
+// whose "}" the scan reads as the substitution's end. Each list holds type arguments, which end
+// the expression at the line break, so the "/" that starts the next line divides and the import
+// after it is a string's text; import("./real").T is an import type.
+func TestScanSpecifiersQuestionTypeLists(t *testing.T) {
+	const probe = `/'/.test(s) ? import("./real") : 0 // '` + "\n"
+	rows := []struct {
+		name string
+		line string
+	}{
+		{"asserts_as", "const v = f<?A, (x: any) => asserts as>"},
+		{"const_as", "const v = f<?A, <const as>() => void>"},
+		{"in_as", "const v = f<?A, <in as>() => void>"},
+		{"out_as", "const v = f<?A, <out as>() => void>"},
+		{"jsdoc_function", "const v = f<?A, function(string)>"},
+		{"type_parameters", "const v = f<?A, <T>(x: T) => T>"},
+		{"constructor_type_parameters", "const v = f<?A, new <T>() => T>"},
+		{"parameter_name", "const v = f<?A, (x) => B>"},
+		{"parameter_type", "const v = f<?A, (x: B = 1) => C>"},
+		{"parameters", "const v = f<?A, (x, y = 1) => C>"},
+		{"optional_parameter", "const v = f<?A, (x?, y = 1) => C>"},
+		{"parameter_initializer", "const v = f<?A, (x = 1) => C>"},
+		{"no_parameters", "const v = f<?A, () => C>"},
+		{"rest_parameter", "const v = f<?A, (...x) => C>"},
+		{"parameter_modifier", "const v = f<?A, (public x = 1) => C>"},
+		{"modifier_name", "const v = f<?A, (readonly = 1) => C>"},
+		{"parameter_pattern", "const v = f<?A, ({ a } = {}) => C>"},
+		{"array_parameter_pattern", "const v = f<?A, ([a] = []) => C>"},
+		{"nested_parameter_pattern", "const v = f<?A, ({ a: [b] } = {}) => C>"},
+		{"modifier_object_pattern", "const v = f<?A, (public { a } = {}) => C>"},
+		{"modifier_array_pattern", "const v = f<?A, (public [a] = []) => C>"},
+		{"extends_after_bracket", "const v = f<?A, B[] extends C ? D : E>"},
+		{"negative_number", "const v = f<?A, -1>"},
+		{"all_type", "const v = f<?A, *>"},
+		{"tuple_nested_list", "const v = f<?A, [Map<B, C>]>"},
+		{"tuple_negative_number", "const v = f<?A, [-1]>"},
+		{"tuple_leading", "const v = f<?A, [?string]>"},
+		{"tuple_trailing_before_comma", "const v = f<?A, [string?, number]>"},
+		{"tuple_trailing", "const v = f<?A, [string?]>"},
+		{"tuple_conditional", "const v = f<?A, [B extends C ? D : E]>"},
+		{"parenthesized_union", "const v = f<?A, (B | C)[]>"},
+		{"parenthesized_trailing", "const v = f<?A, (B | C?)>"},
+		{"index_trailing", "const v = f<?A, B[C?]>"},
+		{"template_object_type", "const v = f<?A, `${`${{}[`${B}`]}`}`>"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireNoSpecifier(t, "src/a.ts", tc.line+"\n"+probe) })
+	}
+	t.Run("import_type", func(t *testing.T) {
+		requireOneSpecifier(t, "src/a.ts", "const v = f<?A, import(\"./real\").T>\n"+probe, transform.FormImportType)
 	})
 }
 

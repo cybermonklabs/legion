@@ -61,6 +61,11 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			s.stmtStart = false
 		}
 	case tokPlusPlus, tokMinusMinus:
+		// TypeScript reads no postfix "++" or "--" after a line break: there it is a prefix one,
+		// before an operand.
+		if tok.newLine {
+			s.regexAllowed = true
+		}
 		s.stmtStart = false
 	case tokStar:
 		s.star(tok, prev)
