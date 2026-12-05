@@ -500,6 +500,11 @@ def at_browser(step, job=BROWSER_SHARD):
     return at(job, step, BROWSER_SITE)
 
 
+def at_legs(step, legs):
+    """at_browser of the step of that name in each job of `legs`, in their order."""
+    return ", ".join(at_browser(step, leg) for leg in legs)
+
+
 def browser_report_job(job):
     """The ci.yaml job that makes the report of browser call `job`: `<job>-report`, which needs
     that call."""
@@ -2761,6 +2766,21 @@ BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
+# The first read of each artifact by the id the leg's wait step selected, for an id
+# actions/download-artifact cannot fetch, and the step that fails the leg when the run skipped
+# the artifact's producer: the binaries' in the shard and alone jobs, the dashboard's in all five.
+BROWSER_FETCH_FIRST_STEP = "Download the binaries by its id, first read"
+BROWSER_DASHBOARD_FETCH_FIRST_STEP = "Download the dashboard by its id, first read"
+BROWSER_SKIPPED_BINARIES_STEP = "Fail the leg when the run skipped the binaries job"
+BROWSER_SKIPPED_DASHBOARD_STEP = "Fail the leg when the run skipped the dashboard job"
+BROWSER_BINARIES_LEGS = (BROWSER_SHARD, BROWSER_ALONE)
+BROWSER_DASHBOARD_LEGS = (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL)
+# The wait step of each leg (.github/scripts/wait-in-place.sh): the shard and alone jobs wait for
+# the binaries and the dashboard, the multiprocess, embedder and visual jobs for the dashboard.
+BROWSER_WAIT_BOTH_STEP = "Wait in place for binaries and dashboard"
+BROWSER_WAIT_DASHBOARD_STEP = "Wait in place for dashboard"
+# One name, two steps: the shard job's and the alone job's placement of the binaries.
+BROWSER_PLACE_BINARIES_STEP = "Place the binaries of the attempt that completed"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
@@ -2845,6 +2865,9 @@ TOOL_BUN_BYTE_STEP = "Change the last byte of the installed Bun"
 TOOL_WATCH_STEP = "Start the machine watch over every faulted install"
 # Both jobs name their report step alike, so one constant cites it in both gates.
 TOOL_REPORT_STEP = "Report what this job ran on"
+# Both jobs name their wait step alike too: the step that holds the job on its runner until
+# ci-images has filled the tool copy (.github/scripts/wait-in-place.sh).
+TOOL_WAIT_STEP = "Wait in place for ci-images"
 # The step of the tool-fallback-arm job the reads below cite, beside the fault step that job
 # shares with the one above: the reading of the Bun this runner holds, which the rig makes
 # against the bun-linux-aarch64 row.
@@ -3059,13 +3082,24 @@ def browser_gate(filter, job):
          "`.github/actions/dispatch-browser-report/action.yml#Take the newest attempt of each leg's blob report` "
          f"runs it, in the report action {report_action} runs"),
         (".github/scripts/dispatch-browser-fetch-artifact.sh",
-         f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
-         + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
-                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
-         + " retry the dashboard when the first download did not complete; and "
+         f"{at_legs(BROWSER_SKIPPED_BINARIES_STEP, BROWSER_BINARIES_LEGS)} fail a leg whose binaries job the run "
+         f"skipped, before any request; {at_legs(BROWSER_FETCH_FIRST_STEP, BROWSER_BINARIES_LEGS)} read the "
+         "binaries by the id the leg's wait step selected where actions/download-artifact cannot, and "
+         f"{at_legs(BROWSER_FETCH_STEP, BROWSER_BINARIES_LEGS)} read that id again when the first read did not "
+         f"complete; {at_legs(BROWSER_SKIPPED_DASHBOARD_STEP, BROWSER_DASHBOARD_LEGS)}, "
+         f"{at_legs(BROWSER_DASHBOARD_FETCH_FIRST_STEP, BROWSER_DASHBOARD_LEGS)} and "
+         f"{at_legs(BROWSER_DASHBOARD_FETCH_STEP, BROWSER_DASHBOARD_LEGS)} do the same for the dashboard; and "
          "`.github/scripts/dispatch-browser-leg-check.sh#$script_dir/dispatch-browser-fetch-artifact.sh` "
          f"downloads each shard leg's rows artifact through it, in {at_browser(BROWSER_ROWS_STEP)} and "
          f"{at_browser(BROWSER_ROWS_STEP, BROWSER_ALONE)}"),
+        (".github/scripts/wait-in-place.sh",
+         f"{at_legs(BROWSER_WAIT_BOTH_STEP, BROWSER_BINARIES_LEGS)} run it to hold each leg on its runner until "
+         "this call's binaries and dashboard jobs are ready, and "
+         f"{at_legs(BROWSER_WAIT_DASHBOARD_STEP, (BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))} until its "
+         "dashboard job is; the leg's reads of each artifact take the id it selects"),
+        (".github/scripts/dispatch-browser-place-binaries.sh",
+         f"{at_legs(BROWSER_PLACE_BINARIES_STEP, BROWSER_BINARIES_LEGS)} run it to place the binaries of the "
+         "read that completed and to read the connection limit the binaries job packaged with them"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at(report, BROWSER_REPORT_READ_STEP, CI)} runs its jobs mode over this run's own attempt's "
          "jobs; `.github/actions/dispatch-browser-report/action.yml#Report a refused blob download as a refused read`, "
@@ -3125,7 +3159,8 @@ def browser_gate(filter, job):
         (".github/scripts/gh-read.sh",
          "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the report "
          "job's read of its own attempt's jobs and each leg's reads of the jobs and the artifacts take "
-         "its retry ladder, and the blobs-refused mode makes no request"),
+         "its retry ladder, and the blobs-refused mode makes no request; and each leg's wait step makes "
+         "every read through it (`.github/scripts/wait-in-place.sh#$script_dir/gh-read.sh`)"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),

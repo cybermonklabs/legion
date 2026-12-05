@@ -20,12 +20,15 @@ lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
-Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. Each shard and alone
-leg checks its own blob report and row lists and compares the shard legs' row ids before it ends,
-and every job ends with the ci-ok report step. No job of this file joins the legs' reports: each
-caller's report job runs .github/actions/dispatch-browser-report, which merges them and publishes
-the run's readings, its flake rate among them, and which no verdict waits for
+Go binaries and the dashboard, and every job that runs rows starts beside them and then waits for
+them in place, on its own runner
+([its section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)). The rows run on
+the shards, the three `-alone` projects, the `chromium-bus` project, and the two-process,
+fake-embedder and visual jobs. Each shard and alone leg checks its own blob report and row lists
+and compares the shard legs' row ids before it ends, and every job ends with the ci-ok report
+step. No job of this file joins the legs' reports: each caller's report job runs
+.github/actions/dispatch-browser-report, which merges them and publishes the run's readings, its
+flake rate among them, and which no verdict waits for
 ([its section](#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them)).
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
@@ -77,24 +80,33 @@ figures their jobs count for the rows upload and the report step, were derived b
 ran: each section says what they were read from, and what the full-lane run 47452478870 of the
 pull request that added those steps measured for each.
 
-One step follows another rule: the shard job's browser step, whose budget is a hang guard set
-from the runners' spread rather than from the maximum, because on that step the maximum was a
-verdict on the runner. Its 11 minutes, the maximum plus 15 per cent, cut a leg of run 44985914477
-whose every row had passed, on a runner that ran the same rows 1.75 times slower than another of
-the same minute. Its budget is that factor times the p90 of the measured legs of the lane at its
-leg count, times the worst drift a row-time table up to a week old was measured to give, and
+Two kinds of step follow another rule. One is the shard job's browser step, whose budget is a
+hang guard set from the runners' spread rather than from the maximum, because on that step the
+maximum was a verdict on the runner. Its 11 minutes, the maximum plus 15 per cent, cut a leg of
+run 44985914477 whose every row had passed, on a runner that ran the same rows 1.75 times slower
+than another of the same minute. Its budget is that factor times the p90 of the measured legs of
+the lane at its leg count, times the worst drift a row-time table up to a week old was measured
+to give, and
 [the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
 holds the derivation.
+
+The other is each leg's wait step, "Wait in place for binaries and dashboard" or "Wait in place
+for dashboard". Its budget is a bound and not a measured maximum plus 15 per cent: the longest
+`timeout-minutes` of the jobs it waits for, plus 25 minutes. The job counts it as it counts every
+step budget, so the job's budget is the sum this rule gives its other steps plus the wait's 35 or
+31 minutes ([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)).
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
 runs under the calling job's `permissions:`, and a caller that declares none hands it the
 default GITHUB_TOKEN permissions rather than its own workflow's block (GitHub's
 reusable-workflow reference, "Supported keywords for jobs that call a reusable workflow").
 ci.yaml's dispatch-browser and dispatch-browser-pr jobs each declare what these jobs need:
-`contents: read` for every job's checkout, `actions: read` for each shard and alone leg's reads of
-this run (its own check lists the run's artifacts; its comparison reads this attempt's jobs and
-the artifacts, and downloads the shard legs' row lists) and `checks: write` for the ci-ok report
-every job ends with, which only those two calls turn on. ci.yaml's dispatch-references job and
+`contents: read` for every job's checkout, `actions: read` for every leg's reads of this run (its
+wait step reads the run's jobs and its producers' artifacts, and a read by id downloads the
+artifact that wait selected; each shard and alone leg's own check lists the run's artifacts, and
+its comparison reads this attempt's jobs and the artifacts and downloads the shard legs' row
+lists) and `checks: write` for the ci-ok report every job ends with, which only those two calls
+turn on. ci.yaml's dispatch-references job and
 dispatch-browser-nightly.yaml's dispatch-browser job each declare the first two: neither call
 passes `ci-ok-changes`, so each job's report step skips there and no check is posted.
 
@@ -206,11 +218,27 @@ merge group 45062410823 among them). Fewer bytes shorten a read whose connection
 nothing for one whose connection stops, which is the second read's to end and resume (the
 section on why the second read of the binaries is a script).
 
+The directory holds one more file, connections.txt: the connection limit each stack's Postgres
+must allow. The step "Read the connections each stack's Postgres must allow" reads it with
+`go run ./internal/dispatch/store/cmd/connections`, and the step after it writes it there, since
+the shard and alone jobs' containers have no Go to read it with. It is in the artifact and not a
+job output, for the reason the workflow's comment on that step gives: a leg reads the limit of
+the attempt whose binaries its wait step selected, where a job output is the last attempt's. A
+leg also has no `needs:` on this job, and a job reads the outputs of the jobs it needs alone. Each
+shard and alone leg reads the file back with .github/scripts/dispatch-browser-place-binaries.sh
+([the placement's section](#what-the-shard-job-places-and-what-its-budget-leaves-for-it)).
+
 ## Why the binaries artifact's name holds no run attempt
 
 One name per caller for the whole run, `<job>-binaries`, with no `github.run_attempt` in it: a
 re-run of a run's failed jobs re-runs a shard or an alone leg without this one, and that attempt
 must find the artifact this job uploaded on the attempt before.
+
+Its upload sets `overwrite: true`, as the dashboard job's does, so that a producer that runs
+again in a later attempt replaces its artifact of that name. A leg reads neither artifact by its
+name alone: it reads the id its wait step selected, the artifact created after its producer's
+listed start
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)).
 
 ## Why one job builds the dashboard every lane serves
 
@@ -218,16 +246,18 @@ Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) o
 it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
 legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
 
-The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
-other consumers need only the dashboard. Adding the frontend build after the Go build would
-put both on the path to every shard. A separate job leaves the Go build and the job that fills
-its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
+The dashboard job runs alongside the binaries job, and its consumers start beside both. The
+shard and alone jobs wait in place for both, and the other consumers for the dashboard alone.
+Adding the frontend build after the Go build would put both on the path to every shard. A
+separate job leaves the Go build and the job that fills its cache identical. A queue wait or a
+slow artifact transfer can still delay a consumer.
 
 The archive contains `index.html` and `assets/` at its root, not inside a `dist/` directory.
 The placement step therefore moves the completed download directory whole to
 `packages/dispatch/web/dist`. Unpacking it into `packages/dispatch/web` would scatter the
 bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
-the [same reason as the binaries artifact](#why-the-binaries-artifacts-name-holds-no-run-attempt).
+the [same reason as the binaries artifact](#why-the-binaries-artifacts-name-holds-no-run-attempt),
+and its upload sets `overwrite: true` for the reason that section gives.
 
 It builds the one bundle every lane serves and no second one. The two-process job's two-builds
 step serves a B that is no build of this source: the previous release's web dist, which that job
@@ -261,16 +291,22 @@ This measurement does not guarantee future run times.
 ## What a job that runs rows downloads in place of a dashboard build
 
 The shard, alone, two-process, embedder and visual jobs download the primary dashboard
-instead of running `bun run build:web`. The action writes to
-`packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
+instead of running `bun run build:web`, after their wait step
+([its section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)). Every read takes
+the one artifact id that wait selected. Where the run skipped the dashboard job, the wait gives
+no id, and the step "Fail the leg when the run skipped the dashboard job" fails the leg, naming
+that job, before any request. A first read writes to
+`packages/dispatch/out/dispatch-e2e-dashboard-1`. The second read writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
 `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
 
-The first read uses `actions/download-artifact` and has a two-minute limit. In
-[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
-the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
-If the first read fails, the job has two minutes to read the same caller's artifact from the
-same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
+One first read runs, with a two-minute limit: `actions/download-artifact` with `artifact-ids`
+where the wait's `dashboard_first_read` is `action`, and
+`.github/scripts/dispatch-browser-fetch-artifact.sh` with `--id` where it is `script`. In
+[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205), before the
+wait, the thirteen reads by name took 0–3 seconds each. That run does not measure the rate of
+stalled reads. If the first read fails, the job has two minutes to read the same id again with
+`.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
 outside the served directory: a process that outlives its timeout cannot alter the fallback's
 files. The job moves only the successful attempt's directory into `web/dist`. Its budget
 allows one second for the move, using the shard census's binary placement as a reference.
@@ -498,11 +534,20 @@ each at it. The rows upload and the report step carry none, and are counted at t
 maxima of their nearest kin, the upload of the merged report (3 s) and the ci-ok report step
 (1 s) of the job that made the report before this change
 ([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). So
-2,346 + 240 + 900 + 3 + 1 = 3,490 s, or 58 min 10 s, and the job allows 59 minutes. Its `env:`
-passes that number as JOB_TIMEOUT_MINUTES, which gh-read.sh's waits in the two checks and in the
-report step stay within (check-workflow-files.sh holds the two equal). On the full-lane run
-47452478870 the four took at most 2 s (the rows upload), 6 s (the own check), 4 s (the
-comparison) and 1 s (the report step), each within what the job counts for it.
+2,346 + 240 + 900 + 3 + 1 = 3,490 s, or 58 min 10 s, and the job allowed 59 minutes. On the
+full-lane run 47452478870 the four took at most 2 s (the rows upload), 6 s (the own check), 4 s
+(the comparison) and 1 s (the report step), each within what the job counts for it.
+
+THE WAIT IN PLACE, AFTER THAT. The leg now starts beside the binaries and dashboard jobs and
+waits for them in its step "Wait in place for binaries and dashboard", after the file store's
+two steps. That step carries 35 minutes by the wait's own rule
+([its section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)), and the job
+counts it at that budget: 59 + 35 = 94 minutes. Its `env:` passes that number as
+JOB_TIMEOUT_MINUTES, which gh-read.sh's waits in the two checks and in the report step stay
+within (check-workflow-files.sh holds the two equal). The rest of the sum stands. One of the two
+first reads of each artifact runs, the action's or the script's by id, so the four attempts of 2
+minutes above still bound every read. A step that fails a leg whose producer the run skipped
+fails at once, before any request.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -557,6 +602,63 @@ More legs again would be read the same way. Each leg pays about 112 s of setup (
 browser step) and its own wait for a runner. The browser step's guard is read again at the new
 count, since the drift of the placement is a larger share of a smaller leg.
 
+## How a leg waits in place for the binaries and dashboard jobs
+
+No job that runs rows has a `needs:` on the binaries or the dashboard job. With that `needs:`,
+GitHub created a leg only when the later of its producers ended, and the leg then waited again,
+for a runner. Each leg now starts with the other jobs of the call and does its own setup, every
+step that needs neither producer, such as its checkout, its install and its contracts build. Then
+its step "Wait in place for binaries and dashboard" (shard and alone) or "Wait in place for
+dashboard" (multiprocess, embedder and visual) holds it on its own runner.
+
+The step runs .github/scripts/wait-in-place.sh, whose head gives the whole schedule. It reads the
+run's jobs list (`filter=latest`) and finds each producer by its exact name, such as
+`<job> / binaries`. It then reads each producer that has not ended every 10 s, each read one
+conditional request through gh-read.sh's gh_read_conditional. What the leg does depends on how
+the producer ended:
+
+- Succeeded: the wait lists the artifacts of the producer's name and takes the one that has not
+  expired and was created after the started_at that the jobs list gives the producer. A re-run of
+  failed jobs that carries the producer forward keeps the started_at of the attempt that ran it,
+  so the leg reads that attempt's artifact. A producer that ran again has a later started_at, so
+  the leg reads the artifact of its new run and never the earlier one. The wait writes that
+  artifact's id as `binaries_artifact_id` or `dashboard_artifact_id`, and every read of the
+  artifact takes it.
+- Skipped: the wait writes an empty id and succeeds. The step "Fail the leg when the run skipped
+  the binaries job", or its twin for the dashboard, then fails the leg before any request and
+  names that job: the leg has no build to test.
+- Failed, or cancelled by its own limit: the wait fails within 30 s of that end and names the
+  producer.
+- Cancelled from outside its run, on a merge-group run or on a replacement run that ci.yaml's
+  changes job validated (the input `merge-group-base` carries that group's base): the wait ends
+  within 30 s with the marker of that cancel. It writes `upstream=<producer>` to $GITHUB_OUTPUT
+  and prints `::error::cancelled from outside, upstream: <producer>`. On any other run, such a
+  producer fails the wait as a failed one does.
+
+The wait also writes `binaries_first_read` and `dashboard_first_read`, which name the first read
+of each artifact that runs. It is `action` where the selected id is the highest of every
+artifact of that name the wait read, expired ones included. The pinned actions/download-artifact
+lists a run's artifacts with `latest: true`, which keeps the highest id of each name, so it
+cannot fetch a lower one. Where the id is lower, it is `script`, and
+.github/scripts/dispatch-browser-fetch-artifact.sh reads the artifact by its id in place of the
+action.
+
+Every step after the wait that runs under `always()` or `failure()` also requires
+`steps.wait.outcome == 'success'`, except the ci-ok report step that ends the job. A leg whose wait
+failed ran no row, so it has nothing to upload, check or compare, and its wait is its one failed
+step, whose log names the producer.
+
+THE WAIT STEP'S BUDGET. The wait step's `timeout-minutes` does not follow the rule of this
+file's head, the measured maximum plus 15 per cent. It is a bound: the longest `timeout-minutes`
+of the producers the leg waits for, plus 25 minutes. A producer's own limit bounds its run, and
+25 minutes is above the longest wait for a runner that a review of 2026-12-04 measured for a
+build job, 23.5 minutes over 423 binaries and dashboard jobs. So a shard or alone leg waits at
+most max(10, 6) + 25 = 35 minutes, and a multiprocess, embedder or visual leg 6 + 25 = 31. The
+wait's own limit ends 10 s before the step's (STEP_TIMEOUT_MINUTES), so a producer that has not
+ended by then fails the wait by name before the runner cancels the step. Each job counts the
+wait at its budget, beside the sum the head's rule gives its other steps, and each job's section
+below gives its own total.
+
 ## What the shard job downloads in place of a Go build
 
 What the binaries job built, in place of this job's own actions/setup-go
@@ -568,6 +670,15 @@ binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and th
 of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
 e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
 along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
+
+WHICH BUILD, AND WHICH READ. The leg reads the `<job>-binaries` artifact its wait step selected,
+by its id, and no other: the one the binaries job's listed run made
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)). Where the
+run skipped the binaries job, the wait gives no id, and the step "Fail the leg when the run
+skipped the binaries job" fails the leg, naming that job, before any request. One first read
+runs: actions/download-artifact with `artifact-ids`, or the script of the section after this one
+with `--id`, as the wait's `binaries_first_read` says. The second read is that script, with the
+same id.
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -611,21 +722,27 @@ address with curl: an attempt whose connection stays under 1 MiB a second for 10
 after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
 digest before it is unzipped. Each attempt prints its bytes, its speed and the TCP segments
 the leg retransmitted during it, so the next stall says whether the connection was silent or
-slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
-one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
-its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
+slow. Its first read stays actions/download-artifact wherever that action can fetch the id the
+leg's wait step selected, and it reads in seconds on all but about one leg in a thousand. The
+script runs in the step's 2 minutes, with the same directory of its own as the action's attempt,
+and reads the artifact the first read took: that id, under the name `<job>-binaries`, given the
+calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
 rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
-own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
-of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
-id was not the newest by `created_at`), so the script takes that same one and reads its address,
-size and digest from it.
+own build's binaries. A re-run uploads them again under the same name, and an id does not follow
+the time of its upload: run 45306887784 held three by its attempt 3, and the highest id was not
+the newest by `created_at`. So the script reads the id the wait selected by the producer's
+listed start, and reads its address, size and digest from that artifact's record.
 
 ## What the shard job places, and what its budget leaves for it
 
-The census the job's budget is read from counts this step, at its maximum of 1 s (the
-shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
+The step runs .github/scripts/dispatch-browser-place-binaries.sh. It copies the five binaries of
+the read that completed into packages/envoy/out/dispatch-e2e-broker on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+It also reads connections.txt, the binaries job's connection limit, refuses one that holds no
+whole number above 0, leaves it out of the copy, and writes it as the step's output
+`connections`, which the browser step passes to the suite script. The census the job's budget is
+read from counts this step at its maximum of 1 s (the shard job's measured steps above), measured
+before it read the limit.
 
 ## Why the shard job makes the downloaded binaries executable
 
@@ -893,7 +1010,8 @@ The file store's `check` again, over the whole run: no write of the suite grew s
 the one collection is still the store's only one
 (packages/envoy/internal/tests3/one-collection.sh). After a failed suite as after a green one,
 since a write that grew storage is what a failed upload row then needs said by name, and only
-when the step that waits for the store passed, since without it there is nothing to check.
+when the step that waits for the store passed, since without it there is nothing to check. It
+also runs only after a wait in place that succeeded: a leg whose wait failed ran no row.
 
 ## Why the shard job's blob upload is always, and takes one directory
 
@@ -977,6 +1095,9 @@ an empty directory at a host path that does not exist, so a runner image without
 would hand the leg a directory in its place, and the error would not say which tool is missing.
 So .github/scripts/dispatch-browser-leg-check.sh runs `gh --version` and `yq --version` before
 any other call, prints the first line of each, and fails naming the tool that does not run.
+The wait step comes before both and does the same: it runs both version commands before its
+first request (.github/scripts/wait-in-place.sh, given the two tools), so a leg on such a runner
+fails at its wait and names the tool.
 
 ## The shard leg's rows artifact
 
@@ -1006,11 +1127,13 @@ after its uploads: it reads the run's artifacts back and fails when the list lac
 blob report artifact of this attempt or, for a shard leg, its rows artifact; when the leg's count
 file holds no whole number; when its blob report cannot be read; and when the rows that blob
 holds differ from the count. It reads this leg's blob alone and joins no other leg's; the
-script's head says each fault and how the blob's rows are counted. `if: always()` and nothing
-else, so every leg of both jobs runs it whatever the steps before it did, and no
+script's head says each fault and how the blob's rows are counted. Its condition is
+`if: always() && steps.wait.outcome == 'success'` and nothing else, so every leg of both jobs
+whose wait step succeeded runs it, whatever the steps after the wait did, and no
 `continue-on-error` stands on it or on the job, so a fault fails the leg
-(.github/scripts/dispatch-browser-layout.test.sh holds both, its case L5). Its `run:` is one POSIX
-line, as every `run:` of these container jobs is
+(.github/scripts/dispatch-browser-layout.test.sh holds both, its case L5). A leg whose wait
+failed runs neither check: it ran no row, and its wait is its one failed step. Its `run:` is one
+POSIX line, as every `run:` of these container jobs is
 ([the shell rule](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)). GH_TOKEN is
 the run's token for the read; STEP_TIMEOUT_MINUTES is its own `timeout-minutes`, which
 check-workflow-files.sh holds equal, so gh-read.sh's wait for a spent API budget stays within the
@@ -1051,16 +1174,17 @@ it, its conclusion and the artifact it lacks. Where every leg that has not uploa
 the step prints one notice naming each and the artifact it waits for, compares nothing and exits
 0. So the comparison runs in each leg that finds every list uploaded: at least the last leg to
 upload, and any other that sees the last upload at once. That is why every shard and alone leg
-runs the step under `if: always()` and nothing else: a comparison held to one leg, such as
-shard (6), would compare nowhere on a run where that leg finished first. A leg that ends without
-its lists between the two reads is read as open, and its own check fails it.
+whose wait step succeeded runs the step, under `if: always() && steps.wait.outcome == 'success'`
+and nothing else: a comparison held to one leg, such as shard (6), would compare nowhere on a run
+where that leg finished first. A leg that ends without its lists between the two reads is read as
+open, and its own check, or its failed wait, fails it.
 
 THE DOWNLOADS, AT ONCE. Each owed leg's rows artifact is downloaded by its exact name with
 .github/scripts/dispatch-browser-fetch-artifact.sh, all of them at once, each fetch in the
 background into a directory and a log of its own. The step waits for every one, prints each log
 in leg order, names each download that failed and fails before leg-rows.ts runs. At once, so that
 the step's bound is one download's and not the sum of six: six one after another would be
-6 x 447 = 2,682 s, which would put this step at 52 minutes and the shard job at 96.
+6 x 447 = 2,682 s, which would put this step at 52 minutes and the shard job at 131.
 
 Its budget is two bounds, one bound and its work. The jobs read and the artifacts read each go
 through gh-read.sh's ladder: 2 x 210 = 420 s. One download's bound is the fetch script's own: its
@@ -1183,7 +1307,9 @@ The leg now ends with its own check, the comparison of the shard legs' row ids a
 report step, as the shard leg does; an alone leg is not sharded and uploads no rows artifact. The
 two checks carry their own 4 and 15 minutes, and the report step is counted at its measured 1 s,
 as the shard job's section says: 1,068 + 240 + 900 + 1 = 2,209 s, or 36 min 49 s, rounded up to
-37 minutes, which the job's `env:` passes as JOB_TIMEOUT_MINUTES. On the full-lane run
+37 minutes. The wait step adds its 35 minutes, as on the shard job
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)): 37 + 35 =
+72 minutes, which the job's `env:` passes as JOB_TIMEOUT_MINUTES. On the full-lane run
 47452478870 the four alone legs' own checks took 1 to 2 s, their comparisons 3 s and their report
 steps under 1 s.
 
@@ -1243,7 +1369,7 @@ each an answer through the Inbox and the outbox's publish and record of it, and 
 box's row, a walk of the writing list's box with a question back and an answer, so 10 to 20 s
 each for the first two and 30 to 60 s for the third is the expectation, with natsd's start of
 well under a second added to the stack's. The leg takes the 3 minutes of the browser step and
-the 15 of the job until its first full-lane run measures it, and that reading - the jobs API's
+the 72 of the job until its first full-lane run measures it, and that reading - the jobs API's
 time for the browser step of `alone (chromium-bus)`, and the list reporter's time for each row -
 replaces this estimate. Either way it is well under one shard leg, whose browser step took a
 median 428 s over the legs its budget was read from.
@@ -1253,8 +1379,9 @@ median 428 s over the legs its budget was read from.
 What the binaries job built, in place of this job's own actions/setup-go
 and go-envoy cache restore, which are gone: the shard job's step of this name says why,
 and this job runs the same two scripts from the same directory.
-The shard job's steps of these names say why each attempt carries its own budget and
-directory and why there is a second; the four steps are the same here.
+The shard job's steps of these names say which build each read takes, why each attempt carries
+its own budget and directory, and why there is a second. The steps from the wait to the
+placement are the same here.
 
 ## Why the alone job makes the downloaded binaries executable
 
@@ -1452,7 +1579,9 @@ to 33 minutes. The ci-ok report step this job ends with adds its measured 1 s
 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
 are measurements of another machine, two CPUs against the runner's four. Each is above every CI
 reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
-measuring its step above it.
+measuring its step above it. The wait step, "Wait in place for dashboard", adds its 31 minutes
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)): 33 + 31 =
+64 minutes.
 
 The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
 and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
@@ -1709,6 +1838,9 @@ connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 1
 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 The ci-ok report step this job ends with adds its measured 1 s
 ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)): 18 min 17 s, still 19 minutes.
+The wait step adds its 31 minutes
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)): 19 + 31 =
+50 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1821,7 +1953,9 @@ that table, 37 s at its maximum, now runs in the producer. The steps without a b
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The ci-ok report step
 this job ends with adds its measured 1 s ([its section](#the-ci-ok-report-step-on-every-job-of-this-workflow)):
-898 s, or 14 min 58 s. The job allows 15 minutes.
+898 s, or 14 min 58 s, which rounds up to 15 minutes. The wait step adds its 31 minutes
+([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs)): 15 + 31 =
+46 minutes, which the job allows.
 
 ## Why the visual job restores go-envoy-test
 
@@ -2162,7 +2296,9 @@ to join the legs' reports first:
 
 - an upstream job that neither succeeded nor was skipped, the binaries and dashboard jobs among
   them: such a job fails the call's result, which ci-ok judges, and on a merge group whose result
-  it decides its own report step posts the failing ci-ok at once;
+  it decides its own report step posts the failing ci-ok at once, and each leg that waits for it
+  ends within 30 s of its end
+  ([the wait's section](#how-a-leg-waits-in-place-for-the-binaries-and-dashboard-jobs));
 - a failed row: the leg that ran it fails on it, its browser step's status being the suite
   command's (.github/scripts/dispatch-browser-layout.test.sh's case L8 holds every browser leg
   of this file to that);
@@ -2172,9 +2308,11 @@ to join the legs' reports first:
 
 The verdict read the dashboard job's result apart, and admitted only `success`: that job carries
 no `if:` and every job that runs rows serves what it built, so a `skipped` there was a producer
-that did not run, which left every one of those jobs skipped too. The dashboard job has no
-`needs:` either, so it runs in every call that runs: it is skipped only where the whole call is,
-and a failed build fails the call's result as any other job's failure does.
+that did not run, which then left every one of those jobs skipped too. Those jobs no longer need
+it: each waits for it in place, and a dashboard job the run skipped fails each of them at its
+step "Fail the leg when the run skipped the dashboard job", which names that job. The dashboard
+job has no `needs:` either, so it runs in every call that runs: it is skipped only where the
+whole call is, and a failed build fails the call's result as any other job's failure does.
 
 ## The ci-ok report step on every job of this workflow
 

@@ -3,12 +3,13 @@
 for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
 and what ci-caches.yaml's browser-binaries fill must run, which workspaces
 ci_job_reads.py's WORKSPACES must name,
-that no other workflow of this repository runs on a merge group, and what
+that no other workflow of this repository runs on a merge group, what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them
+which calls it, and the program checks of .dispatch/spec must hold, and that the producers file
+(.github/wait-in-place-producers.yaml) names each job's wait-in-place producers. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
-ci_filter_coverage.main()
+engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25, 27 and
+28, and ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
 rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
 rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
@@ -21,13 +22,15 @@ and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way,
 binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
 table, since what this module imports is the engine's names, never the data's, and the
 merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
-ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself. Rule 26,
-the report rule, is ci_report_rule.py's.
+ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself; the
+producers rule over ci.yaml, the workflows its jobs call and the producers file, which it reads
+itself. Rule 26, the report rule, is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
 the repository root, the checks
-main's ruleset requires, the reader of a job's `uses:` and the three
+main's ruleset requires, the readers of a job's `uses:` and of the jobs of a called workflow each
+caller runs, the three
 helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
 readers of what surrounds a step (its directory, its env, the steps before it), the path
@@ -54,6 +57,7 @@ from ci_filter_coverage import (
     WORKFLOW,
     RepositoryInputError,
     around_reason,
+    called_job_owners,
     called_workflows,
     clean_dir,
     conditions,
@@ -68,6 +72,7 @@ from ci_filter_coverage import (
     step_label,
     step_workdir,
     where_if,
+    workflow_callers,
 )
 from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
 from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
@@ -1539,3 +1544,118 @@ def check_ci_results_workflow(problems: list) -> None:
             if RESULTS_CALL_USES.fullmatch(uses):
                 refuse("p", f"{name} job {job_id}", f"calls `{uses}`, where no workflow but {CI_RESULTS_PUSH} calls "
                                                     f"{CI_RESULTS}", name)
+
+
+# ------------------------------------------------- the producers each job waits for in place (rule 28)
+# A job that waits in place for a producer, rather than through `needs:`, names the producers in
+# the WAIT_IN_PLACE_PRODUCERS env of its wait step (space-separated job ids of ci.yaml), and the
+# producers file lists the same ids for it, so that one file names, for every job, the producers
+# it waits for outside `needs:`. A wait step without its entry, or an entry without its step,
+# would leave the file naming other producers than the job waits for.
+PRODUCERS_FILE = ".github/wait-in-place-producers.yaml"
+WAIT_ENV = "WAIT_IN_PLACE_PRODUCERS"
+
+
+def read_producers() -> tuple:
+    """The producers file's entries, and None; or None and why the file cannot be read: it is
+    missing, the YAML parser refuses it, or it holds no mapping."""
+    path = REPO / PRODUCERS_FILE
+    if not path.is_file():
+        return None, "it is missing"
+    try:
+        entries = load_repository_yaml(path)
+    except RepositoryInputError as exc:
+        return None, f"it cannot be read: {exc.cause}"
+    if not isinstance(entries, dict):
+        return None, "it holds no mapping of job ids to lists of producer job ids (an empty file is `{}`)"
+    return entries, None
+
+
+def wait_producers(documents: dict) -> dict:
+    """{a job of ci.yaml: the producers the WAIT_ENV of a step of it names}, the steps of a job a
+    workflow it calls holds among them (called_job_owners says which of that file's jobs run under
+    it). A job with no such step is not in it."""
+    document = documents[WORKFLOW]
+    callers = workflow_callers(document)
+    named: dict = defaultdict(set)
+    for job_id, job in (document.get("jobs") or {}).items():
+        job = job if isinstance(job, dict) else {}
+        steps = list(job.get("steps") or [])
+        path = str(job.get("uses", "")).removeprefix("./")
+        for called_id, called in ((documents.get(path) or {}).get("jobs") or {}).items():
+            if job_id in called_job_owners(callers.get(path, [job_id]), called_id):
+                steps += (called or {}).get("steps") or []
+        for step in steps:
+            env = (step or {}).get("env") if isinstance(step, dict) else None
+            if isinstance(env, dict) and WAIT_ENV in env:
+                named[job_id] |= set(str(env[WAIT_ENV]).split())
+    return named
+
+
+def check_wait_producers(documents: dict, problems: list) -> None:
+    """Rule 28: for each job of ci.yaml, the producers the WAIT_ENV of its wait steps name equal
+    the producers file's entry for it; every key and every producer of the file is a job id of
+    ci.yaml, and no key has an empty list. A missing or unreadable file is refused, since no wait
+    step can then be held to it. A job that names a producer of its entry in its `needs:` too is
+    refused, and so is an entry for the changes job or a ci-ok job. Reads ci.yaml and
+    the workflows its jobs call."""
+    entries, unread = read_producers()
+    if unread is not None:
+        problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE} is refused by rule 28: {unread}, and rule 28 holds "
+                                              f"the wait steps of every job of {WORKFLOW} to it"))
+        return
+    ids = set((documents[WORKFLOW].get("jobs") or {}))
+    file_entries: dict = {}
+    for key, value in entries.items():
+        if str(key) not in ids:
+            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE} has an entry for {key}, which is no job id of "
+                                                  f"{WORKFLOW}"))
+            continue
+        if not (isinstance(value, list) and all(isinstance(p, str) for p in value)):
+            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} is {value!r}, and an entry "
+                                                  f"is a list of producer job ids of {WORKFLOW}"))
+            continue
+        if not value:
+            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} is an empty list: a job that "
+                                                  f"waits for no producer has no entry"))
+            continue
+        for producer in value:
+            if producer not in ids:
+                problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} names {producer}, which is "
+                                                      f"no job id of {WORKFLOW}"))
+        file_entries[str(key)] = set(value)
+    named = wait_producers(documents)
+    for job_id in sorted(ids):
+        waits, listed = named.get(job_id, set()), file_entries.get(job_id)
+        if listed is None and str(job_id) in map(str, entries):
+            continue  # refused above
+        listed = listed or set()
+        if waits == listed:
+            continue
+        shown_waits = " ".join(sorted(waits)) or "nothing"
+        shown_listed = " ".join(sorted(listed)) or "no entry"
+        problems.append(error(PRODUCERS_FILE, f"job {job_id} of {WORKFLOW} waits in place for {shown_waits} (the "
+                                              f"{WAIT_ENV} of its wait steps), and {PRODUCERS_FILE} names "
+                                              f"{shown_listed} for it: the two must name the same producers, so that "
+                                              f"the file names each producer {job_id} waits for and no other"))
+
+    # A job that still needs a producer it waits for starts only once that producer has ended, so
+    # its wait step has nothing left to wait for.
+    jobs = documents[WORKFLOW].get("jobs") or {}
+    for key in sorted(file_entries):
+        job = jobs.get(key)
+        needs = job.get("needs") if isinstance(job, dict) else None
+        needs = {needs} if isinstance(needs, str) else {str(n) for n in needs} if isinstance(needs, list) else set()
+        for producer in sorted(needs & file_entries[key]):
+            problems.append(error(WORKFLOW, f"job {key} of {WORKFLOW} waits in place for {producer} "
+                                            f"({PRODUCERS_FILE}'s entry for it) and still needs it, so GitHub starts "
+                                            f"{key} only once {producer} has ended and its wait step waits for "
+                                            f"nothing: rule 28 refuses it; drop {producer} from its `needs:`"))
+
+    # The changes job decides which jobs run, and a ci-ok job (ci-ok, or an id that opens with
+    # ci-ok) decides the run's verdict: neither waits in place for a producer.
+    for key in sorted(file_entries):
+        if key == "changes" or key.startswith("ci-ok"):
+            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE} has an entry for {key}, a job that decides the "
+                                                  f"run (changes, or a ci-ok job) and waits in place for nothing: "
+                                                  f"rule 28 refuses it"))

@@ -320,7 +320,7 @@ jobs:
 
   # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
   tool-fallback:
-    needs: [changes, ci-images]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
     permissions:
@@ -333,7 +333,7 @@ jobs:
 
   # why: .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof
   tool-fallback-arm:
-    needs: [changes, ci-images]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
     permissions:

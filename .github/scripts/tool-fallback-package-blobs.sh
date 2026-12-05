@@ -33,6 +33,6 @@ for row in $rows; do
   [ "$status" = 200 ] || cold="$cold $row"
 done
 if [ -n "$cold" ]; then
-  echo "::error::the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job this one needs fills it with .github/scripts/mirror-ci-tools.sh, where a cold row stays green on purpose" >&2
+  echo "::error::the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job, whose fill step this one waits for in place, fills it with .github/scripts/mirror-ci-tools.sh, where a cold row stays green on purpose" >&2
   exit 1
 fi

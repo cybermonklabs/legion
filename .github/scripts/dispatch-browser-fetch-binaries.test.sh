@@ -11,8 +11,12 @@
 # digest is not the artifact's; the list hold only the run's other artifacts, hold the one read
 # three times as a re-run does (out of id order, the lower ids serving an older build), hold it
 # expired, hold it with no digest, or answer with every artifact of the run whatever the query
-# names. The script runs against it as a step runs it, for the caller dispatch-browser-pr, with the
-# low-speed bound shortened to the stand-in's scale.
+# names. The by-id modes hold it three times with run 45306887784's ids and times, where the build
+# read is a lower id made after the highest; that build expired, with no digest, or on the list's
+# second page. The script runs against it as a step runs it, for the caller dispatch-browser-pr,
+# by name as the comparison of the shard legs' row ids runs it and with --id and --producer as the
+# legs' reads of a build their wait selected run it, with the low-speed bound shortened to the
+# stand-in's scale.
 #
 # The stall case has a control: the same stall with a low-speed bound longer than the case's
 # limit never completes, which shows the stand-in really stalls and the bound is what ends it.
@@ -32,22 +36,24 @@ trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; rm -rf "$work"' EX
 
 # The fixtures, each zipped as upload-artifact zips the directory it is given (deflate, paths
 # relative to it), with an older build of each, which a re-run case's lower-id artifacts serve:
-# the binaries, four files of random bytes, the older build the same four names with other bytes;
+# the binaries, four files of random bytes and connections.txt, the connection limit the binaries
+# job writes beside them, the older build the same five names with other bytes and another limit;
 # and the dashboard, a page, a script and a style sheet under assets/ and the notices file, the
 # older build naming its script by another hash, as a build of other source does, so a file of it
 # left beside the newer build's shows in the tree.
 python3 - "$work" <<'PY'
 import os, sys, zipfile
 work = sys.argv[1]
-def binaries():
-    return {name: os.urandom(size) for name, size in
-            (("broker", 400_000), ("dispatch", 300_000), ("dev-oidc-issuer", 90_000), ("requestseed", 80_000))}
+def binaries(connections):
+    return {"connections.txt": connections,
+            **{name: os.urandom(size) for name, size in
+               (("broker", 400_000), ("dispatch", 300_000), ("dev-oidc-issuer", 90_000), ("requestseed", 80_000))}}
 def dashboard(script, notices):
     return {"index.html": f'<!doctype html><script type="module" src="/assets/{script}"></script>\n'.encode(),
             f"assets/{script}": os.urandom(300_000),
             "assets/index-Cw3k9PzE.css": os.urandom(60_000),
             "THIRD_PARTY_NOTICES.txt": notices * 200}
-builds = {("binaries", "new"): binaries(), ("binaries", "old"): binaries(),
+builds = {("binaries", "new"): binaries(b"100\n"), ("binaries", "old"): binaries(b"80\n"),
           ("dashboard", "new"): dashboard("index-Bq7x2LmA.js", b"third-party notices\n"),
           ("dashboard", "old"): dashboard("index-Dt5m1QrN.js", b"an older build's third-party notices\n")}
 for (kind, build), files in builds.items():
@@ -125,10 +131,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       (1003, "2026-11-24T02:03:33Z", "/zip"),
                                       (1002, "2026-11-24T02:14:39Z", "/old-zip")):
                     held.append(this(id_, at, path))
+            elif mode.startswith("by-id"):
+                # Run 45306887784's three artifacts of this caller's name, with the ids and the
+                # created_at GitHub lists for them: the build read is the lower id made last, below
+                # the highest id, made earlier; the two others serve an older build. by-id-expired
+                # lists the build read expired, by-id-nodigest with no digest, and by-id-paged
+                # behind 100 expired artifacts of the name, on the list's second page of 100. These
+                # ids are above the other artifacts' (2001 to 2003), which the name query leaves out.
+                listed = {"binaries": ((14880784069, "01:47:58"), (14883160012, "02:03:33"),
+                                       (14882677836, "02:14:39")),
+                          "dashboard": ((14881607650, "01:48:00"), (14882786456, "02:03:36"),
+                                        (14882642873, "02:14:40"))}[kind]
+                if mode == "by-id-paged":
+                    held.extend(this(14870000000 + n, "2026-11-23T01:00:00Z", "/old-zip", expired=True)
+                                for n in range(100))
+                for (id_, at), path in zip(listed, ("/old-zip", "/old-zip", "/zip")):
+                    artifact = this(id_, f"2026-11-24T{at}Z", path, expired=mode == "by-id-expired" and path == "/zip")
+                    if mode == "by-id-nodigest" and path == "/zip":
+                        del artifact["digest"]
+                    held.append(artifact)
             elif mode != "missing":
                 held.append(this(1001, "2026-11-24T01:47:58Z", "/zip", expired=mode == "expired"))
             artifacts = [a for a in held if mode == "unfiltered" or asked is None or a["name"] in asked]
-            body = json.dumps({"total_count": len(artifacts), "artifacts": artifacts}).encode()
+            # One page of the answer, as the REST API pages it (per_page, then page from 1); a query
+            # that names its page is logged, so a case counts the pages read.
+            query = urllib.parse.parse_qs(url.query)
+            per_page, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+            if "page" in query:
+                self.write_log(f"page {page}")
+            body = json.dumps({"total_count": len(artifacts),
+                               "artifacts": artifacts[(page - 1) * per_page:page * per_page]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -209,16 +241,21 @@ stop() {
   server=""
 }
 
-# fetch_as_step [timeout] [env...]: runs the script as a step of the caller dispatch-browser-pr
-# runs it, for the artifact named $artifact, against this case's stand-in; prints its output and
-# sets $status.
+# fetch_as_step <timeout> [env...] [-- <option>...]: runs the script as a step of the caller
+# dispatch-browser-pr runs it, for the artifact named $artifact, against this case's stand-in, with
+# each <option> (--id, --producer) before the out-dir and the name; sets $output and $status.
 fetch_as_step() {
-  local limit=$1
+  local limit=$1 vars=()
   shift
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    vars+=("$1")
+    shift
+  done
+  [ "$#" -eq 0 ] || shift
   status=0
   output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
     GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
-    "$@" timeout "$limit" "$fetch" "$out" "$artifact" 2>&1) || status=$?
+    "${vars[@]}" timeout "$limit" "$fetch" "$@" "$out" "$artifact" 2>&1) || status=$?
 }
 
 # same_tree: true when the case's out-dir holds the newer build of $kind's files, byte for byte,
@@ -337,6 +374,92 @@ cases() {
     "$(contains "$output" "^artifact $artifact, id 1001, the highest of the 1 the run holds under that name")"
   check "reads no other artifact's address" "$(is "$(grep -c '^other-zip' "$log")" 0)"
   stop
+
+  # With --id, the read takes the artifact of that id under its name, and no other: run
+  # 45306887784's three artifacts of the name, the build read being a lower id made after the
+  # highest, as the by-id modes list them.
+  local newest newest_at highest held_ids producer="dispatch-browser-pr / $kind"
+  case $kind in
+    binaries)
+      newest=14882677836 newest_at=2026-11-24T02:14:39Z highest=14883160012
+      held_ids="14880784069, 14883160012, 14882677836" ;;
+    dashboard)
+      newest=14882642873 newest_at=2026-11-24T02:14:40Z highest=14882786456
+      held_ids="14881607650, 14882786456, 14882642873" ;;
+  esac
+
+  echo "The $kind: --id of a re-run's lower id, made after the highest: that id is read, never the highest"
+  start "$kind" by-id
+  fetch_as_step 30 -- --id "$newest" --producer "$producer"
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "unzips that id's files, byte for byte, and no older build's beside them" "$(same_tree)"
+  check "says which artifact it read, and when it was made" \
+    "$(contains "$output" "^artifact $artifact, id $newest, created_at $newest_at: [0-9]* bytes, digest sha256:[0-9a-f]\{64\}$")"
+  check "reads the run's artifact list once, for this artifact's exact name" \
+    "$(is "$(grep -c '^list ' "$log"):$(grep '^query' "$log")" "1:query name=$artifact")"
+  check "reads that id's address alone, never the highest id's or another older one's" \
+    "$(is "$(grep -c '^zip auth=yes' "$log"):$(grep -c '^old-zip' "$log")" '1:0')"
+  check "reads in one attempt, held to that artifact's own size and digest" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"
+  if [ "$kind" = binaries ]; then
+    check "unzips connections.txt beside the binaries, holding that build's connection limit" \
+      "$(is "$(cat "$out/connections.txt" 2>/dev/null || true)" 100)"
+  fi
+  stop
+
+  echo "The $kind: control: the same list read by name alone takes the highest id, whose build is the older one"
+  start "$kind" by-id
+  fetch_as_step 30
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "takes the highest id, as actions/download-artifact does" \
+    "$(contains "$output" "^artifact $artifact, id $highest, the highest of the 3 the run holds under that name")"
+  check "whose files are not the build at the lower id" "$(is "$(same_tree)" false)"
+  stop
+
+  echo "The $kind: an --id the run does not hold under this name: refused, naming the ids it holds, and nothing read in its place"
+  start "$kind" by-id
+  fetch_as_step 30 -- --id "$((newest + 1))" --producer "$producer"
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "names the id, its producer, and the ids the run holds under the name" \
+    "$(contains "$output" "^::error::run 7 holds no artifact named $artifact with id $((newest + 1)) (producer $producer), so nothing is read; the ids it holds under that name: $held_ids$")"
+  check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|old-zip\|other-zip\|blob\|old-blob\)' "$log")" 0)"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  echo "The $kind: an --id the list holds under another name, in a list that holds every artifact of the run: refused"
+  start "$kind" unfiltered
+  fetch_as_step 30 -- --id 2003 --producer "$producer"
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "names the id, and the one id the run holds under this name" \
+    "$(contains "$output" "^::error::run 7 holds no artifact named $artifact with id 2003 (producer $producer), so nothing is read; the ids it holds under that name: 1001$")"
+  check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|other-zip\|blob\)' "$log")" 0)"
+  stop
+
+  echo "The $kind: an --id whose artifact has expired: refused, and no other id read in its place"
+  start "$kind" by-id-expired
+  fetch_as_step 30 -- --id "$newest" --producer "$producer"
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "names the expired artifact by its id" "$(contains "$output" "^::error::the artifact named $artifact in run 7, id $newest, has expired")"
+  check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|old-zip\|blob\|old-blob\)' "$log")" 0)"
+  stop
+
+  echo "The $kind: an --id whose artifact carries no digest: refused, and no other id read in its place"
+  start "$kind" by-id-nodigest
+  fetch_as_step 30 -- --id "$newest" --producer "$producer"
+  check "exits 1 ($status)" "$(is "$status" 1)"
+  check "says the artifact carries no sha256 digest" \
+    "$(contains "$output" "^::error::the artifact named $artifact in run 7, id $newest, carries no sha256 digest")"
+  check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|old-zip\|blob\|old-blob\)' "$log")" 0)"
+  stop
+
+  echo "The $kind: an --id on the second page of a list of 103: each page is read, and that id is read"
+  start "$kind" by-id-paged
+  fetch_as_step 30 -- --id "$newest" --producer "$producer"
+  check "exits 0 ($status)" "$(is "$status" 0)"
+  check "unzips that id's files, byte for byte, and nothing beside them" "$(same_tree)"
+  check "reads the list twice, the second time its page 2" \
+    "$(is "$(grep -c '^list ' "$log"):$(grep '^page' "$log")" '2:page 2')"
+  check "reads that id's address alone" "$(is "$(grep -c '^zip auth=yes' "$log"):$(grep -c '^old-zip' "$log")" '1:0')"
+  stop
 }
 
 cases binaries
@@ -371,6 +494,47 @@ for artifact in '' '../dispatch-browser-pr-dashboard' 'dispatch-browser-pr-dashb
 done
 check "makes no request for any of them" "$(is "$(wc -l < "$log")" 0)"
 check "makes no out-dir for any of them" "$(is "$([ -e "$out" ] && echo made || echo none)" none)"
+stop
+
+# The read a leg runs for a producer the run skipped, for which its wait step (wait-in-place.sh)
+# writes an empty id, as the caller dispatch-browser's leg runs it.
+echo "An empty --id, a producer the run skipped: refused, naming that producer, before any request"
+kind=binaries
+artifact=dispatch-browser-binaries
+start binaries clean
+fetch_as_step 30 -- --id '' --producer 'dispatch-browser / binaries'
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "says the producer was skipped, so the leg has no build to test" \
+  "$(contains "$output" '^::error::no artifact id for dispatch-browser-binaries: its producer dispatch-browser / binaries was skipped, so this leg has no build to test$')"
+check "makes no request" "$(is "$(wc -l < "$log")" 0)"
+check "makes no out-dir" "$(is "$([ -e "$out" ] && echo made || echo none)" none)"
+fetch_as_step 30 -- --id ''
+check "without --producer: exits 1 ($status)" "$(is "$status" 1)"
+check "without --producer: names the artifact" \
+  "$(contains "$output" '^::error::no artifact id for dispatch-browser-binaries: its producer was skipped, so this leg has no build to test$')"
+check "without --producer: makes no request" "$(is "$(wc -l < "$log")" 0)"
+stop
+
+echo "An --id that is not a whole number above 0, with no leading 0: refused before any request"
+artifact=dispatch-browser-pr-binaries
+start binaries by-id
+for id in abc 0 00 007 -1 +5 1e3 0x10 1.5 ' 14882677836' '14882677836 ' 14882677836abc $'14882677836\n'; do
+  fetch_as_step 30 -- --id "$id" --producer 'dispatch-browser-pr / binaries'
+  check "refuses $(printf '%q' "$id") (exit 1, was $status)" "$(is "$status" 1)"
+  check "and says what an id it reads is" \
+    "$(contains "$output" "takes as --id an artifact's id, a whole number above 0 with no leading 0")"
+done
+check "makes no request for any of them" "$(is "$(wc -l < "$log")" 0)"
+check "makes no out-dir for any of them" "$(is "$([ -e "$out" ] && echo made || echo none)" none)"
+stop
+
+echo "--producer without --id, or before it: refused before any request"
+start binaries by-id
+fetch_as_step 30 -- --producer 'dispatch-browser-pr / binaries'
+check "without --id: exits 1 ($status)" "$(is "$status" 1)"
+fetch_as_step 30 -- --producer 'dispatch-browser-pr / binaries' --id 14882677836
+check "before --id: exits 1 ($status)" "$(is "$status" 1)"
+check "makes no request" "$(is "$(wc -l < "$log")" 0)"
 stop
 
 echo "Called without the artifact's name: refused"

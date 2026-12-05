@@ -1106,11 +1106,12 @@ runs on every change.
 It names what this job reads and nothing else, the tool_fallback filter
 included: rule 9's second direction refuses a pattern of a gate's filter that
 matches no file its job reads, so this list cannot name that filter whole to be a
-superset of it by construction. ci.yaml's tool-fallback job therefore carries
-`!cancelled()` rather than leaning on that: its `needs: ci-images` is for order,
-since a run that selects both must fill the copy before the proof reads it, and
-the one file that can bring a new row in, .github/ci-tools.yaml, is in both
-filters, so every change that adds a row runs the fill first.
+superset of it by construction. ci.yaml's tool-fallback job therefore does not
+lean on that: it has no `needs:` on ci-images, and its wait in place goes on when
+the run skipped ci-images. On a run that selects both, that wait holds the proof
+until ci-images has filled the copy, and the one file that can bring a new row in,
+.github/ci-tools.yaml, is in both filters, so every change that adds a row runs the
+fill first.
 
 ## ci_images: The job reads no Markdown file: its steps read the image
 
@@ -1265,9 +1266,13 @@ shard and alone leg runs to check its own blob report and row lists and to compa
 legs' row ids, reading that caller's artifacts by its prefix;
 .github/scripts/dispatch-browser-run-reads.sh, which reads that caller's jobs and artifacts for
 those checks and for the step "Read this run's jobs" of its report job,
-dispatch-references-report; .github/scripts/dispatch-browser-fetch-artifact.sh, which retries
-the legs' downloads of the binaries and the dashboard and downloads the shard legs' rows
-artifacts for the comparison; and that report job's action,
+dispatch-references-report; .github/scripts/wait-in-place.sh, which holds each leg on its runner
+until that caller's binaries and dashboard jobs are ready and selects the artifact each made;
+.github/scripts/dispatch-browser-fetch-artifact.sh, which fails a leg whose producer the run
+skipped, reads the legs' binaries and dashboard by the id that wait selected where
+actions/download-artifact cannot or did not, and downloads the shard legs' rows artifacts for
+the comparison; .github/scripts/dispatch-browser-place-binaries.sh, which places the binaries
+and reads the connection limit the binaries job packaged with them; and that report job's action,
 .github/actions/dispatch-browser-report/action.yml, with the scripts it runs:
 .github/scripts/dispatch-browser-latest-blobs.sh, which reads that caller's uploads by its
 prefix, .github/scripts/dispatch-browser-merge-reports.sh, and the four readings,
@@ -2932,7 +2937,8 @@ event that can bring a new row in, and a failed copy is re-run with `gh run reru
 The copy of every tool asset is filled here too, in the step after the image half
 (.github/scripts/mirror-ci-tools.sh): it is the same package, under the same login, and the
 tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
-land before them.
+land before their installs read it. Each of them waits in place for this step
+(.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red).
 
 ## Why the ci-images job holds packages write
 
@@ -2967,12 +2973,34 @@ a step of it that waited on a release host would turn every pull request touchin
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
 the test job runs its ladder-report verb as well, over logs of its own.
-It needs ci-images for order, since that job fills the copy this proof reads, and carries
-`!cancelled()` so a run that selected this job and not that one still runs: the ci_images
-filter names what the ci-images job reads and nothing more, so it is no superset of this
-job's, and a skipped need would otherwise skip a job ci-ok has as selected. The file that
-can bring a new row in, .github/ci-tools.yaml, is in both filters, so the fill runs before
-this proof on every change that adds one.
+It has no `needs:` on ci-images. It starts beside it, with the other jobs of the run, and after
+its checkouts its step "Wait in place for ci-images" (.github/scripts/wait-in-place.sh) holds it
+on its own runner, since ci-images' step "Fill the copy of every tool asset the package does not
+hold" fills the copy this proof reads. The wait reads the run's jobs list (`filter=latest`), then
+reads the ci-images job every 10 s with a conditional request (gh-read.sh's gh_read_conditional),
+and acts on how that job ended:
+
+- the fill step succeeded: the proof goes on, whatever ci-images does after that step;
+- the run skipped ci-images: the proof goes on, on the copy that earlier runs filled. The
+  ci_images filter names what the ci-images job reads and nothing more, so it is no superset of
+  this job's, and a run can select this job and not that one;
+- the fill step or a step before it failed, or ci-images' own limit cancelled it: the wait fails
+  within 30 s of that end and names ci-images, since the copy the proof would read is not
+  complete;
+- on a merge-group run, or on a replacement run of ci.yaml that its changes job validated, a
+  ci-images that was cancelled from outside its run ends the wait with the marker of that
+  cancel. The wait writes `upstream=<producer>` to $GITHUB_OUTPUT and prints
+  `::error::cancelled from outside, upstream: <producer>`. On any other run such a cancel fails
+  the wait at once and names ci-images.
+
+Its `if:` keeps `!cancelled()`. With `changes` as its one need, that decides as the default
+`success()` would.
+
+The file that can bring a new row in, .github/ci-tools.yaml, is in both filters, so the fill
+runs before this proof on every change that adds one. .github/wait-in-place-producers.yaml
+records ci-images as the producer of this job and of tool-fallback-arm, and
+check-ci-filters.sh's rule 28 holds that file equal to the WAIT_IN_PLACE_PRODUCERS of each
+job's wait step.
 
 WHAT THIS JOB DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all
@@ -3027,9 +3055,9 @@ needs the same treatment or none at all (dispatch://INFRA-2605).
 
 ## Why the tool-fallback job needs no packages scope
 
-contents: read is the two checkouts'; actions: read and checks: write are the
-ci-ok-report step's. Every read of the package here is the anonymous one an install makes,
-so this job needs no packages scope at all.
+contents: read is the two checkouts'; actions: read is what the wait step and the ci-ok-report
+step read of the run; checks: write is the ci-ok-report step's. Every read of the package here
+is the anonymous one an install makes, so this job needs no packages scope at all.
 
 ## The arm64 half of the tool fallback proof
 
@@ -3068,14 +3096,17 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
 release asset and once under the fault, where each must read its ghcr copy and each install's
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
-installs read the copies the ci-images job fills, so this job needs that job for order and
-carries `!cancelled()`, as tool-fallback does and for the reason #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red gives.
+installs read the copies the ci-images job fills, so this job waits in place for that job's
+fill step, as tool-fallback does and by the rule
+.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
+gives. Its wait comes before the machine watch, whose sampler stops after 90 minutes, so the
+watch spans the proof and not the wait.
 
 ## Why the tool-fallback-arm job needs no other scope
 
-contents: read is the checkout's; actions: read and checks: write are the ci-ok-report
-step's. Both sources serve this job's bytes without a credential, so it needs no other
-scope.
+contents: read is the checkout's; actions: read is what the wait step and the ci-ok-report step
+read of the run; checks: write is the ci-ok-report step's. Both sources serve this job's bytes
+without a credential, so it needs no other scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
@@ -3419,9 +3450,10 @@ called workflow the default GITHUB_TOKEN permissions rather than this file's blo
 dispatch-browser and dispatch-browser-pr each declare the same three, and dispatch-references
 two of them
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
-`contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is each shard
-and alone leg's reads of this run's jobs and artifacts, for its own check and its comparison of
-the shard legs' row ids, and the ci-ok report step's read of the run's jobs; `checks: write` is
+`contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is every leg's
+reads of this run's jobs and artifacts, for its wait step, the reads of each artifact by the id
+that wait selected and, in each shard and alone leg, its own check and its comparison of the
+shard legs' row ids, and the ci-ok report step's read of the run's jobs; `checks: write` is
 that step's post, the last step of every job of that file. The report jobs beside the three
 calls declare their own (.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite).
 

@@ -28,4 +28,8 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
                                                 "over a module with a negated tag"),
     (FORCED_ORDER, "check-ci-filters.test.sh reads its go flags, which must pass -tags odatrace, the one name "
                    "beyond the toolchain's that go_build_tags.py leaves out of every vet"),
+    (".github/wait-in-place-producers.yaml", "the rule 28 cases copy the repository's producers file into each tree "
+                                             "(check-ci-filters.test.sh's rules_root)"),
+    (".github/workflows/*.yaml", "the rule 28 cases link or copy every workflow of the repository into each tree, "
+                                 "and rule 28 reads the wait steps of each workflow ci.yaml calls"),
 ])

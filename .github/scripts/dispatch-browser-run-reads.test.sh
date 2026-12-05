@@ -347,13 +347,13 @@ timed_waits() {
 # numberings drift apart. `fixture` removes those files again, and a call no file was written
 # for runs the real timeout this execs, so that attempt's gh is bounded as the script asked.
 #
-# gh-read.sh's own read of the rate_limit route, `timeout 30 gh api rate_limit ...`, is no
+# gh-read.sh's own rate_limit read, `timeout --foreground --kill-after=1 30 gh api rate_limit ...`, is no
 # attempt: the helper makes it after an attempt that exited 1, since a paginated read leaves it
 # no answer to read. It goes to the real timeout unrecorded, and the stand-in gh answers it apart.
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ]; then
+if [[ " \$* " == *" gh api rate_limit "* ]]; then
   exec $real_timeout "\$@"
 fi
 calls=\$(find "$work/timeout-calls" -maxdepth 1 -type f | wc -l)

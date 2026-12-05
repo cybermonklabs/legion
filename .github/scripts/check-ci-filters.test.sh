@@ -44,8 +44,9 @@
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
-# dispatch_references filter matches, and a job of any workflow that runs the results action must
-# run go test only as a line of the report rule's list.
+# dispatch_references filter matches, a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list, and the producers file must name each
+# job's wait-in-place producers.
 # A script's go command is read under every step of each job
 # that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
 # under that caller alone and reads its other jobs under every caller whose filter is not
@@ -230,8 +231,9 @@ ask() {
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
 # those two lists to each other; no job here runs Bun, so that manifest is nothing the app gate
-# reads. The changes job has the scope step, and every output but ref_is_main opens with the
-# every-job term that reads it, as ci.yaml's do and rule 19 requires. Echoes the fixture root.
+# reads. The changes job has the scope step, every output but ref_is_main opens with the
+# every-job term that reads it, as ci.yaml's do and rule 19 requires, and the producers file is
+# `{}`, as rule 28 asks of a tree whose jobs wait in place for none. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -245,6 +247,7 @@ fixture() {
     ci_ok_classes.py ci-ok-classes.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
+  echo '{}' > "$root/.github/wait-in-place-producers.yaml"
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
   printf 'go 1.21\n\nuse ./mod\n' > "$root/go.work"
   printf 'module example.com/m\n\ngo 1.21\n' > "$root/mod/go.mod"
@@ -8435,6 +8438,174 @@ echo "case: the alone list names a test another unit package declares too"
 check "is refused" "$(contains "$(alone_held '{"a": ["TestShared"]}')" "^RAISED: UNIT_ALONE_TESTS names TestShared, which b declare(s) too, where the legs' -skip would leave it out")"
 echo "case: the alone list names a package no unit leg runs"
 check "is refused" "$(contains "$(alone_held '{"c": ["TestOwn"]}')" '^RAISED: UNIT_ALONE_TESTS names c, which no envoy-go leg of .github/go-legs.yaml runs')"
+
+# Rule 28 reads ci.yaml, the workflows its jobs call and the producers file. Its cases run the rule
+# alone, as the check's main() runs it, over a tree that holds a copy of ci.yaml with one change,
+# links to the rest of .github/workflows and a copy of the producers file. ci.yaml and the producers
+# file are the repository's own, so a job another pull request adds is read here too.
+# rules_root <name>: such a tree; echoes its root.
+repository=$(cd "$script_dir/../.." && pwd)
+producers_file=.github/wait-in-place-producers.yaml
+rules_root() {
+  local root="$work/rules-$1" file
+  mkdir -p "$root/.github/workflows"
+  for file in "$repository"/.github/workflows/*; do
+    ln -s "$file" "$root/.github/workflows/${file##*/}"
+  done
+  rm "$root/.github/workflows/ci.yaml"
+  cp "$repository/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
+  cp "$repository/$producers_file" "$root/$producers_file"
+  echo "$root"
+}
+# producers_rule <root>: rule 28 over the tree at <root>, as main() runs it; `out` holds its
+# annotations, `status` 1 when it refused anything.
+producers_rule() {
+  set +e
+  out=$(cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import ci_filter_coverage as engine
+import ci_workflow_rules as rules
+
+problems = []
+documents = engine.workflow_documents(problems)
+rules.check_wait_producers(documents, problems)
+for problem in problems:
+    engine.print_annotation(problem)
+raise SystemExit(1 if problems else 0)
+' 2>&1)
+  status=$?
+  set -e
+}
+# refused_by <root> <case> <text>...: checks that rule 28 over <root> fails, and that its output
+# holds each <text>.
+refused_by() {
+  local root=$1 name=$2 text
+  shift 2
+  producers_rule "$root"
+  check "$name: fails" "$(is "$status" 1)"
+  for text in "$@"; do
+    check "$name: names \`$text\`" "$(has "$out" "$text")"
+  done
+}
+# waits_for <root> <producers>: priority-conflicts' step, in ci.yaml's own text, with the env that
+# names them.
+waits_for() {
+  replace "$1/.github/workflows/ci.yaml" $'          GH_TOKEN: ${{ github.token }}\n        run: .github/scripts/priority-conflicts.sh' \
+    $'          GH_TOKEN: ${{ github.token }}\n          WAIT_IN_PLACE_PRODUCERS: '"$2"$'\n        run: .github/scripts/priority-conflicts.sh'
+}
+# producers_entry <root> <line>: the root's producers file with the entry <line> after the
+# repository's.
+producers_entry() { printf '%s\n' "$2" >> "$1/$producers_file"; }
+# own_copy <root> <workflow>: the root's link to <workflow> replaced by a copy a case can change.
+own_copy() {
+  rm "$1/.github/workflows/$2"
+  cp "$repository/.github/workflows/$2" "$1/.github/workflows/$2"
+}
+# no_wait_step <root> <workflow>: a copy of <workflow>, a fallback's file, whose wait step names no
+# producer.
+no_wait_step() {
+  own_copy "$1" "$2"
+  replace "$1/.github/workflows/$2" $'          WAIT_IN_PLACE_PRODUCERS: ci-images\n' ''
+}
+
+echo "case: rule 28 passes ci.yaml and the producers file, each fallback's wait step and its entry"
+root=$(rules_root producers-repository)
+producers_rule "$root"
+check "passes" "$(is "$status" 0)"
+check "  and refuses nothing" "$(is "$out" "")"
+echo "case: rule 28 passes {} beside a ci.yaml whose jobs wait in place for none"
+root=$(rules_root producers-none)
+no_wait_step "$root" ci-job-tool-fallback.yaml
+no_wait_step "$root" ci-job-tool-fallback-arm.yaml
+echo '{}' > "$root/$producers_file"
+producers_rule "$root"
+check "passes" "$(is "$status" 0)"
+echo "case: rule 28 passes a wait step and the entry that names its producers"
+root=$(rules_root producers-match)
+waits_for "$root" ci-images
+producers_entry "$root" 'priority-conflicts: [ci-images]'
+producers_rule "$root"
+check "passes" "$(is "$status" 0)"
+echo "case: rule 28 refuses a wait step naming ci-images with no entry"
+root=$(rules_root producers-no-entry)
+waits_for "$root" ci-images
+refused_by "$root" "no entry" \
+  "job priority-conflicts of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names no entry for it"
+echo "case: rule 28 reads the wait steps of the workflow a job calls"
+root=$(rules_root producers-called)
+replace "$root/$producers_file" $'tool-fallback: [ci-images]\n' ''
+refused_by "$root" "called file" \
+  "job tool-fallback of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names no entry for it"
+echo "case: rule 28 refuses an entry with no wait step"
+root=$(rules_root producers-no-step)
+no_wait_step "$root" ci-job-tool-fallback.yaml
+refused_by "$root" "no wait step" \
+  "job tool-fallback of .github/workflows/ci.yaml waits in place for nothing (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names ci-images for it"
+echo "case: rule 28 refuses a mismatched producer"
+root=$(rules_root producers-mismatch)
+waits_for "$root" ci-images
+producers_entry "$root" 'priority-conflicts: [lint]'
+refused_by "$root" mismatch \
+  "job priority-conflicts of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names lint for it"
+echo "case: rule 28 refuses a key and a producer that are no job id of ci.yaml"
+root=$(rules_root producers-unknown-key)
+producers_entry "$root" 'gone: [ci-images]'
+refused_by "$root" "unknown key" "$producers_file has an entry for gone, which is no job id of .github/workflows/ci.yaml"
+root=$(rules_root producers-unknown-producer)
+waits_for "$root" gone
+producers_entry "$root" 'priority-conflicts: [gone]'
+refused_by "$root" "unknown producer" \
+  "${producers_file}'s entry for priority-conflicts names gone, which is no job id of .github/workflows/ci.yaml"
+echo "case: rule 28 refuses a browser leg and its producer, jobs of dispatch-browser.yaml and none of ci.yaml"
+root=$(rules_root producers-browser-key)
+producers_entry "$root" 'shard: [binaries, dashboard]'
+refused_by "$root" "browser key" "$producers_file has an entry for shard, which is no job id of .github/workflows/ci.yaml"
+root=$(rules_root producers-browser-producer)
+producers_entry "$root" 'dispatch-browser: [binaries]'
+refused_by "$root" "browser producer" \
+  "${producers_file}'s entry for dispatch-browser names binaries, which is no job id of .github/workflows/ci.yaml"
+echo "case: rule 28 refuses a key with an empty list, and an entry that is no list"
+root=$(rules_root producers-empty-list)
+replace "$root/$producers_file" 'tool-fallback: [ci-images]' 'tool-fallback: []'
+refused_by "$root" "empty list" "${producers_file}'s entry for tool-fallback is an empty list"
+root=$(rules_root producers-no-list)
+replace "$root/$producers_file" 'tool-fallback: [ci-images]' 'tool-fallback: ci-images'
+refused_by "$root" "no list" "${producers_file}'s entry for tool-fallback is 'ci-images', and an entry is a list of producer job ids"
+echo "case: rule 28 refuses a missing producers file, and one it cannot read"
+root=$(rules_root producers-missing)
+rm "$root/$producers_file"
+refused_by "$root" missing "$producers_file is refused by rule 28: it is missing"
+root=$(rules_root producers-unreadable)
+echo '{' > "$root/$producers_file"
+refused_by "$root" unreadable "$producers_file is refused by rule 28: it cannot be read"
+echo "case: rule 28 refuses a fallback that waits in place for ci-images and still needs it"
+# With needs: [changes, ci-images] beside its wait step, tool-fallback would start after ci-images
+# and wait for nothing.
+root=$(rules_root producers-still-needed)
+replace "$root/.github/workflows/ci.yaml" $'  tool-fallback:\n    needs: changes\n' $'  tool-fallback:\n    needs: [changes, ci-images]\n'
+refused_by "$root" "still needed" \
+  "job tool-fallback of .github/workflows/ci.yaml waits in place for ci-images ($producers_file's entry for it) and still needs it"
+check "still needed: and not tool-fallback-arm, which needs changes alone" \
+  "$(is "$(has "$out" "job tool-fallback-arm of")" false)"
+echo "case: rule 28 passes a fallback that waits in place for ci-images and needs a job that is none of its producers"
+root=$(rules_root producers-other-need)
+replace "$root/.github/workflows/ci.yaml" $'  tool-fallback:\n    needs: changes\n' $'  tool-fallback:\n    needs: [changes, lint]\n'
+producers_rule "$root"
+check "passes" "$(is "$status" 0)"
+echo "case: rule 28 refuses an entry for the changes job, and one for a ci-ok job"
+root=$(rules_root producers-changes-key)
+producers_entry "$root" 'changes: [ci-images]'
+refused_by "$root" "changes key" "$producers_file has an entry for changes, a job that decides the run"
+root=$(rules_root producers-ci-ok-key)
+producers_entry "$root" 'ci-ok: [ci-images]'
+refused_by "$root" "ci-ok key" "$producers_file has an entry for ci-ok, a job that decides the run"
+echo "case: rule 28 passes an entry for ci-filters, whose id opens with ci- and not with ci-ok"
+root=$(rules_root producers-ci-filters-key)
+own_copy "$root" ci-job-ci-filters.yaml
+replace "$root/.github/workflows/ci-job-ci-filters.yaml" '        run: .github/scripts/check-ci-filters.sh' \
+  $'        env:\n          WAIT_IN_PLACE_PRODUCERS: ci-images\n        run: .github/scripts/check-ci-filters.sh'
+producers_entry "$root" 'ci-filters: [ci-images]'
+producers_rule "$root"
+check "passes" "$(is "$status" 0)"
 
 # The header's run recipe, run as the header writes it, from a fixture's root and over a module
 # cache that holds no toolchain, with GOPROXY=off so that go can fetch none. Where the go PATH

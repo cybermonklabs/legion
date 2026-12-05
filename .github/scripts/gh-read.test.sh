@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Tests for gh-read.sh: gh_wait_reset, which waits out a spent API budget when its reset falls
-# before the job's or the step's limit and fails by name when it does not, and gh_read's ladder,
-# which takes each attempt through it.
+# before the job's or the step's limit and fails by name when it does not, gh_read's ladder,
+# which takes each attempt through it, the run's deadline (GH_READ_DEADLINE), which bounds both,
+# the process group their timeouts stay in, which a caller's own timeout ends with the caller, and
+# gh_read_conditional, the one conditional request of a poll.
 #
 # Every case runs the real gh against a stand-in GitHub, a local HTTP server
 # (.github/scripts/gh-read-stand-in.py), so the answers the helper reads, their status and
 # headers, are the ones gh gets. gh reaches it as GitHub's local host (GH_HOST=github.localhost,
-# which gh calls over plain http at api.github.localhost) through HTTP_PROXY. The server spends the
+# which gh calls over plain http at api.github.localhost) through HTTP_PROXY, and
+# gh_read_conditional's curl reaches the same server as GITHUB_API_URL=http://api.github.localhost
+# through http_proxy, so the stand-in's log counts the requests of both. The server spends the
 # repository's budget at the first route a case calls, for as many seconds as the case asks, so
 # the refusal does not hang on how fast gh starts on a loaded machine: until then it answers every
 # route 403 with x-ratelimit-remaining: 0, x-ratelimit-reset: that epoch and GitHub's own message,
@@ -93,7 +97,9 @@ drive() {
   [ -z "$worker" ] || command=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${command[@]}")
   set +e
   out=$(cd "$work" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GITHUB_TOKEN \
+    -u GH_READ_DEADLINE \
     GH_READ="$script_dir/gh-read.sh" GH_HOST=github.localhost GH_TOKEN=t \
+    GITHUB_API_URL=http://api.github.localhost \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
     GH_RETRY_SECONDS=0 "${assignments[@]}" "${command[@]}" 2> "$work/err")
@@ -146,11 +152,15 @@ SH
 {
   printf '#!/usr/bin/env bash\nstate=%q\nreal_date=%q\n' "$work/state" "$(command -v date)"
   cat <<'SH'
-if [ "$*" = +%s ]; then
-  echo "$(($("$real_date" +%s) + $(cat "$state/clock-offset" 2>/dev/null || echo 0)))"
-else
-  exec "$real_date" "$@"
-fi
+offset=$(cat "$state/clock-offset" 2>/dev/null || echo 0)
+case "$*" in
+  +%s) echo "$(($("$real_date" +%s) + offset))" ;;
+  +%s.%N)
+    now=$("$real_date" +%s.%N)
+    echo "$((${now%.*} + offset)).${now#*.}"
+    ;;
+  *) exec "$real_date" "$@" ;;
+esac
 SH
 } > "$work/clockbin/date"
 chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
@@ -879,6 +889,517 @@ check "the rate-limit read is answered" "$(contains "$out" '^read=0 limit=[0-9][
 check "and the spend's call is refused for the spent budget" "$(contains "$out" '^spend=1$')"
 check "both reached the stand-in" "$(is "$(calls /rate_limit)|$(calls /repos/o/r/pulls/1)" '1|1')"
 rm -f "$work/overlap.sh" "$work/limit" "$work/limit.err"
+
+# The conditional read, the run's deadline and the process group. Each case names its row of the
+# merge-group verdict's plan (G1 to G8, G10 to G12, R14e), which shares the first two with the wait
+# in place, or of the wait in place's (S41 (b)). A negative control (NC) runs its row on a copy of
+# gh-read.sh with one mutation (mutant, below) and passes only when the row fails there; an `unset`
+# row runs the case with the option unset, as every other caller does.
+
+# mutant <function> <body>: a copy of gh-read.sh, in a mktemp -d of its own, in which <function> is
+# defined again as <body>, which can call the function as gh-read.sh defines it, as
+# <function>_original. A case runs the copy with GH_READ=<copy>, which comes after drive's own.
+mutant() {
+  local dir
+  dir=$(mktemp -d "$work/mutant.XXXXXX")
+  {
+    cat "$script_dir/gh-read.sh"
+    printf '\n# The one mutation of a negative control of gh-read.test.sh.\n'
+    printf 'eval "%s_original() $(declare -f %s | tail -n +2)"\n' "$1" "$1"
+    printf '%s() { %s; }\n' "$1" "$2"
+  } > "$dir/gh-read.sh"
+  echo "$dir/gh-read.sh"
+}
+# fails_there <true|false>: an NC's verdict on its row's check, run on the copy: true when it failed.
+fails_there() { is "$1" false; }
+# inm_of <path> <n>: the If-None-Match the n-th request for that path carried, empty for none.
+inm_of() { awk -v path="$1" -v n="$2" '$3 == path && ++seen == n { print $4 }' "$work/state/log"; }
+# earlier <a> <b>: whether the time a comes before b, each in epoch seconds, decimals allowed.
+earlier() { awk -v a="$1" -v b="$2" 'BEGIN { print (a + 0 < b + 0) ? "true" : "false" }'; }
+# A timeout first on PATH that records each call's arguments in $work/timeoutbin/calls and runs
+# the real one. bound_of <route> prints the bound a gh api call of that route was given under
+# `timeout --foreground --kill-after=1`, and nothing for one it was not, and probe_bound the bound
+# of the rate_limit read.
+mkdir -p "$work/timeoutbin"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$(dirname "$0")/calls"' \
+  "exec $(type -P timeout) \"\$@\"" > "$work/timeoutbin/timeout"
+chmod +x "$work/timeoutbin/timeout"
+bound_of() {
+  awk -v route="$1" '$1 == "--foreground" && $2 == "--kill-after=1" && $4 == "gh" && $5 == "api" && $6 == route { print $3 }' \
+    "$work/timeoutbin/calls"
+}
+probe_bound() { bound_of rate_limit; }
+
+# The two routes a poll reads, which differ by their query alone, and the ETag the stand-in gives a
+# route at a version (gh-read-stand-in.py's etag).
+queued='repos/o/r/commits/abc/check-runs?status=queued&filter=all&per_page=100'
+running='repos/o/r/commits/abc/check-runs?status=in_progress&filter=all&per_page=100'
+runs=/repos/o/r/commits/abc/check-runs
+tag() { printf '"%s@/%s"' "$1" "$2"; }
+# conditional <route>: one gh_read_conditional of the route, its ETags and bodies kept in
+# $work/etags.
+conditional() { drive ROUTE="$1" -- 'gh_read_conditional "$PWD/etags" "$ROUTE"'; }
+
+echo "case G1-G3: gh_read_conditional keeps a route's ETag and body, and a 304 prints the kept body"
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags"
+conditional "$queued"
+check "G1: the first read exits 0 and prints the body" "$(is "$status|$out|$err" '0|{"title":"t"}|')"
+check "G1: with one request, which carried no If-None-Match" "$(is "$(calls "$runs")|$(inm_of "$runs" 1)" '1|')"
+check "G1: and keeps the route's ETag with its body, in one file" \
+  "$(is "$(find "$work/etags" -type f | wc -l | tr -d ' ')|$(head -n 1 "$work/etags"/*)" "1|$(tag v1 "$queued")")"
+conditional "$queued"
+check "G2: the second read sends the kept ETag as If-None-Match, in one request" \
+  "$(is "$(calls "$runs")|$(inm_of "$runs" 2)" "2|$(tag v1 "$queued")")"
+check "G2: and on the 304 prints the kept body and exits 0, with nothing on stderr" \
+  "$(is "$status|$out|$err" '0|{"title":"t"}|')"
+check "G2: reading no rate limit" "$(is "$(calls /rate_limit)" 0)"
+echo v2 > "$work/state/etag"
+echo '{"title": "u"}' > "$work/state/body"
+conditional "$queued"
+check "G3: once the answer changed, the 200 to the kept ETag prints the new body" \
+  "$(is "$status|$out|$(inm_of "$runs" 3)" "0|{\"title\":\"u\"}|$(tag v1 "$queued")")"
+conditional "$queued"
+check "G3: and replaced the kept pair: the next read sends the new ETag, and its 304 prints the new body" \
+  "$(is "$status|$out|$(inm_of "$runs" 4)" "0|{\"title\":\"u\"}|$(tag v2 "$queued")")"
+
+echo "case G4: two routes, which differ by their query alone, keep two ETags"
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags"
+answers=''
+for route in "$queued" "$running" "$queued" "$running"; do
+  conditional "$route"
+  answers+="$status:$out "
+done
+check "G4: each read exits 0 with the body" "$(is "$answers" '0:{"title":"t"} 0:{"title":"t"} 0:{"title":"t"} 0:{"title":"t"} ')"
+check "G4: the second read of each route sends that route's own ETag" \
+  "$(is "$(inm_of "$runs" 1)|$(inm_of "$runs" 2)|$(inm_of "$runs" 3)|$(inm_of "$runs" 4)" "||$(tag v1 "$queued")|$(tag v1 "$running")")"
+check "G4: kept in two files" "$(is "$(find "$work/etags" -type f | wc -l | tr -d ' ')" 2)"
+
+echo "case: a 304 that carries an ETag of its own replaces the kept ETag, and keeps the body"
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags"
+conditional "$queued"
+echo '"renewed"' > "$work/state/etag-on-304"
+conditional "$queued"
+check "the 304 prints the kept body" "$(is "$status|$out|$(inm_of "$runs" 2)" "0|{\"title\":\"t\"}|$(tag v1 "$queued")")"
+rm "$work/state/etag-on-304"
+conditional "$queued"
+check "and the next read sends the ETag that 304 carried" "$(is "$(inm_of "$runs" 3)" '"renewed"')"
+
+echo "case G5 (NC of G2): the same 304 through gh_read is tried three times and fails"
+# gh api exits 1 on a 304, so gh_read's ladder takes it for a refusal: a poll needs G2's path. The
+# 304 is read as the answer it is (_gh_read_answer), so no rate_limit route is asked about it.
+github never
+echo v1 > "$work/state/etag"
+drive_recording_sleep ROUTE="$queued" ETAG="$(tag v1 "$queued")" -- 'gh_read gh api -H "If-None-Match: $ETAG" "$ROUTE"'
+check "G5: three requests, each with the If-None-Match, and gh_read fails, printing nothing" \
+  "$(is "$status|$out|$(calls "$runs")|$(inm_of "$runs" 3)" "1||3|$(tag v1 "$queued")")"
+check "G5: gh named the 304" "$(contains "$err" '^gh: HTTP 304$')"
+check "G5: and no rate_limit was read: a 304 is an answer, not an unread one" "$(is "$(calls /rate_limit)" 0)"
+
+echo "case G6: a 502 on a kept ETag is one request, keeps the kept pair, and fails with no retry"
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags" "$work/etags.before"
+conditional "$queued"
+cp -a "$work/etags" "$work/etags.before"
+reply 502 "Bad Gateway"
+drive_recording_sleep ROUTE="$queued" -- 'gh_read_conditional "$PWD/etags" "$ROUTE"'
+check "G6: fails, printing nothing, after one request that carried the kept ETag" \
+  "$(is "$status|$out|$(calls "$runs")|$(inm_of "$runs" 2)" "1||2|$(tag v1 "$queued")")"
+check "G6: naming the 502 on stderr" "$(contains "$err" 'was answered HTTP 502')"
+check "G6: with no sleep and no rate_limit read" "$(is "$(slept)|$(calls /rate_limit)" '|0')"
+check "G6: and the kept pair as it was" "$(diff -r "$work/etags.before" "$work/etags" > /dev/null && echo true || echo false)"
+rm "$work/state/reply"
+conditional "$queued"
+check "G6: so the next read's 304 prints the kept body" \
+  "$(is "$status|$out|$(inm_of "$runs" 3)" "0|{\"title\":\"t\"}|$(tag v1 "$queued")")"
+rm -rf "$work/etags.before"
+
+echo "case R14e: a conditional read answered 301 follows no redirect"
+r14e() {
+  github never
+  touch "$work/state/redirect"
+  rm -rf "$work/etags"
+  drive "$@" -- 'gh_read_conditional "$PWD/etags" repos/o/r/moved'
+}
+r14e
+check "R14e: one request to the route and none to the destination" \
+  "$(is "$(calls /repos/o/r/moved)|$(calls /repos/o/r/pulls/1)" '1|0')"
+check "R14e: it fails naming the redirect it did not follow, and keeps nothing" \
+  "$(is "$status|$(contains "$err" 'answered HTTP 301, a redirect to http://api.github.localhost/repos/o/r/pulls/1, which it does not follow')|$(find "$work/etags" -type f | wc -l | tr -d ' ')" '1|true|0')"
+r14e GH_READ="$(mutant gh_read_conditional 'gh api "$2"')"
+check "R14e NC: a conditional read through gh api, which follows the redirect, fails R14e: a request to the destination" \
+  "$(fails_there "$(is "$(calls /repos/o/r/moved)|$(calls /repos/o/r/pulls/1)" '1|0')")"
+# With a kept answer of the route, read before it moved: the 301 leaves its ETag and body as they
+# were.
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags" "$work/etags.before"
+conditional repos/o/r/moved
+check "R14e: a read of the route before it moved keeps its answer" "$(is "$status|$out" '0|{"title":"t"}')"
+cp -a "$work/etags" "$work/etags.before"
+touch "$work/state/redirect"
+conditional repos/o/r/moved
+check "R14e: once the route answers 301, one request to it, which carried the kept ETag, and none to the destination" \
+  "$(is "$(calls /repos/o/r/moved)|$(inm_of /repos/o/r/moved 2)|$(calls /repos/o/r/pulls/1)" "2|$(tag v1 repos/o/r/moved)|0")"
+check "R14e: it fails, printing nothing, and the kept ETag and body stay as they were" \
+  "$(is "$status|$out|$(diff -r "$work/etags.before" "$work/etags" > /dev/null && echo true || echo false)" '1||true')"
+rm -rf "$work/etags.before"
+
+echo "case G7: a GH_READ_DEADLINE earlier than the job's and the step's limits refuses a wait past it at once"
+# The budget is spent for 2 minutes, the job's limit is an hour and the step's 30 minutes, which
+# would let the helper wait; the run's deadline is a minute off.
+g7() {
+  github 120
+  deadline=$(($(date +%s) + 60))
+  drive_recording_sleep JOB_TIMEOUT_MINUTES=60 STEP_TIMEOUT_MINUTES=30 GH_READ_DEADLINE="$deadline" "$@" -- \
+    'gh_read gh api repos/o/r/pulls/1'
+}
+g7
+check "G7: gh_read returns 75 at once, with no sleep, after one call" \
+  "$(is "$status|$(slept)|$(calls /repos/o/r/pulls/1)" '75||1')"
+check "G7: naming the reset and the run's limit" \
+  "$(contains "$err" "^::error::the API budget is spent until $(utc "$(spent_until)"), past this run's limit at $(utc "$deadline");")"
+g7 GH_READ_DEADLINE=
+check "G7 unset: the helper waits for the reset within the step's limit, as before" \
+  "$([[ $(slept) =~ ^[0-9]+$ ]] && [ "$(slept)" -ge 60 ] && grep -q "within this step's limit at " <<<"$err" && echo true || echo false)"
+g7 GH_READ="$(mutant _gh_read_deadline 'GH_READ_DEADLINE= _gh_read_deadline_original "$@"')"
+check "G7 NC: a _gh_read_deadline that takes no GH_READ_DEADLINE fails G7: it sleeps for the reset" \
+  "$(fails_there "$(is "$(slept)" '')")"
+
+echo "case G8: with GH_READ_DEADLINE 5 s ahead, a 502 is answered with no 10 s retry pause"
+g8() {
+  github never
+  reply 502 "Bad Gateway"
+  deadline=$(($(date +%s) + 5))
+  drive_recording_sleep GH_RETRY_SECONDS=10 GH_READ_DEADLINE="$deadline" "$@" -- 'gh_read gh api repos/o/r/pulls/1'
+}
+g8
+check "G8: gh_read returns 75 at once, with no sleep, after one request" \
+  "$(is "$status|$(slept)|$(calls /repos/o/r/pulls/1)" '75||1')"
+check "G8: naming the pause and the run's deadline" \
+  "$(contains "$err" "^::error::gh_read's next attempt would come after a pause of 10 s, at or after the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE)")"
+g8 GH_READ_DEADLINE=
+check "G8 unset: the pauses of 10 s and 20 s stay, and the three attempts fail as gh does" \
+  "$(is "$status|$(slept | tr '\n' ' ')|$(calls /repos/o/r/pulls/1)" '1|10 20 |3')"
+g8 GH_READ="$(mutant _gh_read_pause_fits 'return 0')"
+check "G8 NC: a gh_read that sleeps its pause whatever the deadline fails G8: it sleeps" \
+  "$(fails_there "$(is "$(slept)" '')")"
+
+echo "case G10: a GH_READ_DEADLINE already passed: gh_read makes no request"
+no_deadline_run_copy=$(mutant _gh_read_run 'GH_READ_DEADLINE= _gh_read_run_original "$@"')
+g10() {
+  github never
+  deadline=$(($(date +%s) - 1))
+  drive GH_READ_DEADLINE="$deadline" "$@" -- 'gh_read gh api repos/o/r/pulls/1'
+}
+g10
+check "G10: gh_read returns 75, printing nothing, and the stand-in logs no request" \
+  "$(is "$status|$out|$(cat "$work/state/log")" '75||')"
+check "G10: naming the deadline, once" \
+  "$(is "$(contains "$err" "^::error::the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE) has passed, so this call is not made$")|$(errors)" 'true|1')"
+g10 GH_READ_DEADLINE=
+check "G10 unset: the read runs as before" "$(is "$status|$out|$(calls /repos/o/r/pulls/1)" '0|{"title":"t"}|1')"
+g10 GH_READ="$no_deadline_run_copy"
+check "G10 NC: a gh_wait_reset whose runs read no GH_READ_DEADLINE fails G10: the request is made" \
+  "$(fails_there "$(is "$(calls /repos/o/r/pulls/1)" 0)")"
+
+echo "case G11: a request in flight at GH_READ_DEADLINE is cut there"
+# The stand-in holds the route's answer; the deadline is 2 s off at most.
+g11() {
+  github never
+  echo "$1" > "$work/state/route-delay"
+  shift
+  deadline=$(($(date +%s) + 2))
+  drive GH_READ_DEADLINE="$deadline" "$@" -- 'gh_read gh api repos/o/r/pulls/1'
+  ended=$(date +%s.%N)
+}
+g11 6
+check "G11: gh_read returns 75, printing nothing, after the one request" \
+  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)" '75||1')"
+check "G11: naming its cut at the deadline" \
+  "$(contains "$err" "^::error::this call was cut at the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE), ")"
+check "G11: by the deadline and 2.5 s, not at the answer the stand-in holds 6 s" "$(earlier "$ended" "$((deadline + 2)).5")"
+g11 2 GH_READ_DEADLINE=
+check "G11 unset: the request the stand-in holds 2 s runs to its answer" "$(is "$status|$out" '0|{"title":"t"}')"
+g11 6 GH_READ="$no_deadline_run_copy"
+check "G11 NC: a gh_wait_reset whose request has no bound fails G11: it ends at the answer, past the deadline" \
+  "$(fails_there "$(earlier "$ended" "$((deadline + 2)).5")")"
+
+echo "case G11b: _gh_read_left prints the time left in milliseconds, never rounded up"
+# A date first on PATH answers the time in $work/datebin/now; the deadline is 1000.
+mkdir -p "$work/datebin"
+{
+  printf '#!/usr/bin/env bash\nnow=$(cat %q)\nreal_date=%q\n' "$work/datebin/now" "$(command -v date)"
+  cat <<'SH'
+case "$*" in
+  +%s.%N) echo "$now" ;;
+  +%s) echo "${now%.*}" ;;
+  *) exec "$real_date" "$@" ;;
+esac
+SH
+} > "$work/datebin/date"
+chmod +x "$work/datebin/date"
+left_at() {
+  echo "$1" > "$work/datebin/now"
+  shift
+  drive PATH="$work/datebin:$PATH" "$@" -- '_gh_read_left 1000'
+}
+left_at 999.800000000
+check "G11b: 0.8 s past a whole second, the deadline at the next, it prints 0.200" "$(is "$status|$out" '0|0.200')"
+left_at 999.999600000
+check "G11b: 0.0004 s before the deadline it prints nothing and fails" "$(is "$status|$out" '1|')"
+left_at 1000.000000000
+check "G11b: at the deadline, likewise" "$(is "$status|$out" '1|')"
+left_at 1000.500000000
+check "G11b: and past it" "$(is "$status|$out" '1|')"
+left_at 999.800000000 GH_READ="$(mutant _gh_read_left 'local left=$(($1 - $(date +%s))); [ "$left" -gt 0 ] && echo "$left"')"
+check "G11b NC: a helper built on date +%s prints 1 there, failing G11b" "$(is "$out" 1)"
+
+echo "case G12: the rate_limit read for a spent budget is cut at GH_READ_DEADLINE"
+# The spent budget's 403 names no reset, so the helper reads the rate_limit route, which the
+# stand-in holds 7 s; the deadline is 3 s off at most. The timeout first on PATH records each bound.
+g12() {
+  github never
+  reply 403 "API rate limit exceeded for installation ID 1."
+  echo 'x-ratelimit-remaining: 0' > "$work/state/reply-headers"
+  echo 7 > "$work/state/rate-limit-delay"
+  : > "$work/timeoutbin/calls"
+  deadline=$(($(date +%s) + 3))
+  drive JOB_TIMEOUT_MINUTES=5 GH_READ_DEADLINE="$deadline" PATH="$work/timeoutbin:$PATH" "$@" -- \
+    'gh_read gh api repos/o/r/pulls/1'
+  ended=$(date +%s.%N)
+}
+g12
+check "G12: gh_read returns 75 after the one call and the one rate_limit read" \
+  "$(is "$status|$(calls /repos/o/r/pulls/1)|$(calls /rate_limit)" '75|1|1')"
+check "G12: that read's bound was the time left, below the 3 s to the deadline" \
+  "$([[ $(probe_bound) =~ ^[0-2]\.[0-9]{3}$ ]] && echo true || echo false)"
+check "G12: and the call itself ran under timeout --foreground --kill-after=1 of the time left" \
+  "$([[ $(bound_of repos/o/r/pulls/1) =~ ^[0-2]\.[0-9]{3}$ ]] && echo true || echo false)"
+check "G12: naming its cut at the deadline" \
+  "$(contains "$err" "its read was cut at the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE)")"
+check "G12: by the deadline and 2.5 s, not at the answer the stand-in holds 7 s" "$(earlier "$ended" "$((deadline + 2)).5")"
+g12 GH_READ="$(mutant _gh_read_reset 'GH_READ_DEADLINE= _gh_read_reset_original "$@"')"
+check "G12 NC: a _gh_read_reset with its fixed timeout 30 fails G12: it holds the read past the deadline" \
+  "$(fails_there "$(earlier "$ended" "$((deadline + 2)).5")")"
+github never
+reply 403 "API rate limit exceeded for installation ID 1."
+echo 'x-ratelimit-remaining: 0' > "$work/state/reply-headers"
+: > "$work/timeoutbin/calls"
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/timeoutbin:$PATH" -- 'gh_read gh api repos/o/r/pulls/1'
+check "G12 unset: the rate_limit read keeps its bound of 30 s" "$(is "$(probe_bound)" 30)"
+check "G12 unset: and the call itself runs under no timeout of the helper's" \
+  "$(is "$(awk '$0 ~ / repos\/o\/r\/pulls\/1( |$)/' "$work/timeoutbin/calls" | wc -l | tr -d ' ')" 0)"
+# The stand-in clock moves 60 s while the call is in flight, past the deadline 30 s off: the call's
+# answer comes after the deadline, before the rate_limit read.
+github never
+reply 403 "API rate limit exceeded for installation ID 1."
+echo 'x-ratelimit-remaining: 0' > "$work/state/reply-headers"
+deadline=$(($(date +%s) + 30))
+drive_on_clock JOB_TIMEOUT_MINUTES=5 GH_READ_DEADLINE="$deadline" -- \
+  'gh_read bash -c "gh api repos/o/r/pulls/1; status=\$?; echo 60 > state/clock-offset; exit \$status"'
+check "G12: with the deadline passed when the spent budget's answer came, no rate_limit request, and 75" \
+  "$(is "$status|$(calls /repos/o/r/pulls/1)|$(calls /rate_limit)" '75|1|0')"
+check "G12: naming the deadline" "$(contains "$err" "(the run's deadline at $(utc "$deadline") (GH_READ_DEADLINE) had passed: it was not asked)")"
+
+echo "case S41 (b): a caller's own timeout ends the rate_limit read its gh_read started, and its waiter leaves no gh running"
+# Row S41 (b) of the wait in place's plan. wait-in-place.sh runs its classification call under a
+# `timeout --kill-after=1` with no --foreground, which signals the call's whole process group, and
+# exports GH_READ_DEADLINE to it. The wait owns the cleanup of each call it makes: it starts that
+# timeout in the background, so the timeout's pid names the call's process group, and once the
+# timeout has returned it sends KILL to that group, waits for its own children and waits within
+# the reserved 1 s for that group's processes to be gone or zombies holding no socket before it
+# returns. held.sh's waiter does that here, for a caller that sources gh-read.sh, sets the run's
+# deadline 20 s off and runs gh_read under a timeout of 3 s. The route answers 403 with
+# x-ratelimit-remaining: 0 and no reset after 0.4 s, so the helper reads the rate_limit route, which
+# the stand-in takes and holds open with no answer (gh-read-stand-in.py's hang); that read's own
+# bound is near 20 s. The real gh and curl, resolved from PATH, run behind wrappers first on PATH
+# that log each process's pid and arguments before they exec it. At the moment the waiter returns,
+# each logged process is gone or a zombie (Z in /proc/<pid>/stat) and holds no socket. gVisor
+# exposed Z and a socket descriptor together in two earlier runs, so cleanup checks both facts;
+# whether that was a snapshot inconsistency or a still-reachable descriptor was not determined.
+# Those readings come before any observer wait; the
+# stand-in's record of the connection's end, which its own thread writes, is read after them and
+# changes no verdict. A copy of gh-read.sh whose rate_limit read runs under a timeout with no
+# --foreground leads a group of its own, which the waiter's KILL misses: its gh still runs then,
+# its socket open. The second half holds the route's own request open instead, which the run's cut
+# at the deadline (_gh_read_run) bounds, with a copy of its own.
+mkdir -p "$work/pidbin"
+for tool in gh curl; do
+  # The real program, resolved from PATH before the wrapper goes first on it.
+  real=$(command -v "$tool")
+  {
+    printf '#!/usr/bin/env bash\npids=%q\nreal=%q\n' "$work/pidbin/pids" "$real"
+    cat <<'SH'
+printf '%s %s\n' "$$" "$*" >> "$pids"
+exec "$real" "$@"
+SH
+  } > "$work/pidbin/$tool"
+  chmod +x "$work/pidbin/$tool"
+done
+# The waiter, then at once `pid <pid> <state> <sockets> <arguments>` for each logged process: its
+# state the field of /proc/<pid>/stat after the comm, which ends at the line's last `)` (gone where
+# there is no such file), and how many of its descriptors are sockets. Then `ended` or `open` for
+# the held request, read after those lines, and `outer <the timeout's status>`. It kills what a copy
+# left running, after those readings, and waits for the stand-in to see that connection end, so no
+# later case meets either.
+cat > "$work/held.sh" <<'SH'
+# group_quiet <group> <deadline in epoch microseconds>: 0 once each group member is a zombie
+# holding no socket, or gone; 1 while one is not; 2 once cleanup's 1 s bound is reached. It only
+# examines the request group, not the pid log, so a request that escaped the group stays escaped.
+group_quiet() {
+  local proc stat state group fd
+  for proc in /proc/[0-9]*; do
+    [ "${EPOCHREALTIME/./}" -lt "$2" ] || return 2
+    read -r stat 2> /dev/null < "$proc/stat" || continue
+    read -r state _ group _ <<< "${stat##*) }"
+    [ "$group" = "$1" ] || continue
+    [ "$state" = Z ] || return 1
+    for fd in "$proc/fd/"*; do
+      [ ! -S "$fd" ] || return 1
+    done
+  done
+}
+# waiter: the enclosing wait owns cleanup. Capture the request group, kill it and reap direct
+# children, then wait for that group's exit/socket condition within the reserved 1 s. The
+# assertions below get no grace after this function returns.
+waiter() {
+  local group status=0 until scan remaining pause
+  timeout --kill-after=1 3 bash -c 'source "$GH_READ" && export GH_READ_DEADLINE=$1 && gh_read gh api repos/o/r/pulls/1' \
+    caller "$DEADLINE" &
+  group=$!
+  wait "$group" || status=$?
+  cleanup_started=${EPOCHREALTIME/./}
+  until=$((cleanup_started + 1000000))
+  cleanup=timed-out
+  kill -KILL -- "-$group" 2> /dev/null
+  wait
+  while :; do
+    scan=0
+    group_quiet "$group" "$until" || scan=$?
+    if [ "$scan" -eq 0 ]; then
+      cleanup=complete
+      break
+    fi
+    [ "$scan" -ne 2 ] || break
+    remaining=$((until - ${EPOCHREALTIME/./}))
+    [ "$remaining" -gt 0 ] || break
+    [ "$remaining" -le 10000 ] || remaining=10000
+    printf -v pause '0.%06d' "$remaining"
+    sleep "$pause"
+  done
+  cleanup_us=$((${EPOCHREALTIME/./} - cleanup_started))
+  return "$status"
+}
+outer=0
+started=${EPOCHREALTIME/./}
+waiter || outer=$?
+returned=${EPOCHREALTIME/./}
+records=()
+while read -r pid arguments; do
+  state=gone sockets=0
+  if read -r stat 2> /dev/null < "/proc/$pid/stat"; then
+    stat=${stat##*) }
+    state=${stat%% *}
+    for fd in "/proc/$pid/fd/"*; do
+      [ ! -S "$fd" ] || sockets=$((sockets + 1))
+    done
+  fi
+  records+=("pid $pid $state $sockets $arguments")
+done < pidbin/pids
+printf '%s\n' "${records[@]}"
+echo "cleanup $cleanup $cleanup_us"
+echo "elapsed_us $((returned - started))"
+ended() { [ -s state/hang-ended ]; }
+for _ in $(seq 20); do
+  ! ended || break
+  sleep 0.1
+done
+if ended; then echo ended; else echo open; fi
+for record in "${records[@]}"; do
+  read -r _ pid state _ <<< "$record"
+  [ "$state" = gone ] || [ "$state" = Z ] || kill -KILL "$pid" 2> /dev/null
+done
+for _ in $(seq 50); do
+  ! ended || break
+  sleep 0.1
+done
+echo "outer $outer"
+SH
+# held <path> [<assignment>...]: held.sh, the stand-in holding the request for <path> open (for
+# /rate_limit, after the route's 403 of a spent budget with no reset, 0.4 s in), each assignment
+# passed to drive.
+held() {
+  github never
+  echo "$1" > "$work/state/hang"
+  if [ "$1" = /rate_limit ]; then
+    reply 403 "API rate limit exceeded for installation ID 1."
+    echo 'x-ratelimit-remaining: 0' > "$work/state/reply-headers"
+    echo 0.4 > "$work/state/route-delay"
+  fi
+  shift
+  : > "$work/pidbin/pids"
+  rm -rf "$work/heldtmp"
+  mkdir "$work/heldtmp"
+  drive --no-worker PATH="$work/pidbin:$PATH" TMPDIR="$work/heldtmp" DEADLINE="$(($(date +%s) + 20))" "$@" -- \
+    'bash "$PWD/held.sh"'
+}
+# logged <route>: how many gh api calls of that route the pid log holds.
+logged() { awk -v route="$1" '$2 == "api" && $3 == route' "$work/pidbin/pids" | wc -l | tr -d ' '; }
+# breaking: the readings held.sh took when its waiter returned that S41 (b) refuses: a logged
+# process neither gone nor a zombie, or one holding a socket. read_count: how many it read.
+breaking() { awk '$1 == "pid" && (($3 != "gone" && $3 != "Z") || $4 != 0)' <<<"$out"; }
+read_count() { awk '$1 == "pid"' <<<"$out" | wc -l | tr -d ' '; }
+# cleanup_fits: cleanup completed within the reserved 1 s, included in the whole caller's 4 s
+# bound (3 s for its timeout and that 1 s, not counting the later observer wait).
+cleanup_fits() {
+  awk '$1 == "cleanup" { complete = ($2 == "complete" && $3 <= 1000000) }
+       $1 == "elapsed_us" { elapsed = ($2 <= 4000000) }
+       END { print (complete && elapsed) ? "true" : "false" }' <<<"$out"
+}
+held /rate_limit
+check "S41 (b): the caller's timeout ended it, after the stand-in took the call and the rate_limit read" \
+  "$(is "$(contains "$out" '^outer 124$')|$(calls /repos/o/r/pulls/1)|$(calls /rate_limit)" 'true|1|1')"
+check "S41 (b): the pid log holds the gh of that rate_limit read, and each logged process was read" \
+  "$(is "$(logged rate_limit)|$(read_count)" "1|$(wc -l < "$work/pidbin/pids" | tr -d ' ')")"
+check "S41 (b): cleanup completes in the reserved 1 s, within the caller's 4 s bound" "$(cleanup_fits)"
+check "S41 (b): when the waiter returned, each logged gh and curl was gone or a zombie, holding no socket" \
+  "$(is "$(breaking)" '')"
+check "S41 (b): and the stand-in saw the rate_limit read's connection end" \
+  "$(is "$(contains "$out" '^ended$')|$(awk '{ print $2 }' "$work/state/hang-ended")" 'true|/rate_limit')"
+held /rate_limit GH_READ="$(mutant _gh_read_reset 'timeout() { [ "$1" != --foreground ] || shift; command timeout "$@"; }; _gh_read_reset_original "$@"')"
+check "S41 (b) NC: the copy read the rate_limit route too, its gh in the pid log" \
+  "$(is "$(calls /rate_limit)|$(logged rate_limit)" '1|1')"
+check "S41 (b) NC: cleanup completes in the reserved 1 s without finding the escaped group" "$(cleanup_fits)"
+check "S41 (b) NC: a rate_limit read under a timeout with no --foreground fails S41 (b)" \
+  "$(fails_there "$(is "$(breaking)" '')")"
+check "S41 (b) NC: its gh was running and holding a socket when the waiter returned, its connection open" \
+  "$(is "$(contains "$out" '^pid [0-9]* [RSD] [1-9][0-9]* api rate_limit ')|$(contains "$out" '^open$')" 'true|true')"
+held /repos/o/r/pulls/1
+check "S41 (b), the run's cut: the caller's timeout ended it, after the stand-in took the call alone" \
+  "$(is "$(contains "$out" '^outer 124$')|$(calls /repos/o/r/pulls/1)|$(calls /rate_limit)" 'true|1|0')"
+check "S41 (b), the run's cut: the pid log holds the gh of that call, and each logged process was read" \
+  "$(is "$(logged repos/o/r/pulls/1)|$(read_count)" "1|$(wc -l < "$work/pidbin/pids" | tr -d ' ')")"
+check "S41 (b), the run's cut: cleanup completes in the reserved 1 s, within the caller's 4 s bound" "$(cleanup_fits)"
+check "S41 (b), the run's cut: when the waiter returned, each logged gh and curl was gone or a zombie, holding no socket" \
+  "$(is "$(breaking)" '')"
+check "S41 (b), the run's cut: and the stand-in saw the call's connection end" \
+  "$(is "$(contains "$out" '^ended$')|$(awk '{ print $2 }' "$work/state/hang-ended")" 'true|/repos/o/r/pulls/1')"
+held /repos/o/r/pulls/1 GH_READ="$(mutant _gh_read_run 'timeout() { [ "$1" != --foreground ] || shift; command timeout "$@"; }; _gh_read_run_original "$@"')"
+check "S41 (b), the run's cut NC: the copy made the call too, its gh in the pid log" \
+  "$(is "$(calls /repos/o/r/pulls/1)|$(logged repos/o/r/pulls/1)" '1|1')"
+check "S41 (b), the run's cut NC: cleanup completes in the reserved 1 s without finding the escaped group" "$(cleanup_fits)"
+check "S41 (b), the run's cut NC: a run under a timeout with no --foreground fails S41 (b)" \
+  "$(fails_there "$(is "$(breaking)" '')")"
+check "S41 (b), the run's cut NC: its gh was running and holding a socket when the waiter returned, its connection open" \
+  "$(is "$(contains "$out" '^pid [0-9]* [RSD] [1-9][0-9]* api repos/o/r/pulls/1')|$(contains "$out" '^open$')" 'true|true')"
+rm -rf "$work/pidbin" "$work/held.sh" "$work/heldtmp"
 
 echo "case: an error of the stand-in's own reaches the log as its traceback"
 # The stand-in drops one kind of error alone: a ConnectionError, its write into a socket gh

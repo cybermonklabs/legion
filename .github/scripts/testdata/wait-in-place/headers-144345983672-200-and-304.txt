@@ -1,0 +1,53 @@
+$ gh api -i repos/cybermonklabs/legion/actions/jobs/144345983672
+HTTP/2.0 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Sat, 05 Dec 2026 18:38:36 GMT
+Etag: W/"1e87acda5001a532f5c16f011361702caf05a3f319a4cbd9cabe111230bd8472"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: actions=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: 660F:B3B65:6C840A:AF4A1F:6B145A2C
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14345
+X-Ratelimit-Reset: 1796498511
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 655
+X-Xss-Protection: 0
+(the body, job 144345983672's record, left out)
+exit status 0
+$ gh api -i -H 'If-None-Match: W/"1e87acda5001a532f5c16f011361702caf05a3f319a4cbd9cabe111230bd8472"' repos/cybermonklabs/legion/actions/jobs/144345983672
+HTTP/2.0 304 Not Modified
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Date: Sat, 05 Dec 2026 18:38:37 GMT
+Etag: "1e87acda5001a532f5c16f011361702caf05a3f319a4cbd9cabe111230bd8472"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Request-Id: 6610:E3565:6CDBC4:AF81F1:6B145A2D
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14345
+X-Ratelimit-Reset: 1796498511
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 655
+X-Xss-Protection: 0
+stderr: gh: HTTP 304
+exit status 1

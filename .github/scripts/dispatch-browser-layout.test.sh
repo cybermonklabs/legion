@@ -18,7 +18,8 @@
 #       a workflow it calls or a composite action its steps use, joins blob reports;
 #   L4  the merged report's artifact keeps the name shard-weights.ts asks for;
 #   L5  each shard and alone leg ends with its uploads, its own check, the comparison of the shard
-#       legs' row ids and the ci-ok report, and no failure of the browser step or of the two
+#       legs' row ids and the ci-ok report; the two checks run on every leg whose wait step
+#       succeeded, whatever its matrix value, and no failure of the browser step or of the two
 #       checks can leave the leg green;
 #   L6  a refused jobs read skips no step of the merged report, Bun's setup and the install among
 #       them;
@@ -90,6 +91,9 @@ ROWS_NAME = "${{ inputs.job }}-rows-shard-${{ matrix.shard }}-${{ github.run_att
 ROWS_PATH = "${{ runner.temp }}/leg-report/rows"
 VOLUMES = ("/usr/bin/gh:/usr/local/bin/gh:ro", "/usr/bin/yq:/usr/local/bin/yq:ro")
 REPORT_STEP_IF = "always() && inputs.ci-ok-changes != ''"
+# The own check's and the comparison's if:, exactly: every leg whose wait step succeeded runs both,
+# and a leg whose wait failed runs neither, so the wait is its one failed step.
+LEG_CHECK_IF = "always() && steps.wait.outcome == 'success'"
 REPORT_STEP_WITH = (
     ("job", "${{ inputs.job }}"),
     ("changes", "${{ inputs.ci-ok-changes }}"),
@@ -589,8 +593,8 @@ def case_l5(root):
             if not condition(steps[upload]).startswith("always()"):
                 faults.append(f"{leg}: the {part} upload has {shown_if(steps[upload])}, which does not start with always()")
         for what, found in (("own check", own), ("comparison step", comparison)):
-            if found is not None and condition(steps[found]) != "always()":
-                faults.append(f"{leg}: the {what}'s if: is {condition(steps[found]) or 'absent'}, not exactly always()")
+            if found is not None and condition(steps[found]) != LEG_CHECK_IF:
+                faults.append(f"{leg}: the {what}'s if: is {condition(steps[found]) or 'absent'}, not exactly {LEG_CHECK_IF}")
         if report is not None and not condition(steps[report]).startswith("always()"):
             faults.append(f"{leg}: the report step has {shown_if(steps[report])}, which does not start with always()")
         if "rows" in uploads:
@@ -845,6 +849,11 @@ def own_check_continues(doc):
     steps[step_at(steps, is_own_check, "own check")]["continue-on-error"] = True
 
 
+def own_check_without_wait_guard(doc):
+    steps = shard_steps(doc)
+    steps[step_at(steps, is_own_check, "own check")]["if"] = "always()"
+
+
 def report_step_without_if(doc):
     steps = step_list(job_in(doc, "dispatch-browser-report"), "dispatch-browser-report")
     steps[step_at(steps, lambda step: uses(step) == REPORT_ACTION, "step that runs the report action")].pop("if", None)
@@ -937,6 +946,7 @@ CHANGES = {
     "comparison-on-leg-six": (SUITE_FILE, comparison_on_leg_six),
     "comparison-continues": (SUITE_FILE, comparison_continues),
     "own-check-continues": (SUITE_FILE, own_check_continues),
+    "own-check-without-wait-guard": (SUITE_FILE, own_check_without_wait_guard),
     "report-step-without-if": (CI_FILE, report_step_without_if),
     "selection-without-if": (ACTION_FILE, selection_without_if),
     "setup-bun-in-report-job": (CI_FILE, setup_bun_in_report_job),
@@ -1078,7 +1088,7 @@ refused L4 upload-renamed 'the upload is named ${{ inputs.job }}-merged-report-$
   "a copy whose report action uploads under another name"
 
 echo "case: L5 the legs' last steps"
-on_tree L5 "each shard and alone leg uploads, checks its own report, compares the shard legs' rows and reports ci-ok last, none of it left green by a failure"
+on_tree L5 "each shard and alone leg uploads, checks its own report, compares the shard legs' rows and reports ci-ok last, both checks on every leg whose wait succeeded, none of it left green by a failure"
 refused L5 comparison-before-rows 'shard: the comparison step comes before the rows upload' \
   "a copy whose shard leg compares before it uploads its rows"
 refused L5 comparison-on-leg-six "shard: the comparison step's if: is always() && matrix.shard == 6" \
@@ -1087,6 +1097,8 @@ refused L5 comparison-continues 'shard: continue-on-error is true on the compari
   "a copy whose comparison step continues on error"
 refused L5 own-check-continues 'shard: continue-on-error is true on the own check' \
   "a copy whose own check continues on error"
+refused L5 own-check-without-wait-guard "shard: the own check's if: is always(), not exactly always() && steps.wait.outcome == 'success'" \
+  "a copy whose own check runs on a leg whose wait failed"
 
 echo "case: L6 a refused jobs read does not stop the merged report"
 on_tree L6 "the step that runs the report action, and each step inside it, runs after a refused jobs read"

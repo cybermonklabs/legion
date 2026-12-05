@@ -7,8 +7,9 @@
 # steps and do not collide.
 # It runs no go command either, and reads less than the job above: the actions, the version
 # Bun's pins, the manifest rows the actions and the rig both read, the helper that reads them,
-# the Dockerfile install-jj reads the jj tool spec from, and the rig and the fault proxy that
-# put the release hosts out of reach.
+# the Dockerfile install-jj reads the jj tool spec from, the rig and the fault proxy that
+# put the release hosts out of reach, and the wait for ci-images' tool copy with the GitHub
+# reads it makes.
 GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
     (".github/actions/setup-bun/**", at("tool-fallback-arm", "./.github/actions/setup-bun")),
     (".github/actions/install-crane/**", at("tool-fallback-arm", "./.github/actions/install-crane")),
@@ -36,4 +37,8 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
                                           "front of GitHub's release assets"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback-arm', TOOL_ARM_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback-arm', TOOL_REPORT_STEP)} runs it again"),
+    (".github/scripts/wait-in-place.sh", f"{at('tool-fallback-arm', TOOL_WAIT_STEP)} runs it, which holds this "
+                                         "job on its runner until ci-images has filled the tool copy"),
+    (".github/scripts/gh-read.sh", f"{at('tool-fallback-arm', TOOL_WAIT_STEP)}: wait-in-place.sh makes every "
+                                   "read of GitHub through its gh_read_conditional"),
 ))
