@@ -1,6 +1,5 @@
 import { expect, mock, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: happy-dom does not commit a native select's keyboard pick.
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -13,12 +12,11 @@ import {
   heldField,
   heldOrDisabled,
   heldPress,
-  heldSelect,
   useHeldThroughAnswer,
 } from "./held-press";
 
 type Loss = "removed at landing" | "disabled at landing" | "removed at press";
-type Control = "button" | "choice" | "field" | "select" | "submit";
+type Control = "button" | "choice" | "field" | "submit";
 type Landmark = "main" | "aside" | "nav";
 
 /** A preceding button and a text field stay as Save is removed or disabled. The host does not
@@ -54,12 +52,7 @@ function Save({
     <Region>
       <button type="button">Back</button>
       <input aria-label="Notes" />
-      {removed ? null : control === "select" ? (
-        <select {...heldSelect(held)} aria-label="Save" onChange={save} value="">
-          <option value="">Choose</option>
-          <option value="save">Save</option>
-        </select>
-      ) : control === "button" ? (
+      {removed ? null : control === "button" ? (
         <button {...heldPress(held, save)} disabled={disabled} type="button">
           Save
         </button>
@@ -148,18 +141,6 @@ test.each([
     "main",
   ],
   [
-    "heldSelect hands the focus on when the landing takes its select away",
-    "select",
-    "removed at landing",
-    "main",
-  ],
-  [
-    "heldSelect hands the focus on when its pick takes its select away",
-    "select",
-    "removed at press",
-    "main",
-  ],
-  [
     "heldOrDisabled hands the focus on when the landing disables its submit button",
     "submit",
     "disabled at landing",
@@ -185,7 +166,6 @@ test.each([
       button: "button",
       choice: "checkbox",
       field: "textbox",
-      select: "combobox",
       submit: "button",
     }[control];
     const pressed = screen.getByRole(role, { name: control === "field" ? "Name" : "Save" });
@@ -195,8 +175,6 @@ test.each([
         ? " "
         : "{Enter}"
     );
-    // The unit DOM does not draw the native menu. Deliver the change that its keyboard pick emits.
-    if (control === "select") fireEvent.change(pressed, { target: { value: "save" } });
     if (loss !== "removed at press") {
       await afterFrameAndTasks();
       expect(pressed).toHaveAttribute("aria-disabled", "true");

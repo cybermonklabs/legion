@@ -3,8 +3,8 @@
  * is out, while its step has no page to go to, or while it has nothing to do, as Rename with no
  * new name (`SessionGroupsEditor`) and Move with no epic staged (`IssueTableSelection`). It holds
  * by `aria-disabled` and a press that does nothing (`heldPress`, `heldOrDisabled`), by a
- * select or choice that takes no change (`heldSelect`, `heldChoice`), by a read-only text
- * field (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
+ * choice that takes no change (`heldChoice`), by a read-only text field (`heldField`), and
+ * through the commit after the write's answer (`useHeldThroughAnswer`).
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
  * and `RefusableButton`'s `busy` holds by the same rule. A control arms the shared focus hand-off
  * at its own press (`armHeldControl`), even outside a component that hands on its own focus.
@@ -69,19 +69,6 @@ export function heldOrDisabled(
     "aria-disabled": held || undefined,
     disabled: !held && idle,
     onClickCapture: held || idle ? undefined : armHeldClick,
-  };
-}
-
-/** What a select spreads onto itself to keep its focus while its write is out. The select's own
- *  change handler still refuses a pick then. Capture an accepted change, whether from the
- *  keyboard or the pointer, to arm the hand-off before the pick can take the select away. */
-export function heldSelect(held: boolean): {
-  "aria-disabled": true | undefined;
-  onChangeCapture: ((event: ChangeEvent<HTMLSelectElement>) => void) | undefined;
-} {
-  return {
-    "aria-disabled": held || undefined,
-    onChangeCapture: held ? undefined : ({ currentTarget }) => armHeldControl(currentTarget),
   };
 }
 
