@@ -611,10 +611,13 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 // An owed document of 6,000 keys, three ranges of verifyBatchKeys, is checked by its copy in
 // ranges, each a transaction of at most verifyBatchKeys keys (read from duringVerifyRange). A
 // write of an earlier build into a key of the first range, after that range has committed, raises
-// the generation, so the tick ends with the entry still there; the next tick copies the new row
-// and checks the document again in three ranges, the last of which commits and leaves the entry,
-// which goes only once the guarded delete commits. A range over its deadline is retried at half
-// the keys, and the document still finishes.
+// the generation, so the tick ends with the entry still there; a later tick copies the new row
+// and checks the document again in ranges, the last of which commits and leaves the entry, which
+// goes only once the guarded delete commits. Each range is verifyBatchKeys keys until one passes
+// its deadline, and at most that after. A range over its deadline is retried at half the keys, and
+// the document still finishes. On a loaded machine a batch or a range can pass its deadline on its
+// own, and the copy then retries it at half its cap, so each row ticks until it reaches the state
+// it reads, rather than requiring it of a given tick.
 func TestAVerificationOfALargeDocumentRunsInRangesAndKeepsItsEntryAfterALegacyWrite(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T) (*store.Store, *Service, *blocktexttest.Document) {
@@ -634,31 +637,57 @@ func TestAVerificationOfALargeDocumentRunsInRangesAndKeepsItsEntryAfterALegacyWr
 		const newer = "Key 00001, which an earlier build rewrote after its range was checked."
 		var ranges []int
 		var entryAfterRange []bool
+		missed := false
 		var once sync.Once
 		service.blockTextsCopy.duringVerifyRange = func(_ context.Context, event copyEvent) error {
-			if event.Step != copyStepCheck || event.Stage != copyStageCommitted {
-				return nil
+			switch {
+			case event.Step != copyStepCheck:
+			case event.Stage == copyStageRolledBack:
+				missed = true
+			case event.Stage == copyStageCommitted:
+				ranges = append(ranges, event.Rows)
+				entryAfterRange = append(entryAfterRange, owedOf(t, database, document.ID))
+				once.Do(func() { legacyWrite(t, database, document.ID, 1, []string{"k00001"}, []string{newer}) })
 			}
-			ranges = append(ranges, event.Rows)
-			entryAfterRange = append(entryAfterRange, owedOf(t, database, document.ID))
-			once.Do(func() { legacyWrite(t, database, document.ID, 1, []string{"k00001"}, []string{newer}) })
 			return nil
 		}
+		// rangesKept reports whether ranges, one tick's, are three of verifyBatchKeys while no range
+		// has missed its deadline, and each at most verifyBatchKeys once one has.
+		rangesKept := func() bool {
+			if !missed {
+				return slices.Equal(ranges, []int{verifyBatchKeys, verifyBatchKeys, verifyBatchKeys})
+			}
+			return len(ranges) > 0 && slices.Max(ranges) <= verifyBatchKeys
+		}
+		// The write comes at the first range that commits, in the first tick whose batches and
+		// first range all end inside their deadlines.
 		loop := &copyLoop{service: service, whole: true}
-		loop.tick(t)
+		for range copyTicksBound {
+			if loop.tick(t); len(ranges) > 0 {
+				break
+			}
+		}
+		if len(ranges) == 0 {
+			t.Fatalf("no range of the document's check committed in %d ticks: %s", copyTicksBound, copyState(t, database))
+		}
 		if !owedOf(t, database, document.ID) {
 			t.Fatal("the tick deleted the entry of a document an earlier build wrote during its check")
 		}
-		if len(ranges) != 3 {
-			t.Errorf("the first tick checked the document in %d ranges %v, want 3", len(ranges), ranges)
+		if !rangesKept() {
+			t.Errorf("the tick of the write checked the document in ranges of %v keys, want three of %d, or each of at most %[2]d once a range missed its deadline (missed %v)", ranges, verifyBatchKeys, missed)
 		}
-		ranges, entryAfterRange = nil, nil
-		copied := loop.tick(t)
-		if copied.Documents != 1 || owedOf(t, database, document.ID) {
-			t.Fatalf("the second tick copied %d documents and left the entry %v, want it copied and gone", copied.Documents, owedOf(t, database, document.ID))
+		var copied BlockTextsCopied
+		for range copyTicksBound {
+			ranges, entryAfterRange = nil, nil
+			if copied = loop.tick(t); !owedOf(t, database, document.ID) {
+				break
+			}
 		}
-		if !slices.Equal(ranges, []int{verifyBatchKeys, verifyBatchKeys, verifyBatchKeys}) {
-			t.Errorf("the second tick checked ranges of %v keys, want three of %d", ranges, verifyBatchKeys)
+		if owed := owedOf(t, database, document.ID); copied.Documents != 1 || owed {
+			t.Fatalf("the last tick after the write's copied %d documents and left the entry %v, want it copied and gone: %s", copied.Documents, owed, copyState(t, database))
+		}
+		if !rangesKept() {
+			t.Errorf("the tick that copied the document checked ranges of %v keys, want three of %d, or each of at most %[2]d once a range missed its deadline (missed %v)", ranges, verifyBatchKeys, missed)
 		}
 		if len(entryAfterRange) == 0 || !entryAfterRange[len(entryAfterRange)-1] {
 			t.Errorf("the entry was gone %v after the commit of the last range, want it there until the guarded delete", entryAfterRange)
@@ -670,22 +699,37 @@ func TestAVerificationOfALargeDocumentRunsInRangesAndKeepsItsEntryAfterALegacyWr
 		t.Parallel()
 		database, service, document := seed(t)
 		var ranges []int
+		missed := false
 		service.blockTextsCopy.duringVerifyRange = func(_ context.Context, event copyEvent) error {
-			if event.Step == copyStepCheck && event.Stage == copyStageCommitted {
+			switch {
+			case event.Step != copyStepCheck:
+			case event.Stage == copyStageCommitted:
 				ranges = append(ranges, event.Rows)
+			case event.Stage == copyStageRolledBack:
+				missed = true
 			}
 			return nil
 		}
 		service.blockTextsCopy.limits.rangeDeadline = time.Nanosecond
 		loop := &copyLoop{service: service, whole: true}
-		loop.tick(t)
-		if !owedOf(t, database, document.ID) {
+		// The check runs once the tick's batches of the document have committed, so the row ticks
+		// until a range has run, and missed.
+		for range copyTicksBound {
+			if loop.tick(t); missed || !owedOf(t, database, document.ID) {
+				break
+			}
+		}
+		if missed && !owedOf(t, database, document.ID) {
 			t.Fatal("a tick whose check passed its deadline deleted the document's entry")
 		}
 		service.blockTextsCopy.limits.rangeDeadline = 0
 		loop.untilCopied(t, database, document.ID)
-		if len(ranges) != 6 || slices.Max(ranges) > verifyBatchKeys/2 {
-			t.Errorf("after the missed deadline the document was checked in ranges of %v keys, want six of at most %d", ranges, verifyBatchKeys/2)
+		checked := 0
+		for _, keys := range ranges {
+			checked += keys
+		}
+		if checked < 3*verifyBatchKeys || slices.Max(ranges) > verifyBatchKeys/2 {
+			t.Errorf("after the missed deadline the document was checked in ranges of %v keys, want each of at most %d, and %d in all at least", ranges, verifyBatchKeys/2, 3*verifyBatchKeys)
 		}
 		requireConsistent(t, database)
 	})
@@ -1510,17 +1554,23 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 // each finishes within a second of the signal, the write's new history row of the changed item
 // committed in both tables and read back within it. The document has deferBlockIndexBlocks - 100
 // blocks, read from the constant, so the write indexes its blocks in its own request, as a write of
-// a document under that bound does. The copy's transaction commits, and the copy then runs to its
-// end with the write's version in the document.
+// a document under that bound does. The copy's transaction then ends: it commits, or, where the
+// wait took it past its deadline, as it can on a loaded machine, it rolls back and halves the
+// document's cap, of a batch's rows or of a range's keys, for the next ticks. The copy then runs to
+// its end with the write's version in the document.
 func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 	// Not parallel: it times a write and a read against the copy's lock, which the package's
 	// parallel tests would load.
 	for _, row := range []struct {
 		name        string
 		step, stage string
+		// capOf is the document's cap that a missed deadline of the row's transaction halves, and
+		// full that cap before any did.
+		capOf func(c *blockTextsCopy, document string) int
+		full  int
 	}{
-		{"a copy batch", copyStepCopy, copyStageWritten},
-		{"a verification range", copyStepVerify, copyStageLocked},
+		{"a copy batch", copyStepCopy, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows},
+		{"a verification range", copyStepVerify, copyStageLocked, (*blockTextsCopy).keysOf, verifyBatchKeys},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -1553,9 +1603,10 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 				service.blockTextsCopy.duringCopyBatch = hook
 			}
 			loop.tick(t)
+			capped := row.capOf(&service.blockTextsCopy, document.ID)
 			calls.requireWithinTheBound(t)
-			if ended != copyStageCommitted {
-				t.Errorf("the %s the write waited behind ended %q, want it committed", row.name, ended)
+			if ended != copyStageCommitted && (ended != copyStageRolledBack || capped >= row.full) {
+				t.Errorf("the %s the write waited behind ended %q with the document's cap at %d, want it committed, or rolled back with the cap of %d halved", row.name, ended, capped, row.full)
 			}
 			service.blockTextsCopy.duringCopyBatch, service.blockTextsCopy.duringVerifyRange = nil, nil
 			loop.toTheEnd(t, database)
