@@ -494,6 +494,7 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - mergegroupcancel
       - httpoutage
       - natsconn
       - natsurl
