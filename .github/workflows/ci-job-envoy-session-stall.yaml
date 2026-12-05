@@ -148,20 +148,23 @@ jobs:
       # The four stall suites' guards (envoy-client's NATS stall, the session state rig's,
       # claude-envoy's and pi-envoy's) each follow one rule: six times the worst reading, under the
       # calibrated load, of any row or hook its command runs, or the room its suite leaves for one
-      # hang where that room is less, and never more than that room. Each is the --timeout of the
-      # package.json script its target runs (`script` in the package's BUILD.bazel), or for
-      # pi-envoy's the `--timeout` its target appends to the package's test script, and each is
-      # under this step's --test_timeout=900, so a hang ends at its guard before Bazel's timeout.
+      # hang, rounded down to 10 s, where that room is less, and never more than that room. Each is
+      # the --timeout of the package.json script its target runs (`script` in the package's
+      # BUILD.bazel), or for pi-envoy's the `--timeout` its target appends to the package's test
+      # script, and each is under this step's --test_timeout=900, so a hang ends at its guard
+      # before Bazel's timeout.
       # The room is the job's `timeout-minutes: 20` (1 200 s) less the time from the job's start
       # to the suite's, less 5 s for what runs after the suite: the rest of this step once its last
       # target ends (at most 2.3 s) and the steps after it, the ci-ok report and the post steps (at
       # most 2 s to the end of the job's last step). A suite starts once the steps above this one
       # have run and Bazel gives it one of the runner's four cores; Bazel runs no more targets at
-      # once than that and chooses their order. Each paragraph below takes its own suite's slowest
-      # start on CI's record, the 17 green envoy-session-stall jobs whose suites ran in this step:
-      # a job's start from `gh api repos/cybermonklabs/legion/actions/jobs/<job>`, and each
-      # target's start from the testAttemptStart of the job's Build Event Protocol file (the
-      # artifact bazel-bep-envoy-session-stall-envoy-session-stall-1). A suite's hooks are read with
+      # once than that and chooses their order, so a suite can start as late as any target does.
+      # So every suite's room takes the latest start of any target on CI's record, the 17 green
+      # envoy-session-stall jobs whose suites ran in this step: 456 s, which leaves 1 200 s less
+      # 456 s less 5 s, 739 s. A job's start is read from
+      # `gh api repos/cybermonklabs/legion/actions/jobs/<job>`, and each target's start from the
+      # testAttemptStart of the job's Build Event Protocol file (the artifact
+      # bazel-bep-envoy-session-stall-envoy-session-stall-1). A suite's hooks are read with
       # Bun's own start, as the most a run spent outside its rows (the run's time less its rows'
       # times, from the Jobs' junit reports). The readings are at the
       # calibrated load: the 96 rung, in Jobs of the cluster's `builds` namespace, two CPUs, 8 GiB.
@@ -172,9 +175,8 @@ jobs:
       #
       # //packages/envoy-client:bun_test_nats_stall: test:stall:nats's --timeout is its one guard:
       # six times the worst reading of a row it runs, 51 811 ms, is 310.9 s, rounded up to 320 s.
-      # The room is 1 200 s less 302 s, this suite's slowest start on record, less 5 s: 893 s, more
-      # than the guard. Each row and hook, at its worst reading, ends before its waits' deadline,
-      # 320 s less 16 s: 304 s.
+      # The room, 739 s, is more than the guard. Each row and hook, at its worst reading, ends
+      # before its waits' deadline, 320 s less 16 s: 304 s.
       # Readings: the file's three rows, 20 of 20, the slowest row of a run 51 811 ms
       # (infra-1580-r31nsa-229pk, -r31nsb-kc799, 106 and 209 busy loops, row A 34.2 s and 36.3 s, at
       # aa63d194), 42 944 ms at 9f640966 (-r33nsa, -r33nsb), 43 741 ms at 29f87883
@@ -184,9 +186,8 @@ jobs:
       #
       # //packages/envoy-client:bun_test_session_stall: test:stall:session's --timeout is its one
       # guard: six times the worst reading of a row it runs, 63 435 ms, is 380.6 s, rounded up to
-      # 390 s. The room is 1 200 s less 325 s, this suite's slowest start on record, less 5 s:
-      # 870 s, more than the guard. Each row and hook, at its worst reading, ends before its waits'
-      # deadline, 390 s less 19.5 s: 370.5 s.
+      # 390 s. The room, 739 s, is more than the guard. Each row and hook, at its worst reading,
+      # ends before its waits' deadline, 390 s less 19.5 s: 370.5 s.
       # Readings: the file's three rows, 20 of 20, the slowest row of a run 63 435 ms, most of it the
       # 60 s gone horizon the killed session's row waits out (infra-1580-r31ssa-5kddl,
       # -r31ssb-766d8, 140 busy loops each, row A 35.8 s and 38.0 s, at aa63d194), 62 913 ms at
@@ -196,10 +197,11 @@ jobs:
       # run at 536860ed (run 9 of -pssb-4x9bm).
       #
       # //packages/claude-envoy:bun_test_stall: test:stall's --timeout is its one guard: six times
-      # the worst reading of a row it runs, 131 200 ms, is 787.2 s, rounded up to 790 s. The room
-      # is 1 200 s less 394 s, this suite's slowest start on record, less 5 s: 801 s, more than the
-      # guard. Each row and hook, at its worst reading, ends before its waits' deadline, 790 s less
-      # 39.5 s: 750.5 s.
+      # the worst reading of a row it runs, 131 200 ms, is 787.2 s, more than the room, 739 s, so
+      # the guard is the room rounded down, 730 s, 5.56 times that reading. The suite's longest run
+      # on CI's record, 89.0 s for its two rows, its hooks and Bun's start together, is less than a
+      # sixth of the guard (six times it is 534.0 s). Each row and hook, at its worst reading, ends
+      # before its waits' deadline, 730 s less 36.5 s: 693.5 s.
       # Readings: the file's two rows, 20 of 20 in each set: the SIGTERM row's 131 200 ms (the
       # tester's infra-1580-r31t-ceb-dqgvt, 181 busy loops, row A 32.1 s, at 698ce621), 116 955 ms
       # and 113 076 ms (infra-1580-r31cea-6sxq2, -r31ceb-jsbc8, at 68bbae35), 92 892 ms (-r33cea,
@@ -215,9 +217,8 @@ jobs:
       # freeze row keeps its own limit of 120 s, so this guard bounds the describe's hooks. Six
       # times the worst reading of what it runs, a run's 51.5 s outside its row (Bun's start and
       # the describe's hooks), is 309.0 s, rounded up to 310 s; the row's own worst, 42 726 ms, is
-      # less. The room is 1 200 s less 285 s, this suite's slowest start on record, less 5 s:
-      # 910 s, more than the guard. The hooks, at their worst reading, end before the guard less
-      # 15.5 s: 294.5 s; the `-t` runs the freeze row alone.
+      # less. The room, 739 s, is more than the guard. The hooks, at their worst reading, end
+      # before the guard less 15.5 s: 294.5 s; the `-t` runs the freeze row alone.
       # Readings: the freeze row, 20 of 20, 37 195 ms at its slowest (infra-1580-r31fza-gtvqp,
       # -r31fzb-g2kvs, 140 busy loops each, row A 31.8 s and 35.2 s, at 0cda68aa) and 42 726 ms at
       # ad82f821 (-r33fza, -r33fzb); main's form at 29f87883, 20 of 20, 40 300 ms
@@ -232,10 +233,9 @@ jobs:
       # 320 s as test:stall:nats, under this step's --test_timeout=900. The four's rule does not
       # size it: its readings below are under 131 busy loops on 4 CPUs, not at the calibrated load.
       # Six times the worst reading of what it runs, a run's 35.4 s (Bun's start, the describe's
-      # hooks and its row), is 212.5 s, less than the guard. The room is 1 200 s less 312 s, this
-      # suite's slowest start on record (over the 7 of those jobs that ran it), less 5 s: 883 s,
-      # more than the guard. The row and the hooks, at their worst reading, end before their waits'
-      # deadline, 320 s less 16 s: 304 s.
+      # hooks and its row), is 212.5 s, less than the guard. The room, 739 s, is more than the
+      # guard. The row and the hooks, at their worst reading, end before their waits' deadline,
+      # 320 s less 16 s: 304 s.
       # Readings: 20 of 20 runs under 131 busy loops on 4 CPUs, with natsd and the listener linked
       # before the run, the slowest run 35.4 s, 29.5 s of it outside the row, and the slowest row
       # 7 126 ms.

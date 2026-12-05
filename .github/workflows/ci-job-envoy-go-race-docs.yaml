@@ -42,7 +42,8 @@ jobs:
   # docs_test with no edit (.github/ci-notes/ci-job-envoy-go-race-docs.md says how the groups
   # were cut, and .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
   # ci-ok reads the legs through ci.yaml's envoy-go-race-docs, which calls this file. Each leg
-  # carries the memory sampler and the cleanup detector, as the one job did.
+  # runs its targets under the memory sampler (race_memory.py, its step's --run_under) and the
+  # cleanup detector (GODEBUG=checkfinalizers=1, the docs targets' own env).
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})

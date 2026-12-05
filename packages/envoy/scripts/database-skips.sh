@@ -23,12 +23,12 @@
 # `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
-# several at a time, so a caller that must bound the run sets a limit of its own (CI's steps do).
-# `--skip PATTERN` is go test's -skip, for a test another job runs in the same build: envoy-go's
-# unit legs leave out the backend count's tests, which envoy-go-skips runs, the rows whose bound is
-# on time, which envoy-go-alone runs, and the web display fixture's two, which envoy-go-build runs.
-# go test reports nothing for a test -skip leaves out, so it is neither run twice nor counted as a
-# skip here.
+# several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
+# the harness's test timeout does).
+# `--skip PATTERN` is go test's -skip, which leaves tests out of the run. No CI step passes it:
+# the envoy-go jobs run the module's tests as Bazel targets and count their skips with --report.
+# go test reports nothing for a test -skip leaves out, so it is neither run nor counted as a skip
+# here.
 # `-run=PATTERN` is go test's -run, in one shape: `^(Name|Name|...)$`, each alternative a whole
 # test name, as a test group lists them; this script hands it to its go test. An
 # EXPECTED_SKIPS line whose test the package still has and the pattern leaves out is another

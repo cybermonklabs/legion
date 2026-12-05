@@ -45,10 +45,10 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "kind": "file_rename",
   "sources": ["packages/envoy/internal/dispatch/asks"],
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
-  "non_go_targets": [".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
+  "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
   "reads": ["packages/envoy/**"],
-  "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
 ```
 
@@ -62,7 +62,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
-  `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+  `symbols` is for references written relative to a module, as in the package arguments of `.github/workflows/ci-job-envoy-go-race-api.yaml` (`./internal/dispatch/api/`).
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   `writes` is the move's whole write set: the map test refuses any change outside it.

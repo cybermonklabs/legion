@@ -434,15 +434,13 @@ exports_files(
 
 # Files the step targets of //.github/ci/jobs read: docker/Dockerfile, whose base images
 # envoy-smoke's steps read (envoy-smoke_steps), and the compose files and docker/Dockerfile that
-# .github/scripts/check-ci-images.sh reads image references out of (check_ci_images). No target
-# there reads docker/merge-window.Dockerfile: this package's merge_window_image reads it.
+# .github/scripts/check-ci-images.sh reads image references out of (check_ci_images).
 # keep
 exports_files(
     [
         "deploy/compose/dispatch.acceptance.compose.yml",
         "deploy/compose/single-node.compose.yml",
         "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
@@ -720,18 +718,22 @@ filegroup(
     visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
-# The Go sources a Bun or shell target of another package builds with the host go in this
-# module (bazel/go:srcs.bzl), one go_srcs for each set of commands such a target builds: its
-# deps reach the target in the graph, and its files are in the target's copy for the host go.
-# The commands' targets are visible inside this module alone, so the go_srcs live here.
+# The Go sources a test of another package builds with the host go in this module
+# (bazel/go:srcs.bzl), one go_srcs for each set of commands such a test builds: its deps reach the
+# test in the graph, and its files are in the test's copy for the host go (a Bun or shell target)
+# or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
+# inside this module alone, so the go_srcs live here.
 
 # natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start.
+# session-stall suites and the role takeover smoke start, and the two commands
+# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
+# cmd/dispatch.
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
     visibility = [
         "//packages/claude-envoy:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
@@ -801,12 +803,14 @@ go_srcs(
     ],
 )
 
-# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp and
-# infra/host/heldportwrapper, which build it with the host go).
+# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp,
+# infra/host/heldportwrapper and packages/daemon/internal/testenvoy, which build it with the host
+# go).
 # keep
 go_srcs(
     name = "listener_go_srcs",
     visibility = [
+        "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
         "//scripts/e2e/lib:__pkg__",

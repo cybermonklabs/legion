@@ -21,6 +21,9 @@ go_test(
         "listener_test.go",
         "pinned_test.go",
     ],
+    data = [
+        "//packages/envoy:listener_go_srcs",  # keep
+    ],
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",

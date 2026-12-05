@@ -391,14 +391,13 @@ jobs:
 
       # internal/daemon's NATS tests start testnats.Image, and its grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
-      # SkippingImage (nats:2.10) is internal/intake's refusal test's, which daemon-go-race-rest
-      # runs; no test of this job starts it.
+      # SkippingImage (nats:2.10) is not pulled here: internal/intake's refusal test alone starts
+      # it, and daemon-go-race-rest runs that test.
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image
-            packages/daemon/internal/testnats/nats.go SkippingImage
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go Image
 

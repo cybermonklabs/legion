@@ -4,7 +4,9 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
 
 /**
- * The NATS server image the tests run; CI pulls it before the tests.
+ * The NATS server image the tests run. The envoy-client and claude-envoy jobs pull it before their
+ * tests; the pi-envoy job pulls none, so there the start's `docker run` pulls it, within the
+ * start's deadline.
  * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
  */
 const NATS_IMAGE =

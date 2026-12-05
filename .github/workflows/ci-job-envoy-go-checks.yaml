@@ -11,8 +11,9 @@ name: CI job envoy-go-checks
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
-# ci.yaml's envoy_go_checks output carries the event term
+# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue, and on a
+# pull request only under its lane label, `lane:envoy_go_checks`: ci.yaml's envoy_go_checks
+# output carries the event and label terms
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
 # request runs.
