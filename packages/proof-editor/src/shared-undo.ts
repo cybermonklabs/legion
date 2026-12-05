@@ -18,6 +18,7 @@ import {
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { outlineFoldsKey } from "./outliner-folds";
+import { hasMod } from "./outliner-keys";
 import {
   moveOutlineRange,
   type OutlineMove,
@@ -220,9 +221,7 @@ function runSharedUndo(view: EditorView, action: "undo" | "redo"): boolean {
 export function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boolean {
   if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
     return false;
-  // Match Dispatch's platform keys, including browsers with a Mac user agent on another host.
-  const mac = navigator.userAgent.includes("Mac");
-  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const mod = hasMod(event);
   const key = event.key.toLowerCase();
   if (!mod || (key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return false;
   readThePage(view);

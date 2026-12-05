@@ -1,14 +1,16 @@
-import type { Node, ResolvedPos } from "@milkdown/kit/prose/model";
-import { NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type { ResolvedPos } from "@milkdown/kit/prose/model";
+import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { foldHiding, foldRange, outlineFoldsKey, toggleFold } from "./outliner-folds";
+import { moveDirection } from "./outliner-keys";
 import {
   isOutlineContainer,
   itemAt,
   moveOutlineRange,
   moveSelectedOutline,
   type OutlineNode,
+  sectionEnd,
   selectedOutlineNodes,
 } from "./outliner-structure";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
@@ -68,12 +70,25 @@ function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined
   return outlineAt(view.state.doc.resolve(inside?.isTextblock ? hit.inside + 1 : hit.pos));
 }
 
-function canFold(doc: Node, { node, pos }: OutlineNode): boolean {
-  if (node.type.name === "list_item") return node.childCount > 1;
-  if (node.type.name !== "heading") return false;
-  const $pos = doc.resolve(pos);
-  const next = $pos.parent.maybeChild($pos.index() + 1);
-  return next !== null && (next.type.name !== "heading" || next.attrs.level > node.attrs.level);
+/** Where a drop after `target` lands: after the block and, where it is folded, after the run of
+ *  blocks its fold hides directly below it, folds within that run included, since those are
+ *  drawn as nothing. `last` is the last block the drop lands after, where its line is drawn. */
+export function dropAfter(state: EditorState, target: OutlineNode): { pos: number; last: number } {
+  let last = target.pos;
+  let pos = target.pos + target.node.nodeSize;
+  if (!outlineFoldsKey.getState(state)?.folded.has(target.pos)) return { pos, last };
+  const hiding = foldHiding(state);
+  for (
+    let fold = hiding(pos);
+    fold !== undefined && fold >= target.pos && fold < pos;
+    fold = hiding(pos)
+  ) {
+    const block = state.doc.nodeAt(pos);
+    if (!block) break;
+    last = pos;
+    pos += block.nodeSize;
+  }
+  return { pos, last };
 }
 
 /** Like Milkdown's BlockProvider, one handle lives outside the editable, never in a block.
@@ -144,7 +159,6 @@ export const outlinerControlsPlugin = $prose(
         line.setAttribute("aria-hidden", "true");
         line.hidden = true;
         document.body.append(line);
-        const coarse = window.matchMedia?.("(any-pointer: coarse)");
         let active: OutlineNode | undefined;
         let frame: number | undefined;
         let closedBefore: boolean | undefined;
@@ -195,7 +209,7 @@ export const outlinerControlsPlugin = $prose(
           const state = controlsKey.getState(view.state);
           if (!state?.drag || state.drag.cancelled) hideLine();
           let target: OutlineNode | undefined;
-          if (!coarse?.matches && state?.pointed !== null && state?.pointed !== undefined) {
+          if (state?.pointed !== null && state?.pointed !== undefined) {
             const node = view.state.doc.nodeAt(state.pointed);
             if (node) target = { node, pos: state.pointed };
           }
@@ -230,7 +244,7 @@ export const outlinerControlsPlugin = $prose(
             if (view.editable) control.setAttribute("aria-description", "Drag to move block");
             else control.removeAttribute("aria-description");
           }
-          const foldable = canFold(view.state.doc, target);
+          const foldable = foldRange(view.state.doc, target.pos) !== undefined;
           const foldabilityChanged = control.hasAttribute("aria-expanded") !== foldable;
           const text = target.node.type.name === "list_item" ? target.node.firstChild : target.node;
           const visible = (view.editable || foldable) && text?.content.size !== 0;
@@ -274,9 +288,13 @@ export const outlinerControlsPlugin = $prose(
             schedulePosition();
           if (!wrapper.hidden && !visible) wrapper.hidden = true;
         };
-        const pointer = (event: MouseEvent) => {
-          if (pressing || coarse?.matches || controlsKey.getState(view.state)?.drag) return;
-          setPointed(pointNode(view, event)?.pos ?? null);
+        const pointer = (event: PointerEvent) => {
+          if (pressing || controlsKey.getState(view.state)?.drag) return;
+          // A mouse or pen serves the block under it, on a touch screen too. Touch serves the
+          // caret's block alone; the mouse events a browser sends after a tap are no pointer
+          // events, so a tap never reads as a hover.
+          const hovers = event.pointerType === "mouse" || event.pointerType === "pen";
+          setPointed(hovers ? (pointNode(view, event)?.pos ?? null) : null);
         };
         const leave = (event: MouseEvent) => {
           if (
@@ -300,11 +318,6 @@ export const outlinerControlsPlugin = $prose(
             return;
           update();
         };
-        const mediaChange = () => {
-          setPointed(null);
-          update();
-          schedulePosition();
-        };
         const resized = () => {
           if (active) schedulePosition();
         };
@@ -322,7 +335,8 @@ export const outlinerControlsPlugin = $prose(
           if (!controlsKey.getState(view.state)?.drag) setPointed(null);
           update();
         };
-        view.dom.addEventListener("mousemove", pointer);
+        view.dom.addEventListener("pointermove", pointer);
+        view.dom.addEventListener("pointerdown", pointer);
         view.dom.addEventListener("mouseleave", leave);
         view.dom.addEventListener("focus", focus);
         view.dom.addEventListener("blur", blur);
@@ -333,7 +347,6 @@ export const outlinerControlsPlugin = $prose(
         window.addEventListener("scroll", resized, true);
         window.addEventListener("resize", resized);
         window.addEventListener("blur", release);
-        coarse?.addEventListener("change", mediaChange);
         control.addEventListener("pointerdown", (event) => {
           if (destroyed || view.isDestroyed || event.button !== 0) return;
           // Native focus and selection changes can precede click. Keep the target until
@@ -384,10 +397,7 @@ export const outlinerControlsPlugin = $prose(
             to = last.pos + last.node.nodeSize;
             sources = selected;
           }
-          for (const { node, pos } of sources) {
-            if (node.type.name === "heading")
-              to = Math.max(to, foldRange(view.state.doc, pos)?.to ?? to);
-          }
+          for (const { pos } of sources) to = Math.max(to, sectionEnd(view.state.doc, pos));
           const slice = view.state.doc.slice(from, to);
           const serialized = view.serializeForClipboard(slice);
           event.dataTransfer.setData("text/html", serialized.dom.innerHTML);
@@ -417,15 +427,8 @@ export const outlinerControlsPlugin = $prose(
           if (destroyed || view.isDestroyed) return;
           dragged = false;
           if (!view.editable || !active || event.isComposing) return;
-          const mac = navigator.userAgent.includes("Mac");
-          const modifier = mac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey;
-          if (
-            !event.shiftKey ||
-            !modifier ||
-            event.ctrlKey ||
-            (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-          )
-            return;
+          const direction = moveDirection(event);
+          if (direction === undefined) return;
           event.preventDefault();
           event.stopPropagation();
           view.dispatch(
@@ -433,11 +436,7 @@ export const outlinerControlsPlugin = $prose(
               .setSelection(NodeSelection.create(view.state.doc, active.pos))
               .setMeta("addToHistory", false)
           );
-          const tr = moveSelectedOutline(
-            view.state,
-            event.key === "ArrowUp" ? -1 : 1,
-            foldHiding(view.state)
-          );
+          const tr = moveSelectedOutline(view.state, direction, foldHiding(view.state));
           if (tr) dispatchAsOwnUndoStep(view, tr);
           view.focus();
         });
@@ -454,9 +453,17 @@ export const outlinerControlsPlugin = $prose(
           const first = target.node.type.name === "list_item" ? dom.querySelector("p") : dom;
           const head = first?.getBoundingClientRect() ?? rect;
           const after = event.clientY >= head.top + head.height / 2;
-          const pos = after ? target.pos + target.node.nodeSize : target.pos;
+          const landing = after ? dropAfter(view.state, target) : undefined;
+          const pos = landing?.pos ?? target.pos;
           if (!moveOutlineRange(view.state.tr, source.from, source.to, pos)) return undefined;
-          line.style.top = `${after ? rect.bottom : rect.top}px`;
+          let edge = after ? rect.bottom : rect.top;
+          if (landing && landing.last !== target.pos) {
+            // `until-found` still lays a hidden block out, with size containment: the line is
+            // drawn below the last block the drop lands after, where the dropped block lands.
+            const last = view.nodeDOM(landing.last);
+            if (last instanceof HTMLElement) edge = last.getBoundingClientRect().bottom;
+          }
+          line.style.top = `${edge}px`;
           line.style.left = `${rect.left}px`;
           line.style.width = `${rect.width}px`;
           line.hidden = false;
@@ -516,7 +523,8 @@ export const outlinerControlsPlugin = $prose(
             view.dragging = null;
             wrapper.remove();
             line.remove();
-            view.dom.removeEventListener("mousemove", pointer);
+            view.dom.removeEventListener("pointermove", pointer);
+            view.dom.removeEventListener("pointerdown", pointer);
             view.dom.removeEventListener("mouseleave", leave);
             view.dom.removeEventListener("focus", focus);
             view.dom.removeEventListener("blur", blur);
@@ -530,7 +538,6 @@ export const outlinerControlsPlugin = $prose(
             window.removeEventListener("scroll", resized, true);
             window.removeEventListener("resize", resized);
             window.removeEventListener("blur", release);
-            coarse?.removeEventListener("change", mediaChange);
           },
         };
       },

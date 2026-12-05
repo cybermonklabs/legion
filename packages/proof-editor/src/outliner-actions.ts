@@ -5,6 +5,7 @@ import { gfm, wrapInTaskListInputRule } from "@milkdown/preset-gfm";
 import { toggleTaskAtPos } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
 import { type BlockSchema, creatable } from "./block-schema";
 import { foldAtSelection, foldHiding, toggleFold } from "./outliner-folds";
+import { hasMod, isMac, moveDirection } from "./outliner-keys";
 import { itemAt, moveSelectedOutline } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
@@ -212,14 +213,10 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
                 !view.hasFocus()
               )
                 return false;
-              const mac = navigator.userAgent.includes("Mac");
-              const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+              const mac = isMac();
+              const mod = hasMod(event);
               const key = event.key.toLowerCase();
-              const move =
-                event.shiftKey &&
-                !event.ctrlKey &&
-                (mac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey) &&
-                (event.key === "ArrowUp" || event.key === "ArrowDown");
+              const move = moveDirection(event);
               const fold =
                 mod &&
                 event.altKey &&
@@ -227,7 +224,7 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
                 (event.key.toLowerCase() === "f" || (mac && event.code === "KeyF"));
               if (
                 !(
-                  move ||
+                  move !== undefined ||
                   fold ||
                   (mod &&
                     !event.altKey &&
@@ -241,12 +238,8 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               if (fold) {
                 const pos = foldAtSelection(view.state);
                 handled = pos !== undefined && toggleFold(view, pos);
-              } else if (view.editable && move) {
-                const tr = moveSelectedOutline(
-                  view.state,
-                  event.key === "ArrowUp" ? -1 : 1,
-                  foldHiding(view.state)
-                );
+              } else if (view.editable && move !== undefined) {
+                const tr = moveSelectedOutline(view.state, move, foldHiding(view.state));
                 if (tr) dispatchAsOwnUndoStep(view, tr);
                 // A boundary move is still an editor command, not a browser selection command.
                 handled = true;

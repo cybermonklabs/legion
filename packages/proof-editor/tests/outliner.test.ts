@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Window as HappyDomWindow } from "happy-dom";
 import {
   prosemirrorToYXmlFragment,
   yDocToProsemirrorJSON,
@@ -12,6 +13,7 @@ import * as Y from "yjs";
 import { constructProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
 import { linkAddress } from "../src/outliner-actions";
+import { dropAfter } from "../src/outliner-controls";
 import { foldAtSelection, foldRange, outlineFoldsKey, toggleFold } from "../src/outliner-folds";
 import {
   isOutlineContainer,
@@ -1069,6 +1071,77 @@ test("the fold restore after a move applies the caret rule and never hides the c
       expect(caret.textContent).toBe("Moved");
       expect(caret.closest("[hidden]")).toBeNull();
       expect(outlineFoldsKey.getState(view.state)?.folded.size).toBe(0);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("on a touch screen a mouse shows the control of the block under it and touch keeps the caret's", async () => {
+  await withMarksEditor("Caret\n\nPointed\n", ({ view }) => {
+    // A laptop with a touch screen: any-pointer: coarse matches while its mouse is in use.
+    (window as unknown as HappyDomWindow).happyDOM.settings.navigator.maxTouchPoints = 1;
+    expect(window.matchMedia("(any-pointer: coarse)").matches).toBe(true);
+    const caret = paragraph(view.state.doc, "Caret").node.attrs.blockId;
+    const pointed = paragraph(view.state.doc, "Pointed");
+    expect(caret).not.toBe(pointed.node.attrs.blockId);
+    caretIn(view, "Caret", 2);
+    const controls = document.querySelector<HTMLElement>(".proof-outline-controls");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+    const under = view.nodeDOM(pointed.pos);
+    if (!(under instanceof window.Element)) throw new Error("Missing pointed block");
+    // happy-dom lays nothing out: its hit test names the block the pointer is over.
+    document.elementFromPoint = () => under;
+    const move = (pointerType: string) =>
+      view.dom.dispatchEvent(
+        new window.PointerEvent("pointermove", { bubbles: true, pointerType })
+      );
+    move("touch");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+    move("mouse");
+    expect(controls?.dataset.outlineBlockId).toBe(pointed.node.attrs.blockId);
+    // Touch is the input in use again: the control serves the caret's block alone.
+    move("touch");
+    expect(controls?.dataset.outlineBlockId).toBe(caret);
+  });
+});
+
+test("a drop after a folded heading lands after the blocks its fold hides and above a later block", async () => {
+  await withMarksEditor(
+    "# Heading\n\nHidden\n\n## Child\n\nChild body\n\n# Next\n\nMoved\n",
+    ({ view }) => {
+      // "Child body" is hidden by both folds.
+      expect(toggleFold(view, paragraph(view.state.doc, "Child").pos)).toBe(true);
+      expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+      // A block that enters the section after the fold is drawn, and no fold hides it.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          paragraph(view.state.doc, "Next").pos,
+          schema.nodes.paragraph.create(null, schema.text("Later"))
+        )
+      );
+      expect(hiddenTexts(view)).toEqual(["Hidden", "Child", "Child body"]);
+      const landing = dropAfter(view.state, paragraph(view.state.doc, "Heading"));
+      expect(landing).toEqual({
+        pos: paragraph(view.state.doc, "Later").pos,
+        last: paragraph(view.state.doc, "Child body").pos,
+      });
+      const moved = paragraph(view.state.doc, "Moved");
+      const tr = view.state.tr;
+      expect(moveOutlineRange(tr, moved.pos, moved.pos + moved.node.nodeSize, landing.pos)).toBe(
+        true
+      );
+      dispatchAsOwnUndoStep(view, tr);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Heading",
+        "Hidden",
+        "Child",
+        "Child body",
+        "Moved",
+        "Later",
+        "Next",
+      ]);
+      expect(hiddenTexts(view)).toEqual(["Hidden", "Child", "Child body"]);
     },
     { undo: "shared" }
   );
