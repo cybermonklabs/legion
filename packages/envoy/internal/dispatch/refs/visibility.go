@@ -214,3 +214,31 @@ func visibleWhere(kindExpr, address, param string) string {
 		`' or ` + graphstore.AuthorIsSQL(`visible_node.made_by`, param) + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
 }
+
+// visibilityEvidence is what the store holds that VisibleKind(kind, address, param) reads, for
+// every reader at once, as text: the row of `graph_nodes` that predicate reads - its visibility
+// and its writer - with the newest seq of the node's `visibility` tuple, null where the store
+// holds no row, which the predicate reads as visible. A read that keys a cached answer by it is
+// told when any reader's answer to that predicate may have moved, whoever the reader is.
+//
+// The seq is what makes it durable. The writer is the row's first write's and never moves
+// (graphstore.Node: a later write moves every column but MadeAt and MadeBy), and every write that
+// moves a node's visibility appends a `visibility` tuple, under its event or under none
+// (graphstore.NoEvent, whose tuples no repeat key drops), so a node reserved and then given back
+// to its project holds the visibility it held before under a newer seq. The seq is the greatest
+// of the node's `visibility` tuples, under graph_tuples_values' own key and order
+// (store/migrations/20261109013400_graph_store.up.sql), which the planner reads as one probe of
+// the node's key from its newest end, as graphstore.CurrentValue reads an attribute, and which
+// as an aggregate plans no sort even where it reads the node's tuples instead; nothing here reads
+// the whole log.
+//
+// It opens with VisibilityMarker and reads the row's visibility once, as each predicate the
+// registry renders does, so a statement that carries it reads the store's tables only through
+// what this file rendered (TestNoReadAnswersANodeTheActingPersonMayNotSee).
+func visibilityEvidence(kind, address string) string {
+	return VisibilityMarker + kind + ` */(select row(visible_node.visibility, visible_node.made_by, (
+			select max(visible_tuple.seq) from graph_tuples visible_tuple
+			where visible_tuple.from_kind = visible_node.kind and visible_tuple.from_id = visible_node.id
+			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'))::text
+		from graph_nodes visible_node where visible_node.kind = '` + kind + `' and visible_node.id = ` + address + `)`
+}
