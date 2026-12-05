@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -36,6 +38,7 @@ func answering(grant natsgrant.Permissions) decideFunc {
 // empty one; a whitespace entry names no subject any client could be granted. OpenDirection counts
 // both as an open direction, so each is refused naming the direction, and no user is encoded.
 func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -61,6 +64,7 @@ func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
 // A grant with an empty allow list in either direction is refused by the guard every answer passes
 // (admit), naming the direction, and no user is encoded for it.
 func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -76,17 +80,20 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "grant opens every subject: its "+direction+" allow list is empty", response.Error)
 			require.Empty(t, response.Jwt, "a user was encoded for a grant that opens its %s direction", direction)
-			_, refused := admit(Request{UserNkey: userKey}, Decision{Grant: grant}, nil)
+			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, Decision{Grant: grant}, nil)
 			require.Equal(t, labelOpenDirection, refused.Label)
 		})
 	}
 	t.Run("every grant natsgrant builds closes both directions", func(t *testing.T) {
 		session, err := natsgrant.Session("ses_a")
 		require.NoError(t, err)
+		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(),
+			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
 			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
+			"Edge": edge,
 		} {
 			direction, open := natsgrant.OpenDirection(grant)
 			require.False(t, open, "%s opens its %s direction", name, direction)
@@ -101,6 +108,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 // the real service, its decision replaced by one answering that grant, refuses it in admit, the
 // guard every answer passes.
 func TestAnEmptyAllowListIsRefused(t *testing.T) {
+	t.Parallel()
 	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
 		return testnats.StartWithCallout(t, keys, static...)
 	})
@@ -169,7 +177,7 @@ func standInGranting(t *testing.T, url string, keys testnats.CalloutKeys, publis
 			return
 		}
 		user := jwt.NewUserClaims(claims.UserNkey)
-		user.Audience = globalAccount
+		user.Audience = config.GlobalNATSAccount
 		user.Pub.Allow.Add(publish...)
 		user.Sub.Allow.Add(subscribe...)
 		userJWT, err := user.Encode(issuer)

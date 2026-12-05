@@ -2,13 +2,14 @@
  * Nine rules every TypeScript reader and writer of Dispatch text shares, so no copy drifts: the
  * session id an agent's conversation is addressed by, whether an id is written short, how many
  * UTF-8 bytes a string holds, the most bytes a reference's target id may hold, the caption a
- * picture line carries, the syntax that line is written in, the text a streamed row carries for
- * a block it renders no other way, which uploads are pictures, and the lines a person's message
- * is compared by when a session says it delivered it. The Go server holds the same session-id
- * rule (`text.IsSessionID`), short-id rule (`text.IsIDPrefix`) and target bound
+ * picture line carries, the syntax that line is written in, the text a streamed row carries for a
+ * block it renders no other way, which uploads are pictures, and the lines a person's message is
+ * compared by when a session says it delivered it. The Go server holds the same session-id rule
+ * (`text.IsSessionID`), short-id rule (`text.IsIDPrefix`) and target bound
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
- * from its bytes.
+ * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
+ * own (`dispatch-issue-tabs.ts`), which a reader of the tabs imports without these.
  */
 
 /**
@@ -21,7 +22,6 @@ export const SESSION_ID_PATTERN = "[^/?#\\s\\p{Z}\\p{Cc}<>\"'`\\[\\]|]+";
 
 const sessionIdOnly = new RegExp(`^${SESSION_ID_PATTERN}$`, "u");
 
-/** Whether `value` is a session id a reference can name: non-empty and within the pattern. */
 export function isSessionId(value: string): boolean {
   return sessionIdOnly.test(value);
 }
@@ -195,7 +195,6 @@ const PICTURE_TYPES: Readonly<Record<string, true>> = {
   "image/webp": true,
 };
 
-/** Whether a stated MIME type (no parameters) is one of the picture types. */
 export function isPictureType(mime: string): mime is PictureType {
   return PICTURE_TYPES[mime] === true;
 }

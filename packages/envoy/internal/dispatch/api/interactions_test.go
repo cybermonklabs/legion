@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,7 +28,7 @@ import (
 
 func newInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := newInteractionDeps(t, makeDocs)
+	handler, database, _, _ := newInteractionServer(t, makeDocs)
 	return handler, database
 }
 
@@ -39,7 +42,8 @@ func newInteractionDeps(t *testing.T, makeDocs func(*store.Store) docs.API) (htt
 
 // newInteractionServer is newInteractionDeps, answering also the server it registered, for a test
 // that waits out the writes its requests leave running past their answers (awaitBackgroundWrites).
-func newInteractionServer(t *testing.T, makeDocs func(*store.Store) docs.API) (http.Handler, *store.Store, Deps, *server) {
+// A nil makeDocs serves the document service withDocumentService builds.
+func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	database := storetest.Open(t)
 	var docsAPI docs.API
@@ -47,13 +51,17 @@ func newInteractionServer(t *testing.T, makeDocs func(*store.Store) docs.API) (h
 		docsAPI = makeDocs(database)
 	}
 	seedPeople(t, database, "alice", "bob")
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        docsAPI,
 		ServerURL:   "https://dispatch.example",
-	})
+	}
+	if docsAPI == nil {
+		input = withDocumentService(t, input)
+	}
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -61,6 +69,21 @@ func newInteractionServer(t *testing.T, makeDocs func(*store.Store) docs.API) (h
 	srv := register(mux, t.Context(), deps)
 	t.Cleanup(srv.waitBackground)
 	return mux, database, deps, srv
+}
+
+// shutDownAtEnd registers the cleanup that shuts service down through the shared wait
+// (docstest.Shutdown) and reports Shutdown's error. The shutdown runs on testwait.Context(t),
+// whose deadline is the test binary's less the margin (testwait.GiveUpAt). It takes that context
+// before it registers the cleanup because testwait.Context registers its cancel as a cleanup, and
+// cleanups run last-registered first, so that cancel runs after the shutdown.
+func shutDownAtEnd(t *testing.T, service *docs.Service) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, ctx, service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 }
 
 // replacementPrecondition is the token a replacement names: the one the document stands at now,
@@ -101,7 +124,7 @@ func replaceDocumentText(database *store.Store, documentService docs.API, artifa
 	return canonical, ledger.Commit(ctx)
 }
 
-func sessionRequest(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+func sessionRequest(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -115,7 +138,7 @@ func sessionRequest(t *testing.T, handler http.Handler, method, target string, b
 	return response
 }
 
-func createInteractionIssue(t *testing.T, handler http.Handler, project, title, spec string) struct {
+func createInteractionIssue(t testing.TB, handler http.Handler, project, title, spec string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 } {
@@ -174,28 +197,28 @@ func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, mar
 	return g.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor)
 }
 
+// waitForSecondReplacementOrCommentLock waits until the second accept reaches the document service
+// or waits on a lock in the test's own database. Its one bound is the test binary's deadline
+// (testwait.Until): a request a loaded machine runs late still ends the wait, and one that does
+// neither fails it by name, with the sessions it last read waiting on a lock.
 func waitForSecondReplacementOrCommentLock(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {
 	t.Helper()
-	if !testwait.Holds(time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, "the second accept to reach the document service or wait for the comment lock (where it stands)", func() (string, bool) {
 		select {
 		case <-secondReplacement:
-			return true
+			return "reached the document service", true
 		default:
 		}
-		var waiting int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+		if err != nil {
+			t.Fatal(err)
 		}
-		return waiting > 0
-	}) {
-		t.Fatal("second accept did not reach document service or wait for the comment lock")
-	}
+		return fmt.Sprintf("%d sessions of the test's database waiting on a lock", waiting), waiting > 0
+	})
 }
 
 func TestAskWithoutOptionsEmitsEmptyOptionsArray(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Options", "A spec")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -219,9 +242,19 @@ func TestAskWithoutOptionsEmitsEmptyOptionsArray(t *testing.T) {
 	}
 }
 
+// An anchored ask opens on its quote at the version its document stands at, is read back, stays
+// open in the inbox beside a second ask, is refused the shared token's answer, takes a person's
+// answer, which the issue's log records, and refuses a second one. Its document service runs on a
+// fake clock, a clocktest.New one, since no moment the service reads off its clock reaches the
+// database in this test: the settlement the issue's creation armed runs before the ask is written
+// (awaitSettledOn), so the anchor at version 1 says that settlement wrote no version of the
+// untouched spec, rather than that it had not run yet.
 func TestAnchoredAskAnswerAndInbox(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	issue := createInteractionIssue(t, handler, "TEST", "Anchored ask", "The quick brown fox")
+	settleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 	input := map[string]any{
 		"question": "Which colour?",
 		"options":  []map[string]string{{"label": "brown"}, {"label": "red"}},
@@ -260,8 +293,8 @@ func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 	forbidden := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"brown"}, "actor": sessionActor(),
 	})
-	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's answer: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), codeScopeRequired)
+	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's answer: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
@@ -294,6 +327,7 @@ func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 }
 
 func TestListIssueAsksFiltersByState(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask states", "The quick brown fox")
 	otherIssue := createInteractionIssue(t, handler, "OTHER", "Unrelated issue", "A spec")
@@ -393,9 +427,11 @@ func TestListIssueAsksFiltersByState(t *testing.T) {
 }
 
 func TestAnswerAskLocksIssueBeforeAskRow(t *testing.T) {
-	// The seeded spec's settlement would take the issue's owner lock this test holds; keep it
-	// out of the lock queue so the counted waiter is the answer handler.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	t.Parallel()
+	// The seeded spec's settlement would take the issue's owner lock this test holds. The document
+	// service runs on a fake clock that nothing moves, so that settlement never runs inside the
+	// test, stays out of the lock queue, and the counted waiter is the answer handler.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "TEST", "Answer lock order", "A spec")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Can this be answered?", "actor": sessionActor(),
@@ -435,6 +471,7 @@ func TestAnswerAskLocksIssueBeforeAskRow(t *testing.T) {
 }
 
 func TestClosedIssueAsksCannotBeAnsweredOrShown(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed ask", "A spec")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -462,6 +499,7 @@ func TestClosedIssueAsksCannotBeAnsweredOrShown(t *testing.T) {
 }
 
 func TestAskAnchorAmbiguityAndOccurrence(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ambiguous ask", "the quick the fox")
 
@@ -493,6 +531,7 @@ func TestAskAnchorAmbiguityAndOccurrence(t *testing.T) {
 }
 
 func TestInteractionCapsAndAnswerValidation(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Caps", "A spec")
 	// A question of several paragraphs is accepted; a question and options that together pass
@@ -585,6 +624,7 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 }
 
 func TestAskAnswerAcceptsFreeTextAloneOrWithSelection(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Free text answers", "A spec")
 
@@ -655,14 +695,11 @@ func TestAskAnswerAcceptsFreeTextAloneOrWithSelection(t *testing.T) {
 }
 
 func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() {
-			if err := documentService.Shutdown(context.Background()); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Dirty document", "The quick brown fox")
@@ -700,6 +737,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 }
 
 func TestDocumentEditMapsMissingAndAmbiguousTargets(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Document edits", "same same")
 	ambiguous := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -721,6 +759,7 @@ func TestDocumentEditMapsMissingAndAmbiguousTargets(t *testing.T) {
 }
 
 func TestDocumentEditExtendsTableAfterCellAnchor(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table document edit", "| Key | Value |\n| --- | --- |\n| A10 | old |\n")
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -747,6 +786,7 @@ func TestDocumentEditExtendsTableAfterCellAnchor(t *testing.T) {
 }
 
 func TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table paragraph insertion", "| Key | Value |\n| --- | --- |\n| A10 | old |\n\nAfter.\n")
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -773,6 +813,7 @@ func TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor(t *testing.T
 }
 
 func TestDocumentEditRejectsTableRowWiderThanContainingTable(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table width", "| Key | Value |\n| --- | --- |\n| A10 | old |\n")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -788,6 +829,7 @@ func TestDocumentEditRejectsTableRowWiderThanContainingTable(t *testing.T) {
 }
 
 func TestDocumentEditRejectsTargetSpanningTextblocks(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Target spans textblocks", "one\n\ntwo\n")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -802,8 +844,15 @@ func TestDocumentEditRejectsTargetSpanningTextblocks(t *testing.T) {
 	}
 }
 
+// A document edit with no summary writes one unnamed version 2 and one artifact.version event.
+// Its document service runs on a fake clock, a clocktest.New one, since no moment the service
+// reads off its clock reaches the database in this test: the settlement the edit armed runs
+// before the counts are read (awaitSettledOn), so one event says that settlement wrote no version
+// of its own, rather than that it had not run yet.
 func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	issue := createInteractionIssue(t, handler, "TEST", "Unnamed document edit", "before")
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": sessionActor(),
@@ -811,6 +860,7 @@ func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit document without summary: status=%d body=%s", response.Code, response.Body.String())
 	}
+	settleArmed(t, "the settlement the edit armed to run", documentClock)
 	var versions int
 	var unnamed bool
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -833,8 +883,16 @@ func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	}
 }
 
+// An anchored ask on a document whose live text is its latest version's pins that version and
+// writes none: version 2 is not found, and the issue's log holds its creation and the ask's opening
+// alone. Its document service runs on a fake clock, a clocktest.New one, since no moment the
+// service reads off its clock reaches the database in this test: the settlement the ask's mark
+// armed runs before those reads (awaitSettledOn), so they say that settlement wrote no version
+// either, rather than that it had not run yet.
 func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	issue := createInteractionIssue(t, handler, "TEST", "Clean document", "The quick brown fox")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Why brown?", "anchor": map[string]any{"artifact": "spec", "quote": "brown"}, "actor": sessionActor(),
@@ -842,6 +900,7 @@ func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create ask against unchanged document: status=%d body=%s", created.Code, created.Body.String())
 	}
+	settleArmed(t, "the settlement the ask's mark armed to run", documentClock)
 	version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
 	if version.Code != http.StatusNotFound {
 		t.Fatalf("unexpected snapshot for unchanged document: status=%d body=%s", version.Code, version.Body.String())
@@ -858,10 +917,11 @@ func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 	}
 }
 func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Comments", "The quick brown fox")
@@ -947,15 +1007,19 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	}
 }
 
+// Accepting a suggestion replaces its anchor text in the live document and removes its mark. The
+// document service runs on a fake clock (clocktest.New, since no moment it reads off its clock
+// reaches the database here) with production's settle and mark wait; VerifyMark answers the mark
+// missing only once its wait has run out, so the test moves the clock to that wait's end while
+// VerifyMark waits; the settlements stand further ahead and do not run.
 func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
+	start := documentClock.Now()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
-			if err := documentService.Shutdown(context.Background()); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accept suggestion", "The quick brown fox")
@@ -965,8 +1029,8 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	})
 	comment := decodeBody[model.Comment](t, suggestion)
 	forbidden := sessionRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{"actor": sessionActor()})
-	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token accepts a suggestion: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), codeScopeRequired)
+	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token accepts a suggestion: status=%d body=%s, want 403 %s", forbidden.Code, forbidden.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 	if accepted.Code != http.StatusOK || !strings.Contains(accepted.Body.String(), `"resolved":true`) || !strings.Contains(accepted.Body.String(), `"accepted":true`) {
@@ -988,8 +1052,36 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	if markdown != "The quick red fox\n" {
 		t.Fatalf("accepted document = %q; want replacement applied", markdown)
 	}
-	if _, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
-		t.Fatalf("accepted suggestion mark = %v, want missing", err)
+	verified := make(chan error, 1)
+	go func() {
+		_, err := documentService.VerifyMark(t.Context(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID)
+		verified <- err
+	}()
+	type markWaitReading struct {
+		Answered bool
+		Ahead    []time.Duration
+	}
+	var verifyErr error
+	testwait.Until(t, "VerifyMark to answer once its wait runs out", func() (markWaitReading, bool) {
+		select {
+		case verifyErr = <-verified:
+			return markWaitReading{Answered: true}, true
+		default:
+		}
+		var reading markWaitReading
+		documentClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				reading.Ahead = append(reading.Ahead, at.Sub(start))
+			}
+			if len(armed) == 0 || armed[0].Sub(start) >= docs.DefaultSettle {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+		return reading, false
+	})
+	if !errors.Is(verifyErr, docs.ErrAnchorMissing) {
+		t.Fatalf("accepted suggestion mark = %v, want missing", verifyErr)
 	}
 	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID); projection["status"] != "accepted" {
 		t.Fatalf("accepted suggestion projection = %#v", projection)
@@ -1001,14 +1093,11 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 }
 
 func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
-			if err := documentService.Shutdown(context.Background()); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cascade anchor events", "The quick brown fox")
@@ -1129,6 +1218,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
 // Both paths share attachOpenedEventIDs's fallback (events.OpenedEventIDs).
 func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Legacy ask fallback", "The quick brown fox")
 
@@ -1193,11 +1283,18 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 	}
 }
 
+// A suggestion whose quote a replacement of the document removed is orphaned, and its accept
+// answers 409 ANCHOR_ORPHANED once the replacement's settlement has written version 2. The
+// document service settles on a fake clock, which the test moves through that settlement
+// (awaitSettledOn) rather than waiting the settle delay out on the wall clock; a clocktest.New
+// fake, since no moment the service reads off its clock reaches the database in this test.
 func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1211,7 +1308,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 
 	accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 	if accepted.Code != http.StatusConflict || !strings.Contains(accepted.Body.String(), `"code":"ANCHOR_ORPHANED"`) {
@@ -1231,12 +1328,15 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 
 // An orphaned suggestion can be neither accepted nor rejected (the mark is gone), so Resolve
 // is the one way to close it; the resolve branch must tolerate the missing mark the way
-// accept and reject already do.
+// accept and reject already do. The document service settles on a fake clock, which the test
+// moves through the replacement's settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1250,7 +1350,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK {
@@ -1276,11 +1376,15 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 }
 
 // A resolved orphaned suggestion reopens like any resolved thread; the missing mark is not fatal.
+// The document service settles on a fake clock, which the test moves through the replacement's
+// settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
+	t.Parallel()
+	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1294,7 +1398,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve orphaned suggestion: status=%d body=%s", resolved.Code, resolved.Body.String())
@@ -1323,24 +1427,104 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	}
 }
 
+// waitForArtifactVersion waits until version number of artifactID is readable, which is when its
+// settlement has written it. Its one bound is the test binary's deadline (testwait.Until): a
+// settlement a loaded machine runs late still ends the wait, and one that never writes the version
+// fails it by name, with the status the read last answered.
 func waitForArtifactVersion(t *testing.T, handler http.Handler, artifactID string, number int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	what, read := artifactVersionRead(t, handler, artifactID, number)
+	testwait.Until(t, what, read)
+}
+
+// awaitArtifactVersionOn is waitForArtifactVersion for a document service on a fake clock, which
+// it moves through the settlements armed on it (awaitSettledOn).
+func awaitArtifactVersionOn(t *testing.T, handler http.Handler, artifactID string, number int, clocks ...*clocktest.Fake) {
+	t.Helper()
+	what, read := artifactVersionRead(t, handler, artifactID, number)
+	awaitSettledOn(t, what, read, clocks...)
+}
+
+// artifactVersionRead is the wait that waitForArtifactVersion and awaitArtifactVersionOn share
+// for version number of artifactID: what it waits for, and the read, which answers the status of
+// the version's GET and holds once that status is 200 OK.
+func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, number int) (string, func() (int, bool)) {
+	what := fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID)
+	return what, func() (int, bool) {
 		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
-		if version.Code == http.StatusOK {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+		return version.Code, version.Code == http.StatusOK
 	}
-	t.Fatalf("artifact version %d did not settle", number)
+}
+
+// documentSettleReach is how far ahead of a document service's fake clock (docs.Deps.Clock) a
+// deadline may stand for awaitSettledOn to move the clock to it, as time passing would:
+// production's settle delay (docs.DefaultSettle), which every service on a fake clock runs, so a
+// deadline standing exactly that far ahead is moved to. A settlement that stops short, or that
+// writes into the document, arms the next one as far again. The compaction queue's first check
+// of a room (compactTail, two minutes) stands further ahead and never fires here. A mark's wait
+// (MarkWait, a second where the service sets none) and a room query's wait for the other
+// processes' answers (roomQueryWait, 500 ms) stand within reach: no test that calls awaitSettledOn
+// verifies a mark, and a move past a room query's wait ends it as a machine too slow for those
+// answers would. TestARemovedDocumentsRoomClosesOnEveryProcess is the one test that moves a clock
+// here while another process runs room sync, and it says why each room query its settlements ask
+// is answered at once, before the clock moves.
+const documentSettleReach = docs.DefaultSettle
+
+// settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of
+// each clock, in the order awaitSettledOn was given them, every deadline armed on it stood.
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+// awaitSettledOn waits until read holds and no deadline stands armed within documentSettleReach on
+// any of clocks, the fake clocks of the document services under test, and answers the value read
+// last answered. Time passes for those services only as this moves their clocks: at each reading,
+// each clock on which a deadline stands armed within reach is moved to the first such deadline
+// (SetWhen), which runs the settlement armed for then, and that reading does not end the wait. A
+// move returns once the function of each timer it fired has (clocktest), so the reading after it
+// sees what the settlement did. A read that holds at once runs only the settlements armed within
+// reach, for an absence check that must read the state after them. Its one bound is the shared
+// wait's (testwait.Until): a settlement that never brings read about, or one that arms the next
+// within reach for ever, fails the test there with the last reading and how far ahead of each
+// clock every deadline armed on it stood.
+func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	last := testwait.Until(t, what+", with no settlement left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, settles := range clocks {
+			_, moves := settles.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				for _, at := range armed {
+					reading.Ahead[index] = append(reading.Ahead[index], at.Sub(now))
+				}
+				if len(armed) == 0 || armed[0].Sub(now) > documentSettleReach {
+					return time.Time{}, false
+				}
+				return armed[0], true
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
+}
+
+// settleArmed runs only the settlements armed within reach on clocks (awaitSettledOn with a read
+// that holds at once), for a check that something did not happen, which must read the state after
+// them.
+func settleArmed(t *testing.T, what string, clocks ...*clocktest.Fake) {
+	t.Helper()
+	awaitSettledOn(t, what, func() (struct{}, bool) { return struct{}{}, true }, clocks...)
 }
 
 func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted author", "before")
@@ -1376,6 +1560,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 // An upload's version takes its author sequence at the upload write's room read, so a browser edit
 // made after that read stays pending until a later version holds and credits it (LEGION-503).
 func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.T) {
+	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Upload timing", "First.\n\nSecond.\n")
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
@@ -1423,44 +1608,52 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 // An upload that changes the document clears every credit pending at its write's room read, so no
 // later version credits an edit the upload was written over, whether its replacement dropped that
 // edit or kept it. An upload that changes nothing clears nothing (LEGION-503).
+//
+// The three rows share one server and run beside each other. Each row files its issue in a project
+// of its own, since the near-copy gate compares an issue with the open issues of its project
+// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (its room and its stored pending authors), and the version a row checks is the answer to its
+// own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
+	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	documentService, handler, _ := browserDocumentService(t)
 	for _, test := range []struct {
 		name        string
+		project     string
 		replacement string
 		find        string
 		want        []model.Actor
 	}{
 		// Bob's replacement drops Alice's paragraph: no version may credit an edit none holds.
-		{name: "a replacement that drops her edit", replacement: "after\n", find: "after", want: []model.Actor{session}},
+		{name: "a replacement that drops her edit", project: "DROPS", replacement: "after\n", find: "after", want: []model.Actor{session}},
 		// Bob's replacement keeps Alice's paragraph and adds his own. It changed the document, so it
 		// clears every credit pending at its room read, hers included (Deep's probe C).
-		{name: "a replacement that keeps her edit", replacement: "before\n\nAlice wrote this.\n\nBob's own.\n", find: "before", want: []model.Actor{session}},
+		{name: "a replacement that keeps her edit", project: "KEEPS", replacement: "before\n\nAlice wrote this.\n\nBob's own.\n", find: "before", want: []model.Actor{session}},
 		// Bob uploads the live text unchanged. His write changed nothing, so it clears nothing, and
 		// the next version credits Alice (Deep's probe D).
-		{name: "an unchanged re-upload", replacement: "before\n\nAlice wrote this.\n", find: "before", want: []model.Actor{session, alice}},
+		{name: "an unchanged re-upload", project: "SAME", replacement: "before\n\nAlice wrote this.\n", find: "before", want: []model.Actor{session, alice}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Overwritten author", "before")
+			t.Parallel()
+			issue := createInteractionIssue(t, handler, test.project, "Overwritten author", "before")
 			path := "/api/v1/issues/" + issue.Key + "/artifacts"
-			upload := func(content string) {
+			// precondition is the token of the document the upload replaces, nil for the first upload,
+			// which replaces none.
+			upload := func(content string, precondition map[string]string) model.Artifact {
 				t.Helper()
-				if response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-					"name": "notes.md", "content": content,
-					"precondition": uploadBaseNamed(t, handler, path, "notes.md"),
-				}, "bob"); response.Code != http.StatusCreated {
+				response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+					"name": "notes.md", "content": content, "precondition": precondition,
+				}, "bob")
+				if response.Code != http.StatusCreated {
 					t.Fatalf("bob uploads %q: status=%d body=%s", content, response.Code, response.Body.String())
 				}
+				return decodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, response).Artifact
 			}
-			upload("before\n")
-			var notes model.Artifact
-			for _, artifact := range decodeBody[[]model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")) {
-				if artifact.Name == "notes.md" {
-					notes = artifact
-				}
-			}
+			notes := upload("before\n", nil)
 			if notes.ID == "" {
 				t.Fatal("uploaded document is missing")
 			}
@@ -1468,7 +1661,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 			t.Cleanup(browser.close)
 			browser.appendParagraph(t, "Alice wrote this.")
 			browser.barrier(t)
-			upload(test.replacement)
+			upload(test.replacement, uploadBase(t, handler, notes.ID))
 
 			next := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "replace", "find": test.find, "with": "next"}},
@@ -1492,6 +1685,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 // uploader's browser edits it is written over, so the next version, a session's named edit,
 // credits that session alone (LEGION-503).
 func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Uploaded author", "before")
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -1539,16 +1733,22 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 }
 
 func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 		}
 		return gate
 	})
+	// The first accept waits at the gate until the test lets it go, holding its transaction's
+	// pooled connection. A test that fails before then lets it go as it ends: the cleanups that run
+	// after this one, the pool's close among them, would otherwise wait on that connection for ever.
+	releaseFirst := sync.OnceFunc(func() { close(gate.releaseFirst) })
+	t.Cleanup(releaseFirst)
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent accepts", "foo")
 	suggestion := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Replace foo.", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
@@ -1562,31 +1762,23 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	go func() {
 		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
 	}()
-	select {
-	case <-gate.firstEntered:
-	case <-time.After(time.Second):
-		t.Fatal("first acceptance did not reach the document replacement")
-	}
+	testwait.Receive(t, "the first acceptance's arrival at the document replacement", gate.firstEntered)
 	go func() {
 		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
 	}()
 	waitForSecondReplacementOrCommentLock(t, database, gate.secondEntered)
-	close(gate.releaseFirst)
+	releaseFirst()
 
 	var success, conflict int
 	for range 2 {
-		select {
-		case response := <-responses:
-			switch response.Code {
-			case http.StatusOK:
-				success++
-			case http.StatusConflict:
-				if strings.Contains(response.Body.String(), `"code":"ALREADY_ACTIONED"`) {
-					conflict++
-				}
+		response := testwait.Receive(t, "an acceptance's answer once the first was let go", responses)
+		switch response.Code {
+		case http.StatusOK:
+			success++
+		case http.StatusConflict:
+			if strings.Contains(response.Body.String(), `"code":"ALREADY_ACTIONED"`) {
+				conflict++
 			}
-		case <-time.After(time.Second):
-			t.Fatal("concurrent acceptance did not complete")
 		}
 	}
 	if success != 1 || conflict != 1 {
@@ -1602,10 +1794,11 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 }
 
 func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed suggestion", "foo")
@@ -1637,7 +1830,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	if err := blocker.Commit(context.Background()); err != nil {
 		t.Fatalf("commit closed issue: %v", err)
 	}
-	response := <-responses
+	response := testwait.Receive(t, "the accept to answer once the issue's close commits", responses)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("accept suggestion after close: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1651,6 +1844,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 }
 
 func TestInboxOrdersOpenAsksAcrossIssues(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	first := createInteractionIssue(t, handler, "TEST", "First", "first")
 	firstAsk := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+first.Key+"/asks", map[string]any{"question": "First question", "actor": sessionActor()})
@@ -1691,6 +1885,7 @@ func TestInboxOrdersOpenAsksAcrossIssues(t *testing.T) {
 }
 
 func TestReferencesAndSessionMessageNotify(t *testing.T) {
+	t.Parallel()
 	handler, database := newInteractionHandler(t, nil)
 	issue := createInteractionIssue(t, handler, "TEST", "References", "The quick brown fox")
 	ask := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Ask target dispatch://" + issue.Key + "/spec", "actor": sessionActor()})
@@ -1749,6 +1944,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 }
 
 func TestCommentReplyMustBelongToItsIssue(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	first := createInteractionIssue(t, handler, "TEST", "First", "first")
 	comment := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+first.Key+"/comments", map[string]any{"body": "First", "actor": sessionActor()})
@@ -1766,6 +1962,7 @@ func TestCommentReplyMustBelongToItsIssue(t *testing.T) {
 }
 
 func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask thread", "before")
 	askResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -1856,6 +2053,7 @@ func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 }
 
 func TestAskReplyMustBelongToItsIssue(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	first := createInteractionIssue(t, handler, "TEST", "First", "first")
 	askResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+first.Key+"/asks", map[string]any{
@@ -1889,6 +2087,7 @@ func TestAskReplyMustBelongToItsIssue(t *testing.T) {
 // A closed issue still takes a comment, a reply on one of its asks included: the ask stays open
 // and unanswerable, but the conversation under it goes on.
 func TestAskReplyOnClosedIssueIsPosted(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Closing soon", "before")
 	askResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -1925,6 +2124,7 @@ func TestAskReplyOnClosedIssueIsPosted(t *testing.T) {
 // A done issue refuses every mutation but a comment and a message, which a closed issue still
 // takes (TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents).
 func TestDoneIssueRejectsEveryMutation(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Done issue", "before")
 	ask := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -2055,6 +2255,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 }
 
 func TestEditArtifactCreatesNamedVersion(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Edit version", "before")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -2097,10 +2298,11 @@ func TestEditArtifactCreatesNamedVersion(t *testing.T) {
 }
 
 func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
+	t.Parallel()
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		service := docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		shutDownAtEnd(t, service)
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked
 	})
@@ -2118,6 +2320,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 }
 
 func TestEditArtifactWithoutSummaryReturnsUnnamedVersion(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unversioned edit", "before")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -2137,8 +2340,13 @@ func TestEditArtifactWithoutSummaryReturnsUnnamedVersion(t *testing.T) {
 }
 
 // A batch that changes nothing mints nothing and says so, with or without a summary: a `summary`
-// that reached NamedVersion unconditionally would version a byte-identical document.
+// that reached NamedVersion unconditionally would version a byte-identical document. Each row's
+// document service runs on a fake clock, a clocktest.New one, since no moment the service reads
+// off its clock reaches the database in this test: the settlement the edit armed runs before the
+// document's versions are read (awaitSettledOn), so its one version says that settlement wrote
+// none either, rather than that it had not run yet.
 func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		request map[string]any
@@ -2154,7 +2362,8 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			handler := newTestHandler(t)
+			documentClock := clocktest.New(time.Now())
+			handler, _, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 			issue := createInteractionIssue(t, handler, "TEST", "Unchanged edit", "before")
 			edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", test.request)
 			if edited.Code != http.StatusOK {
@@ -2172,6 +2381,7 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 			if len(result.UnchangedOps) != 1 || result.UnchangedOps[0] != 0 {
 				t.Fatalf("unchanged operations = %v, want [0]", result.UnchangedOps)
 			}
+			settleArmed(t, "the settlement the edit armed to run", documentClock)
 			read := sessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil)
 			artifact := decodeBody[model.Artifact](t, read)
 			if len(artifact.Versions) != 1 {
@@ -2182,6 +2392,7 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 }
 
 func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Text version", "before")
 	readVersion := func() *int {
@@ -2211,6 +2422,7 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 // The route renders INVALID_OP and TARGET_AMBIGUOUS from the typed error, not the wrapped chain,
 // so a refusal inside a multi-operation batch has to reach the response still naming its operation.
 func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Refusal shapes", "Body.\n\n- Retracted\n\nShared line.\n\nShared line.\n")
 	for _, test := range []struct {
@@ -2278,6 +2490,7 @@ func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) 
 }
 
 func TestDoneIssueAllowsOnlyAStatusReopen(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Strict reopen", "before")
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
@@ -2292,6 +2505,7 @@ func TestDoneIssueAllowsOnlyAStatusReopen(t *testing.T) {
 }
 
 func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Version diff", "before")
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -2333,6 +2547,7 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 }
 
 func TestSuggestionAllowsEmptyBodyWithoutRelaxingCommentValidation(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Empty suggestion", "before")
 	suggestion := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -2355,6 +2570,7 @@ func TestSuggestionAllowsEmptyBodyWithoutRelaxingCommentValidation(t *testing.T)
 }
 
 func TestGetCommentReturnsReplyChain(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Comment thread", "before")
 	createComment := func(body string, replyTo *string) model.Comment {
@@ -2419,6 +2635,7 @@ func TestGetCommentReturnsReplyChain(t *testing.T) {
 }
 
 func TestGetCommentReturnsNotFound(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/00000000-0000-0000-0000-000000000000", nil, "alice")
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"NOT_FOUND"`) {
@@ -2427,20 +2644,14 @@ func TestGetCommentReturnsNotFound(t *testing.T) {
 }
 
 // loadMarkProjection waits for the mark to reach the persisted document: the API answers once
-// the live document carries the mark, and persistence follows on its own schedule.
+// the live document carries the mark, and persistence follows on its own schedule. Its one bound
+// is the test binary's deadline (testwait.Until): persistence a loaded machine runs late still
+// ends the wait, and a mark that never persists fails it by name.
 func loadMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		projection, found := findMarkProjection(t, database, artifactID, markID)
-		if found {
-			return projection
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("mark projection %q is missing", markID)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	return testwait.Until(t, fmt.Sprintf("mark %q to reach the persisted document %s", markID, artifactID), func() (map[string]any, bool) {
+		return findMarkProjection(t, database, artifactID, markID)
+	})
 }
 
 // awaitMarkProjection waits for the mark's durable record. A document's updates do not all
@@ -2448,17 +2659,13 @@ func loadMarkProjection(t *testing.T, database *store.Store, artifactID, markID 
 // transaction persists on the document service's own queue, and a Yjs update that depends on
 // one still in flight stays pending in a freshly loaded document until it lands. Reading the
 // instant a request returns is therefore a race with that queue, not a statement about the
-// write - the record either appears here or the caller's assertion fails on the empty result.
-func awaitMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) (map[string]any, bool) {
+// write, so the record is waited for. Its one bound is the test binary's deadline
+// (testwait.Until): a record that never appears fails the test by name.
+func awaitMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		projection, found := findMarkProjection(t, database, artifactID, markID)
-		if found || time.Now().After(deadline) {
-			return projection, found
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	return testwait.Until(t, fmt.Sprintf("mark %q's durable record in document %s", markID, artifactID), func() (map[string]any, bool) {
+		return findMarkProjection(t, database, artifactID, markID)
+	})
 }
 
 func findMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) (map[string]any, bool) {
@@ -2483,6 +2690,7 @@ func findMarkProjection(t *testing.T, database *store.Store, artifactID, markID 
 }
 
 func TestResolveAskRemovesItFromInboxAndKeepsTheThread(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Retracted decision", "A spec")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -2533,6 +2741,7 @@ func TestResolveAskRemovesItFromInboxAndKeepsTheThread(t *testing.T) {
 }
 
 func TestResolveAskRejectsAnsweredAsksAndAnswerRejectsResolvedAsks(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed decisions", "A spec")
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -2581,6 +2790,7 @@ func TestResolveAskRejectsAnsweredAsksAndAnswerRejectsResolvedAsks(t *testing.T)
 }
 
 func TestResolveAskRejectsInvalidInputAndClosedIssues(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/00000000-0000-0000-0000-000000000000/resolve", map[string]any{
 		"kind": "resolved", "reason": "Found the answer.", "actor": sessionActor(),
@@ -2626,6 +2836,7 @@ func TestResolveAskRejectsInvalidInputAndClosedIssues(t *testing.T) {
 }
 
 func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Inbox turns", "spec")
 	open := func(question string) string {

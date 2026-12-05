@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -24,27 +25,36 @@ import (
 // own value check is for: a person who may retag a secret and may not read its value retags a
 // stored secret holding a value with no app_id to github-app. The retag cannot check the value (its
 // GetSecretValue is refused AccessDeniedException), so it writes the tags and says on stderr that
-// the value was not checked. The broker (ciphertest's, over the same secrets.Local, reading with
+// the value was not checked. The broker (ciphertest's, over the same awstest.Local, reading with
 // its own access) reads and decodes the value at the reread the retag asks for, before any mint,
-// and refuses the secret as value-malformed: one RefusedMessage line, one
-// broker_unservable_secrets series, and the retag exits 1 on the broker's refusal. A reload
-// writes no further line and reads no value. Once `secret set` stores a value the decoder reads,
-// the reread it asks for writes one ServableMessage line, the series is gone, and a release of
-// the secret mints.
+// and refuses the secret as value-malformed: one RefusedMessage line and one
+// broker_unservable_secrets series for the secret. The broker serves a github-app secret only
+// through a profile, so APP_KEY is served by the profile of its own name, on the one account the
+// retag names, and a reread of that name answers the profile (policy.Current.RefreshOne): the
+// retag exits 1 on its refusal, profile-source-missing, whose source the broker refuses, and the
+// profile has a series of its own. A reload writes no further line and reads no value. Once
+// `secret set` stores a value the decoder reads, the reread it asks for writes one
+// ServableMessage line, both series are gone, and a release of the secret mints.
 func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of AGENT_SECRETS_URL, awstest.Use, useRigSession); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	var tokensAsked atomic.Int32
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 7, "account": map[string]string{"login": "acme-org"}}})
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 7, "account": map[string]string{"login": "acme-org"}, "permissions": map[string]string{"contents": "write", "metadata": "read"}}})
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
 			tokensAsked.Add(1)
+			// The token holds what its request asked, as GitHub's does.
+			var asked struct {
+				Permissions map[string]string `json:"permissions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&asked)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token": "ghs-value-7", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-				"permissions": map[string]string{"contents": "write", "metadata": "read"}, "repository_selection": "all",
+				"permissions": asked.Permissions, "repository_selection": "all",
 			})
 		default:
 			t.Errorf("unexpected request to GitHub: %s %s", r.Method, r.URL.Path)
@@ -52,17 +62,18 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	}))
 	t.Cleanup(github.Close)
 
-	rig := ciphertest.NewRig(t, ciphertest.WithMinters(map[string]requests.Minter{
+	profile := `{"name": "APP_KEY", "github": {"accounts": ["acme-org"], "permissions": {"metadata": "read"}}}`
+	rig, local := awsRig(t, ciphertest.WithProfiles(policytest.ProfilesFile(profile)), ciphertest.WithMinters(map[string]requests.Minter{
 		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
 	}))
-	local := rig.Secrets
 	noAppID := appValue(t, map[string]string{"private_key": appKeyPEM(t)})
-	local.Put(policytest.Secret("APP_KEY", rig.Operator, policy.TierAgent, noAppID))
+	local.Put(awstest.Secret("APP_KEY", rig.Operator, policy.TierAgent, noAppID))
 	// The person's own sign-in reads through valueReads, which refuses every GetSecretValue as
 	// IAM refuses a role that holds no read; the broker reads local itself.
 	signedIn := &valueReads{Local: local}
-	awsTypeStore{signedIn}.refuseValueReads(true)
-	useAWS(t, signedIn, testAccount, adaSignIn)
+	awsTypeStore{sm: signedIn}.refuseValueReads(true)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, signedIn, testAccount, adaSignIn)
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
 	useRigSession(t, rig)
 
@@ -104,21 +115,25 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		}
 		return "0"
 	}
-	refusedSeries := `broker_unservable_secrets{secret="` + id + `",reason="` + policy.ReasonValueMalformed + `",owner="` + rig.Operator + `"} 1` + "\n"
+	// The secret's own refusal and its profile's, keyed as the profile's RefusedMessage line names
+	// it (profile:APP_KEY), each under the secret's owner.
+	refusedSeries := `broker_unservable_secrets{secret="` + id + `",reason="` + policy.ReasonValueMalformed + `",owner="` + rig.Operator + `"} 1` + "\n" +
+		`broker_unservable_secrets{secret="profile:APP_KEY",reason="` + policy.ReasonProfileSourceMissing + `",owner="` + rig.Operator + `"} 1` + "\n"
 
-	// The retag: tags written, the value unchecked, and the broker's refusal from its reread.
-	stdout, stderr, code := runSecret("retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+	// The retag: tags written, the value unchecked, and the broker's refusal of the profile its
+	// reread answers.
+	stdout, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 {
 		t.Fatalf("retag: exit %d, stdout %q, stderr %q; want 1, the broker refusing the secret it reread", code, stdout, stderr)
 	}
-	if tags := secrets.TagMap(describe(t, local, "APP_KEY").Tags); tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagGitHubOwners] != "acme-org" {
+	if tags := aws.TagMap(describe(t, local, "APP_KEY").Tags); tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagGitHubOwners] != "acme-org" {
 		t.Fatalf("tags after the retag = %v; want github-app for acme-org, written though the value was not checked", tags)
 	}
 	if !strings.Contains(stderr, "the tags are written, but APP_KEY's value was not checked as a github-app secret's") || !strings.Contains(stderr, "secretsmanager:GetSecretValue") {
 		t.Fatalf("retag stderr %q; want its line saying the value was not checked and naming the read it needs", stderr)
 	}
-	if !strings.Contains(stdout, "(reason="+policy.ReasonValueMalformed+")") || !strings.Contains(stderr, "(reason="+policy.ReasonValueMalformed+")") {
-		t.Fatalf("retag stdout %q, stderr %q; want the broker's refusal naming %s", stdout, stderr, policy.ReasonValueMalformed)
+	if !strings.Contains(stdout, "(reason="+policy.ReasonProfileSourceMissing+")") || !strings.Contains(stderr, "(reason="+policy.ReasonProfileSourceMissing+")") {
+		t.Fatalf("retag stdout %q, stderr %q; want the broker's refusal of the profile naming %s", stdout, stderr, policy.ReasonProfileSourceMissing)
 	}
 	if signedIn.reads != 1 {
 		t.Fatalf("the retag made %d value reads with the person's sign-in; want the one it was refused", signedIn.reads)
@@ -155,7 +170,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 
 	// A value that decodes: the next reread serves the secret again.
 	useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
-	stdout, stderr, code = runSecret("set", "APP_KEY")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "APP_KEY")
 	if code != 0 || !strings.Contains(stdout, "broker: serving APP_KEY") {
 		t.Fatalf("set of a value the decoder reads: exit %d, stdout %q, stderr %q; want 0 with the secret served", code, stdout, stderr)
 	}
@@ -169,17 +184,10 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("after the set the broker has read %s values; want 2, one for the new version", got)
 	}
 
-	// A release mints: a machine of the operator's logs in, enrolls a session, and is granted the
+	// A release mints: an operator's session, which the rig inserts (rig.NewSession), is granted the
 	// agent-tier secret its own person owns at once.
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
 	client := ciphertest.NewClient(t, rig.URL, strings.TrimPrefix(rig.URL, "http://"))
-	client.UIToken, client.DPoP = rig.UIToken, cipherclient.NewDPoPTransport
-	machineKey := ciphertest.NewSigningKey(t)
-	authorization := client.DeviceLogin(t, machineKey, rig.Operator, "value-box")
-	credentialID := client.ApproveMachineLogin(t, rig.Operator, authorization.UserCode)
-	if _, err := client.DeviceToken(t, machineKey, authorization); err != nil {
-		t.Fatalf("exchange the device code: %v", err)
-	}
-	enrollmentID, sessionKey := client.EnrollSession(t, machineKey, credentialID, "value-box-session")
 	grantID := client.RequestAgentSecret(t, sessionKey, enrollmentID, "the stored value decodes now", "APP_KEY")
 	if values := client.GrantValues(t, sessionKey, enrollmentID, grantID); !strings.Contains(values["APP_KEY"], "ghs-value-7") {
 		t.Fatalf("the release = %v; want APP_KEY minted from the installation's token", values)

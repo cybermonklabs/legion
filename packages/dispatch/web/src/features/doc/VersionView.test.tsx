@@ -84,6 +84,7 @@ function renderVersionView({
             changeBaseline={changeBaseline}
             createdAt="2026-09-09T00:00:00Z"
             highlight={shown}
+            issueKey="CORE-1"
             owner={undefined}
             version={1}
           />
@@ -138,6 +139,9 @@ test("VersionView keeps its editor when the parent renders again with an equal h
 // event, so each re-read of that answer is a new object. The editor is built from the login in
 // it, and the same person read again must leave the reader where they were reading.
 test("VersionView keeps its editor when the signed-in person is read again with a later event head", async () => {
+  // On the fake clock, as the row above: a rebuild the re-read would start runs within the
+  // 20 ms the clock is moved, and none is left on a timer of the real clock to land after it.
+  jest.useFakeTimers();
   const { editors, setWhoAmI, view } = renderVersionView({
     highlight: undefined,
     markdown: "Read the current specification",
@@ -147,10 +151,11 @@ test("VersionView keeps its editor when the signed-in person is read again with 
     await waitFor(() => expect(editors).toHaveLength(1));
     setWhoAmI({ ...signedIn, event_head: "12" });
     setWhoAmI({ ...signedIn, event_head: "13" });
-    await Bun.sleep(20);
+    await tick(20);
     expect(editors).toHaveLength(1);
     expect(editors[0]?.destroyed).toBe(false);
   } finally {
+    realClock();
     view.unmount();
   }
 });
@@ -195,6 +200,21 @@ test("VersionView renders the version read-only with the highlighted quote focus
     expect(editors[0]?.root.textContent).toBe("Read the current specification");
     expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["current"]);
     expect(editors[0]?.options.awareness).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView reveals the editor's root once the past version is drawn", async () => {
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the past specification",
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
   } finally {
     view.unmount();
   }

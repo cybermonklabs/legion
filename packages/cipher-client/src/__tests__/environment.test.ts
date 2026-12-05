@@ -4,7 +4,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -18,6 +18,7 @@ import { DeviceLoginIdentity, deviceLoginSessionName, startDeviceLogin } from ".
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "../device-login-file";
 import {
   BROKER_URL_VAR,
+  BROKER_VARIABLES,
   brokerTokenClient,
   IDENTITY_DEVICE_LOGIN,
   IDENTITY_VAR,
@@ -32,11 +33,18 @@ import {
   tradeProjects,
   tradeSession,
 } from "../environment";
+import {
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+} from "../github-actions-identity";
 import { PERSON_TRADE_VAR } from "../signins";
 import {
+  FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
   FORM_PROJECTS,
+  FORM_SCOPE,
+  SCOPE_READ,
 } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
@@ -111,9 +119,34 @@ test("an identity named with its variables missing is refused naming them", () =
     refused = error instanceof Error ? error.message : String(error);
   }
   expect(refused).toBe(
-    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool or device-login"
+    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions or device-login"
   );
   expect(refused).not.toContain(pasted);
+});
+
+// GitHub sets the request URL and its token in a job that holds `id-token: write`; the audience is
+// the broker's. The identity names each by its variable, never the URL or the token (the order a
+// missing one is refused in is machine-identities.test.ts's). A caller keys the client it made by
+// BROKER_VARIABLES (envoy-client's broker-credential.ts), and Codex hands its server only the
+// variables the manifest lists from them, so the two GitHub names are among them.
+test("github-actions names its variables, never the URL or the token", () => {
+  const requestToken = fixtureSecret("request");
+  const env: Record<string, string> = {
+    [IDENTITY_VAR]: "github-actions",
+    [ACTIONS_ID_TOKEN_REQUEST_URL_VAR]: `https://token.actions.example/idtoken?sig=${requestToken}`,
+    [ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR]: requestToken,
+    [MACHINE_AUDIENCE_VAR]: "https://cipher.example",
+  };
+  expect(machineIdentity(env)?.describe()).toBe(
+    "this GitHub Actions run's OIDC token for https://cipher.example (AGENT_SECRETS_MACHINE_AUDIENCE), asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names"
+  );
+  env[MACHINE_AUDIENCE_VAR] = `https://cipher.example/?token=${requestToken}`;
+  expect(machineIdentity(env)?.describe()).toBe(
+    "this GitHub Actions run's OIDC token for the audience AGENT_SECRETS_MACHINE_AUDIENCE names, asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names"
+  );
+  expect(BROKER_VARIABLES).toEqual(
+    expect.arrayContaining([ACTIONS_ID_TOKEN_REQUEST_URL_VAR, ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR])
+  );
 });
 
 // AGENT_SECRETS_URL is where every trade goes, and every trade's error names it; a value that is
@@ -148,13 +181,14 @@ test("a client is built for the broker, the identity and the session the variabl
     // the client a sign-in makes).
     AGENT_SECRETS_SIGNIN_DIR: join(makeDirectory(), "signins"),
   });
-  const client = made?.client;
-  expect(client?.describe()).toBe(
+  if (made === undefined) throw new Error("the factory made no client for a projected token");
+  const { client } = made;
+  expect(client.describe()).toBe(
     "the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names"
   );
   // The key is this process's own, made once with the client, and only its public half exists
   // outside the signer.
-  expect(Object.hasOwn(client?.key.publicJwk ?? {}, "d")).toBe(false);
+  expect(Object.hasOwn(client.key.publicJwk, "d")).toBe(false);
 });
 
 test("a machine's client this factory builds asks the broker for no launcher credential", async () => {
@@ -189,8 +223,10 @@ test("a machine's client this factory builds asks the broker for no launcher cre
       // decides its project, and the broker refuses one it is told.
       [PROJECTS_VAR]: "PRIV",
     });
-    const token = await made?.client.token();
-    expect(token?.credentialId).toBe("");
+    if (made === undefined) throw new Error("the factory made no client for a projected token");
+    const token = await made.client.token();
+    made.client.close();
+    expect(token.credentialId).toBe("");
     expect(forms).toHaveLength(1);
     expect(forms[0]?.get(FORM_LAUNCHER_CREDENTIAL)).toBe(FORM_LAUNCHER_CREDENTIAL_DECLINED);
     expect(forms[0]?.has(FORM_PROJECTS)).toBe(false);
@@ -234,17 +270,39 @@ test("a pod role trades with its own agent-secrets key", async () => {
   }
 });
 
-test("an unreadable role key refuses the trade, naming the path", async () => {
-  // A role's directory with no key.pem: the trade refuses rather than proving a fresh key, which
-  // the broker would refuse in words that name neither the file nor the key.
-  const keyDir = makeDirectory();
+test("a role key that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path", async () => {
+  // The trade refuses rather than proving a fresh key, which the broker would refuse in words
+  // that name neither the file nor the key. The refusal names the directory by its variable and
+  // why, never the path, which can be a token a person pasted where the directory goes, and it
+  // keeps no cause, since the runtime's error repeats the path it was handed.
+  const pasted = "madeUpKeyDirToken0123456789abcdef";
+  const root = makeDirectory();
+  const notPem = join(root, "not-pem");
+  await mkdir(notPem);
+  await writeFile(join(notPem, ROLE_KEY_FILE), `${fixtureSecret("notkey")}\n`, { mode: 0o600 });
   const broker = stubBroker(() => ({ body: accepted("role-access-token", 600) }));
   try {
-    const env = await podRole(broker.url, keyDir);
-    const refusal = await refusalOf(() => brokerTokenClient(env));
-    expect(refusal).toBeInstanceOf(Error);
-    expect(refusal?.message).toContain(join(keyDir, ROLE_KEY_FILE));
-    expect(refusal?.message).toContain("this role's agent-secrets key");
+    for (const [dir, want] of [
+      [
+        join(root, pasted),
+        `read this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: ENOENT`,
+      ],
+      [
+        notPem,
+        `read this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: it does not parse as a PKCS#8 PEM private key`,
+      ],
+    ] as const) {
+      const refusal = await refusalOf(async () =>
+        brokerTokenClient(await podRole(broker.url, dir))
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal?.message).toBe(want);
+      expect(refusal?.cause).toBeUndefined();
+      expect(refusal?.message).not.toContain(root);
+      for (let at = 0; at + 10 <= pasted.length; at += 1) {
+        expect(refusal?.message).not.toContain(pasted.slice(at, at + 10));
+      }
+    }
     expect(broker.trades).toHaveLength(0);
   } finally {
     broker.stop();
@@ -296,8 +354,8 @@ test("a process that turns the person trade off is refused a device login's trad
   };
   // Control: with the person trade on, the same machine's device login makes its client.
   const made = await brokerTokenClient(env, "ses-laptop-1");
-  expect(made).toBeDefined();
-  made?.client.close();
+  if (made === undefined) throw new Error("the factory made no client for a device login");
+  made.client.close();
   const refusal = await brokerTokenClient(
     { ...env, [PERSON_TRADE_VAR]: "off" },
     "ses-laptop-1"
@@ -343,14 +401,64 @@ test("a caller acting as no session trades under the session variable, else the 
     [{}, deviceLoginSessionName(written.thumbprint)],
   ] as const) {
     const made = await brokerTokenClient({ ...env, ...extra });
-    await made?.client.token();
-    made?.client.close();
+    if (made === undefined) throw new Error("the factory made no client for a device login");
+    await made.client.token();
+    made.client.close();
     expect(stub.trades.at(-1)?.form.get("session")).toBe(session);
   }
   // The name's form, held apart from the function that makes it.
   expect(deviceLoginSessionName("abcdefghijklmnopqrstuvwxyz0123456789-_ABCDEFG")).toBe(
     "device-login-abcdefghijkl"
   );
+});
+
+test("a device login's read trade asks for read and its cut, proved with the login's key beside a holder key of its own", async () => {
+  // The login's key signs the machine login's launcher proofs, and the broker binds no read token
+  // to a key that signs them. The login's live access token is spent as it is, so only the trades
+  // reach this stand-in, which records the holder proof (`DPoP-Holder`).
+  const stub = stubBroker(() => ({
+    body: {
+      access_token: fixtureSecret("traded"),
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      token_type: "DPoP",
+      expires_in: 600,
+    },
+  }));
+  stops.push(stub.stop);
+  const path = loginPath();
+  const written = await writeDeviceLoginFile(path, stub.url, {
+    access_token: fixtureSecret("access"),
+    access_expires_at: new Date(Date.now() + 600_000).toISOString(),
+  });
+  const env = {
+    [BROKER_URL_VAR]: stub.url,
+    [IDENTITY_VAR]: IDENTITY_DEVICE_LOGIN,
+    [DEVICE_LOGIN_FILE_VAR]: path,
+  };
+  const cut = "2026-11-19T08:30:00.123456Z";
+  const read = await brokerTokenClient(env, "ses-laptop-1", { asOf: cut });
+  const plain = await brokerTokenClient(env, "ses-laptop-1");
+  if (read === undefined || plain === undefined) {
+    throw new Error("the factory made no client for a device login");
+  }
+  await read.client.token();
+  await plain.client.token();
+  read.client.close();
+  plain.client.close();
+
+  expect(stub.trades).toHaveLength(2);
+  const [readTrade, plainTrade] = stub.trades;
+  expect(readTrade?.form.get(FORM_SCOPE)).toBe(SCOPE_READ);
+  expect(readTrade?.form.get(FORM_AS_OF)).toBe(cut);
+  expect(readTrade?.form.has(FORM_LAUNCHER_CREDENTIAL)).toBe(false);
+  // Proved with the login's key, which the broker binds a trade of its token to, and bound to a
+  // holder key that is not it, which signs every proof a caller presents beside the token.
+  expect(await calculateJwkThumbprint(readTrade?.proofHeader.jwk as JWK)).toBe(written.thumbprint);
+  const holderJwk = readTrade?.holderHeader.jwk as JWK;
+  expect(await calculateJwkThumbprint(holderJwk)).not.toBe(written.thumbprint);
+  expect(read.client.key.publicJwk).toEqual(holderJwk);
+  // Asked for no read, the same login sends no holder proof.
+  expect(plainTrade?.holderHeader).toEqual({});
 });
 
 test("a device login takes an http broker on this machine's loopback alone", async () => {

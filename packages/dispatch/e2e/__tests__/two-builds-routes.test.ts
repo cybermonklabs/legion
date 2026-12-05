@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
-} from "../../web/src/features/refs/routes";
+  PERSON_PATH,
+} from "../../web/src/features/refs/page-routes";
 import { walkRoutes } from "../two-builds-routes";
 
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process for
@@ -18,7 +20,9 @@ const app = readFileSync(fileURLToPath(new URL("../../web/src/app.tsx", import.m
 const pathConstants: Record<string, string> = {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
+  PERSON_PATH,
 };
 
 const lazyPages = [...app.matchAll(/^const (\w+) = lazy\(/gm)].map((match) => match[1]);

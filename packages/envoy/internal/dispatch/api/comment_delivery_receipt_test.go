@@ -3,18 +3,34 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Each session a comment mentions replies to its own delivery the moment the comment has
+// answered, because the comment's creation pinned each attempt to the session its target resolved
+// to: only a lookup that answers inside mentionLookupTimeout on the server's clock pins one
+// (resolveMentionTarget), and an attempt left unpinned names nobody's delivery until the mention's
+// sender resolves it after the commit, so a reply before that is refused. Each case runs on a held
+// clock, on which that bound never runs out and every lookup counts as answered when the stand-in
+// answers it, and checks that the comment answered with each attempt pinned before any session
+// replies (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
+	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
 		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
 			`{"session_id":"s2","title":"reviewer","capabilities":["steer"]}]`
@@ -33,12 +49,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandler(t, listener.URL)
+		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
 			"mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
 		}))
+		requirePinnedAtCreation(t, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
 		for _, target := range []string{"session:s1", "session:s2"} {
 			sessionID := target[len("session:"):]
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
@@ -68,12 +85,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandler(t, listener.URL)
+		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",
 			"mentions": []map[string]any{{"target": "role:reviewer"}, {"target": "session:s1"}},
 		}))
+		requirePinnedAtCreation(t, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
 		for _, target := range []string{"role:reviewer", "session:s1"} {
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": 1,
@@ -86,7 +104,23 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	})
 }
 
+// requirePinnedAtCreation fails unless the comment answered with one attempt for each of its
+// mentions, each pinned to the session its target resolves to (sessions, by target): the pin is
+// what lets that session's reply to its own delivery through before the mention's sender runs.
+func requirePinnedAtCreation(t *testing.T, comment mentionedCommentRead, sessions map[string]string) {
+	t.Helper()
+	pinned := make(map[string]string, len(comment.Deliveries))
+	for _, delivery := range comment.Deliveries {
+		pinned[delivery.Target] = deref(delivery.SessionID)
+	}
+	if len(comment.Deliveries) != len(sessions) || !maps.Equal(pinned, sessions) {
+		t.Fatalf("the comment answered attempts pinned to %v (%d attempts), want one per mention pinned to %v",
+			pinned, len(comment.Deliveries), sessions)
+	}
+}
+
 func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing.T) {
+	t.Parallel()
 	sent := []map[string]any{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +132,9 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Fatalf("decode initial mention send: %v", err)
+				t.Errorf("decode initial mention send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, request)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
@@ -165,6 +201,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 }
 
 func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPending(t *testing.T) {
+	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -239,8 +276,12 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 // Two senders hold one attempt when the first outlives the claim lease and a retry resumes
 // what it left pending. If a reply then settles that attempt with a body mid-send, the receipt
 // the answered row owes belongs to the sender the claim names: the one whose claim lapsed pays
-// nothing, or the attempt carries two receipts saying the same thing.
+// nothing, or the attempt carries two receipts saying the same thing. The server's clock is held,
+// so the listener client's window on the resumed send never ends while the session's reply is
+// written from inside it: that send answers only once the reply is done, however long it takes.
+// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
 func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	answerTheSend := false
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -257,6 +298,8 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Errorf("decode mention send: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				var frame struct {
 					Delivery struct {
@@ -267,6 +310,8 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 				}
 				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 					t.Errorf("decode mention delivery frame: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
@@ -282,7 +327,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Mention answered under a resumed claim", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while a lapsed sender is still out there.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -359,8 +404,12 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 // attempt is being sent to is the send itself rather than the comment that created the mention.
 // The mentioned session answers the frame from inside that send, exactly as it does on the
 // attempt the comment's creation opened; an attempt row that named nobody would refuse its own
-// recipient's reply, and the attempt would carry no receipt at all.
+// recipient's reply, and the attempt would carry no receipt at all. The server's clock is held,
+// so the listener client's window on the retry's send never ends while the session's reply is
+// written from inside it: that send answers only once the reply is done, however long it takes.
+// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
 func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	answerTheSend := false
 	replies := []int{}
@@ -378,6 +427,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Errorf("decode mention send: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				var frame struct {
 					Delivery struct {
@@ -388,6 +439,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 				}
 				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 					t.Errorf("decode mention delivery frame: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
@@ -401,7 +454,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Mention retry answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The first send goes unanswered.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -439,12 +492,12 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 // and the reply is not refused for the life of the comment.
 //
 // A client that gives up no longer strands the attempt - a request's own send outlives its
-// connection - so the row a dead sender leaves is written here directly.
+// connection - so the row a dead sender leaves is written here directly, and nothing in this
+// process sends attempt 2: the listener takes the one send of the comment's creation, which the
+// row checks once the session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
-	var listenerState struct {
-		sync.Mutex
-		sends int
-	}
+	t.Parallel()
+	var sends atomic.Int32
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -453,14 +506,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			listenerState.Lock()
-			listenerState.sends++
-			stall := listenerState.sends == 2
-			listenerState.Unlock()
-			if stall {
-				// The retry's client gives up while its send is still in flight.
-				time.Sleep(1500 * time.Millisecond)
-			}
+			sends.Add(1)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -498,6 +544,109 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	if row := commentAttemptRow(t, database, comment.ID, "session:s1", 2); !strings.HasPrefix(row, "sent//") || strings.HasPrefix(row, "sent///") {
 		t.Fatalf("attempt 2 = %q, want the answer recorded against it", row)
 	}
+	if sent := sends.Load(); sent != 1 {
+		t.Fatalf("the listener took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
+	}
+}
+
+// A settle that reaches a session the store holds no node of makes that node, in the batch that
+// appends its receipt and under that receipt (graphstore.QueueReached over graphstore.LatestEvent,
+// completeCommentDelivery and completeMessageDelivery): the node row's source_event is the
+// receipt's id, and so is that of each of its two base attribute tuples, since no tuple may be
+// updated to learn its cause afterwards. The receipt is read off the event log, never off the node
+// row, so each comparison is with the event the settle appended and not with the write itself, and
+// this server runs no outbox, whose record of the same receipt would state the node too.
+func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
+	t.Parallel()
+	const mentioned, targeted = "settle-states-a-mentioned-session", "settle-states-a-targeted-session"
+	listener := newQueueingListener(t, map[string]fakeSession{
+		mentioned: {title: "a mentioned session", capabilities: queuedModes},
+		targeted:  {title: "a targeted session", capabilities: queuedModes},
+	})
+	handler, database := newTargetedMessageHandler(t, listener.url)
+	issue := createInteractionIssue(t, handler, "SETTLE", "A settle states its session", "before")
+
+	t.Run("comment mention", func(t *testing.T) {
+		requireNoSessionNode(t, database, mentioned, "a session no write has reached")
+		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+			"body":     "Look at this when you can.",
+			"mentions": []map[string]string{{"target": "session:" + mentioned}},
+		}))
+		attempts := settledCommentDeliveries(t, database, comment.ID)
+		if len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent ||
+			attempts[0].SessionID == nil || *attempts[0].SessionID != mentioned {
+			t.Fatalf("the mention's settled attempts = %#v, want one sent attempt pinned to %s", attempts, mentioned)
+		}
+		receipt := settleReceipt(t, database, "comment.delivery", "comment_id", comment.ID)
+		requireSessionStatedUnder(t, database, mentioned, receipt)
+	})
+
+	t.Run("targeted message", func(t *testing.T) {
+		requireNoSessionNode(t, database, targeted, "a session no write has reached")
+		created := postAgentMessage(t, handler, targeted, map[string]any{"body": "Status?", "delivery": "aside"}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("direct message to %s: status=%d body=%s", targeted, created.Code, created.Body.String())
+		}
+		message := decodeBody[model.Message](t, created)
+		if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 ||
+			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
+			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
+		}
+		receipt := settleReceipt(t, database, "message.delivery", "message_id", message.ID)
+		requireSessionStatedUnder(t, database, targeted, receipt)
+	})
+}
+
+// settleReceipt is the id of the one receipt of kind eventType whose payload names id under
+// field: the event a delivery's settle appended for its one attempt.
+func settleReceipt(t *testing.T, database *store.Store, eventType, field, id string) int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select id from events where type = $1 and payload ->> $2 = $3 order by id`, eventType, field, id)
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
+	}
+	receipts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
+	}
+	if len(receipts) != 1 {
+		t.Fatalf("the log holds the %s receipts %v of %s, want the one its settle appended", eventType, receipts, id)
+	}
+	return receipts[0]
+}
+
+// requireSessionStatedUnder holds the node of session to the receipt that caused it: its node
+// row's source_event is receipt, and each base attribute is stated by exactly one tuple, whose
+// source_event is receipt too.
+func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64) {
+	t.Helper()
+	ctx := context.Background()
+	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session)
+	if err != nil || !held {
+		t.Fatalf("the store holds a node of %s after the settle: %t (err %v), want the one the settle made", session, held, err)
+	}
+	if node.SourceEvent != receipt {
+		t.Errorf("the node row of %s names source_event %d, want the settle's receipt %d", session, node.SourceEvent, receipt)
+	}
+	for _, attribute := range []string{graphstore.AttributeVisibility, graphstore.AttributeState} {
+		rows, err := database.Pool.Query(ctx, `
+			select source_event from graph_tuples
+			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4
+			order by seq
+		`, graphstore.KindSession, session, attribute, graphstore.KindValue)
+		if err != nil {
+			t.Fatalf("read the %s tuples of %s: %v", attribute, session, err)
+		}
+		causes, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatalf("read the %s tuples of %s: %v", attribute, session, err)
+		}
+		if len(causes) != 1 || causes[0] != receipt {
+			t.Errorf("%s states %s under the source_event %v, want exactly one tuple under the settle's receipt %d",
+				session, attribute, causes, receipt)
+		}
+	}
 }
 
 // commentDeliveryReceipts is every comment.delivery event recorded for one attempt of one of a
@@ -523,21 +672,17 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 	return receipts
 }
 
-// awaitCommentDeliveryReceipts waits, at most 10 s, until the attempt carries a comment.delivery
-// receipt - the mention sender appends it in its settle transaction, after the comment's create
-// has answered - and returns the receipts as commentDeliveryReceipts renders them.
+// awaitCommentDeliveryReceipts waits until the attempt carries a comment.delivery receipt - the
+// mention sender appends it in its settle transaction, after the comment's create has answered -
+// and returns the receipts as commentDeliveryReceipts renders them. Its one bound is the test
+// binary's deadline (testwait.Until).
 func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if receipts := commentDeliveryReceipts(t, database, commentID, target, attempt); receipts != "" {
-			return receipts
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("attempt %d of %s for %s carries no comment.delivery receipt", attempt, commentID, target)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
+	return testwait.Until(t, what, func() (string, bool) {
+		receipts := commentDeliveryReceipts(t, database, commentID, target, attempt)
+		return receipts, receipts != ""
+	})
 }
 
 // commentAttemptRow renders one attempt of one of a comment's mention targets the way a receipt

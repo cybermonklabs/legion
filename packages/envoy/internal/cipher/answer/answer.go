@@ -26,7 +26,8 @@
 // The edge is recorded by EdgeMiddleware: its lines name port=edge and its samples carry
 // port="edge", so a reader can leave it out, and the mux's own 404 and 405 there, and the
 // refusals the edge's gates mark (NoteQuiet), which anyone on the internet can send at any rate,
-// are counted and write no line.
+// are counted and write no refusal line. The edge's access log (cmd/cipherd), outside this
+// recorder, writes a line of its own for every request the edge answers.
 //
 // The line never holds a secret's value or the refusal's message text: it names the code, and the
 // code is read from the answer (refusalCode), not the words around it.
@@ -38,8 +39,8 @@
 // (NoteCallerEnded). A request with no Recorder notes nothing, so a handler notes whether or not
 // it runs behind Middleware.
 //
-// It is a leaf: the standard library and internal/metrics, so the packages that note on it
-// (api, approval, oauth, requests) take nothing else through it.
+// It is a leaf: the standard library, internal/metrics and internal/clock, so the packages that
+// note on it (api, approval, oauth, requests) take nothing else through it.
 package answer
 
 import (
@@ -61,6 +62,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -161,8 +163,8 @@ var codePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 // NewAnswers registers broker_answers_total on r and answers it, for Middleware, which serves the
 // API port, EdgeMiddleware, which serves the edge, and the airlock's proxy port, which count their
-// answers on the one counter (Count, CountCarried); its HELP names the three ports and the port
-// label the edge's samples alone carry (PortEdge).
+// answers on the one counter (Count, CountCarried, CountCallerEnded); its HELP names the three
+// ports and the port label the edge's samples alone carry (PortEdge).
 func NewAnswers(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_answers_total",
 		"Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.")
@@ -183,8 +185,8 @@ type Recorder struct {
 	// correlation is the caller's X-Correlation-Id, clipped (CorrelationID); empty when it sent
 	// none.
 	correlation string
-	// arrived is when Middleware first saw the request, before the mux routed it or any route
-	// authenticated its caller (Arrived).
+	// arrived is when Middleware first saw the request, on the clock it was given, before the mux
+	// routed it or any route authenticated its caller (Arrived).
 	arrived time.Time
 
 	// mu guards the notes: a handler may note from a goroutine of its own while the answer is
@@ -222,22 +224,33 @@ const PortEdge = "edge"
 // scanner sends at its own rate) and the refusals a handler marks NoteQuiet are counted and write
 // no line.
 func EdgeMiddleware(next http.Handler, answers *metrics.Counter) http.Handler {
-	return middleware(next, answers, PortEdge)
+	return middleware(next, answers, PortEdge, clock.Real())
 }
 
 // Middleware records every answer next writes: it gives the answer its id, counts it on answers
 // (nil counts nothing), writes a refusal's line, and adds answer_id to a JSON refusal body that
 // does not hold it. The line's route is the Pattern the mux sets on the request it is handed, read
 // from the request Middleware hands next, so next is the mux itself: a handler between the two
-// that hands the mux a request of its own (r.WithContext) leaves every line's route empty.
+// that hands the mux a request of its own (r.WithContext) leaves every line's route empty. It
+// reads each request's arrival on the wall clock (MiddlewareOn with a nil clock).
 func Middleware(next http.Handler, answers *metrics.Counter) http.Handler {
-	return middleware(next, answers, "")
+	return MiddlewareOn(next, answers, nil)
 }
 
-// middleware is Middleware for the port port names: "" for the API port, PortEdge for the edge.
-func middleware(next http.Handler, answers *metrics.Counter, port string) http.Handler {
+// MiddlewareOn is Middleware with clk the clock each request's arrival is read on (Arrived): the
+// one the port's handlers count a promised answer's time on, nil for clock.Real().
+func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) http.Handler {
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return middleware(next, answers, "", clk)
+}
+
+// middleware is Middleware for the port port names, "" for the API port and PortEdge for the edge,
+// with each arrival read on clk.
+func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: time.Now(), class: CallerPublic, port: port}
+		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
 		// The request the mux is handed, whose Pattern names the route once next has returned.
 		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
 		completed := false
@@ -290,12 +303,13 @@ func (rec *Recorder) ID() string {
 }
 
 // Arrived is when the request reached the broker's code, before its route authenticated its
-// caller: the moment a handler that promises an answer by a time counts that time from. On a nil
-// Recorder, a request served outside Middleware, it is the moment it is asked, so such a request
+// caller, on the clock Middleware was given: the moment a handler that promises an answer by a
+// time counts that time from, on that same clock, which clk is. On a nil Recorder, a request
+// served outside Middleware, it is clk's present, the moment it is asked, so such a request
 // counts from there.
-func (rec *Recorder) Arrived() time.Time {
+func (rec *Recorder) Arrived(clk clock.Clock) time.Time {
 	if rec == nil {
-		return time.Now()
+		return clk.Now()
 	}
 	return rec.arrived
 }
@@ -420,9 +434,11 @@ func (n *SecretNames) AppendFields(fields []any) []any {
 }
 
 // RefusalLine is the fields a refusal's line names on every port of the broker that answers a
-// caller, which a reader of the log filters and alerts on by name: Middleware writes the line of
-// the API port and of the edge by it and the airlock's proxy port its own, so each names each
-// field alike and in one order.
+// caller, which a reader of the log filters on by name: Middleware writes the line of the API port
+// and of the edge by it and the airlock's proxy port its own, so each names each field alike and
+// in one order. No alert this repository describes reads the line: the operate guide's alert on
+// refusals reads broker_answers_total{outcome="refused",port!="edge"}, which counts each answer the
+// line records on the private ports; the edge also counts the refusals it writes no line for.
 type RefusalLine struct {
 	// ID is the answer's id, which the answer carries in its X-Broker-Answer-Id header.
 	ID string
@@ -443,6 +459,13 @@ type RefusalLine struct {
 	Correlation string
 }
 
+// refusalLineFields is the room Fields makes for a line's attributes, keys and values counted
+// alike, before it appends them: the line's own at most, 22 (its seven pairs, the names' three
+// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 10 (host,
+// reason and path before correlation_id, issue and slot after it), so no port's line grows its
+// list. A port that adds more is appended past it.
+const refusalLineFields = 32
+
 // Fields is the line's attributes as slog takes them, in the one order every port writes:
 // answer_id, status, code, method, route, caller_class, caller, the names
 // (SecretNames.AppendFields), then extras, a port's own fields that come before correlation_id,
@@ -455,8 +478,11 @@ type RefusalLine struct {
 // where it enters the line, rather than by each writer: the method, the host and the path are
 // the caller's own text, and a reason may quote the host, so a field a writer adds later is cut
 // with them. The secret names are a list, which SecretNames bounds.
+//
+// The list starts at refusalLineFields and grows by append past it, never at a capacity summed
+// from the lengths of extras and trailing, whose sum a caller's slices could overflow.
 func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
-	fields := make([]any, 0, 22+len(extras)+len(trailing))
+	fields := make([]any, 0, refusalLineFields)
 	fields = append(fields,
 		"answer_id", l.ID,
 		"status", l.Status,
@@ -658,8 +684,8 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 // of class. Its outcome is read from the two (outcomeOf). It is the one rule of
 // broker_answers_total's labels: Middleware counts by it each answer a handler of the API port or
 // of the edge writes but one whose caller had gone (NoteCallerEnded), and the airlock's proxy port
-// each answer it writes itself. An answer net/http writes before any handler runs is counted by
-// neither.
+// each answer it writes itself but one of 500 and above whose caller had gone (CountCallerEnded).
+// An answer net/http writes before any handler runs is counted by neither.
 func Count(answers *metrics.Counter, status int, answerCode, class string) {
 	countAt(answers, status, answerCode, class, "")
 }
@@ -667,9 +693,7 @@ func Count(answers *metrics.Counter, status int, answerCode, class string) {
 // countAt is Count for the port port names, whose samples carry it as their port label when it
 // is not empty (PortEdge).
 func countAt(answers *metrics.Counter, status int, answerCode, class, port string) {
-	if !codePattern.MatchString(answerCode) {
-		answerCode = httpCode(status)
-	}
+	answerCode = countedCode(status, answerCode)
 	labels := [][2]string{outcome(outcomeOf(status, answerCode)), code(answerCode), callerClass(class)}
 	if port != "" {
 		labels = append(labels, portLabel(port))
@@ -686,11 +710,14 @@ func (rec *Recorder) labels(labels ...[2]string) [][2]string {
 	return labels
 }
 
-// unrouted reports whether this is an edge answer the mux wrote itself for a path or a method the
-// edge serves no route for: a 404 or a 405 with no route matched. EdgeMiddleware counts such an
-// answer and writes it no line, since anyone on the internet can send it at any rate.
+// unrouted reports whether this is an edge answer the mux wrote itself for a request the edge
+// serves no route for: a 404 or a 405 with no route matched, and the 400 the mux answers a request
+// whose target is * (such as GET * HTTP/1.1; net/http answers OPTIONS * itself). EdgeMiddleware
+// counts such an answer and writes it no line, since anyone on the internet can send it at any
+// rate.
 func (rec *Recorder) unrouted(r *http.Request) bool {
-	return rec.port == PortEdge && r.Pattern == "" && (rec.status == http.StatusNotFound || rec.status == http.StatusMethodNotAllowed)
+	return rec.port == PortEdge && r.Pattern == "" &&
+		(rec.status == http.StatusNotFound || rec.status == http.StatusMethodNotAllowed || r.RequestURI == "*")
 }
 
 // CountCarried counts one answer the broker carried rather than wrote: a call the airlock's
@@ -699,6 +726,25 @@ func (rec *Recorder) unrouted(r *http.Request) bool {
 // HTTP_<status>.
 func CountCarried(answers *metrics.Counter, status int, class string) {
 	answers.Inc(outcome(outcomeServed), code(httpCode(status)), callerClass(class))
+}
+
+// CountCallerEnded counts one answer the broker wrote to a caller that had already gone: outcome
+// cancelled, as Middleware counts an answer whose caller ended (NoteCallerEnded), under answerCode,
+// which is HTTP_<status> when it names none codePattern accepts, for a caller of class. The
+// airlock's proxy port counts by it each answer of 500 and above it writes itself whose request's
+// context ended with context.Canceled: a command that closed its connection or ended its request
+// before the proxy answered, whom nobody's answer reaches.
+func CountCallerEnded(answers *metrics.Counter, status int, answerCode, class string) {
+	answers.Inc(outcome(outcomeCancelled), code(countedCode(status, answerCode)), callerClass(class))
+}
+
+// countedCode is the code label an answer of status naming answerCode is counted under:
+// answerCode, or HTTP_<status> when it names none codePattern accepts.
+func countedCode(status int, answerCode string) string {
+	if !codePattern.MatchString(answerCode) {
+		return httpCode(status)
+	}
+	return answerCode
 }
 
 // The labels of broker_answers_total, in the order every sample names them: outcome, code and

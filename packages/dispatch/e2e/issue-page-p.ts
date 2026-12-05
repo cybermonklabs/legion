@@ -9,17 +9,26 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  getIssue,
   patchIssue,
   userHeaders,
 } from "./api";
+import { listTrigger } from "./filters";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
+
+// The typeface's readers are `issue-page-typeface.ts`'s, the one copy every row reads; this
+// module passes them on to its own rows, which import them from here.
+export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 
 declare global {
   interface Window {
     /** `holdClipboard`'s clipboard: how many writes were made, and the resolve of each write
      *  still held. */
     __dispatchHeldClipboard?: { held: (() => void)[]; writes: number };
+    /** `holdFrames`' release: hands every held animation frame to the browser's next frame and
+     *  puts the page's own `requestAnimationFrame` back. */
+    __dispatchReleaseFrames?: () => void;
   }
 }
 
@@ -36,8 +45,9 @@ declare global {
  *   `[data-identity-block]`, with `data-condensed` on the header once the page has scrolled more
  *   than 40 px (`IssueHeader.tsx`).
  * - **The properties line** `[data-testid="issue-state-actions"]`: the status
- *   (`select[aria-label="Status"]`), the priority and the assignee (each a `select` named
- *   `Priority of <key>` and `Assignee of <key>`, drawn over an `aria-hidden` badge), the
+ *   (`select[aria-label="Status"]`), the priority and the assignee (each the shared list's single
+ *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
+ *   `priorityTrigger` and `assigneeTrigger`), the
  *   children's progress `[data-testid="issue-progress-children"]` and
  *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
  *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
@@ -108,11 +118,16 @@ export interface HeaderSeed {
 }
 
 /**
- * One issue holding every part of the header's list, written through `e2e/api.ts`: a parent
- * whose route reaches nobody, so the parent draws the header's one route marker; the issue under
- * it in progress, at P1, assigned to alice, with a spec and a Verification document, three
- * children (one done, one in progress, one to do) and two questions an agent asked, which wait
- * on alice. No approval request is open: a row that needs one asks for it.
+ * One issue holding every part of the header's list, written through `e2e/api.ts`: a parent in
+ * progress whose route reaches nobody, so the parent draws the header's one route marker; the
+ * issue under it in progress, at P1, assigned to alice, with a spec and a Verification document,
+ * three children (one done, one in progress, one to do) and two questions an agent asked, which
+ * wait on alice. No approval request is open: a row that needs one asks for it.
+ *
+ * The parent is in work, so the chain keeps Dispatch's parent-status rule (R24): a pick of the
+ * issue's status into work is one the rule asks nothing of, and the page sends its PATCH after the
+ * dry run, which Dispatch answers as the rule is on whatever its setting. A close is not: a row
+ * that closes the issue closes its open children first (`closeOpenChildren`).
  */
 export async function seedHeader(): Promise<HeaderSeed> {
   await createProject({ key: HEADER_PROJECT, name: "Header" });
@@ -122,7 +137,7 @@ export async function seedHeader(): Promise<HeaderSeed> {
     spec: "The parent's plan.",
     title: "The parent of the header's issue",
   });
-  await patchIssue(parent.key, { route: "role:nobody-holds-this" });
+  await patchIssue(parent.key, { route: "role:nobody-holds-this", status: "in_progress" });
   const issue = await createIssue({
     force: true,
     parent: parent.key,
@@ -160,9 +175,26 @@ export async function seedHeader(): Promise<HeaderSeed> {
   };
 }
 
+/** Closes each open child of the seeded issue through the API, so that a close of the issue keeps
+ *  Dispatch's parent-status rule (a parent is done only when each child is done) and the page
+ *  writes it with no question. A child already done is left as it is: Dispatch refuses a write of
+ *  a closed issue's status (`ISSUE_CLOSED`). A row about what a close does to the page, not about
+ *  the rule's question, calls it before it closes the issue. */
+export async function closeOpenChildren(seeded: HeaderSeed): Promise<void> {
+  for (const child of seeded.childKeys) {
+    if ((await getIssue(child)).status !== "done") await patchIssue(child, { status: "done" });
+  }
+}
+
 /** The new page's header. */
 export function issueHeader(page: Page): Locator {
   return page.locator("[data-issue-page] header[data-issue-header]");
+}
+
+/** The header's Edit title: the button laid over the title's heading that opens its editor
+ *  (`IssueTitleRow.tsx`), drawn while the issue is open and its title is not being edited. */
+export function editTitleButton(page: Page): Locator {
+  return issueHeader(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit_title });
 }
 
 /** The part of the header that stays at the top of the screen from 761 px up: the key's row
@@ -339,13 +371,18 @@ function cssValue(value: string): string {
   return value;
 }
 
-/** The value a badge-and-select control shows a reader: the badge drawn under the `select`
- *  named `label` (`web/src/features/issue/badge-select.ts`). The badge is hidden from assistive
- *  technology, because the select carries the name. */
-export function badgeValue(page: Page, label: string): Locator {
-  return issueHeader(page).locator(
-    `:has(> select[aria-label="${cssValue(label)}"]) > [aria-hidden="true"]`
-  );
+/** The header's priority: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Priority of <key>` and then the priority it draws, and drawing that priority's words as the
+ *  value a reader reads (`listTrigger`). */
+export function priorityTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Priority of ${key}`);
+}
+
+/** The header's assignee: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Assignee of <key>` and then the person it draws, and drawing that person's words as the
+ *  value a reader reads (`listTrigger`). */
+export function assigneeTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Assignee of ${key}`);
 }
 
 /** The header's approval chip of the document `artifactId`: the issue's own chip, or the chip of
@@ -422,7 +459,9 @@ export async function holdReviewReads(
 /**
  * Every element the header draws that a reader reads or presses, by what it is: its test id, or
  * its tag with the name a reader hears; and every run of words drawn outside those, as
- * `text <its words>`. Words count as drawn outside them where an element holds a text of its own
+ * `text <its words>`. The name is the element's `aria-label`, else the words of the elements its
+ * `aria-labelledby` names, as the shared list's single pick is named (`Assignee of <key> alice`),
+ * else its own words. Words count as drawn outside them where an element holds a text of its own
  * and no part that holds no other part - a control, the title, a test id around words alone -
  * holds that element: the project, the key and a pill are text in a span, and a property added
  * that way is named too. A part that holds others, as the properties line does, names nothing
@@ -430,6 +469,20 @@ export async function holdReviewReads(
  */
 export function headerParts(page: Page): Promise<string[]> {
   return issueHeader(page).evaluate((header) => {
+    const wordsOf = (element: Element | null) =>
+      (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const nameOf = (part: Element) => {
+      const labelledBy = part.getAttribute("aria-labelledby");
+      return (
+        part.getAttribute("aria-label") ??
+        (labelledBy === null
+          ? wordsOf(part)
+          : labelledBy
+              .split(/\s+/)
+              .map((id) => wordsOf(document.getElementById(id)))
+              .join(" "))
+      );
+    };
     const all = [...header.querySelectorAll("a, button, select, h1, textarea, [data-testid]")];
     const leaves = all.filter(
       (part) => !all.some((other) => other !== part && part.contains(other))
@@ -438,8 +491,7 @@ export function headerParts(page: Page): Promise<string[]> {
       .filter((part) => part.checkVisibility())
       .map(
         (part) =>
-          part.getAttribute("data-testid") ??
-          `${part.tagName.toLowerCase()} ${part.getAttribute("aria-label") ?? (part.textContent ?? "").replace(/\s+/g, " ").trim()}`
+          part.getAttribute("data-testid") ?? `${part.tagName.toLowerCase()} ${nameOf(part)}`
       );
     const texts = [...header.querySelectorAll("*")].filter(
       (element) =>
@@ -453,7 +505,7 @@ export function headerParts(page: Page): Promise<string[]> {
     // their own - a number in a sentence - are one run and not two.
     const words = texts
       .filter((element) => !texts.some((other) => other !== element && other.contains(element)))
-      .map((element) => `text ${(element.textContent ?? "").replace(/\s+/g, " ").trim()}`);
+      .map((element) => `text ${wordsOf(element)}`);
     return [...parts, ...words];
   });
 }
@@ -486,20 +538,28 @@ export function undersizedTargets(page: Page): Promise<string[]> {
   });
 }
 
-/** The controls the header holds to 24 px tall at every width: the status, the priority, the
- *  assignee, the count, Approve (`Approve v3` on a stale approval), Request changes, the labels'
- *  count and the control that copies the key, 24 by 24 px as row one's other controls are, each
- *  as `<name>: <height>` where it is drawn shorter. The two actions are the buttons whose words
- *  are an action's (`ACTION_WORDS`), the patterns the header itself finds them by. */
+/** The controls the header holds to 24 px tall at every width: the status, the priority's and
+ *  the assignee's triggers, the count, Approve (`Approve v3` on a stale approval), Request
+ *  changes, the labels' count and the control that copies the key, 24 by 24 px as row one's
+ *  other controls are, each as `<name>: <height>` where it is drawn shorter. The two actions are
+ *  the buttons whose words are an action's (`ACTION_WORDS`), the patterns the header itself
+ *  finds them by. A list's trigger is the button whose `aria-labelledby` names first the hidden
+ *  element that holds `Priority of <key>` or `Assignee of <key>` (`MultiSelect`). */
 export function shortControls(page: Page, key: string): Promise<string[]> {
   const actionWords = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return issueHeader(page).evaluate(
     (header, { actionWords, key }) => {
       const actions = actionWords.map((source) => new RegExp(source));
+      const trigger = (name: string) =>
+        [...header.querySelectorAll("button[aria-labelledby]")].find(
+          (button) =>
+            document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
+              ?.textContent === name
+        ) ?? null;
       const named: [string, Element | null][] = [
         ["the status", header.querySelector('select[aria-label="Status"]')],
-        ["the priority", header.querySelector(`select[aria-label="Priority of ${key}"]`)],
-        ["the assignee", header.querySelector(`select[aria-label="Assignee of ${key}"]`)],
+        ["the priority", trigger(`Priority of ${key}`)],
+        ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
         ["the labels' count", header.querySelector('[data-testid="issue-labels-left"]')],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
@@ -756,52 +816,6 @@ export function stickyReading(page: Page): Promise<StickyReading | null> {
   });
 }
 
-/** The family `web/src/styles.css` declares for the typeface the new page ships and draws in. */
-export const TYPEFACE = "Dispatch Inter";
-
-/** The address the page's stylesheet loads the typeface from, read from its own `@font-face`
- *  rule. Throws when no rule declares the family. */
-export async function typefaceAddress(page: Page): Promise<string> {
-  // Callers wait for the header drawn first, and the page's script runs only once its stylesheet
-  // has loaded, so the rule is there; a miss only throws.
-  const address = await page.evaluate((family) => {
-    const find = (rules: CSSRuleList, base: string): string | null => {
-      for (const rule of rules) {
-        if (rule instanceof CSSFontFaceRule) {
-          const named = rule.style.getPropertyValue("font-family").replace(/["']/g, "").trim();
-          const source = /url\(["']?([^"')]+)["']?\)/.exec(rule.style.getPropertyValue("src"));
-          if (named === family && source?.[1] !== undefined) return new URL(source[1], base).href;
-        } else if (rule instanceof CSSGroupingRule) {
-          const found = find(rule.cssRules, base);
-          if (found !== null) return found;
-        }
-      }
-      return null;
-    };
-    for (const sheet of document.styleSheets) {
-      const found = find(sheet.cssRules, sheet.href ?? document.baseURI);
-      if (found !== null) return found;
-    }
-    return null;
-  }, TYPEFACE);
-  if (address === null) {
-    throw new Error(`the page's stylesheet declares no @font-face for ${TYPEFACE}`);
-  }
-  return address;
-}
-
-/** How each face of the typeface's family stands in the document's font set: `loaded` once the
- *  file arrived, `error` once its request failed. */
-export function typefaceStatuses(page: Page): Promise<string[]> {
-  return page.evaluate(
-    (family) =>
-      [...document.fonts]
-        .filter((face) => face.family.replace(/["']/g, "") === family)
-        .map((face) => face.status),
-    TYPEFACE
-  );
-}
-
 /** The stack the header's band is drawn in, as its computed `font-family`, each family
  *  unquoted. */
 export function headerFamilies(page: Page): Promise<string[]> {
@@ -896,16 +910,6 @@ export function holdLabelsAtTheirChips(page: Page): Promise<void> {
   });
 }
 
-/** What the count's press left in the history entry: its `waitingPress` number, or null. */
-export function waitingPressInHistory(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const found = /"waitingPress":(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/.exec(
-      JSON.stringify(history.state) ?? ""
-    );
-    return found?.[1] === undefined ? null : Number(found[1]);
-  });
-}
-
 /** A title of `lines` lines at the header's width: words added until the heading, drawn whole,
  *  takes that many lines of its own line height. */
 export async function titleOfLines(page: Page, lines: number): Promise<string> {
@@ -975,5 +979,45 @@ export async function holdClipboard(page: Page): Promise<HeldClipboard> {
         for (const resolve of window.__dispatchHeldClipboard?.held.splice(0) ?? []) resolve();
       }),
     writes: () => page.evaluate(() => window.__dispatchHeldClipboard?.writes ?? 0),
+  };
+}
+
+/**
+ * Holds every animation frame the page asks for from now on until `release`, which hands them to
+ * the browser's next frame: a loaded machine draws its next frame late, and the keys it takes in
+ * the meantime are handled before that frame. Cancelling a held frame drops it. Called once the
+ * page has loaded; a navigation ends it.
+ */
+export async function holdFrames(page: Page): Promise<{ release: () => Promise<void> }> {
+  await page.evaluate(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    const cancel = window.cancelAnimationFrame.bind(window);
+    const held = new Map<number, FrameRequestCallback>();
+    // A held frame's id starts far above the browser's own, which count up from 1, so a cancel
+    // of a frame asked for before the hold still reaches the browser.
+    let next = 1_000_000_000;
+    window.requestAnimationFrame = (callback) => {
+      next += 1;
+      held.set(next, callback);
+      return next;
+    };
+    window.cancelAnimationFrame = (id) => {
+      if (!held.delete(id)) cancel(id);
+    };
+    window.__dispatchReleaseFrames = () => {
+      window.requestAnimationFrame = frame;
+      window.cancelAnimationFrame = cancel;
+      for (const callback of held.values()) frame(callback);
+      held.clear();
+    };
+  });
+  return {
+    release: () =>
+      page.evaluate(() => {
+        if (window.__dispatchReleaseFrames === undefined) {
+          throw new Error("the page holds no frames to let go");
+        }
+        window.__dispatchReleaseFrames();
+      }),
   };
 }

@@ -28,9 +28,7 @@ export interface MarksEditor {
    *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
    *  declines. */
   press(chord: keyof typeof KEYS): void;
-  /** The undo steps each manager holds: prosemirror-history's, and y-prosemirror's UndoManager's. */
   depths(): { history: number; yjs: number };
-  /** The Y.Doc the editor is bound to, for a test that applies a collaborator's update to it. */
   readonly ydoc: Y.Doc;
 }
 
@@ -84,9 +82,8 @@ export async function withMarksEditor(
         ydoc,
       });
     } finally {
-      handle.destroy();
-      // The editor tears its view down asynchronously; its plugins' teardown needs the DOM.
-      while (!view.isDestroyed) await Promise.resolve();
+      // The editor's own teardown runs after its view's, and its plugins' teardown needs the DOM.
+      await handle.destroy();
     }
   });
 }

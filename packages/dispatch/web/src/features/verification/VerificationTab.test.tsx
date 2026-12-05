@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -11,7 +11,14 @@ import type {
   CheckResult,
   ResultCommitStands,
 } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const commit = "0123456789abcdef0123456789abcdef01234567";
 const otherCommit = "89abcdef0123456789abcdef0123456789abcdef";
@@ -204,6 +211,40 @@ test("a check whose newest result failed still reads the pass that stands", asyn
   ).toEqual(["Fail", "Pass"]);
 });
 
+// A session that holds no role of the issue it recorded on records its result with no role, and
+// the server names its pass in no_role, never as a role named "": the head line adds a session
+// with no role to the roles the pass stands from, and the result's role cell says it holds none,
+// naming the issue it recorded on where that is not this one.
+test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-both",
+      [result({ id: "result-1", role: "", session: "ses-none" }), result({ id: "result-2" })],
+      {
+        pass_stands: { answer: "yes", no_role: true, roles: ["tester"] },
+      }
+    ),
+    check(
+      "c-alone",
+      [result({ id: "result-3", issue_key: "CORE-9", role: "", session: "ses-none" })],
+      { pass_stands: { answer: "yes", no_role: true } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getAllByTestId("verification-check-roles").map((row) => row.textContent)).toEqual([
+    "from tester, a session with no role",
+    "from a session with no role",
+  ]);
+  expect(screen.getAllByTestId("verification-result-role").map((cell) => cell.textContent)).toEqual(
+    ["no role of this issue", "tester", "no role of CORE-9"]
+  );
+});
+
 // The two facts of R4, kept apart: where the result's commit stands, and whether the check's
 // words moved after it was recorded, with both versions as the reader's handles.
 test("a result says where its commit stands and which words it was recorded against", async () => {
@@ -314,6 +355,25 @@ test("a check names what the server compared its results with", async () => {
   expect(compared[0]).toContain("Dispatch read it");
   // A check that compared with nothing says why instead of showing a blank.
   expect(compared[1]).toBe("This issue holds no pull request and no branch.");
+});
+
+test("a check whose work has not merged says so", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-unmerged", [], {
+      when: "after_merge",
+      compared_nothing: "not_merged",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "no_result" },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+    "The work has no merge that Dispatch knows."
+  );
 });
 
 // A basis in a repository the issue links a pull request in and does not resolve to carries that

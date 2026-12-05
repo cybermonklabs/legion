@@ -9,6 +9,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,20 +29,77 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // registerEnv names the helper socket a child of this test binary registers with as a session
 // root (registerAndWait), in place of running the tests.
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
+// TestMain runs this binary as a session root that registers with the helper at registerEnv's
+// socket, where it is set, and runs the tests otherwise. Only TestMain makes a session root of a
+// copy a test starts: in a build of these tests without it, such a copy runs the tests, each of
+// which starts copies that run them again. registerCopy refuses to start a copy in such a process
+// (registerCopyRefusal), and TestACopyStartedAsASessionRootRegisters fails in such a build by name.
 func TestMain(m *testing.M) {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		registerAndWait(sock)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(cmdtest.Main(m))
+}
+
+// registerCopy is the path of this test binary, which a test runs as a session root with
+// registerEnv in the copy's environment. It fails t where registerCopyRefusal refuses.
+func registerCopy(t *testing.T) string {
+	t.Helper()
+	if err := registerCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	return os.Args[0]
+}
+
+// registerCopyRefusal is why this process may start no copy of this test binary, nil when it may.
+// A process that has registerEnv set was started as a session root, and TestMain runs such a
+// process as a session root, so one that runs the tests runs in a build without TestMain, and a
+// copy started there would run the tests again.
+func registerCopyRefusal() error {
+	if sock := os.Getenv(registerEnv); sock != "" {
+		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
+	}
+	return nil
+}
+
+// registerCopyRefusal, which registerCopy asks before any copy starts, refuses a process that has
+// registerEnv set and no other. While TestMain is in the build no copy reaches it, so this test is
+// what holds the refusal.
+func TestAProcessStartedAsASessionRootStartsNoCopy(t *testing.T) {
+	fixtureenv.Unset(t, registerEnv)
+	if err := registerCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", registerEnv, err)
+	}
+	t.Setenv(registerEnv, "/run/helper.sock")
+	if err := registerCopyRefusal(); err == nil || !strings.Contains(err.Error(), registerEnv+"=/run/helper.sock") {
+		t.Fatalf("with %s set: %v, want a refusal that names it", registerEnv, err)
+	}
+}
+
+// A copy started with registerEnv set runs as a session root: it asks the helper at that socket to
+// register it, and with no helper there it says so and exits 1. The session root does not read -h.
+// In a build without TestMain, the testing package reads -h before any test runs, prints its own
+// flag usage and exits 0, so this test fails there by name and its copy starts no copy of its own.
+func TestACopyStartedAsASessionRootRegisters(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(registerCopy(t), "-h")
+	cmd.Env = append(os.Environ(), registerEnv+"="+filepath.Join(t.TempDir(), "no-helper.sock"))
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if want := "register: "; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(out), want) {
+		t.Fatalf("a copy started as a session root with -h and no helper: %v, want exit 1 and a refusal that starts %q\n%s", err, want, out)
+	}
 }
 
 // registerAndWait registers this process with the helper at sock, prints "registered", and lives
@@ -226,7 +284,7 @@ func fakeBroker(t *testing.T) *httptest.Server {
 // session root of its own, and keeps it alive until the test ends.
 func registerChild(t *testing.T, sock string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.Command(registerCopy(t))
 	cmd.Env = append(os.Environ(), registerEnv+"="+sock)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -261,6 +319,10 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 		{syscall.SIGINT, "interrupt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The two signals run at once: each subtest owns its directory, socket, fake broker and
+			// helper and changes nothing process-wide, and each waits out its helper's first token
+			// poll, which comes a whole device interval (1 s at the least) after the login.
+			t.Parallel()
 			dir := shortTempDir(t)
 			stderr, err := os.Create(filepath.Join(dir, "stderr"))
 			if err != nil {
@@ -295,41 +357,49 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 					<-exited
 				}
 			})
-			waitFor := func(what string, cond func() bool) {
-				t.Helper()
-				deadline := time.Now().Add(10 * time.Second)
-				for !cond() {
-					if time.Now().After(deadline) {
-						t.Fatalf("%s within 10 s; stderr:\n%s", what, logged())
-					}
-					time.Sleep(20 * time.Millisecond)
+			// serving is the reading both waits below report: the helper's stderr so far. A helper
+			// that has exited answers neither of them, so serving then fails the test at once with
+			// the exit and the stderr, rather than leave the wait to give up at its end.
+			serving := func() string {
+				select {
+				case err := <-exited:
+					stopped = true
+					t.Fatalf("serve exited before it was signalled: %v; stderr:\n%s", err, logged())
+				default:
 				}
+				return logged()
 			}
-			waitFor("the helper answering on its socket", func() bool {
+			testwait.Until(t, "the helper answering on its socket", func() (string, bool) {
 				resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second)
-				return err == nil && resp.OK
+				return serving(), err == nil && resp.OK
 			})
 			registerChild(t, sock)
 			registerChild(t, sock)
 			if resp, err := helper.Call(sock, helper.Request{Op: "login"}, 5*time.Second); err != nil || !resp.OK {
 				t.Fatalf("login: %+v %v", resp, err)
 			}
-			waitFor("a launcher credential", func() bool {
+			testwait.Until(t, "a launcher credential", func() (string, bool) {
 				resp, err := helper.Call(sock, helper.Request{Op: "login-status"}, time.Second)
-				return err == nil && resp.CredentialHeld
+				return serving(), err == nil && resp.CredentialHeld
 			})
 
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-exited:
-				stopped = true
-				if err != nil {
-					t.Fatalf("serve after %s: %v; want exit 0, as a requested stop. stderr:\n%s", tc.sig, err, logged())
+			// The exit wait reads the helper's stderr as it waits, so a helper that never stops on
+			// the signal fails the wait with what it wrote.
+			var exit error
+			testwait.Until(t, fmt.Sprintf("serve to stop on %s", tc.sig), func() (string, bool) {
+				select {
+				case exit = <-exited:
+					return "", true
+				default:
+					return logged(), false
 				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("serve did not stop on %s; stderr:\n%s", tc.sig, logged())
+			})
+			stopped = true
+			if exit != nil {
+				t.Fatalf("serve after %s: %v; want exit 0, as a requested stop. stderr:\n%s", tc.sig, exit, logged())
 			}
 			want := `level=WARN msg="agent-secrets-helper stopping on a signal" signal=` + tc.name + ` sessions=2 launcher_credential=true`
 			if !strings.Contains(logged(), want) {
@@ -589,7 +659,7 @@ func identityHelperConfig(t *testing.T, home string) config {
 
 // TestAnIdentityHelperKeepsItsKeyAcrossARestart: the broker names a machine's one launcher
 // credential by the thumbprint of the key the trade's proof presented
-// (exchange.MachineSubject), so a helper that made a new key at every start would ask for a new
+// (google.MachineSubject), so a helper that made a new key at every start would ask for a new
 // subject at every restart and leave behind the credential its sessions are enrolled under:
 // those sessions could not revoke their old enrollments under the new credential, and a box
 // enrolled through `enroll-session-key` would be refused ENROLLMENT_NOT_LIVE once the old
@@ -604,9 +674,9 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 		t.Fatalf("identity key file %q, want %q", cfg.IdentityKeyFile, want)
 	}
 
-	first, err := identityClient(cfg, log)
-	if err != nil || first == nil {
-		t.Fatalf("the first helper's token client: %+v %v", first, err)
+	first, made, err := identityClient(cfg, log)
+	if err != nil || first == nil || !made {
+		t.Fatalf("the first helper's token client: %+v %v, made %v; want a key made at this first start", first, err, made)
 	}
 	info, err := os.Stat(cfg.IdentityKeyFile)
 	if err != nil {
@@ -617,9 +687,9 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 	}
 
 	// The restart: a second process, with nothing of the first's memory, reading the same HOME.
-	second, err := identityClient(identityHelperConfig(t, home), log)
-	if err != nil || second == nil {
-		t.Fatalf("the restarted helper's token client: %+v %v", second, err)
+	second, made, err := identityClient(identityHelperConfig(t, home), log)
+	if err != nil || second == nil || made {
+		t.Fatalf("the restarted helper's token client: %+v %v, made %v; want the key the first kept, not one made", second, err, made)
 	}
 	before, err := proof.Thumbprint(&first.Key().PublicKey)
 	if err != nil {
@@ -642,13 +712,13 @@ func TestAnIdentityHelperRefusesAKeyOthersCanRead(t *testing.T) {
 	home := t.TempDir()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := identityHelperConfig(t, home)
-	if _, err := identityClient(cfg, log); err != nil {
+	if _, _, err := identityClient(cfg, log); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(cfg.IdentityKeyFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := identityClient(cfg, log)
+	_, _, err := identityClient(cfg, log)
 	if err == nil || !strings.Contains(err.Error(), helper.IdentityKeyNamed) || strings.Contains(err.Error(), cfg.IdentityKeyFile) || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("a world-readable identity key: %v; want a refusal naming %s, not %s, and the fix", err, helper.IdentityKeyNamed, cfg.IdentityKeyFile)
 	}

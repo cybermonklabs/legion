@@ -1,7 +1,6 @@
 // packages/envoy/internal/cipher/requests/project_fact_age_test.go
-// The High of round 6 on cybermonklabs/legion#4135 (TNDeep4135 and ReviewPR4135): no decision rests
-// on an answer of Dispatch's older than projectaccess.CacheTTL at the moment it is made
-// (atDecision), however long the reads after that answer took.
+// No decision rests on an answer of Dispatch's older than projectaccess.CacheTTL at the moment it
+// is made (atDecision), however long the reads after that answer took.
 package requests
 
 import (
@@ -22,18 +21,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // slowFront is an http.RoundTripper in front of the Dispatch stand-in: the first question about
 // each project slow picks is held 8 s, within the client's own 10 s bound on one call, and the
 // first question it holds turns TEAM private in the stand-in, so every answer about TEAM given
-// before then is the public one. Every question is then sent to the stand-in as it is.
+// before then is the public one. A hold is no real wait: it moves clock, the fake the client
+// reads, 8 s forward, and holds counts it. Every question is then sent to the stand-in as it is.
 type slowFront struct {
 	dispatch *projectaccesstest.Server
 	slow     func(project, person string) bool
+	clock    *clocktest.Fake
 	mu       sync.Mutex
 	held     map[string]bool
 	flipped  atomic.Bool
+	holds    atomic.Int32
 }
 
 func (f *slowFront) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -42,11 +45,8 @@ func (f *slowFront) RoundTrip(r *http.Request) (*http.Response, error) {
 		if f.flipped.CompareAndSwap(false, true) {
 			f.dispatch.SetRow(teamProject, privateTeam(fixtureOperator))
 		}
-		select {
-		case <-time.After(8 * time.Second):
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
-		}
+		f.clock.Advance(8 * time.Second)
+		f.holds.Add(1)
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -63,21 +63,25 @@ func (f *slowFront) first(key string) bool {
 	return first
 }
 
-// TestAProjectFactCannotAgePastTheBoundBeforeTheRelease is the reviewer's probe, in both of its
-// phases, through Machine.Values on a real Postgres and the real projectaccess.Client. A session
-// naming four projects but not TEAM holds a grant of TEAM_TOKEN (tagged TEAM, granted while TEAM
-// was public) and SLACK_TOKEN, whose project-channels tag makes the release read the four
-// projects' states too. TEAM's state is asked first and answers public; TEAM turns private as
-// the next slow question is sent, and four slow questions of 8 s each later the public answer
-// is 32 s old, past the 30 s bound.
+// TestAProjectFactCannotAgePastTheBoundBeforeTheRelease ages TEAM's public answer past the bound
+// within one release, in each of the two phases below, through Machine.Values on a real Postgres
+// and the real projectaccess.Client. A session naming four projects but not TEAM holds a grant of
+// TEAM_TOKEN (tagged TEAM, granted while TEAM was public) and SLACK_TOKEN, whose project-channels
+// tag makes the release read the four projects' states too. TEAM's state is asked first and
+// answers public; TEAM turns private as the next slow question is sent, and four slow questions
+// of 8 s each later the public answer is 32 s old, past the 30 s bound.
+//
+// The client reads a fake clock (clocktest.Fake, through Client.UseClock), which stamps every
+// answer's AskedAt and which Stale ages them by, and each slow question moves it 8 s rather than
+// waiting: the 32 s pass on the fake alone, and the test waits on no real clock.
 //
 // Phase one: the four projects are public, and their state questions are the slow ones
 // (Client.States asks again for an answer that aged during the call). Phase two: the four are
 // private, their states answer at once, and the person's visibility questions are the slow ones,
 // after States has returned (projectFacts' own bound, at its end). Either way the release is
-// refused. With every question answered at once, TEAM still public, the release proceeds as
-// before (R9).
+// refused. With every question answered at once, TEAM still public, the release proceeds.
 func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
+	t.Parallel()
 	others := []string{"ZZAA", "ZZBB", "ZZCC", "ZZDD"}
 	for _, c := range []struct {
 		name    string
@@ -92,7 +96,7 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule(slackToken, "")}}, publicTeam)
+			m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 			nameProjects(t, m, enr, others...)
 			for _, p := range others {
 				row := projectaccesstest.Row{Visibility: "public", Owner: fixtureOperator}
@@ -102,32 +106,36 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 				dispatch.SetRow(p, row)
 			}
 			_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN", slackToken)
-			front := &slowFront{dispatch: dispatch, slow: c.slow}
+			fake := clocktest.New(time.Now())
+			front := &slowFront{dispatch: dispatch, slow: c.slow, clock: fake}
 			if c.slow == nil {
 				front.slow = func(string, string) bool { return false }
 			}
-			// A fresh client, so no answer the grant's own request cached stands in for one.
-			m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: front})
+			// A fresh client, so no answer the grant's own request cached stands in for one, on
+			// the fake clock before its first question, so every answer ages by the fake alone.
+			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: front})
+			client.UseClock(fake.Now)
+			m.Projects = client
 
-			start := time.Now()
-			values, err := m.Values(t.Context(), grantID, enr, nil, ReleaseCall{})
-			elapsed := time.Since(start)
+			start := fake.Now()
+			values, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
+			moved := fake.Now().Sub(start)
 			if c.slow == nil {
 				if err != nil || values.Values["TEAM_TOKEN"] != "team-v1" {
 					t.Fatalf("Values with every question answered at once = %+v, %v; want TEAM_TOKEN released", values, err)
 				}
 				return
 			}
-			if !front.flipped.Load() || elapsed < 32*time.Second {
-				t.Fatalf("the probe missed its own case: TEAM turned private %v, the release took %s; want TEAM private and at least 32 s", front.flipped.Load(), elapsed)
+			if held := front.holds.Load(); !front.flipped.Load() || moved < 32*time.Second || held != 4 {
+				t.Fatalf("the probe missed its own case: TEAM turned private %v, the fake clock moved %s over %d held questions; want TEAM private, at least 32 s and four held questions", front.flipped.Load(), moved, held)
 			}
 			if err == nil {
-				t.Fatalf("after %s, a credential naming %v and not TEAM was given TEAM_TOKEN=%q, though TEAM turned private %s before", elapsed, others, values.Values["TEAM_TOKEN"], elapsed)
+				t.Fatalf("after %s on the fake clock, a credential naming %v and not TEAM was given TEAM_TOKEN=%q, though TEAM turned private %s before", moved, others, values.Values["TEAM_TOKEN"], moved)
 			}
 			if !errors.Is(err, errProjectNotNamed) && !errors.Is(err, ErrProjectAccessUnavailable) {
 				t.Fatalf("Values = %v; want the release refused for TEAM's sake (errProjectNotNamed) or for an answer that aged again (ErrProjectAccessUnavailable)", err)
 			}
-			t.Logf("after %s the release was refused: %v", elapsed, err)
+			t.Logf("after %s on the fake clock the release was refused: %v", moved, err)
 		})
 	}
 }
@@ -195,6 +203,7 @@ func (f *agedFront) States(ctx context.Context, projects []string) (map[string]p
 // The last row is a TEAM still public: its aged answer is asked again and stands, so the bound
 // refuses nothing Dispatch still allows.
 func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
+	t.Parallel()
 	const reason = "TEAM-7: rotate the shared key"
 	// pendingShared is a request for SHARED_KEY, which anyone may decide, whose reason names
 	// TEAM-7, made while TEAM was public by a pod that names no person, so every signed-in
@@ -204,7 +213,7 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		t.Helper()
 		m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-p-shared", "")
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, reason, "SHARED_KEY"), "", nil)
+		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, reason, "SHARED_KEY"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -254,13 +263,13 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		dispatch.SetRow(teamProject, privateTeam(fixtureOperator))
 		front := &agedFront{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
 		m.Projects = front
-		if values, err := m.Values(t.Context(), grantID, enr, nil, ReleaseCall{}); !errors.Is(err, errProjectNotNamed) {
+		if values, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); !errors.Is(err, errProjectNotNamed) {
 			t.Errorf("Values on TEAM's aged public state = %+v, %v; want errProjectNotNamed: TEAM is private now, and the session does not name it", values, err)
 		}
 		handedAged(t, front)
 	})
 	t.Run("the airlock's channel limit", func(t *testing.T) {
-		m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule(slackToken, "")}}, publicTeam)
+		m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 		nameProjects(t, m, enr, teamProject)
 		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
 		checked, err := m.checkRelease(t.Context(), grantID, "", "")

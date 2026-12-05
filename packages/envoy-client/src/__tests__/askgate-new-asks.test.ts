@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DISPATCH_TYPED_BLOCK_ID_SPELLINGS, fenceColonsReads } from "@legion/contracts";
 
 import { askBlocks, type NewAsk, newAskCount, newAsks, openingOf } from "../askgate-new-asks";
 
@@ -132,6 +133,15 @@ describe("an ask block's text is its body, read past its containers", () => {
     ).toEqual(["window"]);
   });
 
+  // An empty item takes its content from the next line where that line reaches the item's
+  // content column and no blank line stands between them. So the list stays open, though goldmark
+  // closes it at a marker of another bullet character (pmdoc's emptyItemGuard.Continue).
+  test("a block opens where a list stays open at its empty last item's content column", () => {
+    expect(askBlocks("-\n   *\n\t:::ask{#q1}\n\tWhich?\n\t:::")).toEqual([
+      { kind: "block", id: "q1", text: "Which?", opening: "Which?" },
+    ]);
+  });
+
   // A footnote definition takes every space and tab after its label as part of its prefix, so an
   // opener on the label's line stands at column zero inside the definition however far along the
   // line it is written (pmdoc's footnoteDefinitionParser.Open).
@@ -150,6 +160,14 @@ describe("an ask block's text is its body, read past its containers", () => {
     expect(ids(askBlocks(markdown))).toEqual(["window"]);
   });
 
+  // A backslash before a `]` escapes it, so that `]` belongs to the label, and the label ends at
+  // the next `]` (pmdoc's rule, which the block reader in @legion/contracts follows).
+  test("a block opens on the line of a footnote label that holds an escaped bracket", () => {
+    expect(askBlocks("[^a\\]b]: :::ask{#window}\n    Which?\n    :::")).toEqual([
+      { kind: "block", id: "window", text: "Which?", opening: "Which?" },
+    ]);
+  });
+
   test("a CR LF line break reads as a line feed", () => {
     expect(askBlocks(":::ask{#window}\r\nWhich deployment window?\r\n:::\r\n")).toEqual([
       {
@@ -161,10 +179,42 @@ describe("an ask block's text is its body, read past its containers", () => {
     ]);
   });
 
+  // A pattern with two runs of spaces and tabs side by side tries each split of a long run between
+  // them, so a line of many tabs and then a character that ends the match took seconds. The
+  // second and third lines go on with the paragraph (a table's delimiter row is looked for in
+  // each), the fourth is a blank line, and the sixth and seventh stand inside the ask block (a
+  // closing line is looked for in the sixth). Each is read in time linear in its length.
+  test("lines of 50,000 tabs are read in under one second", () => {
+    const tabs = "\t".repeat(50_000);
+    const spec = [
+      "Some text.",
+      `${tabs}|`,
+      `|-${tabs}x|`,
+      tabs,
+      ":::ask{#a}",
+      `:${tabs}x`,
+      tabs,
+      ":::",
+    ];
+    const start = performance.now();
+    const asks = newAsks("dispatch_issue", { issue: "DSP-1", spec: spec.join("\n") });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(asks).toEqual([{ kind: "block", id: "a", text: `:${tabs}x`, opening: ": x" }]);
+  });
+
   test("a block with no id has none", () => {
     expect(askBlocks(':::ask{urgency="high"}\nWhich?\n:::')).toEqual([
       { kind: "block", text: "Which?", opening: "Which?" },
     ]);
+  });
+
+  // Dispatch reads a block's question with Go's `strings.TrimSpace` (parseAskBlock), so the text
+  // and its opening are cut as Go cuts them (goTrimSpace): a trailing U+0085, which `trim` keeps,
+  // goes.
+  test("a block's text is trimmed as Go's strings.TrimSpace trims it", () => {
+    expect(askBlocks(":::ask{#window}\nWhich deployment window?\u0085\n:::")).toEqual(
+      askBlocks(":::ask{#window}\nWhich deployment window?\n:::")
+    );
   });
 
   test("the opening is the text's first 60 code points", () => {
@@ -249,6 +299,14 @@ describe("an item numbered 10 opens a list only where the browser editor's parse
       "> Quote.\n    code\n10. :::ask{#window}\n    Which?\n    :::",
       ["window"],
     ],
+    // After indented code, a line of only `>` counts as blank only where the list opens in no
+    // container that its own line opens (pmdoc's interruptsOpenBlock). Here the `>` line opened
+    // the quote a line before the item, so the code holds nothing open on the item's line.
+    [
+      "after indented code and a line of `>` that opens the quote",
+      "    code\n>\n> 10. :::ask{#window}\n>     Which?\n>     :::",
+      ["window"],
+    ],
   ] as const) {
     test(name, () => {
       expect(ids(askBlocks(markdown))).toEqual([...asks]);
@@ -278,9 +336,18 @@ describe("a document's front matter is no markdown", () => {
     ]);
   });
 
+  // No typed block opens at the document's level after an opener that nothing closes either
+  // (pmdoc's frontmatterAttempt, which wraps the typed block's parser in pmdoc/parse.go), so the
+  // second opener is paragraph text too.
   test("after an opener nothing closes, no quote opens at the document's level", () => {
     const markdown = "---\n> :::ask{#quoted}\n> Which?\n> :::\n\n:::ask{#window}\nWhich?\n:::";
-    expect(ids(askBlocks(markdown))).toEqual(["window"]);
+    expect(ids(askBlocks(markdown))).toEqual([]);
+  });
+
+  // A callout does not open at the document's level after such an opener, so the ask block's
+  // opener inside it is paragraph text (pmdoc's frontmatterAttempt).
+  test("after an opener nothing closes, neither a callout nor an ask block in it opens", () => {
+    expect(askBlocks("---\n:::callout{}\n:::ask{#window}\nWhich?\n:::\n:::")).toEqual([]);
   });
 });
 
@@ -293,6 +360,60 @@ describe("an id is read as the server reads attributes", () => {
 
   test("the id beside a quoted value holding a #", () => {
     expect(ids(askBlocks(':::ask{answer="see #12" #window}\nWhich?\n:::'))).toEqual(["window"]);
+  });
+
+  // pmdoc's parseDirectiveAttributes ends a quoted value at the next quote, whatever stands
+  // before it: a backslash escapes nothing, so `\"` ends the value, and the `b` after it is no
+  // attribute the server reads; before any other character a backslash is kept as written.
+  test("a backslash before a quote ends the value, and the server refuses the line", () => {
+    expect(askBlocks(':::ask{title="a\\"b" #window}\nWhich?\n:::')).toEqual([]);
+  });
+
+  test("a backslash before another character is kept in the value", () => {
+    expect(ids(askBlocks(':::ask{title="a\\q" #window}\nWhich?\n:::'))).toEqual(["window"]);
+  });
+
+  // Each id typedBlockIdAttribute writes, read back from its opening line: `#id` runs to the
+  // first character the shortcut cannot hold (`q:1`, `décision`), and `id="…"` is decoded
+  // (`R&amp;D`).
+  test.each(
+    DISPATCH_TYPED_BLOCK_ID_SPELLINGS.filter(({ id }) => id !== "").map(({ id, written }) => [
+      written,
+      id,
+    ])
+  )("the opener's %s is the id the server reads", (written, id) => {
+    expect(ids(askBlocks(`:::ask{${written}}\nWhich?\n:::`))).toEqual([id]);
+  });
+
+  test.each([
+    ["an empty id", 'id=""'],
+    ["blockId, the tree's name for the id, which the markdown may not write", 'blockId="window"'],
+    ["an id written twice", '#window id="window"'],
+  ])("the server refuses %s", (_, attributes) => {
+    expect(askBlocks(`:::ask{${attributes}}\nWhich?\n:::`)).toEqual([]);
+  });
+
+  // Go's html.UnescapeString decodes the value of `id="…"` (quotedTypedBlockID), its quirks
+  // included; each expectation is what the server's reader read from the same line.
+  test.each([
+    ["a lone &", "R&D", "R&D"],
+    ["a named reference with no ;", "R&amp D", "R& D"],
+    ["named references", "&lt;it&apos;s&gt;&nbsp;&quot;", "<it's>\u00a0\""],
+    ["decimal and hex references", "&#65;&#x42;&#X43;", "ABC"],
+    ["one decimal digit with no ;", "a&#9b", "a&#9b"],
+    ["Windows-1252's characters", "&#x80;&#x9F;", "\u20ac\u0178"],
+    ["no character", "&#0;&#xD800;&#x110000;&#x;", "\ufffd\ufffd\ufffd\ufffd"],
+    ["a number past 32 bits", "&#4294967361;", "A"],
+  ])('id="…" holding %s', (_, written, id) => {
+    expect(ids(askBlocks(`:::ask{id="${written}"}\nWhich?\n:::`))).toEqual([id]);
+  });
+
+  // Of the named references, the reader decodes amp, lt, gt, quot, apos and nbsp alone, so an
+  // id holding any other is read as no id, and its ask is still reported (typed-block-opener.ts).
+  test("an id holding another named reference reads as no id", () => {
+    expect(askBlocks(':::ask{id="&eacute;t&eacute;"}\nWhich?\n:::')).toEqual([
+      { kind: "block", text: "Which?", opening: "Which?" },
+    ]);
   });
 });
 
@@ -317,6 +438,14 @@ describe("newAsks", () => {
     expect(newAsks("dispatch_ask", { issue: "DSP-1", question: " Which window? " })).toEqual([
       { kind: "ask", text: "Which window?", opening: "Which window?" },
     ]);
+  });
+
+  // Dispatch reads a question with Go's `strings.TrimSpace` (validateAskQuestion), so the ask's
+  // text is cut as Go cuts it (goTrimSpace): a trailing U+0085, which `trim` keeps, goes.
+  test("a dispatch ask's question is trimmed as Go's strings.TrimSpace trims it", () => {
+    expect(newAsks("dispatch_ask", { issue: "DSP-1", question: "Which region?\u0085" })).toEqual(
+      newAsks("dispatch_ask", { issue: "DSP-1", question: "Which region?" })
+    );
   });
 
   test("a retype into an ask is an ask whose text the document holds", () => {
@@ -625,5 +754,42 @@ describe("newAskCount", () => {
         ],
       })
     ).toBe(2);
+  });
+});
+
+// Every line of a typed block is read for its closing fence (`fenceColons`), and the markdown is
+// the write AskGate gates, so a line that costs more than its length would let a write stall the
+// session's event loop. A run of spaces followed by any other character is the line the
+// end-anchored trim it once ran (`/[ \t]+$/`) read from every start in the run: about the square
+// of the run, which no count sees inside a regular expression. The scan is a loop now, and the
+// count is of the characters it reads, at two lengths of each run.
+describe("the closing fence a typed block's line is read for", () => {
+  /** The characters `fenceColons` read for one ask whose body is the line `body`. */
+  function readsFor(body: string): number {
+    const before = fenceColonsReads();
+    const asks = askBlocks(`:::ask{#window}\n${body}\n:::`);
+    expect(asks.map((ask) => ask.id)).toEqual(["window"]);
+    return fenceColonsReads() - before;
+  }
+
+  const n = 20_000;
+
+  test("a line that ends in a run of spaces costs the run once", () => {
+    const short = readsFor(`x${" ".repeat(n)}`);
+    const long = readsFor(`x${" ".repeat(2 * n)}`);
+    // The run is read from its end, once, and the line's first character and the fence's colons
+    // a few reads more.
+    expect(short).toBeGreaterThanOrEqual(n);
+    expect(short).toBeLessThanOrEqual(n + 16);
+    expect(long).toBeLessThanOrEqual(2 * short);
+  });
+
+  test("a run of spaces followed by another character costs no more than its ends", () => {
+    const short = readsFor(`x${" ".repeat(n)}y`);
+    const long = readsFor(`x${" ".repeat(2 * n)}y`);
+    // Each end stops the scan at its first character, and the fence's colons are read.
+    expect(short).toBeGreaterThan(0);
+    expect(short).toBeLessThanOrEqual(16);
+    expect(long).toBe(short);
   });
 });

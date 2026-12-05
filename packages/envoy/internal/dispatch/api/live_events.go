@@ -36,9 +36,10 @@ import (
 // sent, so its state is bounded whatever the backlog was, and it is freed with the subscription
 // when the page unsubscribes or the socket closes.
 //
-// The event log can be reset under a reader (`truncate events restart identity`, the browser
-// suite's e2e/seed.ts): the ids restart at 1 and the relay, which notices, ends the generation and
-// with it every open subscription, and each page subscribes again. A page only ever raises its
+// The event log can be reset under a reader (the browser suite's e2e/seed.ts deletes its rows and
+// restarts its ids; `truncate events restart identity` does the same): the ids restart at 1 and
+// the relay, which notices, ends the generation and with it every open subscription, and each page
+// subscribes again. A page only ever raises its
 // cursor and never lowers it, so it resumes with a since above the new log's newest id. Unclamped,
 // the live loop would then drop every event of the new log for ever, on a subscription that stays
 // open: a reader silent for good, with nothing logged and nothing failed. So a since above the
@@ -125,7 +126,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	for {
 		next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 		if err != nil {
-			endEventsAfterFailure(ctx, stream, sub, "subscribe to the event stream relay", err)
+			s.endEventsAfterFailure(ctx, stream, sub, "subscribe to the event stream relay", err)
 			return
 		}
 		if subscribed {
@@ -139,7 +140,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		// the pool once before its replay rather than twice.
 		var cursorAt *time.Time
 		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.Store.Pool, subscription.head, since); err != nil {
-			endEventsAfterFailure(ctx, stream, sub, "read the event log's head", err)
+			s.endEventsAfterFailure(ctx, stream, sub, "read the event log's head", err)
 			return
 		}
 		if !events.EventLogWasReset(subscription.head, subscription.headAt, head, cursorAt) {
@@ -147,7 +148,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		if since == nil && replacedFrom < 0 {
 			if replacedFrom, err = s.eventLogUnbrokenThrough(ctx); err != nil {
-				endEventsAfterFailure(ctx, stream, sub, "read the event log's unbroken ids", err)
+				s.endEventsAfterFailure(ctx, stream, sub, "read the event log's unbroken ids", err)
 				return
 			}
 		}
@@ -165,7 +166,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 
 	replay, err := s.resolveEventReplay(ctx, since, subscription.head, head, replacedFrom, behind)
 	if err != nil {
-		endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
+		s.endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
 		return
 	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
@@ -317,7 +318,10 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	if behind > maxLiveReplay {
 		return eventReplay{start: published, after: published}, nil
 	}
-	missed, err := s.readEventsAfterID(ctx, from, published, maxLiveReplay)
+	// The replay serves whoever subscribed, and this read resolves no credential of theirs, so it
+	// reads as one that proves no author: an ask reserved for its author carries no detail here
+	// (refs' visibility registry).
+	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
 		return eventReplay{}, err
 	}
@@ -380,19 +384,19 @@ func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since 
 }
 
 // endEventsAfterFailure ends a subscription whose read failed, with an ended frame (behind), so its
-// page subscribes again from the last id it applied. It waits the relay's own retry first: a page
-// answers the end of a feed that had started by subscribing again at once, and a read that keeps
-// failing (a database that does not answer) would otherwise have the page and the subscription take
-// turns as fast as the failure comes back. An end that comes before the feed's events_start, as
-// every end does while the head cannot be read, the page answers after its own doubling backoff. A
-// subscription whose own context ended (stopped, or its socket closed) sends nothing: that is why
-// its read failed.
-func endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+// page subscribes again from the last id it applied. It waits the relay's own retry on the server's
+// clock first: a page answers the end of a feed that had started by subscribing again at once, and
+// a read that keeps failing (a database that does not answer) would otherwise have the page and
+// the subscription take turns as fast as the failure comes back. An end that comes before the
+// feed's events_start, as every end does while the head cannot be read, the page answers after its
+// own doubling backoff. A subscription whose own context ended (stopped, or its socket closed)
+// sends nothing: that is why its read failed.
+func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an events subscription could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, eventRelayRetry) {
+	if s.clock().Sleep(ctx, eventRelayRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))

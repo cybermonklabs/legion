@@ -1,0 +1,135 @@
+// Package modeltools runs the pinned model tools installer and validates its shell settings.
+package modeltools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+)
+
+const installer = ".github/actions/install-model-tools/install.sh"
+
+func ToolsDir(root string) (string, error) {
+	dir := os.Getenv("MODELS_TOOLS_DIR")
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "legion-models-tools")
+	} else if !filepath.IsAbs(dir) {
+		// Join without cleaning: a symlink followed by .. needs filesystem resolution.
+		dir = root + string(filepath.Separator) + dir
+	}
+	separator := string(filepath.Separator)
+	for {
+		dir = strings.TrimRight(dir, separator)
+		parent, ok := strings.CutSuffix(dir, separator+".")
+		if !ok {
+			break
+		}
+		dir = parent
+	}
+	if dir == "" {
+		dir = separator
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		i := strings.LastIndexByte(dir, byte(filepath.Separator))
+		if err := os.MkdirAll(dir[:i+1], 0o777); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0o022 != 0 {
+		return "", fmt.Errorf("tools directory %s must be a directory you own and not writable by group or others", strconv.Quote(dir))
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(dir)
+}
+
+func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writer) error {
+	values, order, err := tools(ctx, root, java, stderr)
+	if err != nil {
+		return err
+	}
+	var output strings.Builder
+	for _, key := range order {
+		fmt.Fprintf(&output, "%s=%s\n", key, values[key])
+	}
+	_, err = io.WriteString(stdout, output.String())
+	return err
+}
+
+// Tools returns the validated settings emitted by the pinned installer.
+func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, error) {
+	values, _, err := tools(ctx, root, java, stderr)
+	return values, err
+}
+
+func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, []string, error) {
+	dir, err := ToolsDir(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []string{filepath.Join(root, installer)}
+	required := []string{"QUINT", "QUINT_VERSION", "QUINT_HOME", "QUINT_EVALUATOR_VERSION"}
+	if java {
+		args = append(args, "--java")
+		required = append(required, "JAVA_HOME", "APALACHE_VERSION")
+	}
+	args = append(args, dir)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", args...)
+	cmd.Dir = root
+	cmd.Stderr = stderr
+	cmd.WaitDelay = time.Second
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil, nil, fmt.Errorf("model tools installer exited %d", exit.ExitCode())
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	values := make(map[string]string, len(required))
+	order := make([]string, 0, len(required))
+	for line := range manifest.Lines(string(output)) {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || value == "" || !slices.Contains(required, key) || values[key] != "" {
+			return nil, nil, fmt.Errorf("unexpected model tools installer output: %s", strconv.Quote(line))
+		}
+		values[key] = value
+		order = append(order, key)
+	}
+	var missing []string
+	for _, key := range required {
+		if values[key] == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, nil, fmt.Errorf("model tools installer omitted %s", strings.Join(missing, ", "))
+	}
+	return values, order, nil
+}

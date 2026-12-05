@@ -332,7 +332,8 @@ export interface StallWatchdog {
   /** `session_switch`, `session_branch`, `session_tree`, `session_shutdown`: this session's calls
    * are not this watch's business any more. */
   readonly sessionChanged: () => void;
-  /** The 5-second sweep: it judges every open call and carries each overdue one one step. */
+  /** The sweep, every `stallSweepMs` (`./stall-limits`): it judges every open call and carries
+   *  each overdue one one step. */
   readonly sweep: () => Promise<void>;
   /** The calls open now, newest last. */
   readonly openCalls: () => readonly StallCall[];
@@ -423,19 +424,27 @@ function assistantAborted(message: unknown): boolean {
  * leaves it unstarted, since nothing judges a call waiting in the queue or at the approval gate,
  * and a `tool_execution_start` whose `tool_call` this watch never saw starts it at once. */
 function openedCall(
-  event: ToolCallEvent | ToolExecutionStartEvent,
+  call: Pick<ToolCallEvent, "toolCallId" | "toolName" | "input">,
   startedAt: number | undefined
 ): StallCall {
   return {
-    toolCallId: event.toolCallId,
-    toolName: event.toolName,
-    input: event.input,
+    toolCallId: call.toolCallId,
+    toolName: call.toolName,
+    input: call.input,
     startedAt,
-    deadlineMs: effectiveDeadlineMs(event.toolName, event.input),
+    deadlineMs: effectiveDeadlineMs(call.toolName, call.input),
     step: 0,
     steppedAt: undefined,
     told: undefined,
   };
+}
+
+/** The arguments of a `tool_execution_start`, which the host carries under `args` and types
+ * `unknown`, as a record holds them: an object's own fields, and none for anything else. */
+function startArguments(args: unknown): Record<string, unknown> {
+  return typeof args === "object" && args !== null && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : {};
 }
 
 /** What the second step's wait on the host's `abort()` came to. */
@@ -505,7 +514,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
    * an assistant message that ended aborted. Closing one call leaves it standing, so a second
    * call of the same turn takes no second abort. */
   let turnAborted: string | undefined;
-  /** One sweep at a time: a step can outlast the 5-second tick that armed it. */
+  /** One sweep at a time: a step can outlast the tick that armed it. */
   let sweeping = false;
   /** Whether this worker is watched at all. A `callBoundMs` of 0 is the watch off for it
    * entirely, deadline-judged calls included, so no call is written down here: the two handlers
@@ -714,7 +723,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       const now = deps.now();
       const open = calls.get(event.toolCallId);
       if (open === undefined) {
-        calls.set(event.toolCallId, openedCall(event, now));
+        const { toolCallId, toolName } = event;
+        const input = startArguments(event.args);
+        calls.set(toolCallId, openedCall({ toolCallId, toolName, input }, now));
         return;
       }
       calls.set(event.toolCallId, { ...open, startedAt: now });

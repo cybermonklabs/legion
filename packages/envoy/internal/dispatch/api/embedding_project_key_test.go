@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // embeddingProjectKinds is every kind of embeddings row this release writes: the four window
@@ -33,6 +36,7 @@ var embeddingProjectKinds = []string{"comment_block", "document_block", "message
 // key would be as invisible to the project that owns it as a null one, and no count of nulls
 // would say so.
 func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
+	t.Parallel()
 	const project = "LABL"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
@@ -104,6 +108,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 // one progress row and writes nothing. A pass that stopped at its first batch, or one whose
 // cursor did not move, fails on the rows it left null.
 func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
+	t.Parallel()
 	const project = "FILL"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
@@ -159,13 +164,17 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	}
 }
 
-// fillRetryEvery sets how long a process waits before trying for the fill's lease again, for the
-// length of the test: the deployment's five minutes would be five minutes of a test's life.
-func fillRetryEvery(t *testing.T, every time.Duration) {
+// fillClockStart is where the fill's clock stands when a test starts the fill on it. Nothing reads
+// the moment itself: the fill only arms its wait between two tries on that clock.
+var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// anotherFillTry moves the fill's clock to its next try, once the try before it has armed its
+// wait: runLeasedFill waits the fill's retry, jittered, between two tries, and that wait is the
+// only timer armed on this clock, so moving to it is one more try and costs no wall clock.
+func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
-	previous := embeddingProjectKeyFillRetry
-	t.Cleanup(func() { embeddingProjectKeyFillRetry = previous })
-	embeddingProjectKeyFillRetry = every
+	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)
+	fake.Set(armed[0])
 }
 
 // The fill is one to two hours of labelling on a deployment of a million vectors, so the two
@@ -184,6 +193,7 @@ func fillRetryEvery(t *testing.T, every time.Duration) {
 // lease at its next try, labels every row and returns for good: a fill nothing has to boot to
 // finish.
 func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies(t *testing.T) {
+	t.Parallel()
 	const project = "LEAS"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
@@ -200,8 +210,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
 	}
-	const retry = 50 * time.Millisecond
-	fillRetryEvery(t, retry)
+	fake := clocktest.New(fillClockStart)
 
 	// The process that is about to die, with a pool of its own on the same database: it takes
 	// the lease through the machinery the server takes it through and stands inside its pass.
@@ -224,30 +233,36 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	t.Cleanup(releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
-		held <- duty.Exclusive(ctx, dyingLeases, embeddingProjectKeyFillLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(ctx, nil, dyingLeases, embeddingProjectKeyFillLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
-	select {
-	case <-taken:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the other process never took the embeddings-project-key-fill lease")
-	}
+	testwait.Receive(t, "the other process's take of the embeddings-project-key-fill lease", taken)
 
-	// This process, as the boot starts it.
+	// This process, as the boot starts it, on a clock the test moves try by try.
 	leases := sweepLeases(t, database)
 	fillCtx, stopFill := context.WithCancel(ctx)
 	defer stopFill()
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		RunEmbeddingProjectKeyFill(fillCtx, database, leases)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
 	}()
 
 	// Twenty of its retries pass while the lease is held elsewhere, and it labels nothing in
-	// any of them.
-	time.Sleep(20 * retry)
+	// any of them. Each move is made once the try before it has armed its wait, so that try found
+	// the lease held. The last move starts a twenty-first try, and the absence below is read only
+	// once that try has armed its own wait in turn (afterTheLastSkip): every try the loop made by
+	// then found the lease held and is over, and the next one waits for the test to move the
+	// clock. That try has to find the lease held before the holder dies, too: released while that
+	// try was still on its way to the lease, the holder would hand the lease to it rather than to
+	// the next one, the fill would finish and return there, and no wait would ever be armed again
+	// for the move after the death to find.
+	for range 20 {
+		anotherFillTry(t, fake)
+	}
+	afterTheLastSkip := fake.AwaitArmed(t, "the fill's wait after the last try the held lease turned away", 1)
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
 		t.Errorf("the fill labelled %d rows under a lease held elsewhere; want none", labelled)
 	}
@@ -270,16 +285,14 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	// The holder dies: its pass ends without labelling anything and its pool closes, which is
 	// the session the lease belongs to going with the process (duty.Exclusive).
 	releaseHolder()
-	if !<-held {
+	if !testwait.Receive(t, "the dying holder's pass to return once the test released it", held) {
 		t.Fatal("the other process never held the lease, so the tries above were free to label and this test proves nothing")
 	}
-	dying.Pool.Close()
+	testwait.Returns(t, "every connection of the dying holder's pool to come back, so the pool closes", dying.Pool.Close)
 
-	select {
-	case <-returned:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the process that skipped never took the lease the dead holder left, so the rows it did not label wait for the next boot")
-	}
+	// Its next try takes the lease the dead holder left.
+	fake.Set(afterTheLastSkip[0])
+	testwait.Receive(t, "the process that skipped to take the lease the dead holder left, label the rows and return", returned)
 	if left := countRows(t, database,
 		"select count(*) from embeddings where kind = any($1) and project_key is null", embeddingProjectKinds); left != 0 {
 		t.Errorf("%d rows are still unlabelled after the fill that took the lease; want none", left)
@@ -310,6 +323,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 // intervals it writes one error line and no more. A loop that still tried would write one per
 // interval and never return.
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 	fillStopsWhenItsProgressIsGone(t, "delete from embeddings_project_key_backfill")
 }
 
@@ -319,12 +333,16 @@ func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 // wants the same thing of both: nothing it can do brings either back. Until this was matched,
 // the loop stopped on the row and tried the table every interval for the life of the process.
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 	fillStopsWhenItsProgressIsGone(t, "drop table embeddings_project_key_backfill")
 }
 
 // fillStopsWhenItsProgressIsGone runs the loop on a database the statement gone has taken the
 // fill's progress from, and holds it to the two properties above: it returns, and it writes one
-// error line however many retry intervals pass.
+// error line however many retry intervals pass. Its wait between tries runs on a fake clock the
+// test never moves, so the loop either returns or arms that wait to try again, and the test
+// waits for whichever comes first: an armed wait is the fact that it went on. Once it has
+// returned it writes nothing more, so the lines it wrote by then are every line it writes.
 func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 	t.Helper()
 	ctx := context.Background()
@@ -332,12 +350,11 @@ func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 	if _, err := database.Pool.Exec(ctx, gone); err != nil {
 		t.Fatalf("take the fill's progress away with %q: %v", gone, err)
 	}
-	const retry = 50 * time.Millisecond
-	fillRetryEvery(t, retry)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 
 	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
 	// Cancelled when the test ends, so a loop that did not stop stops with it rather than
 	// logging on against a closed pool for the rest of the package's run.
 	fillCtx, stopFill := context.WithCancel(ctx)
@@ -345,22 +362,32 @@ func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		RunEmbeddingProjectKeyFill(fillCtx, database, leases)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
 	}()
-	select {
-	case <-returned:
-	case <-time.After(20 * retry):
-		t.Fatalf("the fill kept trying after %q, so it takes the lease every interval for the life of the process", gone)
+	errorLines := func() []string {
+		var failures []string
+		for _, record := range records.Records() {
+			if record.Level >= slog.LevelError {
+				failures = append(failures, record.Message)
+			}
+		}
+		return failures
+	}
+	stopped := testwait.Until(t, fmt.Sprintf("the fill to return after %q, or to arm its wait before another try (whether it returned)", gone), func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, len(fake.Armed()) > 0
+		}
+	})
+	if !stopped {
+		t.Fatalf("the fill wrote the error lines %v after %q and armed its wait for another try at %v rather than return, so it takes the lease every interval for the life of the process",
+			errorLines(), gone, fake.Armed())
 	}
 
-	// Long enough for a loop that had not stopped to have tried again several times.
-	time.Sleep(10 * retry)
-	var failures []string
-	for _, record := range records.Records() {
-		if record.Level >= slog.LevelError {
-			failures = append(failures, record.Message)
-		}
-	}
+	// The loop has returned, so no later interval brings another line of it.
+	failures := errorLines()
 	if len(failures) != 1 {
 		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}

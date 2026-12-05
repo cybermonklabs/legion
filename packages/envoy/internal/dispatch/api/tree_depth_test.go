@@ -9,9 +9,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
 // A live tree as deep as the schema allows is a document every read serves, and one level deeper
@@ -22,6 +22,7 @@ import (
 // deeper, settlement writes no version and both reads answer 409 DOC_SCHEMA naming the repair: the
 // stored tree is outside the schema, and a replacement from markdown repairs it.
 func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		depth    int
@@ -38,7 +39,7 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 			peer := connectBrowserPeer(t, documentService, artifactID)
 			peer.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 				fragment.Delete(txn, 0, len(fragment.Children()))
-				docstest.WriteDeepChain(txn, fragment, test.depth, "deepest")
+				crafted.WriteDeepChain(txn, fragment, test.depth, "deepest")
 				return nil
 			})
 			peer.barrier(t)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // cmdGrantList implements "grant list": every live grant of a session the operator runs, given
@@ -120,10 +121,10 @@ func orDashPtr(s *string) string {
 // is (OK, or NOT_ENROLLED while it is still enrolling). It asks the broker nothing. A process in
 // no session — the operator's own shell — is false, and takes the operator route below.
 func inSession(dir string) bool {
-	if launcherKeyDir(dir) {
+	if launcherKeyDir(clock.Real(), dir) {
 		return true
 	}
-	answer := probeHelper()
+	answer := probeHelper(clock.Real())
 	if !answer.answered() {
 		return false
 	}
@@ -172,7 +173,7 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 // another broker identity's grant by falling through to the operator's revoke.
 func grantRevokeInSession(form, grantID string, stdout, stderr io.Writer) int {
 	prefix := "agent-secrets " + form
-	c, failed, err := revokeAsSession(grantID)
+	c, failed, err := revokeAsSession(grantID, stderr)
 	var broker *apiError
 	switch {
 	case failed != nil:

@@ -173,12 +173,13 @@ func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, toke
 // daemon that holds the bearer: each of the same calls carries `Bearer <the file's token>` and no
 // proof, as at the merge base, and the broker is asked nothing.
 func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
+	t.Parallel()
 	t.Run("no envoy_token_file, under exchange_audience", func(t *testing.T) {
 		broker := newCredentialBroker(t, mintsTheDaemonsToken)
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		var logged bytes.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -206,7 +207,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
 		var logged bytes.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -232,6 +233,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 // due. The control is a listener that answers the plain 401 of every other refusal: the daemon's
 // next call presents the same token again.
 func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		refusal  string
 		retrades bool
@@ -272,7 +274,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}))
 			t.Cleanup(listener.Close)
 			cfg := listenerBrokerConfig(listener.URL)
-			credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("settleCredentials: %v", err)
 			}
@@ -304,12 +306,13 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 // and presents that token to Dispatch and to the listener alike: one client, one trade, one
 // renewal (settleCredentials), not a second key and token of the same session for each server.
 func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
+	t.Parallel()
 	broker := newCredentialBroker(t, mintsTheDaemonsToken)
 	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 	listener := newCredentialListener(t)
 	cfg := listenerBrokerConfig(listener.URL)
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -333,17 +336,15 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 // the named project scope, and the one project EXAMPLE. A listener that recognised a daemon by
 // another shape would refuse this daemon's clean stop and count its notices.
 func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: ci.yaml's daemon-go job names its Postgres service")
-	}
-	rig := ciphertest.NewRig(t)
+	t.Parallel()
+	rig := newBrokerRig(t)
 	listener := newCredentialListener(t)
 	env := map[string]string{
 		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(env), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(env), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -399,6 +400,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 // the pod carries. The control is the same file with envoy_token_file: every launch carries the
 // bearer, as before.
 func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		line   string
 		bearer bool
@@ -492,6 +494,7 @@ runtime:
 // nobody holds the controller role; a 500, which only the listener's route handlers write, after
 // the check, lets the boot go on after that one lookup. Each row counts the lookups the boot made.
 func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
+	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	const (
 		unclaimed = `{"error":"no claim","reason":"` + roleholder.Unclaimed + `"}`
@@ -531,7 +534,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 				_, _ = io.WriteString(w, given.body)
 			}))
 			t.Cleanup(listener.Close)
-			_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 			mu.Lock()
 			made := asked
 			mu.Unlock()

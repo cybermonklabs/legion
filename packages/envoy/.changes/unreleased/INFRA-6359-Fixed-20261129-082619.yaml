@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  With a TMPDIR whose name is no UTF-8 and a python3 launcher that changes such arguments, such as
+  mise's shim, python3 cannot open the reader program `daemon-release-gate.sh` writes there. Each
+  UNKNOWN now names the reader that did not answer, the gate's python3 reader or its path reader,
+  and python3's error that it could not open `gate-reader.py` goes to the gate's stderr. Most such
+  readings used to give as their reason `Traceback (most recent call last):`, the first line of a
+  python3 error that went nowhere else; `--listeners` reported its own temporary `tree.json`, which
+  python3 could not open, as GitHub's tree of the commit that cannot be read; and `--clients`
+  reported HOME as no UTF-8.
+time: 2026-11-29T08:26:19Z
+custom:
+    Issue: INFRA-6359

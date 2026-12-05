@@ -64,7 +64,6 @@ model=anthropic/claude-opus-4-8
 # shellcheck source=lib/omp-home.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/omp-home.sh"
 
-# refuse is for arguments (exit 2); fail is for the box the run is on (exit 1).
 refuse() {
   echo "$me: $*" >&2
   exit 2
@@ -135,8 +134,6 @@ trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
   refuse "--profile '$profile' is OMP's default profile, the one plain \`omp\` uses; name a dedicated profile"
 fi
-# The profile goes under the run's own home, never the caller's (the same rule as
-# install-model-gateway.sh and install-plugin-profile.sh).
 [ -n "${HOME:-}" ] || refuse "HOME is unset or empty, so --home cannot be checked against it"
 home=$(realpath -m -- "$home")
 [ "$home" != "$(realpath -m -- "$HOME")" ] || refuse "--home $home is your own HOME; give the profile a home of its own (make_omp_home, lib/omp-home.sh)"
@@ -308,9 +305,9 @@ modelRoles:
   review: $model
   oracle: $model
   deep: $model
-# AskGate (pi-envoy, in every pane) reviews each Dispatch write inside one tool_call handler and
-# holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a review
-# of a long session often times out, and a write whose review times out posts unreviewed
+# AskGate (pi-envoy, in every pane) reviews each gated Dispatch write inside one tool_call handler
+# and holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a
+# review of a long session often times out, and a write whose review times out posts unreviewed
 # (packages/pi-envoy/README.md, "The time limit").
 extensionHandlers:
   toolCallTimeoutMs: 120000

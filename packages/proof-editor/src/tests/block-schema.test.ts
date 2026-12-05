@@ -3,7 +3,7 @@ import { DISPATCH_BLOCK_POINTER_VALUES } from '@legion/contracts';
 import { Schema } from '@milkdown/kit/prose/model';
 import { EditorState } from '@milkdown/kit/prose/state';
 
-import { typedBlockSpec, type BlockSchema, type BlockTypeSchema } from '../block-schema.js';
+import { typedBlockSpec, validateBlockSchema, type BlockSchema, type BlockTypeSchema } from '../block-schema.js';
 import { createHeadlessProof } from '../lib-headless.js';
 import { createTypedBlockCommands } from '../typed-block-commands.js';
 
@@ -299,7 +299,6 @@ const decision: BlockTypeSchema = {
   },
 };
 
-/** A schema holding the typed block `type`, its spec built with `renderBlock` when given. */
 function typedSchema(type: BlockTypeSchema, renderBlock?: Parameters<typeof typedBlockSpec>[1]) {
   return new Schema({
     nodes: {
@@ -311,13 +310,11 @@ function typedSchema(type: BlockTypeSchema, renderBlock?: Parameters<typeof type
   });
 }
 
-/** The attributes a rendered DOMOutputSpec array puts on its outermost element. */
 function outerAttrs(spec: unknown): Record<string, unknown> {
   assert(Array.isArray(spec) && typeof spec[1] === 'object', `toDOM = ${JSON.stringify(spec)}`);
   return (spec as [string, Record<string, unknown>])[1];
 }
 
-/** A stand-in for the pasted section element parseDOM reads. */
 function section(attrs: Record<string, string>) {
   return { getAttribute: (name: string) => attrs[name] ?? null } as unknown as HTMLElement;
 }
@@ -385,7 +382,19 @@ const pointerSchema = {
   ],
 } as const;
 
-/** The error `run` throws, or undefined when it returns. */
+/** A plan task whose `needs` and `parent` are `block[]` attributes, as Dispatch's manifest declares them. */
+const planTaskSchema = {
+  version: 1,
+  types: [
+    {
+      name: 'plan_task',
+      content: 'paragraph+',
+      render: 'host',
+      attributes: { needs: { kind: 'block[]', targets: ['plan_task'] }, parent: { kind: 'block[]' } },
+    },
+  ],
+} as const;
+
 function thrownBy(run: () => unknown): Error | undefined {
   try {
     run();
@@ -396,24 +405,29 @@ function thrownBy(run: () => unknown): Error | undefined {
 }
 
 await test('a block pointer attribute reads and writes exactly the values the shared table accepts', async () => {
-  const proof = await createHeadlessProof({ blockSchema: pointerSchema });
-  for (const { value, ok, why } of DISPATCH_BLOCK_POINTER_VALUES) {
-    const markdown = `:::claim{#c1 serves="${value}"}\nBody.\n:::\n`;
+  const claims = await createHeadlessProof({ blockSchema: pointerSchema });
+  const tasks = await createHeadlessProof({ blockSchema: planTaskSchema });
+  for (const { value, ok, why, problem, attribute } of DISPATCH_BLOCK_POINTER_VALUES) {
+    // A row that names an attribute tests that attribute's own rule, on a plan task; every other
+    // row holds for any block[] attribute, tested on a claim's serves.
+    const name = attribute ?? 'serves';
+    const proof = attribute === undefined ? claims : tasks;
+    const markdown = attribute === undefined ? `:::claim{#c1 serves="${value}"}\nBody.\n:::\n` : `:::plan_task{#t2 ${name}="${value}"}\nBody.\n:::\n`;
     if (ok) {
-      const claim = proof.parseMarkdown(markdown).child(0);
+      const block = proof.parseMarkdown(markdown).child(0);
       const want = value === '' ? [] : value.split(' ');
-      assert(claim.type.name === 'claim', `${why}: parsed node type = ${claim.type.name}`);
-      assert(JSON.stringify(claim.attrs.serves) === JSON.stringify(want), `${why}: serves = ${JSON.stringify(claim.attrs.serves)}`);
+      assert(JSON.stringify(block.attrs[name]) === JSON.stringify(want), `${why}: ${name} = ${JSON.stringify(block.attrs[name])}`);
       // The editor writes an empty attribute as its bare name, which the server reads as `=""`
       // (pmdoc directive.go); every other value is written back exactly as it was read.
-      const expected = value === '' ? markdown.replace('serves=""', 'serves') : markdown;
+      const expected = value === '' ? markdown.replace(`${name}=""`, name) : markdown;
       const written = proof.serializeMarkdown(proof.parseMarkdown(markdown));
       assert(written === expected, `${why}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(expected)}`);
       assert(proof.serializeMarkdown(proof.parseMarkdown(written)) === written, `${why}: ${JSON.stringify(written)} did not read back`);
     } else {
       const error = thrownBy(() => proof.parseMarkdown(markdown));
       assert(error !== undefined, `${why}: ${JSON.stringify(value)} was accepted`);
-      assert(error!.message.includes('"serves"'), `${why}: refusal = ${error!.message}`);
+      assert(error!.message.includes(`"${name}"`), `${why}: refusal = ${error!.message}`);
+      assert(problem === undefined || error!.message.includes(problem), `${why}: refusal = ${error!.message}, want it to say ${problem}`);
     }
   }
 });
@@ -473,7 +487,6 @@ await test('typed-block commands refuse a block pointer to a block of their docu
 await test('a retype into a type whose block pointer allows fewer targets refuses a pointer the old type held', async () => {
   const documentRef = 'dispatch://CORE-1/spec';
   const callout = `${documentRef}#b-k1`;
-  // A loose block points at any block; a claim, which may hold it, points only at requirements.
   const retypeSchema = {
     version: 1,
     types: [
@@ -512,4 +525,169 @@ await test('a pasted typed block carrying a refused block pointer is not read as
   const parsed = rule.getAttrs(section({ 'data-proof-block-attr-serves': value }));
   assert(parsed !== false && parsed !== null && JSON.stringify(parsed.serves) === JSON.stringify(value.split(' ')), `parsed = ${JSON.stringify(parsed)}`);
   assert(rule.getAttrs(section({ 'data-proof-block-attr-serves': 'dispatch://CORE-1/artifact/spec#b-x' })) === false, 'a refused pointer was parsed as the typed block');
+});
+
+// The shapes of the schema the rules below read: a decision and an ask that a reading
+// closes, an ask attribute, and attributes markdown never carries.
+const readingSchema = {
+  version: 12,
+  types: [
+    {
+      name: 'ask',
+      content: 'paragraph+ bullet_list?',
+      render: 'host',
+      attributes: {
+        state: { kind: 'enum', choices: ['open', 'answered', 'resolved'], default: 'open', server: true },
+        invalid: { kind: 'string', server: true, markdown: false },
+        shaped: { kind: 'block[]' },
+      },
+    },
+    { name: 'callout', content: 'block+', render: 'host', attributes: {} },
+    {
+      name: 'decision',
+      content: 'block+',
+      render: 'host',
+      attributes: {
+        shaped: { kind: 'block[]' },
+        from_ask: { kind: 'ask' },
+        decided_by: { kind: 'actor', server: true, markdown: false },
+      },
+    },
+    { name: 'reading', content: 'paragraph+', render: 'host', attributes: {}, parents: ['decision', 'ask'] },
+  ],
+} as const;
+
+const askAddress = 'dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b';
+
+await test('an ask attribute names one ask of an issue, and never a part of one', async () => {
+  const proof = await createHeadlessProof({ blockSchema: readingSchema });
+  const decision = proof.parseMarkdown(`:::decision{#d1 from_ask="${askAddress}"}\nWe ship on Friday.\n:::\n`).child(0);
+  assert(decision.attrs.from_ask === askAddress, `from_ask = ${decision.attrs.from_ask}`);
+  for (const [value, reason] of [
+    [`${askAddress}#b-q1`, 'is a part of an ask'],
+    ['dispatch://CORE-1/spec#b-x', 'is not an ask of an issue'],
+    ['dispatch://CORE/artifact/handbook-md/ask/a1', 'is not an ask of an issue'],
+    [`${askAddress}.`, 'is not an ask of an issue'],
+  ] as const) {
+    const error = thrownBy(() => proof.parseMarkdown(`:::decision{#d1 from_ask="${value}"}\nWe ship.\n:::\n`));
+    assert(error !== undefined && error.message.includes('"from_ask"') && error.message.includes(reason), `${value}: ${error?.message}, want it refused as one that ${reason}`);
+  }
+});
+
+await test('an attribute markdown never carries is neither written into markdown nor read from it', async () => {
+  const proof = await createHeadlessProof({ blockSchema: readingSchema });
+  const claimed = proof.parseMarkdown(':::decision{#d1 decided_by="user:mallory"}\nWe ship.\n:::\n\n:::ask{#a1 invalid="forged"}\nWhich day?\n:::\n');
+  assert(claimed.child(0).attrs.decided_by === undefined, `decided_by = ${claimed.child(0).attrs.decided_by}`);
+  assert(claimed.child(1).attrs.invalid === undefined, `invalid = ${claimed.child(1).attrs.invalid}`);
+  const { schema } = proof;
+  const doc = schema.nodes.doc.create(null, [
+    schema.nodes.decision.create({ blockId: 'd1', decided_by: 'user:alice' }, schema.nodes.paragraph.create(null, schema.text('We ship.'))),
+    schema.nodes.ask.create({ blockId: 'a1', invalid: 'unreadable' }, schema.nodes.paragraph.create(null, schema.text('Which day?'))),
+  ]);
+  const markdown = proof.serializeMarkdown(doc);
+  assert(!markdown.includes('decided_by') && !markdown.includes('invalid'), `markdown = ${markdown}`);
+});
+
+await test('a reading stands only after the content of a decision or an ask, and in no node group', async () => {
+  const proof = await createHeadlessProof({ blockSchema: readingSchema });
+  const { schema } = proof;
+  assert(schema.nodes.reading.spec.group === undefined, `reading group = ${schema.nodes.reading.spec.group}`);
+  const paragraph = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+  const reading = () => schema.nodes.reading.create({ blockId: 'r1' }, paragraph('The agent reads it so.'));
+  const list = () => schema.nodes.bullet_list.create(null, schema.nodes.list_item.create(null, paragraph('Friday')));
+  schema.nodes.decision.createChecked({ blockId: 'd1' }, [paragraph('We ship.'), reading()]);
+  schema.nodes.ask.createChecked({ blockId: 'a1' }, [paragraph('Which day?'), reading()]);
+  schema.nodes.ask.contentMatch.matchFragment(
+    schema.nodes.ask.create({ blockId: 'a1' }, [paragraph('Which day?'), list(), reading()]).content
+  )?.validEnd || assert(false, 'an ask closing its options with a reading breaks its content rule');
+  for (const [name, build] of [
+    ['a callout', () => schema.nodes.callout.createChecked({ blockId: 'k1' }, [paragraph('A note.'), reading()])],
+    ['the document', () => schema.nodes.doc.createChecked(null, [reading()])],
+  ] as const) {
+    assert(thrownBy(build) !== undefined, `a reading in ${name} was built`);
+  }
+  // A decision is built from a shared document whatever order its blocks stand in (the next
+  // case), but its content rule still holds every local edit, paste and parse to it.
+  const misordered = schema.nodes.decision.create({ blockId: 'd1' }, [reading(), paragraph('We ship.')]).content;
+  assert(schema.nodes.decision.contentMatch.matchFragment(misordered)?.validEnd !== true, 'a decision opening with its reading keeps its content rule');
+  const markdown = '::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it so.\n:::\n::::\n';
+  const parsed = proof.parseMarkdown(markdown);
+  const decision = parsed.child(0);
+  assert(decision.type.name === 'decision' && decision.lastChild?.type.name === 'reading', `parsed = ${parsed.toString()}`);
+  assert(proof.serializeMarkdown(parsed) === markdown, `the decision did not round-trip: ${JSON.stringify(proof.serializeMarkdown(parsed))}`);
+});
+
+await test('an ask or a decision holding readings is built from a shared document whatever order they stand in', async () => {
+  const proof = await createHeadlessProof({ blockSchema: readingSchema });
+  const { schema } = proof;
+  const paragraph = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+  const reading = schema.nodes.reading.create({ blockId: 'r1' }, paragraph('The agent reads it so.'));
+  // y-prosemirror deletes an element whose node createChecked refuses, so an ask or a decision a
+  // collaborator's edit left with a paragraph after its reading must still be built, its reading
+  // kept.
+  for (const name of ['ask', 'decision'] as const) {
+    const built = schema.nodes[name].createChecked({ blockId: 'b1' }, [paragraph('Which day?'), reading, paragraph('An afterthought.')]);
+    assert(built.childCount === 3 && built.child(1).type.name === 'reading', `${name} = ${built.toString()}`);
+  }
+  // What it may hold is still the block group and its readings, so no inline node.
+  assert(thrownBy(() => schema.nodes.decision.createChecked({ blockId: 'd1' }, [schema.text('loose')])) !== undefined, 'a decision holding text was built');
+});
+
+await test('a command and a paste refuse a shaped pointer or an ask of another issue than the document\'s', async () => {
+  const documentRef = 'dispatch://CORE-1/spec';
+  const proof = await createHeadlessProof({ blockSchema: readingSchema });
+  const { schema } = proof;
+  const doc = schema.nodes.doc.create(null, [
+    schema.nodes.decision.create({ blockId: 'd1' }, schema.nodes.paragraph.create({ blockId: 'p1' }, schema.text('We ship.'))),
+  ]);
+  const commandsFor = () => {
+    let state = EditorState.create({ schema, doc });
+    const commands = createTypedBlockCommands({
+      blockSchema: readingSchema,
+      documentRef,
+      getState: () => state,
+      dispatch: (tr) => {
+        state = state.apply(tr);
+      },
+    });
+    return { commands, state: () => state };
+  };
+  const own = commandsFor();
+  assert(own.commands.setBlockAttributes('d1', { shaped: ['dispatch://CORE-1/artifact/notes-md#b-x'], from_ask: askAddress }), 'a pointer and an ask of the document\'s issue were not set');
+  for (const [attrs, word] of [
+    [{ shaped: ['dispatch://CORE-2/spec#b-x'] }, 'CORE-2'],
+    [{ from_ask: 'dispatch://CORE-2/ask/a1' }, 'CORE-2'],
+  ] as const) {
+    const { commands, state } = commandsFor();
+    const error = thrownBy(() => commands.setBlockAttributes('d1', attrs));
+    assert(error !== undefined && error.message.includes(word) && error.message.includes('CORE-1'), `${JSON.stringify(attrs)}: ${error?.message}`);
+    assert(state().doc.eq(doc), `the refused ${JSON.stringify(attrs)} changed the document`);
+  }
+  const rule = typedBlockSpec(readingSchema.types[2], undefined, 5, { documentRef }).parseDOM![0] as { getAttrs: (dom: HTMLElement) => Record<string, unknown> | false | null };
+  assert(rule.getAttrs(section({ 'data-proof-block-attr-shaped': 'dispatch://CORE-1/spec#b-x' })) !== false, 'a pasted pointer of the document\'s issue was refused');
+  assert(rule.getAttrs(section({ 'data-proof-block-attr-shaped': 'dispatch://CORE-2/spec#b-x' })) === false, 'a pasted pointer of another issue was read as the typed block');
+  assert(rule.getAttrs(section({ 'data-proof-block-attr-from_ask': 'dispatch://CORE-2/ask/a1' })) === false, 'a pasted ask of another issue was read as the typed block');
+  assert(rule.getAttrs(section({ 'data-proof-block-attr-from_ask': `${askAddress}#b-q1` })) === false, 'a pasted part of an ask was read as the typed block');
+});
+
+await test('a plan task command takes or refuses each attribute row of the shared table, and only a block[] attribute is a parent', async () => {
+  const proof = await createHeadlessProof({ blockSchema: planTaskSchema });
+  let state = EditorState.create({ schema: proof.schema, doc: proof.parseMarkdown(':::plan_task{#t2}\nDo it.\n:::\n') });
+  const commands = createTypedBlockCommands({ blockSchema: planTaskSchema, getState: () => state, dispatch: (tr) => { state = state.apply(tr); } });
+  const rows = DISPATCH_BLOCK_POINTER_VALUES.filter((row) => row.attribute !== undefined);
+  assert(rows.length > 0, "the shared table holds no row of an attribute's own rule");
+  for (const { attribute, value, ok, why, problem } of rows) {
+    const pointers = value === '' ? [] : value.split(' ');
+    if (ok) {
+      assert(commands.setBlockAttributes('t2', { [attribute!]: pointers }), `${why}: the command refused it`);
+    } else {
+      const error = thrownBy(() => commands.setBlockAttributes('t2', { [attribute!]: pointers }));
+      assert(error !== undefined && (problem === undefined || error.message.includes(problem)), `${why}: the command answered ${error?.message}`);
+    }
+  }
+  for (const kind of ['string', 'string[]'] as const) {
+    const refused = { version: 1, types: [{ name: 'plan_task', content: 'paragraph+', render: 'host', attributes: { parent: { kind } } }] };
+    const invalid = thrownBy(() => validateBlockSchema(refused as unknown as BlockSchema));
+    assert(invalid?.message.includes('places a block in its tree, so it must be a block[] attribute') === true, `a ${kind} parent: ${invalid?.message}`);
+  }
 });

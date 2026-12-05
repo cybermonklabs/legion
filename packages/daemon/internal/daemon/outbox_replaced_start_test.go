@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -30,7 +31,7 @@ import (
 // left behind, so the state showed a working tree with a quiet worker; the claim was never given
 // the phase's new entry, so every completion its worker reported was refused
 // HANDOFF_STALE_ENTRY, as a completion of an entry behind the one the phase is on
-// (api/handoff.go's staleEntry); and no restart cured it, because the record a restart rebuilds
+// (intake.StaleEntry); and no restart cured it, because the record a restart rebuilds
 // the claim from carries that same row. Only a start under a row of its own did — an operator's
 // retry of the phase's worker.
 //
@@ -48,6 +49,7 @@ import (
 // (record.Store.EnqueueStart): the start then finishes without giving the worker anything,
 // which this test reads at the claim's pending task.
 func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
+	t.Parallel()
 	const firstTask, nextTask = "Implement the plan.", "Implement it again. Reason: the checks went red."
 	const firstEntry, nextEntry int64 = 1, 2
 	ctx := context.Background()
@@ -94,7 +96,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	// way the engine writes one (workflow.Engine.started), both in its own transaction.
 	next := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: nextTask, Entry: nextEntry}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
 			Entry: nextEntry, EntryTask: nextTask, EntryRaisedAt: clock}); err != nil {
 			return err

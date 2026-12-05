@@ -27,31 +27,28 @@
  *  (`e2e/harness-listeners.ts`). */
 
 import type { ChildProcess } from "node:child_process";
-import {
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type PipedRunning, Supervisor } from "./local-instance-support";
+import {
+  type PipedRunning,
+  Supervisor,
+  startCheck,
+  startRefusal,
+  type WatchedOutput,
+  watchOutput,
+} from "./local-instance-support";
 
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
-/** How many of a process's last lines a refusal quotes. */
-const tailLines = 20;
 /** How long a port keeper may take to hold its port. */
 const keeperBootMs = 30_000;
 
@@ -95,86 +92,45 @@ export interface HarnessOptions {
   readonly signal?: AbortSignal;
 }
 
-interface Watched extends HarnessProcess {
+interface Watched extends HarnessProcess, WatchedOutput {
   /** The port on its listening line, once the line has been read. */
   readonly reported: () => number | undefined;
-  /** Its last lines of output. */
-  readonly tail: readonly string[];
 }
 
-/** Copies the process's output to `logDir` or this process's stderr, and reads each line for the
- *  listener's report. */
+/** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and reads
+ *  each line for the listener's report. */
 function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
-  const file = log === undefined ? undefined : createWriteStream(log);
-  const tail: string[] = [];
   let port: number | undefined;
-  const see = (line: string) => {
-    tail.push(line);
-    if (tail.length > tailLines) tail.shift();
+  const output = watchOutput(running, log, (line) => {
     const match = port === undefined ? listener.report.exec(line) : null;
     if (match !== null) port = Number(match[1]);
-  };
-  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, which is what finds the listener's reported port. The
-  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
-  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
-  const pump = async (stream: Readable) => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const { child } = running;
-  // Both streams write the one file, so it ends only once the process has closed both.
-  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(
-    () => new Promise<void>((resolve) => (file === undefined ? resolve() : file.end(resolve)))
-  );
-  return { child, drained, listener, log, reported: () => port, tail };
+  });
+  return { ...output, listener, reported: () => port };
 }
 
 /** The refusal for a listener that did not come up, quoting its last lines. An explicitly set port
  *  it could not bind is named as such. */
 function refusal(watched: Watched, given: number, what: string): Error {
-  const { listener, log, tail } = watched;
-  const lines = tail.join("\n");
-  const inUse = given !== 0 && /EADDRINUSE|address already in use/.test(lines);
+  const { listener, tail } = watched;
+  const inUse = given !== 0 && /EADDRINUSE|address already in use/.test(tail.join("\n"));
   const head = inUse
     ? `${listener.name} cannot listen on ${harnessVariables[listener.key]}=${given}: address already in use`
     : `${listener.name} ${what}`;
-  const where = log === undefined ? "" : ` (${log})`;
-  return new Error(
-    `The Dispatch e2e harness cannot start: ${head}${where}. Its last lines:\n${lines}`
-  );
+  return startRefusal(watched, head);
 }
 
 /** Waits for the listener's report and, for a listener with a health path, for that path to
  *  answer 200, and returns the port it serves on. It fails as soon as the process exits, so a
  *  server whose build failed is reported at once rather than when the wait runs out. */
 async function serving(watched: Watched, given: number, supervisor: Supervisor): Promise<number> {
-  const { child, listener } = watched;
-  const deadline = Date.now() + listener.bootMs;
-  const check = async (waitingFor: string) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      // The last lines are the reason; let the output reach the tail first.
-      await Promise.race([watched.drained, sleep(1000)]);
-      throw refusal(watched, given, `exited ${child.exitCode ?? child.signalCode} ${waitingFor}`);
-    }
-    if (Date.now() > deadline) {
-      throw refusal(watched, given, `did not ${waitingFor} within ${listener.bootMs / 1000} s`);
-    }
-    await supervisor.untilInterrupted(sleep(100));
-  };
+  const { listener } = watched;
+  const check = startCheck(watched, supervisor, listener.bootMs, (reason) =>
+    refusal(watched, given, reason)
+  );
   let port = watched.reported();
   while (port === undefined) {
-    await check("before it reported its port");
+    await check("before it reported its port", "report its port");
     port = watched.reported();
   }
   if (listener.health === undefined) return port;
@@ -189,7 +145,7 @@ async function serving(watched: Watched, given: number, supervisor: Supervisor):
       if (supervisor.signal.aborted) throw error;
       // not answering yet
     }
-    await check(`answer 200 at ${url}`);
+    await check(`before it answered 200 at ${url}`, `answer 200 at ${url}`);
   }
 }
 

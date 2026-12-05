@@ -3,12 +3,10 @@ package gcp
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
 	"regexp"
-	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -180,14 +178,20 @@ type ClusteredNatsHubArgs struct {
 	RouteAuthorization *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
 	// The session listener the hub runs as a workload of its own, declared outside the tailnet
 	// entry: with tailnet the entry's hosts forward the Tailscale Service's port 9020 to it, as
-	// they do to tailnet.listener, and its render is tailnet.listener's; without tailnet it is
-	// reached inside the cluster alone, by the pods of listener.clientNamespaces. The hub runs one
+	// they do to tailnet.listener, and its render is tailnet.listener's but for the listener
+	// container's token check, which this listener always carries and tailnet.listener carries
+	// only with clientNamespaces (clusteredHubListenerCredentialFor); without tailnet it is reached
+	// inside the cluster alone, by the pods of listener.clientNamespaces. The hub runs one
 	// listener, so this and tailnet.listener are refused together.
 	Listener *ClusteredHubListenerArgs `pulumi:"listener,optional"`
 	// The hub's tailnet entry: a Tailscale Service serving NATS and the session listener.
 	Tailnet *ClusteredHubTailnetArgs `pulumi:"tailnet,optional"`
-	// The tailnet auth key the tailnet hosts join with: required with tailnet, refused without.
+	// The tailnet auth key the tailnet hosts join with: with tailnet, it or tailnetIdentity, exactly
+	// one; refused without.
 	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	// The federated identity the tailnet hosts join with in place of tailnetAuthKey: with tailnet,
+	// it or tailnetAuthKey, exactly one; refused without.
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 }
 
 // ClusteredHubTailnetArgs are the hub's tailnet entry: the Tailscale Service svc:<serviceName>,
@@ -212,22 +216,40 @@ func (t *ClusteredHubTailnetArgs) Annotate(a infer.Annotator) {
 
 // ClusteredHubListenerArgs are the session listener the hub runs as a workload of its own, which
 // the tailnet hosts forward the Tailscale Service's port 9020 to and the pods of
-// clientNamespaces reach at its cluster Service: its image, its machine id, the public key of its
-// NATS user's seed, and the existing Kubernetes Secret in the hub's namespace, and the key in it,
-// holding that seed, which the component mounts by reference and never reads. The hub renders
-// the listener's user itself, named after the machine id and granted core.ListenerPermissions
-// for it, as gcp:NatsHub renders its own listener's. Declared as the hub's own listener input, or
-// with clientNamespaces, the listener requires a credential of every caller (oidcIssuer,
-// oidcAudience, oidcAccounts); a tailnet.listener without clientNamespaces serves the tailnet
-// hosts with none, as it always has.
+// clientNamespaces reach at its cluster Service: its image, its machine id, and the NATS identity
+// it connects with, one of two. In the seeded mode, natsAudience unset, that is the public key of
+// its NATS user's seed, and the existing Kubernetes Secret in the hub's namespace, and the key in
+// it, holding that seed, which the component mounts by reference and never reads; the hub renders
+// the listener's user itself, named after the machine id and granted core.ListenerPermissions for
+// it, as gcp:NatsHub renders its own listener's. In the token mode, natsAudience set beside
+// authCallout, it is a projected token of the listener's own ServiceAccount for natsAudience,
+// which the auth service admits it by: the hub renders no user for the listener and mounts no
+// Secret. Declared as the hub's own listener input, or with clientNamespaces, the listener
+// requires a credential of every caller (oidcIssuer, oidcAudience, oidcAccounts); a
+// tailnet.listener without clientNamespaces serves the tailnet hosts with none, as it always has.
 type ClusteredHubListenerArgs struct {
 	Image string `pulumi:"image"` // pinned: <name>@sha256:<digest>
 	// The listener's machine id: tailnet.serviceName by default with tailnet, and required
-	// without it.
-	MachineID      *string `pulumi:"machineId,optional"`
-	NKey           string  `pulumi:"nkey"` // the seed's public key; never the seed
-	SeedSecretName string  `pulumi:"seedSecretName"`
-	SeedSecretKey  string  `pulumi:"seedSecretKey"`
+	// without it. In the seeded mode it names the listener's NATS user, so a dotted one is refused;
+	// in the token mode it names no user, so a dotted one is taken, and one holding a space, '*',
+	// '>', '/', '=' or a control character, or the id '-', which no BROKER_NATS_SERVICES entry can
+	// name, is refused.
+	MachineID *string `pulumi:"machineId,optional"`
+	// The seeded mode's NATS user: the seed's public key, never the seed, and the Secret in the
+	// hub's namespace, and the key in it, holding the seed. Each is required without natsAudience
+	// and refused beside it.
+	NKey           string `pulumi:"nkey,optional"`
+	SeedSecretName string `pulumi:"seedSecretName,optional"`
+	SeedSecretKey  string `pulumi:"seedSecretKey,optional"`
+	// The token mode: the audience of the projected ServiceAccount token the listener presents to
+	// the auth service as its NATS credential, from the file NATS_SERVICE_TOKEN_FILE names. It is
+	// the broker's BROKER_NATS_K8S_AUDIENCE, whose BROKER_NATS_SERVICES lists the listener's
+	// account, system:serviceaccount:<namespace>:<name>-listener, as a listener of its machine id.
+	// Refused without authCallout, beside nkey, seedSecretName or seedSecretKey, holding whitespace
+	// or a control character anywhere (the broker trims its own audience, so one with leading or
+	// trailing whitespace would never verify), and equal to oidcAudience or oidcIssuer. Unset, the
+	// listener runs in the seeded mode, as it always has.
+	NatsAudience string `pulumi:"natsAudience,optional"`
 	// The namespaces whose pods reach the listener's port at its cluster Service,
 	// <name>-listener.<namespace>.svc.cluster.local, which the listener then serves beside the
 	// tailnet hosts: none when unset, and at least one without tailnet, where no tailnet host
@@ -264,6 +286,16 @@ type ClusteredHubListenerArgs struct {
 	// limit: 500m and 1Gi by default.
 	Cpu    *string `pulumi:"cpu,optional"`
 	Memory *string `pulumi:"memory,optional"`
+	// How the listener names the JetStream consumers it creates, ENVOY_CONSUMER_NAMES: "fixed" or
+	// "fresh". Unset renders no variable, and the listener runs fixed; any other value is refused
+	// (core.CheckConsumerNames). The listener reads it only at its start, so a change rolls its pod.
+	ConsumerNames string `pulumi:"consumerNames,optional"`
+	// The writer hold's update rule (heldReplacement): true recreates the listener's Deployment,
+	// so its old pod stops before the new one starts, and lets the apply finish without waiting for
+	// the new pod, whose startup probe cannot pass while the hold refuses its NATS connection. Unset
+	// or false, the Deployment rolls, the new pod surged in before the old one stops, and the apply
+	// waits for it, as it always has.
+	ReplaceUnderHold bool `pulumi:"replaceUnderHold,optional"`
 }
 
 // Annotate names the type gcp:ClusteredHubListener in the schema, for the reason NATSUserArgs's
@@ -335,10 +367,14 @@ type clusteredHubSettings struct {
 	// sessionNKey is the session user's public key, "" without a session user: the hub pods'
 	// no-auth-user annotation, which rolls them when it changes (clusteredHubNoAuthUserAnnotation).
 	sessionNKey string
-	// calloutDigest is the hex SHA-256 of auth.conf's callout lines, the auth_callout block and the
-	// ping lines (core.Authorization.CalloutLines), "" without authCallout: the hub pods'
-	// auth-callout annotation, which rolls them when it changes (clusteredHubAuthCalloutAnnotation).
+	// calloutDigest is the hex SHA-256 of auth.conf's callout lines, the auth_callout block, the
+	// ping lines and, beside privateProjects, the server tag (core.Authorization.CalloutLines), ""
+	// without authCallout: the hub pods' auth-callout annotation, which rolls them when it changes
+	// (clusteredHubAuthCalloutAnnotation).
 	calloutDigest string
+	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
+	// beside it (newClusteredHubKubernetes).
+	privateProjects bool
 	// route is the resolved route credential, nil without routeAuthorization.
 	route    *clusteredHubRoute
 	tailnet  *clusteredHubTailnet
@@ -365,6 +401,7 @@ type clusteredHubTailnet struct {
 	tags                        []string
 	replicas                    int
 	tailscaleImage              string
+	identity                    *TailnetIdentityArgs
 	natsURL, envoyURL           string
 }
 
@@ -414,7 +451,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 			return
 		}
 		fields = append(fields, field{path + ".image", l.Image},
-			field{path + ".seedSecretName", l.SeedSecretName}, field{path + ".seedSecretKey", l.SeedSecretKey})
+			field{path + ".seedSecretName", l.SeedSecretName}, field{path + ".seedSecretKey", l.SeedSecretKey},
+			field{path + ".natsAudience", l.NatsAudience})
 		opt(path+".machineId", l.MachineID)
 		opt(path+".cpu", l.Cpu)
 		opt(path+".memory", l.Memory)
@@ -422,6 +460,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		list(path+".allowedHosts", l.AllowedHosts)
 		fields = append(fields, field{path + ".oidcIssuer", l.OidcIssuer}, field{path + ".oidcAudience", l.OidcAudience})
 		list(path+".oidcAccounts", l.OidcAccounts)
+		fields = append(fields, field{path + ".consumerNames", l.ConsumerNames})
 	}
 	listener("listener", args.Listener)
 	if t := args.Tailnet; t != nil {
@@ -429,6 +468,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 			field{"tailnet.tailscaleImage", t.TailscaleImage})
 		list("tailnet.tags", t.Tags)
 		listener("tailnet.listener", t.Listener)
+	}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		fields = append(fields, f)
 	}
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
@@ -442,10 +484,12 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 }
 
 // newClusteredHubSettings validates args and renders what the plain inputs alone decide. Every
-// refusal is a core.InputError naming the input, a seed in any plain string input first.
+// refusal is a core.InputError naming the input, a seed in any plain string input first. Beside
+// privateProjects a session listener in the token mode that serves /v1 with no credential is
+// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is.
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
-		return clusteredHubSettings{}, core.InputErrorf(input, "%w", core.SeedRefusal(input))
+		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
 	if args.Kubeconfig == nil {
 		return clusteredHubSettings{}, core.InputErrorf("kubeconfig", "kubeconfig is required: the hub builds its own Kubernetes provider from it")
@@ -521,15 +565,13 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if args.PrivateProjects && len(s.monitorNamespaces) > 0 {
 		return clusteredHubSettings{}, monitorBesidePrivateProjects(s.monitorNamespaces)
 	}
+	s.privateProjects = args.PrivateProjects
 	if s.route, err = newClusteredHubRoute(args.RouteAuthorization, s.namespace); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	listenerArgs, listenerPath, err := clusteredHubListenerArgs(args)
 	if err != nil {
 		return clusteredHubSettings{}, err
-	}
-	if args.AuthCallout != nil && listenerArgs != nil {
-		return clusteredHubSettings{}, listenerBesideCallout(listenerPath)
 	}
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
@@ -538,12 +580,15 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
+		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
+	}
 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
 	if err != nil {
-		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath)
+		return clusteredHubSettings{}, err
 	}
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
-		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath)
+		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
 	if args.SessionUser != nil {
 		s.sessionNKey = args.SessionUser.NKey
@@ -567,6 +612,22 @@ func monitorBesidePrivateProjects(namespaces []string) error {
 	return core.InputErrorf("monitorNamespaces", "monitorNamespaces and privateProjects: nats-server's monitoring port, 8222, answers /connz, /subsz and /jsz with no authentication, "+
 		"naming the subjects, connections and consumers of every client, a private project's among them, to every pod of %q; "+
 		"leave monitorNamespaces empty: the kubelet's probes, the exporter in each pod, kubectl port-forward and exec, and Managed Prometheus need none of it", namespaces)
+}
+
+// openListenerBesidePrivateProjects refuses privateProjects beside a session listener in the token
+// mode that requires no credential on /v1: a tailnet.listener with no clientNamespaces
+// (clusteredHubListenerCredentialFor), which renders ENVOY_API_ALLOW_UNAUTHENTICATED
+// (clusteredHubListenerEnv). Its /v1 serves the sessions and messages of every project, a private
+// project's among them, to every caller that reaches it with no credential at all, and what keeps
+// it to the tailnet hosts is its NetworkPolicy alone, as the monitoring port's reach is
+// (monitorBesidePrivateProjects). A token-mode listener that requires a credential of every
+// caller, the hub's own listener input or a tailnet.listener with clientNamespaces, is accepted.
+// The seeded listener is core's to refuse beside privateProjects, for the user whose seed the hub
+// stores, so this refusal reads the token mode alone.
+func openListenerBesidePrivateProjects() error {
+	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
+		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
+		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
 }
 
 // hubSizing resolves each hub pod's volume (diskSizeGb), JetStream's file store within it
@@ -751,9 +812,10 @@ func checkNamespaces(input string, namespaces []string) error {
 	return nil
 }
 
-// newClusteredHubTailnet resolves the tailnet entry: nil without tailnet, where tailnetAuthKey,
-// which only the tailnet hosts use, is refused. Its session listener, which its hosts forward the
-// Tailscale Service's port 9020 to, is resolved apart, wherever it is declared
+// newClusteredHubTailnet resolves the tailnet entry: nil without tailnet, where tailnetAuthKey and
+// tailnetIdentity, which only the tailnet hosts use, are refused; with it, exactly one of the two,
+// and the identity's fields judged (checkTailnetIdentity). Its session listener, which its hosts
+// forward the Tailscale Service's port 9020 to, is resolved apart, wherever it is declared
 // (newClusteredHubListenerSettings).
 func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, error) {
 	t := args.Tailnet
@@ -761,10 +823,19 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 		if args.TailnetAuthKey != nil {
 			return nil, core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is given without tailnet, the only part of the hub that joins the tailnet")
 		}
+		if args.TailnetIdentity != nil {
+			return nil, core.InputErrorf("tailnetIdentity", "tailnetIdentity is given without tailnet, the only part of the hub that joins the tailnet")
+		}
 		return nil, nil
 	}
-	if args.TailnetAuthKey == nil {
-		return nil, core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is required with tailnet: the tailnet hosts join the tailnet with it")
+	if args.TailnetAuthKey == nil && args.TailnetIdentity == nil {
+		return nil, core.InputErrorf("tailnetAuthKey", "tailnet requires exactly one of tailnetAuthKey and tailnetIdentity")
+	}
+	if args.TailnetAuthKey != nil && args.TailnetIdentity != nil {
+		return nil, core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be given with tailnet")
+	}
+	if err := checkTailnetIdentity(args.TailnetIdentity); err != nil {
+		return nil, err
 	}
 	if !hostnameRule.MatchString(t.ServiceName) {
 		return nil, core.InputErrorf("tailnet.serviceName", "tailnet.serviceName %q must match %s", t.ServiceName, hostnameRule)
@@ -786,6 +857,7 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 		tags:           t.Tags,
 		replicas:       defaultClusteredHubTailnetReplicas,
 		tailscaleImage: t.TailscaleImage,
+		identity:       args.TailnetIdentity,
 	}
 	if t.Replicas != nil {
 		if *t.Replicas < minClusteredHubTailnetReplicas {
@@ -800,26 +872,6 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 	tailnet.natsURL = fmt.Sprintf("nats://%s:%d", host, natsPort)
 	tailnet.envoyURL = fmt.Sprintf("http://%s:%d", host, core.DefaultListenerPort)
 	return tailnet, nil
-}
-
-// authorizationRefusal is a refusal of the users' rendering as a core.InputError: core's refusal of
-// the callout names the hub's input authCallout (calloutRefusal); any other that already is passes
-// unchanged; any other names the input its message starts with, as authorization and core name a
-// user (users[<i>], the listener, the session user or its noAuthUser). The listener is named by
-// listenerPath, where it is declared: listener or tailnet.listener.
-func authorizationRefusal(err error, listenerPath string) error {
-	err = calloutRefusal(err)
-	var input *core.InputError
-	if errors.As(err, &input) {
-		return err
-	}
-	switch message := err.Error(); {
-	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
-		return &core.InputError{Input: "sessionUser", Err: err}
-	case strings.HasPrefix(message, "listener") && listenerPath != "":
-		return &core.InputError{Input: listenerPath, Err: err}
-	}
-	return &core.InputError{Input: "users", Err: err}
 }
 
 // NewClusteredNatsHub registers a clustered hub. It refuses a seed in its name, then every invalid

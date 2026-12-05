@@ -135,7 +135,7 @@ func (w *spawnWatch) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime
 }
 
 // refusingLaunchWrites is the store refusing the next refuse writes of a claim written launching,
-// which is the write of a launch's try (launchNow), and taking every other write, the admission's
+// which is the write of a launch's try (launchTries), and taking every other write, the admission's
 // included: AdmitClaim is memStore's own, which writes through memStore.PutClaim.
 type refusingLaunchWrites struct {
 	*memStore
@@ -186,7 +186,7 @@ func (r *byIDRig) slept() []time.Duration {
 }
 
 // launchWrite is the first claim write that records a process at generation: the write of the
-// launch that started it (launchNow).
+// launch that started it (launchTries).
 func (r *byIDRig) launchWrite(generation uint64) (Claim, bool) {
 	for _, c := range r.store.history() {
 		if c.Generation == generation && c.Locator != nil {
@@ -259,8 +259,8 @@ func (r *byIDRig) wantNoSpawnWhileRecorded() {
 	}
 }
 
-// wantLost is the one forget the workflow was told of, of cause: the issue, its architect and the
-// controller each hear of a forgotten session once.
+// wantLost is the one forget the workflow was told of, of cause: the issue and its architect each
+// hear of a forgotten session once.
 func (r *byIDRig) wantLost(cause SessionLoss) lostReport {
 	r.t.Helper()
 	if len(r.lost) != 1 || r.lost[0].cause != cause {
@@ -339,13 +339,13 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		}}},
 		{"the operator's retry of a failed claim", []path{{
 			claim:   byIDClaim(StateFailed, 3),
-			trigger: func(r *byIDRig) { r.must(RequestOperatorRetry{Claim: testToken}) },
+			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}) },
 		}}},
 		{"the resume of a suspended claim", []path{
 			{
 				name:    "the operator's resume",
 				claim:   byIDClaim(StateSuspended, 3),
-				trigger: func(r *byIDRig) { r.must(RequestResume{Claim: testToken}) },
+				trigger: func(r *byIDRig) { r.must(RequestResume{Claim: testToken, By: SuspendedByOperator}) },
 			},
 			{
 				name:  "the resume by rule",
@@ -523,10 +523,12 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 	r.wantBudgets(Budgets{})
 }
 
-// The forget is told once, at the forget and before the fresh agent's spawn, so a first fresh spawn
-// that fails still leaves the issue, its architect and the controller told. The spawn's failure is
-// the one charge, as any refused start's is, and the retry's spawn is built with the same cause, so
-// the agent that does start is told in its own prompt that it does not continue the session.
+// The forget is told once, by the launch's next claim write, so a first fresh spawn that fails
+// still leaves the issue, its architect and the controller told: the retry's launching write is
+// the first to record the forget, and it is told once that write lands, before the retry's own
+// Spawn, never before a write that could be refused (afterRecord.lost). The spawn's failure is the
+// one charge, as any refused start's is, and the retry's spawn is built with the same cause, so the
+// agent that does start is told in its own prompt that it does not continue the session.
 func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T) {
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -540,8 +542,8 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 	if len(starts) != 3 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" || starts[2].Method != "Spawn" {
 		t.Fatalf("the launch made %s; want a Resume of session %s by its id, the fresh Spawn the runtime refused, and its retry", startsText(starts), idSession)
 	}
-	if lost := r.wantLost(SessionLossGone); lost.spawns != 0 {
-		t.Errorf("the forget was told after %d Spawns; want it told at the forget, before the fresh agent's first Spawn", lost.spawns)
+	if lost := r.wantLost(SessionLossGone); lost.spawns != 1 {
+		t.Errorf("the forget was told after %d Spawns; want it told at the retry's launching write, after the fresh Spawn the runtime refused and before its retry", lost.spawns)
 	}
 	built := r.specs.last(t)
 	if built.Generation != starts[2].Spec.Generation {
@@ -573,13 +575,13 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 	r.wantState(StateRegistered)
 
 	r.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	r.must(RequestForgetSession{Claim: testToken, Session: newSession})
+	r.must(RequestForgetSession{Claim: testToken, Session: newSession, By: SuspendedByOperator})
 	if c := r.claim(); c.Abandoned.Session != newSession || c.Session != "" || c.SessionFile != "" {
 		t.Fatalf("the claim abandoned %q and records session %q and file %q after the operator's forget; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, newSession)
 	}
 	from := len(r.rt.Calls())
-	r.must(RequestResume{Claim: testToken})
+	r.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -704,7 +706,7 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				err := r.handle(RequestResume{Claim: testToken})
+				err := r.handle(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 				wantRefusedResume(t, r.harness, err)
 				if want := "legion claims forget-session --claim " + string(testToken); !strings.Contains(err.Error(), want) {

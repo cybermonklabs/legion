@@ -32,6 +32,25 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	return readElement(e, readLiveText, 1, false)
 }
 
+// ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
+// apply's own view of the document (crdt.ApplyView), for the document's apply check
+// (crdt.WithApplyCheck), which runs under the document's write lock: ReadForRendering reads each
+// text through ygo's ToDelta, which takes that lock and so deadlocks there. view.TextDelta answers
+// what ToDelta answers and takes no lock, and the rest of the walk - an element's children, its
+// name and its attribute values - takes none either. Like ReadForRendering it makes no copy of
+// the document's values, so the caller renders the tree and drops it before the check returns.
+func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+	return readDocument(frag, viewTextReader(view), false)
+}
+
+// viewTextReader reads a text through view's delta of it (crdt.ApplyView.TextDelta), which is the
+// delta readLiveText reads through ToDelta, taken without the document's lock.
+func viewTextReader(view *crdt.ApplyView) textReader {
+	return func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+		return textNodesOfDelta(view.TextDelta(&text.YText), copyAttrs)
+	}
+}
+
 // ReadUnshared is Read for a document no other goroutine reads or writes for the whole of the
 // call - its caller either holds the only reference to the document or holds the lock every
 // reader and writer of it takes. The tree is the caller's own, as Read's is (ownedValue). It
@@ -77,6 +96,9 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
+// readDocument is what every read of a whole fragment into a tree does: Read, ReadForRendering,
+// ReadUnshared, ReadInTransaction, ReadInView, and a write's read of the document it starts from
+// (heldInFragment).
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
 	children, err := readChildren(frag, readText, 1, copyAttrs)
 	if err != nil {
@@ -139,7 +161,6 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	return n, nil
 }
 
-// textNodesOfDelta is the text node of each insert in delta (deltaTextNode).
 func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
 	for _, d := range delta {
@@ -155,9 +176,6 @@ func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// deltaTextNode is the text node of insert, a text delta's insert, carrying a mark for each of
-// attributes, the formatting it is inserted under; a node without marks has nil Marks. Only a
-// string makes a text node: any other embed is outside the schema.
 func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Node, error) {
 	s, ok := insert.(string)
 	if !ok {
@@ -273,8 +291,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// treeAttrs is attrs, a live element's attributes, as the tree holds them: the value liveNulls
-// writes for a null attribute is null. It maps attrs in place.
 func treeAttrs(nodeName string, attrs map[string]any) Attrs {
 	for name, value := range liveNulls[nodeName] {
 		if attrs[name] == value {

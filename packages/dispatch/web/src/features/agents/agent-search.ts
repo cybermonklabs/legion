@@ -1,9 +1,14 @@
-import { useCallback, useMemo } from "react";
-
+import { useMemo } from "react";
 import type { Agent, InboxRow } from "../../api/types";
-import { useCappedSearchParam } from "../../lib/query-param";
-import { AGENTS_MACHINE_PARAM } from "../refs/routes";
-import type { AgentGroup } from "./agent-groups";
+import {
+  type AddressSpec,
+  type AddressValues,
+  cappedTextParam,
+  commaListParam,
+  fieldsAddress,
+  useAddressFields,
+} from "../../lib/page-address";
+import { AGENT_GROUPS, type AgentGroup } from "./agent-groups";
 
 /**
  * What narrows the agent list: any number of groups, machines and roles, and a free-text
@@ -17,44 +22,87 @@ export interface AgentFilters {
   readonly search: string;
 }
 
-/** The page's two URL-backed filter fields, each through the same capped, history-`replace`d
- *  hook `useIssueFilters` uses: the free-text query (`?q=`) and the machines (`?machine=`).
- *  `groups` and `roles` stay plain component state, as `role` was before this box. Both
- *  parameters live here rather than in the page, so the control around them can be rebuilt
- *  without moving them. */
-export function useAgentSearch(): readonly [string, (next: string) => void] {
-  return useCappedSearchParam("q");
+/** The page's whole narrowing as the address spells it: the free-text query (`?q=`), and the
+ *  groups, machines and roles each as one comma-separated parameter (`?group=`, `?machine=`,
+ *  `?role=`). A link from another page reaches them through `agentsAddress`, below: a machine's
+ *  page links to that machine's sessions, and a `dispatch://role/<token>` reference opens the
+ *  page narrowed to its role (`features/refs/routes.ts`). Every one of them is absent while
+ *  nothing is picked, so a plain `/agents` is the page as it opens and unticking the last value
+ *  does not bring the filter back on reload. A module-level constant, since its identity is what
+ *  `useAddressFields` memoizes on. */
+const AGENT_FILTER_SPEC = {
+  group: commaListParam(),
+  machine: commaListParam(),
+  q: cappedTextParam(),
+  role: commaListParam(),
+} satisfies AddressSpec;
+
+/** The parameters a change of the narrowing writes, each under its name in `AGENT_FILTER_SPEC`.
+ *  A field `changed` leaves out writes nothing, so its parameter stays as it stands. */
+function addressFields(
+  changed: Partial<AgentFilters>
+): Partial<AddressValues<typeof AGENT_FILTER_SPEC>> {
+  const written: Partial<AddressValues<typeof AGENT_FILTER_SPEC>> = {};
+  if (changed.groups !== undefined) written.group = changed.groups;
+  if (changed.machines !== undefined) written.machine = changed.machines;
+  if (changed.roles !== undefined) written.role = changed.roles;
+  if (changed.search !== undefined) written.q = changed.search;
+  return written;
 }
 
-/** One frozen empty list, so an address naming no machine gives the page the same value every
- *  render rather than new filter state. */
-const NO_MACHINES: readonly string[] = [];
+/** The Agents page narrowed by `narrowing` (`/agents?machine=<host>` for one machine's
+ *  sessions): the link another page sends a reader here by. It is written through the page's
+ *  own grammar and the field names `useAgentFilters`'s setter writes, so it is the address that
+ *  setter writes from a plain `/agents` for the same narrowing, encoded the same way. Every
+ *  machine name and every role has its link whole, at any length, since a list is never cut.
+ *  `null` where the grammar cannot carry the narrowing whole (`fieldsAddress`): a search past
+ *  `SEARCH_QUERY_MAX`, which `?q=` cuts, or an empty name in a list. The caller draws no link. */
+export function agentsAddress(narrowing: Partial<AgentFilters>): string | null {
+  return fieldsAddress("/agents", AGENT_FILTER_SPEC, addressFields(narrowing));
+}
+
+/** One frozen empty list, so an address naming no value of a filter gives the page the same
+ *  value every render rather than new filter state. */
+const NONE: readonly string[] = [];
 
 /**
- * The machine filter, which is the address's own `?machine=` rather than part of `?q=`: the
- * free-text query matches the directory as well as the machine, so `?q=<host>` would also find
- * a session whose directory holds the machine's name, while `/machines/<machine>`'s link to
- * `/agents?machine=<host>` must name exactly the sessions on that machine.
+ * The page's whole narrowing, read from the address and written back to it (R5: this page's
+ * narrowing goes through `lib/page-address.ts` alone). All four fields live here rather than in
+ * the page, so the control around them can be rebuilt without moving them.
  *
- * The control is a multi-select, so the parameter carries the picked machines as a
- * comma-separated list: `?machine=relay-1` is the one machine that link has always meant, and
- * two picked machines read `?machine=relay-1,relay-2`. Unticking the last one deletes the
- * parameter, so a reload does not bring the filter back.
+ * The machines are the address's own `?machine=` rather than part of `?q=`: the free-text query
+ * matches the directory as well as the machine, so `?q=<host>` would also find a session whose
+ * directory holds the machine's name, while `/machines/<machine>`'s link to
+ * `/agents?machine=<host>` must name exactly the sessions on that machine. Each control is a
+ * multi-select, so its parameter carries the picked values as a comma-separated list:
+ * `?machine=relay-1` is the one machine that link has always meant, and two picked machines
+ * read `?machine=relay-1,relay-2`.
+ *
+ * A group the address names that this build does not know is dropped, and the groups are read
+ * back in the one order the page draws them in, whatever order they were ticked in.
+ *
+ * The setter takes the fields that changed and writes those alone: each caller hands it only
+ * the field its control moves. `q` is cut at `SEARCH_QUERY_MAX` when written, so a write of all
+ * four would cut a longer search a link carried as soon as an unrelated control moved. The
+ * three lists are written whole; the page refuses a pick that would take one past that bound
+ * (`AgentFilterBar`).
  */
-export function useAgentMachines(): readonly [
-  readonly string[],
-  (next: readonly string[]) => void,
+export function useAgentFilters(): readonly [
+  AgentFilters,
+  (changed: Partial<AgentFilters>) => void,
 ] {
-  const [value, setValue] = useCappedSearchParam(AGENTS_MACHINE_PARAM);
-  const machines = useMemo(() => {
-    const picked = value.split(",").filter((machine) => machine !== "");
-    return picked.length === 0 ? NO_MACHINES : picked;
-  }, [value]);
-  const setMachines = useCallback(
-    (next: readonly string[]) => setValue(next.join(",")),
-    [setValue]
+  const [values, set] = useAddressFields(AGENT_FILTER_SPEC);
+  const filters = useMemo<AgentFilters>(
+    () => ({
+      groups: AGENT_GROUPS.filter((group) => values.group.includes(group)),
+      machines: values.machine.length === 0 ? NONE : values.machine,
+      roles: values.role.length === 0 ? NONE : values.role,
+      search: values.q,
+    }),
+    [values]
   );
-  return [machines, setMachines] as const;
+  const setFilters = (changed: Partial<AgentFilters>) => set(addressFields(changed));
+  return [filters, setFilters] as const;
 }
 
 /** Every word `search` names, lowercased; an empty query has none. The page splits this once per
@@ -101,32 +149,38 @@ export function matchesFilters(
 }
 
 /**
- * The machines and roles the filter control offers: the ones the live sessions occupy, and every
- * machine the filter already names wherever no live session reports it.
+ * The machines and roles the filter control offers: the ones the live sessions occupy, and
+ * every machine and every role the filter already names wherever no live session reports it.
  *
  * That last one is the whole of this rule. `?machine=` can name a host nothing live reports —
  * an old link, a machine whose sessions have ended, or `/machines/<machine>`'s own "Agents on
  * this machine" link, which that page shows even when it draws nothing. The list is then
  * honestly empty, which is the filter doing its job; but with the live hosts alone for options
- * the control would offer no row for the picked machine, read as though nothing were picked
+ * the control would offer no row for a picked machine, read as though nothing were picked
  * while every row was hidden, and leave the reader nothing to untick — the one control that
  * seems to show the filter could not clear it. Offering the picked machines keeps the control
  * showing the filter in force, so a stale option can never hide every agent with no way back.
+ * `?role=` is the same: a `dispatch://role/<token>` reference opens this page on a role whose
+ * holder may have stopped, and the picked roles are offered for that reason.
+ *
+ * So the page passes these two lists to the control as they come back, with nothing added
+ * after: what is picked is already in them.
  */
 export function filterOptions(
   agents: readonly Agent[],
-  machines: readonly string[]
+  machines: readonly string[],
+  roles: readonly string[]
 ): {
   machines: string[];
   roles: string[];
 } {
   const hosts = new Set<string>(machines.filter((machine) => machine !== ""));
-  const roles = new Set<string>();
+  const held = new Set<string>(roles.filter((role) => role !== ""));
   for (const agent of agents) {
     if (agent.host !== "") hosts.add(agent.host);
-    for (const role of agent.roles ?? []) roles.add(role);
+    for (const role of agent.roles ?? []) held.add(role);
   }
-  return { machines: [...hosts].sort(), roles: [...roles].sort() };
+  return { machines: [...hosts].sort(), roles: [...held].sort() };
 }
 
 /** Every issue key an OPEN ask by each session names, keyed by session id - the search box's

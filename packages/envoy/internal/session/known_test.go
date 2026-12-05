@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -79,14 +80,17 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 // TouchWithin moves a record's last_seen and keeps its content; a session the store knows nothing
 // of writes nothing.
 func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
-	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
+	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
+	// through knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first, _ := known.Get("ses_touch")
-	clock = clock.Add(KnownSessionRefreshAge + time.Minute)
+	clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
 	if err := known.TouchWithin(context.Background(), "ses_touch"); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
@@ -94,8 +98,8 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	if !ok {
 		t.Fatal("the touched record is gone")
 	}
-	if moved.LastSeen != clock.UnixMilli() || moved.LastSeen == first.LastSeen {
-		t.Errorf("last_seen = %d, want the clock's %d (was %d)", moved.LastSeen, clock.UnixMilli(), first.LastSeen)
+	if moved.LastSeen != clock.Now().UnixMilli() || moved.LastSeen == first.LastSeen {
+		t.Errorf("last_seen = %d, want the clock's %d (was %d)", moved.LastSeen, clock.Now().UnixMilli(), first.LastSeen)
 	}
 	if !slices.Equal(moved.Topics, topics) {
 		t.Errorf("topics = %v, want the record's own %v", moved.Topics, topics)
@@ -106,6 +110,91 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	if _, ok := known.Get("ses_unknown"); ok {
 		t.Error("a touch of a session with no record wrote one")
 	}
+}
+
+// A record a newer build wrote carries a key this build does not name, and each rewrite of it
+// through this build keeps that key with its value (KnownSessions.unknown): the registration's
+// (RecordRegistrationWithin, the admission's branch of writeWithin), the interest change's
+// (RecordWithin) and the clean stop's (TouchWithin) alike. Every listener pod writes the records
+// of the sessions it serves, so during a roll pods of two builds take turns writing one session's
+// record, and a rewrite that dropped the newer build's field would take it from that build's
+// readers until its own next write.
+func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
+	clock := time.Now()
+	known := openKnown(t, func() time.Time { return clock })
+	const sessionID = "ses_newer_build"
+	const field, value = "newer_build_field", `{"kept":["by","both"]}`
+	kv := watchHandle(known)
+	// storeNewer puts the record as a newer build writes it, its own field among the others, and
+	// waits for the store's copy to hold that write.
+	storeNewer := func(title string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
+			sessionID, title, clock.UnixMilli(), field, value)
+		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
+			t.Fatalf("put the newer build's record: %v", err)
+		}
+		awaitKnown(t, 5*time.Second, "the store's copy held the newer build's record", func() bool {
+			record, ok := known.Get(sessionID)
+			return ok && record.Title == title
+		})
+	}
+	// requireKept reads the record the rewrite stored, from the bucket, and fails unless the
+	// rewrite stored it (its last_seen is the rewrite's) and kept the newer build's key with its
+	// value.
+	requireKept := func(rewrite string) {
+		t.Helper()
+		entry, err := kv.Get(sessionID)
+		if err != nil {
+			t.Fatalf("read the record %s stored: %v", rewrite, err)
+		}
+		var stored map[string]json.RawMessage
+		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+			t.Fatalf("the record %s stored is no JSON object: %v: %s", rewrite, err, entry.Value())
+		}
+		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.UnixMilli()) {
+			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.UnixMilli(), entry.Value())
+		}
+		got, ok := stored[field]
+		if !ok {
+			t.Fatalf("%s dropped the newer build's key %q from the record: %s", rewrite, field, entry.Value())
+		}
+		if string(got) != value {
+			t.Fatalf("%s rewrote the newer build's key %q as %s, want %s", rewrite, field, got, value)
+		}
+	}
+
+	storeNewer("written by a newer build")
+	clock = clock.Add(time.Second)
+	if err := register(t, known, KnownSession{
+		SessionID:    sessionID,
+		Title:        "registered through this build",
+		Capabilities: []string{"aside"},
+		Topics:       []string{"notifications.team.newer"},
+		Principal:    "ada@example.com",
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	requireKept("RecordRegistrationWithin")
+
+	storeNewer("written by a newer build again")
+	clock = clock.Add(time.Second)
+	if err := known.RecordWithin(context.Background(), KnownSession{
+		SessionID:    sessionID,
+		Title:        "its topics changed through this build",
+		Capabilities: []string{"aside"},
+		Topics:       []string{"notifications.team.newer"},
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	requireKept("RecordWithin")
+
+	storeNewer("written by a newer build once more")
+	clock = clock.Add(time.Second)
+	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	requireKept("TouchWithin")
 }
 
 // observedKnown is openKnown with the store's watcher feeding its cache through a holdingCache, so
@@ -151,8 +240,11 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 // record is past the retention here before the bucket's TTL removes it. Get and MatchEach answer no
 // such record, and it costs its memory until the next sweep.
 func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
-	clock := time.Now()
-	known, cache := observedKnown(t, func() time.Time { return clock })
+	// The store's sweeper reads the clock on its own goroutine, in its marker pass every
+	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
+	// through knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known, cache := observedKnown(t, clock.Now)
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
 	if err := known.RecordWithin(context.Background(), KnownSession{
@@ -169,7 +261,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 			return false
 		}
 	})
-	clock = clock.Add(KnownSessionRetention + time.Hour)
+	clock.set(clock.Now().Add(KnownSessionRetention + time.Hour))
 	if _, ok := known.Get("ses_old"); ok {
 		t.Error("Get answered a record older than the retention")
 	}
@@ -239,6 +331,42 @@ func knownBucketGrant() []string {
 		"$JS.API.CONSUMER.CREATE." + stream + ".>",
 		"$JS.API.CONSUMER.DELETE." + stream + ".>",
 		"$JS.FC." + stream + ".>",
+	}
+}
+
+// An attempt to open the bucket while nats.go reconnects the connection fails as
+// bus.ErrReconnecting, and the start's one WARN names the reconnect. nats.go refuses the bucket's
+// lookup then before it sends anything, with words of its own
+// (`nats: key-value requires at least server version 2.6.2`), since a reconnecting connection
+// reports no server version, and those words name no reconnect.
+func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
+	srv, uri := testnats.Start(t)
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	srv.Stop(t)
+	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
+		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
+	}
+
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1); !errors.Is(err, bus.ErrReconnecting) {
+		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
+	}
+
+	logs := &lockedWriter{}
+	known, err := OpenKnownSessions(t.Context(), client.Conn,
+		WithKnownSessionReplicas(1),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		// The retry waits an hour, so the start's own attempt is the one the WARN reports.
+		withKnownSessionRetry(time.Hour, time.Hour))
+	if err != nil {
+		t.Fatalf("open the store while NATS reconnects: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+	if warned := logs.Lines("the known-session bucket is not open"); !strings.Contains(warned, "bus: NATS is reconnecting") {
+		t.Fatalf("the start's WARN reads %q, want it to name the reconnect: bus: NATS is reconnecting", warned)
 	}
 }
 
@@ -1016,8 +1144,9 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 
 // knownSessionMemoryBound is what the records, their revision fence and the subject index of
 // 100,000 sessions may cost in memory. Each session here carries its agent subject, which no other
-// session shares, and one of ten team topics, which is the shape the store holds in production:
-// one unique pattern per session plus a handful of shared ones. The measurement on this machine
+// session shares, one of ten team topics, and the principal it registered as, one of ten, which is
+// the shape the store holds in production: one unique pattern per session plus a handful of shared
+// ones, and a few principals that many sessions share. The measurement on this machine
 // (linux/amd64, go1.27), over the watcher's copy (kvwatch.Copy), was 89,710,800 bytes, 85.6 MiB,
 // 897 bytes a record. The bound is 128 MiB: room for the allocator's own slack and for a Go
 // release that grows a map's header, while still failing a change that makes a record or an index
@@ -1043,6 +1172,7 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 			Capabilities: []string{"aside"},
 			Topics:       []string{"notifications.agent." + sessionID, fmt.Sprintf("notifications.team.squad-%d", i%10)},
 			LastSeen:     now,
+			Principal:    fmt.Sprintf("person-%d@example.com", i%10),
 		})
 		if err != nil {
 			t.Fatalf("encode %s: %v", sessionID, err)

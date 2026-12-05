@@ -17,11 +17,12 @@ import (
 // module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
-// hooks' (api.testHookLockNamespace, "HOOK") and the hashtext of a name (the dependency and
-// repository-mapping locks), none of which is this value, so an owner lock never waits on one of
-// those whatever its owner hashes to. It is exported, with LockKey, so a test reads an owner's lock
-// out of pg_locks by the keys this file takes it with rather than by spelling them again
-// (api/files_test.go).
+// hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
+// (api.personMarksLockNamespace, "MARK"), the boot's repository rename pass's
+// (repoRenameLockNamespace, "RNAM") and the hashtext of a name (the dependency locks), none of
+// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
+// file takes it with rather than by spelling them again (api/files_test.go).
 const OwnerLockNamespace int32 = 0x4F574E52
 
 // OwnerLockGateNamespace and OwnerLockGateKey are the two keys of the owner lock gate ("OWNG", 0),
@@ -67,22 +68,19 @@ const OwnerLockProtocol = 1
 //
 // OwnerLockMarkWindow covers an earlier build's boot from its dashboard publish, the arrival its
 // boot makes first, to its registration, which then keeps it in the fleet. Every step of that
-// boot is bounded at 30 to 60 seconds and its admission at 20, but SeedRepoProjects is not, so the
-// mark holds an hour; an earlier build whose boot takes longer than that from its publish to its
-// registration is not in the fleet from the hour's end until it registers. The migration stamps
-// the mark too, at the newest dashboard_builds row an earlier build wrote when that is within the
-// hour (it spells the hour again), so an earlier boot whose publish came before the migration is
-// covered as one after it is.
+// boot is bounded at 30 to 60 seconds and its admission at 20, but the boot seed an earlier build
+// runs is not, so the mark holds an hour; an earlier build whose boot takes longer than that from
+// its publish to its registration is not in the fleet from the hour's end until it registers. The
+// migration stamps the mark too, at the newest dashboard_builds row an earlier build wrote when
+// that is within the hour (it spells the hour again), so an earlier boot whose publish came before
+// the migration is covered as one after it is.
 var (
 	OwnerLockLegacyWindow = 10 * time.Minute
 	OwnerLockMarkWindow   = time.Hour
 )
 
-// OwnerKind names what owns a collaboration: an issue, a document no issue owns (a project
-// document, keyed by the artifact's id), or a project.
 type OwnerKind string
 
-// The owner kinds, each the prefix of its owners' lock keys.
 const (
 	OwnerIssue    OwnerKind = "issue"
 	OwnerArtifact OwnerKind = "artifact"
@@ -97,19 +95,15 @@ const (
 // that build takes them, and no cycle forms between the two.
 var ownerRowKinds = []OwnerKind{OwnerArtifact, OwnerIssue, OwnerProject}
 
-// Owner is one owner whose lock a write transaction takes.
 type Owner struct {
 	Kind OwnerKind
 	Key  string
 }
 
-// IssueOwner is the issue key's owner.
 func IssueOwner(key string) Owner { return Owner{Kind: OwnerIssue, Key: key} }
 
-// ArtifactOwner is the owner of a document no issue owns: the artifact itself.
 func ArtifactOwner(id string) Owner { return Owner{Kind: OwnerArtifact, Key: id} }
 
-// ProjectOwner is the project key's owner.
 func ProjectOwner(key string) Owner { return Owner{Kind: OwnerProject, Key: key} }
 
 // OwnerOf is the owner of a row that names the issue it belongs to, the document it belongs to, or
@@ -215,8 +209,6 @@ type ownerLockLevel struct {
 // clause in one statement. These and the write phase's events.lockEventOwner are the only
 // statements of this module that lock an owner row.
 var (
-	// ownerLockExclusive is every writer's (LockOwner, LockOwners, LockOwnersAndRead): the rows
-	// `for no key update`.
 	ownerLockExclusive = &ownerLockLevel{
 		statement: ownersLock,
 		rowLocks: map[OwnerKind]string{
@@ -225,7 +217,6 @@ var (
 			OwnerProject:  ownerRowsProjects + " for no key update",
 		},
 	}
-	// ownerLockShared is the Inbox's (LockOwnersShared): the rows `for share`.
 	ownerLockShared = &ownerLockLevel{
 		statement: ownersLockShared,
 		rowLocks: map[OwnerKind]string{
@@ -235,8 +226,6 @@ var (
 		},
 		named: " for share",
 	}
-	// ownerLockTry is a background pass's (TryLockOwners): each owner's lock tried, and the rows
-	// `for no key update skip locked`.
 	ownerLockTry = &ownerLockLevel{
 		statement: ownersTryLock,
 		rowLocks: map[OwnerKind]string{
@@ -249,7 +238,6 @@ var (
 	}
 )
 
-// failed is err, the failure of level's owner lock statement for owners, naming what it locked.
 func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 	if len(owners) == 1 {
 		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)
@@ -301,9 +289,6 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 	return held, legacy, nil
 }
 
-// ownerLockMode is which owner lock a transaction of this process took, by its fleet read
-// (public.owner_lock_fleet, the owner lock statements above). Its zero value, which String names
-// unknown, is a process that has taken no owner lock yet.
 type ownerLockMode int32
 
 const (
@@ -523,14 +508,12 @@ func lockKeys(owners []Owner) []string {
 	return keys
 }
 
-// ownerRowLock is one statement of lockOwnerRows: the rows of one kind of owner, and their keys.
 type ownerRowLock struct {
 	kind      OwnerKind
 	statement string
 	keys      []string
 }
 
-// failed is err, the failure of the row lock's statement, naming the rows it locked.
 func (l ownerRowLock) failed(err error) error {
 	return fmt.Errorf("lock %s rows %v: %w", l.kind, l.keys, err)
 }

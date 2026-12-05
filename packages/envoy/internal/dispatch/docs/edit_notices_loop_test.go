@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -12,15 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // newEditNoticeSweeper is a second document service on database that only sweeps, as another
 // process's would: given a traced store, every statement its loop makes is counted apart from the
-// settlements the test drives through its own service.
-func newEditNoticeSweeper(t *testing.T, database *store.Store) *Service {
+// settlements the test drives through its own service. Its lines, its loop's lease lines among
+// them, go to logger (Deps.Logger), or where the default logger points when logger is nil.
+func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), ServerURL: "https://dispatch.example", Settle: time.Hour})
-	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service
 }
 
@@ -34,7 +37,7 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 		defer close(done)
 		run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		select {
 		case <-done:
@@ -58,7 +61,7 @@ func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 		defer close(done)
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		<-done
 	})
@@ -75,6 +78,7 @@ func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 // replaced: no sweep on a timer and no lease attempt. Its pass asks to run again at the hour-off
 // notice's due time, the one timer it keeps.
 func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	held := createIssueDocument(t, database, 1, "Held.")
@@ -88,7 +92,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	}
 	counter := &storetest.StatementCounter{}
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	sweeper := newEditNoticeSweeper(t, counted)
+	sweeper := newEditNoticeSweeper(t, counted, nil)
 	leases := excerptLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
 
@@ -112,6 +116,9 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 // loop had no due time before the edit, so only the wake can have scheduled the sweep that sends
 // it. The sweep here starts passes 200 ms apart, not five seconds.
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
+	// Not parallel: it holds the notice to going at the end of its 3 s quiet window, within the
+	// sweep's 200 ms gap and a second, and among the package's parallel tests it went 2.24 s late
+	// (envoy-go-docs-finalizers job 137379091221).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	const quiet = 3 * time.Second
@@ -122,7 +129,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	wake := startEditNoticeHub(t, service.store)
 	counter := &storetest.StatementCounter{}
 	counted := &store.Store{Pool: storetest.Traced(t, service.store.Pool, counter, nil)}
-	sweeper := newEditNoticeSweeper(t, counted)
+	sweeper := newEditNoticeSweeper(t, counted, nil)
 	leases := excerptLeases(t, counted)
 	schedule := editNoticeSchedule{minGap: 200 * time.Millisecond}
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.runEditNotices(ctx, leases, wake, schedule) })
@@ -172,15 +179,16 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 // keeps trying, every gap plus up to a tenth, until a sweep of its own runs, and that sweep sends
 // the due notice: the other process's pass may have read before it was due.
 func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	document := createIssueDocument(t, database, 1, "First.")
 	addPersonsVersion(t, database, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
-	logs := captureLogs(t)
+	logs, logger := testLogger(slog.LevelInfo)
 	leases := excerptLeases(t, database)
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
 	go func() {
-		held <- duty.Exclusive(context.Background(), leases, editNoticeLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(context.Background(), logger, leases, editNoticeLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
@@ -191,12 +199,12 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 		t.Fatal("the other caller never took the edit-notices lease")
 	}
 
-	sweeper := newEditNoticeSweeper(t, database)
+	sweeper := newEditNoticeSweeper(t, database, logger)
 	runEditNoticeLoop(t, func(ctx context.Context) {
 		sweeper.runEditNotices(ctx, leases, nil, editNoticeSchedule{minGap: 100 * time.Millisecond})
 	})
 	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
-		return countExcerptLeaseLines(logs, "dispatch duty: leased pass skipped", editNoticeLease) >= 2
+		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease) >= 2
 	})
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))

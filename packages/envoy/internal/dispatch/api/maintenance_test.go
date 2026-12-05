@@ -7,30 +7,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// maintenanceTestInterval is the pace both runners keep here, far shorter than the server's
-// minute so a handful of periods passes inside one test.
-const maintenanceTestInterval = 300 * time.Millisecond
-
 // keySweep is the statement a pass of the key sweep is recognised by (sweepRequestKeys).
 const keySweep = "delete from request_keys"
-
-// startOfPeriodAfterNext is the start of the period after the one running now, as duty.Exclusive
-// buckets a tick's due time (periodBoundary: Unix nanoseconds less their remainder).
-func startOfPeriodAfterNext(interval time.Duration) time.Time {
-	ns := time.Now().UnixNano()
-	return time.Unix(0, ns-ns%interval.Nanoseconds()).Add(interval)
-}
 
 // Two envoy-dispatch processes run the maintenance sweep on one database, each on a pool of its
 // own (storetest.SecondProcess, as a second process has). The keys past their window and the
 // deliveries a dead process owed need one pass per period across the two, not one per process:
-// each pass records its period under the lease (duty.RunLeased), so the other process's tick
-// inside a period already served makes no statement of its own.
+// each pass records its period under the lease (duty.RunLeasedOn), so the other process's tick
+// inside a period already served makes no statement of its own. Both runners tick at the
+// server's own period on one fake clock, which the test moves a period at a time once both have
+// armed their tick, and the passes are counted once both have armed the next one: each runner
+// arms its next tick only once its tick before it has returned, its pass or its refusal included.
 func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	recorders := make([]*storetest.StatementRecorder, 0, 2)
@@ -53,31 +47,28 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		}
 		return nil
 	}
-	runners := make([]func(context.Context), 0, 2)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
 	for _, process := range []*store.Store{database, second} {
 		recorder := &storetest.StatementRecorder{}
 		pool := storetest.Traced(t, process.Pool, recorder, nil)
 		leases := sweepLeases(t, &store.Store{Pool: pool})
 		recorders = append(recorders, recorder)
-		runners = append(runners, func(ctx context.Context) {
-			RunMaintenanceSweep(ctx, pool, maintenanceTestInterval, leases, resume)
+		runSweep(t, func(ctx context.Context) {
+			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases, resume)
 		})
 	}
 
-	// Both runners start a quarter of a period past a boundary, so every tick of both falls well
-	// inside one bucket rather than straddling two: this row is about the two processes' ticks
-	// inside one period, not about which bucket a tick landed in.
-	started := startOfPeriodAfterNext(maintenanceTestInterval).Add(maintenanceTestInterval / 4)
-	time.Sleep(time.Until(started))
-	for _, run := range runners {
-		runSweep(t, run)
-	}
-
-	const passes = 6
-	waitUntil(t, 30*time.Second, "six completed passes across the two runners", func() bool { return resumes.Load() >= passes })
-	if elapsed, least := time.Since(started), (passes-1)*maintenanceTestInterval; elapsed < least {
-		t.Fatalf("%d passes over %v across the two runners; one pass per period of %v takes at least %v: both processes are sweeping every period",
-			resumes.Load(), elapsed, maintenanceTestInterval, least)
+	const periods = 6
+	for period := int64(1); period <= periods; period++ {
+		due := start.Add(time.Duration(period) * MaintenanceSweepInterval)
+		fake.AwaitArmedCountAt(t, "both runners' ticks of period "+fmt.Sprint(period), due, 2)
+		fake.Set(due)
+		fake.AwaitArmedCountAt(t, "both runners' ticks after period "+fmt.Sprint(period), due.Add(MaintenanceSweepInterval), 2)
+		if got := resumes.Load(); got != period {
+			t.Fatalf("%d passes across the two runners after %d periods of %v: one pass per period, want %d (more is both processes sweeping one period, fewer a period nobody swept)",
+				got, period, MaintenanceSweepInterval, period)
+		}
 	}
 	if message := unpaired.Load(); message != nil {
 		t.Fatal(*message)

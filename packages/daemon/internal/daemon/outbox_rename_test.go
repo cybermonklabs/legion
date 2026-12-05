@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -182,6 +183,7 @@ func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 // (adoptIdentity), hand it the recorded repository and leave the owner to it. With no pair
 // configured the same record is minted for sjawhar, as it always was.
 func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes(t *testing.T) {
+	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,6 +206,28 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 	}
 }
 
+// A role the deployment defines commits as the bot of the App its github_app setting names: the
+// checker, set to implement, commits as the implement App's bot and the critic, which names
+// review, as the review App's. A role nothing defines gets no identity: its identity is
+// appauth.ErrRoleNotDefined.
+func TestTheGitIdentityOfADeploymentRoleIsItsAppsBot(t *testing.T) {
+	t.Parallel()
+	recorded := ghrepo.MustParse("sjawhar/legion")
+	tc := transferStates[0]
+	owner := ghrepo.MustParse(tc.want).Owner()
+	apps := appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+	w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames), deployed: apps}
+	for role, app := range map[claim.Role]string{"checker": "implement", "critic": "review"} {
+		want := runtime.GitIdentity{Name: "legion-" + app + "[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
+		if got, err := w.identity(context.Background(), role, recorded); err != nil || got != want {
+			t.Errorf("the identity of %s = %+v, %v; want %+v", role, got, err, want)
+		}
+	}
+	if got, err := w.identity(context.Background(), "ghost", recorded); !errors.Is(err, appauth.ErrRoleNotDefined) {
+		t.Errorf("the identity of ghost = %+v, %v; want an error that is appauth.ErrRoleNotDefined", got, err)
+	}
+}
+
 // The branch of a tree recorded before its repository's transfer is created on the repository
 // GitHub holds it under now: the record keeps sjawhar/legion, and both calls the create costs —
 // the read of the base branch's ref and the create of the issue's own — are addressed at
@@ -213,6 +237,7 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 // branch created under the name the repository moved away from is created nowhere and every
 // role of the tree would push to a branch that does not exist.
 func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes(t *testing.T) {
+	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	for _, tc := range transferStates {

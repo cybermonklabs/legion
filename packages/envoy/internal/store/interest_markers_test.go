@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -13,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,7 +46,8 @@ func captureJSONLogs(t *testing.T) func() []map[string]any {
 }
 
 // collectorOf is the collector StartInterestMarkerCollector runs, without its ticker, so a test
-// drives its passes one at a time.
+// drives its passes one at a time, and without its purge age (interestMarkerPurgeAge), so the
+// markers a test seeds, seconds old, are collected at once. A row on the purge age sets one.
 func collectorOf(registry *Registry) *interestMarkerCollector {
 	return &interestMarkerCollector{registry: registry, log: registry.logger(), scanIdle: kvwatch.ScanIdleTimeout}
 }
@@ -78,13 +82,23 @@ func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext
 	return js, kv
 }
 
+// liveRowUpdatedAt is the update time each row these cases store names. A row the registry writes
+// names its key, a machine and the time of its write (boundInterest), so every reader takes it as
+// its key's row; no case here reads a row's age.
+const liveRowUpdatedAt = "1700000000000"
+
+// liveRow is the row stored under key for a session these cases seed, as the registry writes it.
+func liveRow(key string) string {
+	return `{"session_id":"` + key + `","machine_id":"m1","updated_at":` + liveRowUpdatedAt + `}`
+}
+
 // seedMarkers leaves count delete markers in kv, one per key that no longer exists: what the
 // interest reaper leaves behind for every session that ever died.
 func seedMarkers(t *testing.T, kv natsgo.KeyValue, count int) {
 	t.Helper()
 	for i := range count {
 		key := fmt.Sprintf("ses_gone_%03d", i)
-		if _, err := kv.Put(key, []byte(`{"session_id":"`+key+`"}`)); err != nil {
+		if _, err := kv.Put(key, []byte(liveRow(key))); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 		if err := kv.Delete(key); err != nil {
@@ -93,13 +107,13 @@ func seedMarkers(t *testing.T, kv natsgo.KeyValue, count int) {
 	}
 }
 
-// seedLive puts count live interests in kv and returns each key's revision.
+// seedLive puts count live interests in kv (liveRow) and returns each key's revision.
 func seedLive(t *testing.T, kv natsgo.KeyValue, count int) map[string]uint64 {
 	t.Helper()
 	revisions := map[string]uint64{}
 	for i := range count {
 		key := fmt.Sprintf("ses_live_%03d", i)
-		revision, err := kv.Put(key, []byte(`{"session_id":"`+key+`","machine_id":"m1"}`))
+		revision, err := kv.Put(key, []byte(liveRow(key)))
 		if err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
@@ -199,7 +213,7 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 		if entry.Revision() != revision {
 			t.Fatalf("live key %s is at revision %d after the pass, want its stored %d", key, entry.Revision(), revision)
 		}
-		if want := `{"session_id":"` + key + `","machine_id":"m1"}`; string(entry.Value()) != want {
+		if want := liveRow(key); string(entry.Value()) != want {
 			t.Fatalf("live key %s reads %q after the pass, want %q", key, entry.Value(), want)
 		}
 	}
@@ -232,6 +246,118 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 	}
 }
 
+// A late interest write planned before a delete stays refused while the delete's marker is
+// younger than the purge age (interestMarkerPurgeAge). An interest write is one Update at the
+// revision its plan read (putInterestAt): a plan over a key that held no entry at all writes at 0,
+// which the bucket refuses while the key's newest message is the marker, and takes once the marker
+// is purged, storing again the row the delete removed. Here every live key is written after the
+// marker, so the floor alone would purge it at the first pass. Once the oldest live key's write is
+// the purge age older than the newest, a pass purges the marker after all, shown on an age the row
+// can wait out.
+func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, kv := rawInterestBucket(t, conn)
+	registry := openRegistry(t, conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const key = "ses_late_write"
+	// The plan: the key holds no entry at all, so the write it plans is at revision 0.
+	if _, revision, err := registry.getLatest(ctx, key, readBucket); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
+		t.Fatalf("the plan's read of %s answered revision %d (%v), want no row at all", key, revision, err)
+	}
+	// Before that write lands, another writer stores the row and a delete removes it, and a live
+	// key is written after the delete, so the marker is below the floor.
+	if _, err := kv.Put(key, []byte(`{"session_id":"`+key+`"}`)); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	if err := kv.Delete(key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+	seedLive(t, kv, 1)
+
+	collector := collectorOf(registry)
+	collector.purgeAge = interestMarkerPurgeAge
+	purged, err := collector.pass(js, nil)
+	if err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	late := []byte(`{"session_id":"` + key + `","machine_id":"late"}`)
+	if written, _, err := registry.putInterestAt(ctx, key, Interest{SessionID: key, MachineID: "late"}, late, 0, kvchunk.Layout{}); err != nil || written.Stored {
+		t.Fatalf("the late write of %s planned before its delete answered stored=%v (%v), want it refused: the pass purged %d messages, the delete's marker among them, though it was younger than the purge age (%s), so the row the delete removed is back", key, written.Stored, err, purged, interestMarkerPurgeAge)
+	}
+	if purged != 0 {
+		t.Fatalf("a pass purged %d messages with every marker younger than the purge age, want none", purged)
+	}
+	if _, err := kv.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("%s reads %v after the late write, want its row still deleted", key, err)
+	}
+
+	// An age the row can wait out: once the oldest live key's write is that much older than the
+	// newest, the pass purges the marker below it.
+	collector.purgeAge = 200 * time.Millisecond
+	time.Sleep(2 * collector.purgeAge)
+	if _, err := kv.Put("ses_newer", []byte(`{"session_id":"ses_newer","machine_id":"m1"}`)); err != nil {
+		t.Fatalf("put ses_newer: %v", err)
+	}
+	if purged, err := collector.pass(js, nil); err != nil || purged != 1 {
+		t.Fatalf("a pass whose oldest live key was written %s before the newest purged %d messages (%v), want the one marker", 2*collector.purgeAge, purged, err)
+	}
+	if op, ok := bucketOps(t, kv)[key]; ok {
+		t.Fatalf("%s still has a message (%v) after the pass, want its marker purged", key, op)
+	}
+}
+
+// The collector the listener runs (StartInterestMarkerCollector, cmd/listener's main) holds the
+// purge age (interestMarkerPurgeAge): its first pass, made as it starts, purges no delete marker
+// younger than that age, though every live key was written after the marker, so the floor alone
+// would purge it and a late write planned before the delete would land.
+func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.T) {
+	logs := captureJSONLogs(t)
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, kv := rawInterestBucket(t, conn)
+	const key = "ses_young_marker"
+	if _, err := kv.Put(key, []byte(liveRow(key))); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	if err := kv.Delete(key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+	seedLive(t, kv, 1)
+	registry := openRegistry(t, conn)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return js }, time.Hour)
+	var ended map[string]any
+	for deadline := time.Now().Add(30 * time.Second); ended == nil && time.Now().Before(deadline); {
+		for _, record := range logs() {
+			switch record["msg"] {
+			case "interest marker collection refused", "interest markers collected", "interest marker collection could not purge the bucket":
+				ended = record
+			}
+		}
+		if ended == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the collector never ended after its context")
+	}
+	if ended == nil {
+		t.Fatal("the running collector's first pass logged no end within 30s")
+	}
+	if op, ok := bucketOps(t, kv)[key]; !ok || op != natsgo.KeyValueDelete {
+		t.Fatalf("%s holds %v (a message: %v) after the running collector's first pass, which logged %v: it purged a marker seconds old, younger than the purge age %s", key, op, ok, ended, interestMarkerPurgeAge)
+	}
+	if reason := ended["reason"]; reason != "the oldest live key was written less than the purge age before the newest" {
+		t.Fatalf("the running collector's first pass logged %v, want the refusal for the purge age", ended)
+	}
+}
+
 // A write between the scan and the purge lands above the floor and survives it, whichever write it
 // is: the floor is a sequence the scan already saw, and the bucket only hands out higher ones.
 func TestWritesBetweenTheScanAndThePurgeSurvive(t *testing.T) {
@@ -244,7 +370,7 @@ func TestWritesBetweenTheScanAndThePurgeSurvive(t *testing.T) {
 
 	var added uint64
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
-		revision, err := kv.Put("ses_arrived", []byte(`{"session_id":"ses_arrived","machine_id":"m1"}`))
+		revision, err := kv.Put("ses_arrived", []byte(liveRow("ses_arrived")))
 		if err != nil {
 			t.Fatalf("put ses_arrived between the scan and the purge: %v", err)
 		}
@@ -594,6 +720,7 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	}
 	registry := &Registry{roleKV: roles, now: time.Now, index: newSubjectIndex()}
 	registry.cache = newInterestCopy(registry)
+	registry.chunks = kvchunk.NewChunks(registry.now)
 	registry.roleHolders = newRoleHolderCopy(registry)
 	handle := bus.NewKeyValue(kv, earlyEndKV{KeyValue: interests.WatchHandle(), after: 2}, interests.Streams())
 	registry.watcher = kvwatch.New("interest registry", handle, interestCache{registry}, kvwatch.WithScanIdleTimeout(idle))

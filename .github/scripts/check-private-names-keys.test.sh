@@ -8,8 +8,9 @@
 # which is no private name, passing where a key beside it or inside it is refused; a diff GitHub's
 # REST answer does not hold whole read from git, and one neither holds whole refused as UNKNOWN; a
 # key the same diff also removes carried over; a merge's own diff passed over for the pull
-# request's net diff; a key beside a "_"; a list with terms and no `key:` line refused; and a keys
-# run under no list at all saying it checked nothing.
+# request's net diff; a key beside a "_"; a list with terms and no `key:` line refused; a keys
+# run under no list at all saying it checked nothing; and the count line of a `names` run,
+# which reads the `key:` lines but checks none, saying so.
 #
 # The terms and the project key are placeholders this file and check-private-names-test-lib.sh
 # set, never a real one, and every case is named by a neutral label, since this script's own
@@ -41,12 +42,6 @@ git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$dir" -c user.name=Dev \
     -c user.email=dev@example.com "$@"
 }
-# history_remote: the repository's history as the rule reads it with git, built once: a bare
-# repository at $work/remote/example/repo whose main holds a commit, the commit that adds the
-# cutoff marker and three later commits, with lightweight tags legion-v8.9.9 on the first,
-# legion-v9.0.0, legion-v9.1.0 and legion-v10.0.0 on the later three, and another package's
-# pi-envoy-v20.0.0 beside legion-v9.0.0. The marker commit's id is kept beside the fixture, in
-# $work/history-marker, as it was made; sets marker_sha to it.
 history_remote() {
   local src="$work/history-src" bare="$work/remote/example/repo"
   if [ ! -d "$bare" ]; then
@@ -68,17 +63,20 @@ history_remote() {
   fi
   marker_sha=$(< "$work/history-marker")
 }
-# release <tag> <published at>: the release route's answer for that tag.
 release() { jq -nc --arg tag "$1" --arg at "$2" '{tag_name: $tag, published_at: $at, draft: false}' > "$work/release.$1"; }
-# marker_on_main: the commits route names the marker commit, dated before every release.
 marker_on_main() {
   history_remote
   jq -nc --arg sha "$marker_sha" '[{sha: $sha, commit: {committer: {date: "2026-11-18T00:00:00Z"}}}]' \
     > "$work/cutoff-commits"
 }
-# key_rule_on: the fixtures of an active rule: the marker commit on main, and legion-v9.0.0, the
-# lowest version that contains it, published at cutoff_at; legion-v8.9.9, which does not, and
-# legion-v9.1.0, which does, published later.
+# marker_after <n>: the commits route names n later commits that touch the marker, later-0 to
+# later-<n - 1>, then the marker commit, the oldest; all dated before every release. The history
+# lists 100 a page, so the marker is on its page n / 100 + 1: the second at 100, the third at 200.
+marker_after() {
+  history_remote
+  jq -nc --arg sha "$marker_sha" --argjson n "$1" '[range($n) | {sha: "later-\(.)"}] + [{sha: $sha}]
+    | map(. + {commit: {committer: {date: "2026-11-18T00:00:00Z"}}})' > "$work/cutoff-commits"
+}
 key_rule_on() {
   marker_on_main
   release legion-v8.9.9 2026-11-19T00:00:00Z
@@ -100,8 +98,6 @@ commits() {
   done
   jq -c '{total_commits: length, commits: .}' <<< "$list" > "$work/compare"
 }
-# commit_file <sha> <status> <path> <patch> [total]: the commit route's answer, that one file,
-# its stats.total the file's changes unless a total is given; a patch of "-" is none at all.
 commit_file() {
   local additions
   additions=$(grep -c '^+' <<< "$4" || true)
@@ -110,14 +106,11 @@ commit_file() {
     '{stats: {total: $total}, files: [{filename: $path, status: $status, additions: $additions,
       changes: $additions, patch: (if $patch == "-" then null else $patch end)}]}' > "$work/commit.$1"
 }
-# as_merge <sha>: marks that commit of the compare page a merge, with two parents.
 as_merge() {
   jq -c --arg sha "$1" '.commits |= map(if .sha == $sha then .parents = [{sha: "p1"}, {sha: "p2"}] else . end)' \
     "$work/compare" > "$work/compare.next"
   mv "$work/compare.next" "$work/compare"
 }
-# pr_files <status> <path> <patch> [...]: the pull request's files route, one page holding those
-# files (a patch of "-" is none at all), and the pull request route's totals to match them.
 pr_files() {
   local list='[]' additions
   while [ $# -gt 0 ]; do
@@ -151,10 +144,6 @@ check "asked for the three versions that contain it, a tag with no release yet b
   "$(is "$(release_calls | paste -sd' ')" 'legion-v9.0.0 legion-v9.1.0 legion-v10.0.0')"
 
 echo "case: the cutoff is the lowest legion-v version that contains the marker and has a release"
-# Versions in version order, not text order (legion-v10.0.0 comes last), from git's answer to
-# which tags contain the marker: legion-v8.9.9 does not, and another package's tag is never read.
-# legion-v9.0.0's tag has no release yet, so legion-v9.1.0's is the first, and legion-v10.0.0's is
-# read to check that it was published no earlier.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 marker_on_main
 release legion-v8.9.9 2026-11-19T00:00:00Z
@@ -328,6 +317,81 @@ check "names the line the new commit adds, at its line in the file" \
 check "reads nothing of the commit dated before the cutoff" "$(is "$(contains "$out" 'old-sha')" false)"
 check "and never asks GitHub for its files" "$(is "$(contains "$(< "$work/calls")" 'commits/old-sha')" false)"
 
+echo "case: a commit's date is compared in UTC, whatever offset its committer's clock wrote"
+# GitHub's GraphQL committer { date } keeps the committer's own offset, where the cutoff is in UTC;
+# the script reads committedDate, which is in UTC. The first commit was made 4 hours after the
+# cutoff on a clock 8 hours behind UTC, so its date as written sorts before the cutoff's; the
+# second 2 hours before the cutoff on a clock 8 hours ahead, so its date as written sorts after.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+key_rule_on
+opened_at 2026-11-21T00:00:00Z
+commits west-sha 2026-11-19T20:00:00-08:00 "fix: as $planted_key said" \
+  east-sha 2026-11-20T06:00:00+08:00 "fix: as $planted_key said"
+commit_file west-sha modified docs/notes.md $'@@ -3,0 +4,1 @@\n+new '"$planted_key"' line'
+key_run
+check "fails on the commit made after the cutoff on a clock behind UTC" "$(is "$status" 1)"
+check "names its message" "$(contains "$out" "commit:west-sha:1: $key_refused")"
+check "names the line it adds" "$(contains "$out" "commit:west-sha:docs/notes.md:4: $key_refused")"
+check "reads nothing of the commit made before the cutoff on a clock ahead of UTC" \
+  "$(is "$(contains "$out" 'east-sha')" false)"
+check "and never asks GitHub for its files" "$(is "$(contains "$(< "$work/calls")" 'commits/east-sha')" false)"
+
+echo "case: the marker commit is found past the first page of its history"
+# The marker commit is the oldest that touches the marker, the last listed; here 100 later commits
+# touch it too, so it is on the second page.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+key_rule_on
+marker_after 100
+key_run
+check "the rule is active since the release that holds it" \
+  "$(contains "$out" "^check-pr-text: the issue-key rule is active since legion-v9.0.0, published $cutoff_at\$")"
+check "reads the history's second page by its cursor" \
+  "$(contains "$(< "$work/calls")" '^graphql PrText .*"history":true.*"historyAfter":"1"')"
+echo 1 > "$work/cut.history"
+key_run
+check "a history GitHub lists short of its total exits 1" "$(is "$status" 1)"
+check "names the list and both counts" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API reports 101 commits on main that touch .github/issue-key-cutoff but listed 100")"
+
+echo "case: a history GitHub's GraphQL API counts other than it lists is read again, then refused"
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+opened_after
+echo 1 > "$work/miscount.history"
+key_run
+check "a history counted one short at its first read passes at its second" "$(is "$status" 0)"
+check "says the history is read again, naming both counts" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 0 commits on main that touch .github/issue-key-cutoff but listed 1, so they are read again in 0 s\$")"
+check "the rule is active since the release that holds the marker, as with no miscount" \
+  "$(contains "$out" "^check-pr-text: the issue-key rule is active since legion-v9.0.0, published $cutoff_at\$")"
+echo 3 > "$work/miscount.history"
+key_run
+check "a history counted one short at all three reads exits 1" "$(is "$status" 1)"
+check "the refusal names the history and both counts" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API reports 0 commits on main that touch .github/issue-key-cutoff but listed 1, so not every one can be checked")"
+check "after three reads of the history" "$(is "$(grep -c '^graphql PrText .*"history":true' "$work/calls")" 3)"
+marker_after 100
+echo 2 > "$work/miscount.history"
+key_run
+history_reads=$(grep '^graphql PrText .*"history":true' "$work/calls" || true)
+check "a two-page history counted short at its first read passes at its second" "$(is "$status" 0)"
+check "in four calls that ask for the history, two a read" "$(is "$(wc -l <<< "$history_reads")" 4)"
+check "its second read asks for the history from the first page again" \
+  "$(is "$(contains "$(sed -n 3p <<< "$history_reads")" '"historyAfter"')" false)"
+check "and then for the second page by its cursor" \
+  "$(contains "$(sed -n 4p <<< "$history_reads")" '"historyAfter":"1"')"
+marker_after 200
+echo 1 > "$work/cut.history"
+echo 1 > "$work/miscount.history"
+key_run
+check "a three-page history counted short at its first read and listed short at all three exits 1" \
+  "$(is "$status" 1)"
+check "says the history's first read's counts" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 200 commits on main that touch .github/issue-key-cutoff but listed 100, so they are read again in 0 s\$")"
+check "the refusal names the history and the last read's counts, which differ from the first read's" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API reports 201 commits on main that touch .github/issue-key-cutoff but listed 100, so not every one can be checked")"
+check "and no refusal names the first read's" \
+  "$(is "$(contains "$out" '^::error::.*[^0-9]200[^0-9]')" false)"
+
 echo "case: a path a new commit adds is new text, and a path it only changes is not"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 key_rule_on
@@ -385,8 +449,6 @@ pr_head() {
   git_fixture "$src" push -q --force "$bare" HEAD:refs/pull/7/head
   git_fixture "$src" checkout -q main
 }
-# unpatched_head <content>: a pull request opened after the cutoff whose one commit adds
-# docs/big.md with <content>, a commit GitHub answers with no patch for that file.
 unpatched_head() {
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   key_rule_on
@@ -410,9 +472,6 @@ unpatched_head "$(printf 'line one\nline two')"
 key_run
 check "the same file, clean, passes" "$(is "$status" 0)"
 check "and nothing is UNKNOWN" "$(is "$(contains "$out" 'UNKNOWN')" false)"
-# A section of git's diff that cannot be copied into its entry's patch: a `cat` ahead of the real
-# one on PATH fails for the split's section files alone. The diff git read is then not held whole,
-# so the commit is UNKNOWN and refused, with the cause named, never passed with a key unread.
 fail_dir="$work/failing-cat"
 mkdir -p "$fail_dir"
 # The script's own "$@" and $a are for the fake cat to expand, not this harness.
@@ -425,9 +484,6 @@ PATH="$fail_dir:$PATH" key_run
 check "a section git's diff cannot copy into its entry's patch: exits 2" "$(is "$status" 2)"
 check "says UNKNOWN and names the section it could not copy" \
   "$(contains "$out" "UNKNOWN: GitHub returned no patch for file 1 of commit ${pr_sha:0:12}, and git could not read it either (section 1 of git's diff could not be copied into entry 1's patch)")"
-# A split of git's diff into its sections that fails: an `awk` ahead of the real one on PATH fails
-# for the split alone, the one call handed `dir=<stage>/sections`. The commit is UNKNOWN and
-# refused, with the cause named.
 split_dir="$work/failing-awk"
 mkdir -p "$split_dir"
 # The script's own "$@" and $a are for the fake awk to expand, not this harness.
@@ -536,16 +592,12 @@ check "names that line" "$(contains "$out" "commit:${pr_sha:0:12}:docs/big.md:2:
 typechange_head "$(printf 'line one\nline two')" "docs/$planted_key-link.md"
 key_run
 check "a file whose path holds a key, turned into a symlink, passes: the path is no new text" "$(is "$status" 0)"
-# The typechange's new side is read: a key in the symlink's target, its second section's one added
-# line, is new text.
 typechange_head "$(printf 'line one\nline two')" docs/link.md "$planted_key.md"
 key_run
 check "a symlink whose target holds a key, from a file, fails: its new side is read" "$(is "$status" 1)"
 check "names the link's one line" "$(contains "$out" "commit:${pr_sha:0:12}:docs/link.md:1: $key_refused")"
 
 echo "case: a key the same diff also removes is carried over, not new"
-# carry_commit <status> <path> <patch>: a pull request opened after the cutoff whose one commit is
-# that one file, as GitHub answers it.
 carry_commit() {
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   key_rule_on
@@ -616,8 +668,6 @@ for mark in . ',' ';' :; do
 done
 
 echo "case: a key one commit removes and a later one puts back is carried across the commits"
-# two_commits <first message> <first file> <first patch> <second message> <second file> <second
-# patch>: a pull request opened after the cutoff whose two commits change one file each.
 two_commits() {
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   key_rule_on
@@ -722,8 +772,6 @@ jq --arg base "legion/$key_project-""77" '.base.ref = $base' "$work/pull" > "$wo
 mv "$work/pull.next" "$work/pull"
 key_run
 check "a stacked pull request's merge of its base issue branch: passes" "$(is "$status" 0)"
-# A ref is replaced only where it stands whole: a longer branch that holds the head branch as its
-# start keeps its own key.
 forward_merge "Merge branch legion/$planted_key into legion/$key_project-""12" "legion/$key_project-""12"
 key_run
 check "head legion/<key>-12, a message naming the branch legion/<key>-123: fails" "$(is "$status" 1)"
@@ -731,8 +779,6 @@ check "names the merge's message" "$(contains "$out" "commit:merge-sha:1: $key_r
 forward_merge "Merge main into legion/$key_project-""12" "legion/$key_project-""12"
 key_run
 check "the same head's own forward merge still passes" "$(is "$status" 0)"
-# Only a merge's message has its branches replaced: a branch named exactly a key does not hide that
-# key in a message a person wrote.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order" "$planted_key"
 key_rule_on
 opened_at 2026-11-21T00:00:00Z
@@ -755,8 +801,6 @@ jq '.changed_files = 3001' "$work/pull" > "$work/pull.next" && mv "$work/pull.ne
 key_run
 check "a net diff listed short of the pull request's totals, at a head git cannot fetch, exits 2" "$(is "$status" 2)"
 check "says UNKNOWN for the net diff" "$(contains "$out" 'UNKNOWN: #7 holds 1 merge commit(s), so its net diff is read')"
-# The same short list at a head git can fetch: the net diff is read from git, from where the head
-# leaves main to the head.
 merge_branch
 pr_head docs/notes.md "$(printf 'clean text\nresolved as %s said' "$planted_key")"
 jq --arg head "$pr_sha" '.pull_request.head.sha = $head' "$work/event.json" > "$work/event.next"
@@ -770,9 +814,6 @@ check "names the line git read" "$(contains "$out" "files:docs/notes.md:2: $key_
 check "and nothing is UNKNOWN" "$(is "$(contains "$out" 'UNKNOWN')" false)"
 
 echo "case: a commit dated before the cutoff is read after all when the pull request holds a forward merge"
-# The one exception to "a commit dated before the cutoff is not read": the net diff is the whole
-# pull request's. D1 and D2 are the same branch, opened after the cutoff, whose commit dated
-# before it adds a key line; D2 also holds a clean forward merge after the cutoff.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 key_rule_on
 opened_at 2026-11-21T00:00:00Z
@@ -796,7 +837,9 @@ root=$(fixture key-tree)
 printf 'From before the rule: %s.\n' "$planted_key" > "$root/docs/notes.md"
 run_check_as pull_request "$key_terms" "$root"
 check "a key in a tree file passes the repository scan" "$(is "$status" 0)"
-check "and the scan names the keys it read" "$(contains "$out" 'PRIVATE_NAME_TERMS: 3 terms and 1 issue key read')"
+check "and its count line says the key is read but not checked" \
+  "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms read; 1 issue key not checked: rule 6 runs only with PRIVATE_NAME_RULES=keys$')"
+check "and does not count the key beside the terms it checks" "$(is "$(contains "$out" 'and 1 issue key read')" false)"
 set +e
 out=$(cd "$root" && PRIVATE_NAME_TERMS=$key_terms GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_RULES=keys \
   .github/scripts/check-private-names.sh docs 2>&1)
@@ -804,9 +847,9 @@ status=$?
 set -e
 check "the same file fails a keys run" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" "docs/notes.md:1: $key_refused")"
+check "and the keys run counts the key it checks" \
+  "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms and 1 issue key read$')"
 
-# keys_run_in <root> <terms> [path...]: a keys run of the check from <root> on a merge group,
-# under <terms> as the list.
 keys_run_in() {
   local root=$1 list=$2
   shift 2
@@ -869,15 +912,11 @@ check "warns that no issue key was checked" \
 check "and its last line says it checked none" \
   "$(contains "${out##*$'\n'}" '^check-private-names: no issue key was checked: PRIVATE_NAME_TERMS is unset or empty')"
 check "and never that no text names a key" "$(is "$(contains "$out" 'no text names an issue key')" false)"
-# A list of key: lines alone holds no term, so the script reads it as an empty list; but it names a
-# project, so a keys run reads that project's keys, and warns of nothing.
 PRIVATE_NAME_RULES=keys run_check_as pull_request "key:$key_project" "$root" docs
 check "a keys run under a list of key: lines alone finds the key: exits 1" "$(is "$status" 1)"
 check "and warns of nothing" "$(is "$(contains "$out" '^::warning::')" false)"
 
 echo "case: no issue key's project reaches a command's arguments"
-# argv_grep (check-private-names-test-lib.sh) logs each pattern a grep is handed on its command
-# line. The key is in a path and in a file, so the keys run searches both and masks the path.
 root=$(fixture key-argv)
 printf 'Tracked as %s.\n' "$planted_key" > "$root/docs/notes.md"
 mkdir -p "$root/docs/$planted_key"

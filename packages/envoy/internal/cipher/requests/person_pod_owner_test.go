@@ -49,7 +49,7 @@ func samisBoxAndPod(t *testing.T) (m *Machine, pod string, podKey *ecdsa.Private
 // request is pending. Only a pending request can be cancelled.
 func askPending(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
+	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" {
 		t.Fatalf("Create(enrollment %s, DEEL_API_KEY) = %+v, %v; want it pending", enr, req, err)
 	}
@@ -90,6 +90,7 @@ func requestState(t *testing.T, m *Machine, id string) string {
 // account to sami, the pod has sami's owner. The pod reads the request of sami's box and cancels
 // it. Sami's box reads the request of the pod.
 func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, podKey, box, boxKey := samisBoxAndPod(t)
 	boxReq := askPending(t, m, box, boxKey)
@@ -123,6 +124,7 @@ func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 // That makes each refusal reachable. Once the entry is back, the pod cancels the request of sami's
 // box. That shows that the setting, and nothing else, refused the pod.
 func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// change applies the setting's change to the map.

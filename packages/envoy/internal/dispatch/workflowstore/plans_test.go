@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -67,6 +68,21 @@ func planText(plan Plan) string {
 		plan.Generation, plan.Source, document, plan.Tasks)
 }
 
+// heldPlan reads plan id back from its node row, the row the read of a project takes it from.
+func heldPlan(t *testing.T, pool *store.Pool, id string) Plan {
+	t.Helper()
+	var attributes []byte
+	if err := pool.QueryRow(context.Background(),
+		`select attributes from workflow_nodes where kind = $1 and id = $2`, KindPlan, id).Scan(&attributes); err != nil {
+		t.Fatalf("read the node of plan %s: %v", id, err)
+	}
+	plan, err := planFrom(id, attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
 // A plan is one node of kind plan, part of its issue by one relation tuple, holding its source, its
 // run and its tasks, each attribute stated by one value tuple.
 func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
@@ -106,70 +122,211 @@ func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	}
 }
 
-// Each field of a plan is written once: a later write of the same id with another generation,
-// another source and other tasks is taken, changes nothing and appends nothing. An owner's plan
-// names its document and version.
-func TestAPlanWriteKeepsTheFirst(t *testing.T) {
+// PlanOfIssue reads the plan an issue holds under an id as the write answered it, and no plan for
+// an id no plan has, nor for the id of another issue's plan.
+func TestPlanOfIssueReadsThePlanItsIssueHolds(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	id, document := uuid.NewString(), uuid.NewString()
-	owner := PlanWrite{
-		ID: id, Issue: "LEG-1", Generation: new(int64(2)), Source: new(PlanSourceOwner),
-		Document: PlanDocument{ArtifactID: document, Version: 3},
-		Tasks:    []PlanTask{{ID: "api", Steps: []string{"implementer", "reviewer:fresh"}}, {ID: "docs", Steps: []string{"implementer"}}},
-	}
-	first := putPlan(t, pool, owner, minute(0))
-	before := wholeLog(t, pool)
+	id := uuid.NewString()
+	written := putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(0))
 
-	again := putPlan(t, pool, defaultPlan(id, "LEG-1", 10), minute(1))
-	if planText(again) != planText(first) {
-		t.Fatalf("a second write answers\n%s\nwant the first\n%s", planText(again), planText(first))
+	held, found, err := PlanOfIssue(context.Background(), pool, "LEG-1", id)
+	if err != nil || !found || planText(held) != planText(written) {
+		t.Fatalf("the read of %s of LEG-1 answers %s (found %t, error %v), want %s", id, planText(held), found, err, planText(written))
 	}
-	if after := wholeLog(t, pool); len(after) != len(before) {
-		t.Fatalf("a second write appended %d tuples, want none", len(after)-len(before))
-	}
-	if first.Generation != 2 || first.Document == nil || *first.Document != (PlanDocument{ArtifactID: document, Version: 3}) || len(first.Tasks) != 2 {
-		t.Fatalf("the owner's plan answers %s, want generation 2 and its document %s at version 3 and two tasks", planText(first), document)
+	for name, read := range map[string]struct{ issue, id string }{
+		"the plan of another issue": {"LEG-2", id},
+		"an id no plan has":         {"LEG-1", uuid.NewString()},
+	} {
+		if held, found, err := PlanOfIssue(context.Background(), pool, read.issue, read.id); err != nil || found {
+			t.Errorf("the read of %s answers %s (found %t, error %v), want no plan", name, planText(held), found, err)
+		}
 	}
 }
 
-// A plan made with the source default holds no document, and a later write of the same id that
-// names the source owner, a document and a version is taken, changes nothing and appends nothing:
-// the write, a second write of the same default plan and the read of the project all answer the
-// default plan with no document.
-func TestADefaultPlanTakesNoDocumentFromALaterWrite(t *testing.T) {
+// The source, the document, the version and the tasks of a plan are one fact. A write of a version
+// above the one the node holds replaces all four in one write, appending a value tuple for each,
+// and a write at or below it changes nothing, appends nothing and answers the node as it stands,
+// whatever generation, source and tasks it names. A default plan, which has no version, counts as
+// version 0. The issue, the project and the generation are each set once, whatever the version.
+// Each write is read back from the node.
+func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	document := uuid.NewString()
+	first := []PlanTask{{ID: "api", Steps: []string{"implementer", "reviewer"}}}
+	second := []PlanTask{{ID: "api", Steps: []string{"implementer", "reviewer:fresh"}}, {ID: "docs", Steps: []string{"implementer"}}}
+	other := []PlanTask{{ID: "docs", Steps: []string{"implementer", "tester"}}}
+
+	owner := func(id string, version int, tasks []PlanTask) PlanWrite {
+		return PlanWrite{
+			ID: id, Issue: "LEG-1", Project: new("LEG"), Generation: new(int64(1)), Source: new(PlanSourceOwner),
+			Document: PlanDocument{ArtifactID: document, Version: version}, Tasks: tasks,
+		}
+	}
+	ownerHeld := func(id string, version int, tasks []PlanTask) Plan {
+		return Plan{ID: id, Issue: "LEG-1", Project: "LEG", Generation: 1, Source: PlanSourceOwner,
+			Document: &PlanDocument{ArtifactID: document, Version: version}, Tasks: tasks}
+	}
+	byDefault := func(id string) PlanWrite {
+		write := defaultPlan(id, "LEG-1", 1)
+		write.Project = new("LEG")
+		return write
+	}
+	defaultHeld := func(id string) Plan {
+		return Plan{ID: id, Issue: "LEG-1", Project: "LEG", Generation: 1, Source: PlanSourceDefault,
+			Tasks: []PlanTask{{ID: "default", Steps: defaultSteps}}}
+	}
+	// planStep is one write of a case and the plan its node holds after it. replaced is whether the
+	// write replaced the fact, appending the four value tuples of the plan it wants; a write after
+	// the first that did not replace it appends nothing.
+	type planStep struct {
+		write    PlanWrite
+		want     Plan
+		replaced bool
+	}
+
+	for name, steps := range map[string]func(id string) []planStep{
+		"version 2 after version 1 replaces the four fields": func(id string) []planStep {
+			return []planStep{
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first)},
+				{write: owner(id, 2, second), want: ownerHeld(id, 2, second), replaced: true},
+			}
+		},
+		"version 1 after version 2 changes nothing": func(id string) []planStep {
+			return []planStep{
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first)},
+				{write: owner(id, 2, second), want: ownerHeld(id, 2, second), replaced: true},
+				{write: owner(id, 1, other), want: ownerHeld(id, 2, second)},
+			}
+		},
+		"the same version again changes nothing, also with other tasks": func(id string) []planStep {
+			return []planStep{
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first)},
+				{write: owner(id, 2, second), want: ownerHeld(id, 2, second), replaced: true},
+				{write: owner(id, 2, second), want: ownerHeld(id, 2, second)},
+				{write: owner(id, 2, other), want: ownerHeld(id, 2, second)},
+			}
+		},
+		"a default plan and then an owner's version 1": func(id string) []planStep {
+			return []planStep{
+				{write: byDefault(id), want: defaultHeld(id)},
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first), replaced: true},
+			}
+		},
+		"an owner's plan and then a default write of another generation changes nothing": func(id string) []planStep {
+			elsewhere := byDefault(id)
+			elsewhere.Generation = new(int64(10))
+			return []planStep{
+				{write: byDefault(id), want: defaultHeld(id)},
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first), replaced: true},
+				{write: elsewhere, want: ownerHeld(id, 1, first)},
+			}
+		},
+		"a later version leaves the generation and the project the first write set": func(id string) []planStep {
+			later := owner(id, 2, second)
+			later.Generation, later.Project = new(int64(3)), new("OTHER")
+			return []planStep{
+				{write: owner(id, 1, first), want: ownerHeld(id, 1, first)},
+				{write: later, want: ownerHeld(id, 2, second), replaced: true},
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := uuid.NewString()
+			for index, step := range steps(id) {
+				before := len(planLog(t, pool, id))
+				at := minute(index)
+				if answer := putPlan(t, pool, step.write, at); planText(answer) != planText(step.want) {
+					t.Fatalf("write %d answers\n%s\nwant\n%s", index+1, planText(answer), planText(step.want))
+				}
+				if held := heldPlan(t, pool, id); planText(held) != planText(step.want) {
+					t.Fatalf("after write %d the node holds\n%s\nwant\n%s", index+1, planText(held), planText(step.want))
+				}
+				if index == 0 {
+					continue
+				}
+				var appended []string
+				for _, tuple := range planLog(t, pool, id)[before:] {
+					appended = append(appended, fmt.Sprintf("%s %s/%s at %s", tuple.kind, tuple.toKind, tuple.toID, tuple.at.UTC().Format(time.RFC3339)))
+				}
+				var want []string
+				if step.replaced {
+					tasks, err := json.Marshal(step.want.Tasks)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var held PlanDocument
+					if step.want.Document != nil {
+						held = *step.want.Document
+					}
+					for _, value := range [][2]string{
+						{AttributeSource, step.want.Source}, {AttributeArtifactID, held.ArtifactID},
+						{AttributeVersion, strconv.Itoa(held.Version)}, {AttributeTasks, string(tasks)},
+					} {
+						want = append(want, fmt.Sprintf("%s %s/%s at %s", value[0], KindValue, value[1], at.Format(time.RFC3339)))
+					}
+				}
+				if !slices.Equal(appended, want) {
+					t.Fatalf("write %d appended %q, want %q", index+1, appended, want)
+				}
+			}
+		})
+	}
+}
+
+// A plan made with the source default holds its document and version empty, and holds no
+// document, so a later owner's write of the same id leaves no part of the default beside its own
+// fact: the owner's version, above the default's 0, replaces the source, the document, the version
+// and the tasks whole (TestAPlanWriteOfAHigherVersionReplacesItsFact), and the write, a later write
+// of the same default plan and the read of the project all answer the owner's plan as it was
+// written, with no default task and no default source left in it.
+func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := t0.Add(time.Hour)
 	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", &closed})
 	id := uuid.NewString()
 	first := putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(0))
-	want := defaultPlanRead(id, "LEG-1", 1)
-	if planText(first) != planText(want) {
+	if want := defaultPlanRead(id, "LEG-1", 1); planText(first) != planText(want) {
 		t.Fatalf("the default plan answers\n%s\nwant\n%s", planText(first), planText(want))
 	}
-	before := wholeLog(t, pool)
 
-	owner := putPlan(t, pool, PlanWrite{
+	ownersPlan := PlanWrite{
 		ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
 		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 3},
 		Tasks:    []PlanTask{{ID: "ui", Steps: []string{"implementer"}}, {ID: "api", Steps: []string{"implementer", "reviewer"}}},
-	}, minute(1))
-	if planText(owner) != planText(want) {
-		t.Fatalf("a later owner's write answers\n%s\nwant the default plan\n%s", planText(owner), planText(want))
 	}
+	want := Plan{ID: id, Issue: "LEG-1", Source: PlanSourceOwner, Generation: 1, Document: &ownersPlan.Document, Tasks: ownersPlan.Tasks}
+	if owner := putPlan(t, pool, ownersPlan, minute(1)); planText(owner) != planText(want) {
+		t.Fatalf("a later owner's write answers\n%s\nwant the owner's plan whole\n%s", planText(owner), planText(want))
+	}
+	// A default write after the owner's plan is at a lower version: it changes nothing and
+	// appends no tuple.
+	before := wholeLog(t, pool)
 	if again := putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(2)); planText(again) != planText(want) {
-		t.Fatalf("the default plan written again answers\n%s\nwant\n%s", planText(again), planText(want))
+		t.Fatalf("the default plan written again answers\n%s\nwant the owner's\n%s", planText(again), planText(want))
 	}
 	if after := wholeLog(t, pool); len(after) != len(before) {
-		t.Fatalf("the later writes appended %d tuples, want none", len(after)-len(before))
+		t.Fatalf("the default write after the owner's plan appended %d tuples, want none", len(after)-len(before))
 	}
 
-	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{})
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
-	if len(read) != 1 || read[0].Plan == nil || planText(*read[0].Plan) != planText(want) {
-		t.Fatalf("the read lists %+v, want LEG-1 with the default plan\n%s", read, planText(want))
+	if len(read.Issues) != 1 || read.Issues[0].Plan == nil || planText(*read.Issues[0].Plan) != planText(want) {
+		t.Fatalf("the read lists %+v, want LEG-1 with the owner's plan\n%s", read.Issues, planText(want))
 	}
+}
+
+// planLog is every tuple of the log stated about plan id, in the order it was appended.
+func planLog(t *testing.T, pool *store.Pool, id string) []loggedTuple {
+	t.Helper()
+	var stated []loggedTuple
+	for _, tuple := range wholeLog(t, pool) {
+		if tuple.fromKind == KindPlan && tuple.fromID == id {
+			stated = append(stated, tuple)
+		}
+	}
+	return stated
 }
 
 // A value outside its form is refused ErrPlanInput, naming the field, and writes nothing.
@@ -361,17 +518,27 @@ func issuePlanText(issue IssuePlan) string {
 	for index, rating := range issue.Ratings {
 		ratings[index] = fmt.Sprintf("%d %q %s %s", rating.Rating, rating.Reason, rating.StepID, moment(rating.EndedAt))
 	}
-	return fmt.Sprintf("%s %q closed %s plan %s ratings %v from %s to %s failed %d", issue.Issue, issue.Title,
-		issue.ClosedAt.UTC().Format(time.RFC3339Nano), plan, ratings, moment(issue.StartedAt), moment(issue.EndedAt), issue.FailedSteps)
+	return fmt.Sprintf("%s %q closed %s plan %s ratings %v from %s to %s failed %d variant %s", issue.Issue, issue.Title,
+		issue.ClosedAt.UTC().Format(time.RFC3339Nano), plan, ratings, moment(issue.StartedAt), moment(issue.EndedAt), issue.FailedSteps,
+		variantText(issue.Experiment))
+}
+
+// variantText is an experiment and its variant as experiment/variant, or none.
+func variantText(drawn *StepExperiment) string {
+	if drawn == nil {
+		return "none"
+	}
+	return drawn.Experiment + "/" + drawn.Variant
 }
 
 // The read of a project lists each issue of it that is done and closed, newest close first, with
-// its plan, the rating of its retro, the first start and the last end of its records and its
-// count of failed steps of kind step, all in one statement: a failed retro and a failed merge are
-// no failed step. An issue still open, an issue done with no close, an issue closed that is not
-// done, an issue of another project, LEGX's among them though its key starts with LEG, and a
-// record of another issue are not read into it; a finished issue Legion never ran is listed with
-// no plan, no rating, no time and no failed step.
+// its plan, the rating of its retro, the first start and the last end of its records, its count of
+// failed steps of kind step, and the experiment and the variant the records of its newest run name,
+// all in one statement: a failed retro and a failed merge are no failed step, and no record here
+// names an experiment, so each issue reads none. An issue still open, an issue done with no close,
+// an issue closed that is not done, an issue of another project, LEGX's among them though its key
+// starts with LEG, and a record of another issue are not read into it; a finished issue Legion
+// never ran is listed with no plan, no rating, no time and no failed step.
 func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closedFirst, closedSecond, closedThird := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)
@@ -409,7 +576,7 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	stepRun(t, pool, "LEGX-1", StepKindStep, "reviewer", 4, 1, new(minute(90)), new(minute(95)), ResultFailed)
 
 	counter := &storetest.StatementCounter{}
-	read, err := ProjectPlans(context.Background(), storetest.Traced(t, pool, counter, nil), "LEG", Window{})
+	read, err := ProjectPlans(context.Background(), storetest.Traced(t, pool, counter, nil), "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
@@ -427,8 +594,8 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 			StartedAt: new(minute(0)), EndedAt: new(minute(30)), FailedSteps: 2},
 		{Issue: "LEG-4", Title: "Title of LEG-4", ClosedAt: closedFirst},
 	}
-	got := make([]string, len(read))
-	for index, issue := range read {
+	got := make([]string, len(read.Issues))
+	for index, issue := range read.Issues {
 		got[index] = issuePlanText(issue)
 	}
 	wanted := make([]string, len(want))
@@ -439,12 +606,12 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 		t.Fatalf("the read lists\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
 	}
 
-	other, err := ProjectPlans(context.Background(), pool, "LEGX", Window{})
+	other, err := ProjectPlans(context.Background(), pool, "LEGX", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEGX: %v", err)
 	}
-	if len(other) != 1 || other[0].Issue != "LEGX-1" || other[0].FailedSteps != 1 {
-		t.Fatalf("the read of LEGX lists %+v, want LEGX-1 alone with its failed step", other)
+	if len(other.Issues) != 1 || other.Issues[0].Issue != "LEGX-1" || other.Issues[0].FailedSteps != 1 {
+		t.Fatalf("the read of LEGX lists %+v, want LEGX-1 alone with its failed step", other.Issues)
 	}
 }
 
@@ -481,12 +648,12 @@ func TestProjectPlansListsTwoIssuesClosedAtOneMomentWhole(t *testing.T) {
 	retroTwo := ratedRetro(t, pool, "LEG-2", 2, minute(32), minute(33), 5, "Two tasks fit the work.")
 	stepRun(t, pool, "LEG-2", StepKindMerge, "merger", 0, 2, nil, new(minute(40)), ResultPassed)
 
-	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{})
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
-	got := make([]string, len(read))
-	for index, issue := range read {
+	got := make([]string, len(read.Issues))
+	for index, issue := range read.Issues {
 		got[index] = issuePlanText(issue)
 	}
 	slices.Sort(got)
@@ -540,15 +707,15 @@ func TestProjectPlansTakesTheNewestPlanAndEveryRating(t *testing.T) {
 	second := ratedRetro(t, pool, "LEG-1", 2, minute(120), minute(121), 1, "The plan was late.")
 	first := ratedRetro(t, pool, "LEG-1", 1, minute(20), minute(22), 3, "The review came late.")
 
-	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{})
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
-	if len(read) != 1 || read[0].Plan == nil {
-		t.Fatalf("the read lists %d issues, want LEG-1 with a plan", len(read))
+	if len(read.Issues) != 1 || read.Issues[0].Plan == nil {
+		t.Fatalf("the read lists %d issues, want LEG-1 with a plan", len(read.Issues))
 	}
 	newest := defaultPlanRead(newestID, "LEG-1", 40)
-	if plan := read[0].Plan; planText(*plan) != planText(newest) {
+	if plan := read.Issues[0].Plan; planText(*plan) != planText(newest) {
 		t.Fatalf("the plan of LEG-1 is\n%s\nwant the default plan of generation 40\n%s", planText(*plan), planText(newest))
 	}
 	want := IssuePlan{Issue: "LEG-1", Title: "Title of LEG-1", ClosedAt: closed, Plan: &newest,
@@ -558,7 +725,7 @@ func TestProjectPlansTakesTheNewestPlanAndEveryRating(t *testing.T) {
 			{Rating: 4, Reason: "Two tasks were one.", StepID: third, EndedAt: new(minute(201))},
 		},
 		StartedAt: new(minute(20)), EndedAt: new(minute(201))}
-	if got := issuePlanText(read[0]); got != issuePlanText(want) {
+	if got := issuePlanText(read.Issues[0]); got != issuePlanText(want) {
 		t.Fatalf("the read lists\n%s\nwant each retro's own rating, reason and end, in the order they ran\n%s", got, issuePlanText(want))
 	}
 }
@@ -592,12 +759,12 @@ func TestProjectPlansTakesThePlanMadeLastThenTheGreatestID(t *testing.T) {
 	putPlan(t, pool, defaultPlan("1b000000-0000-4000-8000-000000000000", "LEG-2", 3), minute(70))
 	putPlan(t, pool, defaultPlan("5b000000-0000-4000-8000-000000000000", "LEG-2", 3), minute(70))
 
-	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{})
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
 		t.Fatalf("read the plans of LEG: %v", err)
 	}
-	got := make([]string, len(read))
-	for index, issue := range read {
+	got := make([]string, len(read.Issues))
+	for index, issue := range read.Issues {
 		got[index] = issuePlanText(issue)
 	}
 	want := []string{
@@ -619,15 +786,15 @@ func TestProjectPlansTakesThePlanMadeLastThenTheGreatestID(t *testing.T) {
 // the rest default plans, so a rule that took an owner's plan over a default one, before the
 // generation or as a tie of it, finds an owner's plan newer than a plan after it.
 func TestAPlanIsNewerByGenerationThenMadeThenID(t *testing.T) {
-	plans := []madePlan{
-		{plan: Plan{ID: "9c000000-0000-4000-8000-000000000000", Generation: 1, Source: PlanSourceOwner}, made: minute(50)},
-		{plan: Plan{ID: "5c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceDefault}, made: minute(10)},
-		{plan: Plan{ID: "1c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceOwner}, made: minute(30)},
-		{plan: Plan{ID: "3c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceDefault}, made: minute(30)},
-		{plan: Plan{ID: "2c000000-0000-4000-8000-000000000000", Generation: 3, Source: PlanSourceDefault}, made: minute(0)},
+	plans := []MadePlan{
+		{Plan: Plan{ID: "9c000000-0000-4000-8000-000000000000", Generation: 1, Source: PlanSourceOwner}, Made: minute(50)},
+		{Plan: Plan{ID: "5c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceDefault}, Made: minute(10)},
+		{Plan: Plan{ID: "1c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceOwner}, Made: minute(30)},
+		{Plan: Plan{ID: "3c000000-0000-4000-8000-000000000000", Generation: 2, Source: PlanSourceDefault}, Made: minute(30)},
+		{Plan: Plan{ID: "2c000000-0000-4000-8000-000000000000", Generation: 3, Source: PlanSourceDefault}, Made: minute(0)},
 	}
-	text := func(plan madePlan) string {
-		return fmt.Sprintf("generation %d made %s id %s source %s", plan.plan.Generation, plan.made.Format(time.RFC3339), plan.plan.ID, plan.plan.Source)
+	text := func(plan MadePlan) string {
+		return fmt.Sprintf("generation %d made %s id %s source %s", plan.Plan.Generation, plan.Made.Format(time.RFC3339), plan.Plan.ID, plan.Plan.Source)
 	}
 	for older := range plans {
 		if !plans[older].newerThan(nil) {
@@ -637,6 +804,117 @@ func TestAPlanIsNewerByGenerationThenMadeThenID(t *testing.T) {
 			if got, want := plans[newer].newerThan(&plans[older]), newer > older; got != want {
 				t.Errorf("the plan of %s newer than the plan of %s: %t, want %t", text(plans[newer]), text(plans[older]), got, want)
 			}
+		}
+	}
+}
+
+// A finished issue names the experiment and the variant the records of its newest run name, its
+// highest generation, and none where those records name none. LEG-1's first run names planning/a
+// and its second planning/b, the second's record written first, so a read that took the variant of
+// an older run, or of the first record it met, answers planning/a. LEG-2's records name none, and
+// LEG-3's first run names one while its newest names none yet, as a run whose variant still waits
+// for Dispatch's route does: it names none, never the older run's.
+func TestAFinishedIssueNamesItsVariant(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))},
+		seededIssue{"LEG-2", "done", new(t0.Add(4 * time.Hour))}, seededIssue{"LEG-3", "done", new(t0.Add(3 * time.Hour))})
+	// run writes the start of the implementer's step of issue's generation, with the variant drawn
+	// where it names one.
+	run := func(issue string, generation int64, drawn *StepExperiment) {
+		t.Helper()
+		id := stepRun(t, pool, issue, StepKindStep, "implementer", 2, generation, new(minute(int(generation)*10)), nil, "")
+		if drawn != nil {
+			put(t, pool, StepWrite{ID: id, Issue: issue, Experiment: drawn}, minute(int(generation)*10))
+		}
+	}
+	run("LEG-1", 2, &StepExperiment{Experiment: "planning", Variant: "b"})
+	run("LEG-1", 1, &StepExperiment{Experiment: "planning", Variant: "a"})
+	run("LEG-2", 1, nil)
+	run("LEG-3", 1, &StepExperiment{Experiment: "planning", Variant: "a"})
+	run("LEG-3", 2, nil)
+
+	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatalf("read the plans of LEG: %v", err)
+	}
+	got := make([]string, len(read.Issues))
+	for index, issue := range read.Issues {
+		got[index] = issue.Issue + " " + variantText(issue.Experiment)
+	}
+	if want := []string{"LEG-1 planning/b", "LEG-2 none", "LEG-3 none"}; !slices.Equal(got, want) {
+		t.Fatalf("the read names the variants %v, want %v", got, want)
+	}
+}
+
+// The read of some issues' plans answers each issue's plans with the moment each node was made,
+// oldest first, and nothing for an issue Legion never ran or one it was not asked about. It counts
+// every tuple of the issue's plan nodes, the two plans of LEG-1 and none of LEG-2's.
+func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	second := putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 2), minute(10))
+	first := putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 1), minute(20))
+	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-2", 1), minute(5))
+	got, err := IssuesPlans(context.Background(), pool, []string{"LEG-1", "LEG-3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := got["LEG-1"].Versions
+	if len(got) != 1 || len(plans) != 2 {
+		t.Fatalf("the read answered %v, want two plans of LEG-1 and nothing else", got)
+	}
+	if older, newer := plans[0], plans[1]; older.Plan.ID != first.ID || newer.Plan.ID != second.ID ||
+		!older.Made.Equal(minute(20)) || !newer.Made.Equal(minute(10)) {
+		t.Fatalf("the plans of LEG-1 are %s made %s, then %s made %s, want generation 1's, then generation 2's",
+			planText(older.Plan), older.Made, planText(newer.Plan), newer.Made)
+	}
+	if want := int64(len(planLog(t, pool, first.ID)) + len(planLog(t, pool, second.ID))); got["LEG-1"].Tuples != want {
+		t.Fatalf("the read counts %d tuples of the plans of LEG-1, and the log holds %d", got["LEG-1"].Tuples, want)
+	}
+}
+
+// One run keeps one plan node, whose made_at is its first write's, and a later version replaces the
+// node's tasks whole, with a value tuple of the new tasks at the moment of its write. So the read
+// answers each version of the run's plan at the moment its own write made it, oldest first: the
+// metrics' fallback timeline then reads each mark by the version in force at its time, not the
+// whole run by the newest. The count of the node's tuples rises with the second version's value
+// tuples, and equals what the log holds of the node.
+func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	id, document := uuid.NewString(), uuid.NewString()
+	version := func(n int, steps ...string) PlanWrite {
+		return PlanWrite{ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+			Document: PlanDocument{ArtifactID: document, Version: n}, Tasks: []PlanTask{{ID: "a", Steps: steps}}}
+	}
+	putPlan(t, pool, version(1, "implementer", "tester", "reviewer"), minute(10))
+	afterFirst, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putPlan(t, pool, version(2, "implementer", "reviewer", "tester"), minute(30))
+	got, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(planLog(t, pool, id))); got["LEG-1"].Tuples != want || afterFirst["LEG-1"].Tuples >= want {
+		t.Fatalf("the read counts %d tuples of the plan of LEG-1 after its first version and %d after its second, and the log holds %d: the second version's tuples count",
+			afterFirst["LEG-1"].Tuples, got["LEG-1"].Tuples, want)
+	}
+	plans := got["LEG-1"].Versions
+	if len(plans) != 2 {
+		t.Fatalf("the read answered %d plans of LEG-1 (%v), want both versions of its one run", len(plans), plans)
+	}
+	for i, want := range []struct {
+		made    time.Time
+		version int
+		steps   []string
+	}{
+		{minute(10), 1, []string{"implementer", "tester", "reviewer"}},
+		{minute(30), 2, []string{"implementer", "reviewer", "tester"}},
+	} {
+		plan := plans[i]
+		if plan.Plan.ID != id || !plan.Made.Equal(want.made) || plan.Plan.Document == nil || plan.Plan.Document.Version != want.version ||
+			len(plan.Plan.Tasks) != 1 || !slices.Equal(plan.Plan.Tasks[0].Steps, want.steps) {
+			t.Fatalf("plan %d of LEG-1 is %s made %s, want version %d with steps %v made %s", i, planText(plan.Plan), plan.Made, want.version, want.steps, want.made)
 		}
 	}
 }
@@ -661,12 +939,12 @@ func TestProjectPlansFiltersOnClosedAt(t *testing.T) {
 		"both bounds": {Window{Since: &early, Until: &late}, []string{"LEG-2", "LEG-1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			read, err := ProjectPlans(context.Background(), pool, "LEG", bounded.window)
+			read, err := ProjectPlans(context.Background(), pool, "LEG", bounded.window, PlansFilter{})
 			if err != nil {
 				t.Fatalf("read the plans of LEG: %v", err)
 			}
 			var keys []string
-			for _, issue := range read {
+			for _, issue := range read.Issues {
 				keys = append(keys, issue.Issue)
 			}
 			if !slices.Equal(keys, bounded.want) {
@@ -697,16 +975,170 @@ func TestProjectPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 		{"a nanosecond either side of the close", Window{Since: &before, Until: &after}, []string{"LEG-1"}},
 		{"both after the close in its microsecond", Window{Since: &after, Until: &later}, []string{}},
 	} {
-		read, err := ProjectPlans(context.Background(), pool, "LEG", bounded.window)
+		read, err := ProjectPlans(context.Background(), pool, "LEG", bounded.window, PlansFilter{})
 		if err != nil {
 			t.Fatalf("%s: read the plans of LEG: %v", bounded.name, err)
 		}
 		keys := []string{}
-		for _, issue := range read {
+		for _, issue := range read.Issues {
 			keys = append(keys, issue.Issue)
 		}
 		if !slices.Equal(keys, bounded.want) {
 			t.Errorf("%s lists %v, want %v", bounded.name, keys, bounded.want)
+		}
+	}
+}
+
+// rowCounter is a Queryer that counts the rows its statements answer, so a test sees what the
+// database sent back and not only what the read kept of it.
+type rowCounter struct {
+	Queryer
+	rows int
+}
+
+func (c *rowCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := c.Queryer.Query(ctx, sql, args...)
+	if err != nil {
+		return rows, err
+	}
+	return &countedRows{Rows: rows, count: &c.rows}, nil
+}
+
+// countedRows adds one to count for each row it answers.
+type countedRows struct {
+	pgx.Rows
+	count *int
+}
+
+func (r *countedRows) Next() bool {
+	next := r.Rows.Next()
+	if next {
+		*r.count++
+	}
+	return next
+}
+
+// seedLearnedFrom writes LEG's twelve finished issues, LEG-n closed n hours after t0, of which four
+// have a plan or a rating: LEG-2 a plan alone, LEG-5 a rated retro alone, LEG-7 a plan, a step and
+// a rated retro, and LEG-11 a plan and a rated retro. LEG-4 ran a failed step and LEG-9 a retro
+// that gave no rating, so each has runs and neither a plan nor a rating; LEG-12, the newest, Legion
+// never ran. LEG-13, still in progress, has a plan, and OTH-1, of another project and closed after
+// all of them, has a plan and a rated retro. It answers the four with a plan or a rating as the
+// read lists each, newest close first.
+func seedLearnedFrom(t *testing.T, pool *store.Pool) []IssuePlan {
+	t.Helper()
+	closed := func(hours int) time.Time { return t0.Add(time.Duration(hours) * time.Hour) }
+	issues := make([]seededIssue, 0, 13)
+	for n := 1; n <= 12; n++ {
+		issues = append(issues, seededIssue{"LEG-" + strconv.Itoa(n), "done", new(closed(n))})
+	}
+	seedIssues(t, pool, "LEG", append(issues, seededIssue{"LEG-13", "in_progress", nil})...)
+	seedIssues(t, pool, "OTH", seededIssue{"OTH-1", "done", new(closed(20))})
+
+	planTwo, planSeven, planEleven := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, defaultPlan(planTwo, "LEG-2", 1), minute(0))
+	stepRun(t, pool, "LEG-4", StepKindStep, "tester", 3, 1, new(minute(10)), new(minute(12)), ResultFailed)
+	retroFive := ratedRetro(t, pool, "LEG-5", 1, minute(20), minute(21), 2, "The plan left the tests out.")
+	putPlan(t, pool, defaultPlan(planSeven, "LEG-7", 1), minute(30))
+	stepRun(t, pool, "LEG-7", StepKindStep, "planner", 1, 1, new(minute(30)), new(minute(35)), ResultPassed)
+	retroSeven := ratedRetro(t, pool, "LEG-7", 1, minute(36), minute(37), 5, "The plan fit the work.")
+	stepRun(t, pool, "LEG-9", StepKindRetro, "implementer", 0, 1, new(minute(40)), new(minute(41)), ResultPassed)
+	putPlan(t, pool, defaultPlan(planEleven, "LEG-11", 1), minute(50))
+	retroEleven := ratedRetro(t, pool, "LEG-11", 1, minute(51), minute(52), 4, "The review came late.")
+	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-13", 1), minute(60))
+	putPlan(t, pool, defaultPlan(uuid.NewString(), "OTH-1", 1), minute(70))
+	ratedRetro(t, pool, "OTH-1", 1, minute(71), minute(72), 3, "Enough.")
+
+	return []IssuePlan{
+		{Issue: "LEG-11", Title: "Title of LEG-11", ClosedAt: closed(11), Plan: new(defaultPlanRead(planEleven, "LEG-11", 1)),
+			Ratings:   []Rating{{Rating: 4, Reason: "The review came late.", StepID: retroEleven, EndedAt: new(minute(52))}},
+			StartedAt: new(minute(51)), EndedAt: new(minute(52))},
+		{Issue: "LEG-7", Title: "Title of LEG-7", ClosedAt: closed(7), Plan: new(defaultPlanRead(planSeven, "LEG-7", 1)),
+			Ratings:   []Rating{{Rating: 5, Reason: "The plan fit the work.", StepID: retroSeven, EndedAt: new(minute(37))}},
+			StartedAt: new(minute(30)), EndedAt: new(minute(37))},
+		{Issue: "LEG-5", Title: "Title of LEG-5", ClosedAt: closed(5),
+			Ratings:   []Rating{{Rating: 2, Reason: "The plan left the tests out.", StepID: retroFive, EndedAt: new(minute(21))}},
+			StartedAt: new(minute(20)), EndedAt: new(minute(21))},
+		{Issue: "LEG-2", Title: "Title of LEG-2", ClosedAt: closed(2), Plan: new(defaultPlanRead(planTwo, "LEG-2", 1))},
+	}
+}
+
+// With PlannedOrRated and a Limit the read lists the newest Limit of a project's finished issues
+// that have a plan or a rating, each whole, and the statement keeps them itself: one statement
+// whose rows are those of the listed issues alone, the two nodes of LEG-11, the three of LEG-7 and
+// the one of LEG-5, beside Total, the four issues of the window with a plan or a rating, and
+// FinishedTotal, its twelve finished issues. The newest finished issue has neither a plan nor a
+// rating, and so do most of the others, so a read that cut the issues to the limit before it kept
+// those with a plan or a rating lists others, and one that read every issue and kept them after
+// answers more rows.
+func TestProjectPlansKeepsTheNewestPlannedOrRatedUpToTheLimitInTheStatement(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	kept := seedLearnedFrom(t, pool)
+
+	counter := &storetest.StatementCounter{}
+	rows := &rowCounter{Queryer: storetest.Traced(t, pool, counter, nil)}
+	read, err := ProjectPlans(context.Background(), rows, "LEG", Window{}, PlansFilter{PlannedOrRated: true, Limit: 3})
+	if err != nil {
+		t.Fatalf("read the plans of LEG: %v", err)
+	}
+	got := make([]string, len(read.Issues))
+	for index, issue := range read.Issues {
+		got[index] = issuePlanText(issue)
+	}
+	wanted := make([]string, 3)
+	for index, issue := range kept[:3] {
+		wanted[index] = issuePlanText(issue)
+	}
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("the read lists\n%s\nwant the three newest with a plan or a rating\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
+	}
+	if read.Total != 4 || read.FinishedTotal != 12 {
+		t.Errorf("the read counts %d with a plan or a rating of %d finished, want 4 of 12", read.Total, read.FinishedTotal)
+	}
+	if sent := counter.Count(); sent != 1 {
+		t.Errorf("the read sent %d statements, want one", sent)
+	}
+	if rows.rows != 6 {
+		t.Errorf("the statement answered %d rows, want 6: the nodes of LEG-11, LEG-7 and LEG-5 and no row of another issue", rows.rows)
+	}
+}
+
+// PlannedOrRated and Limit each narrow the read alone, and the window narrows the two counts as it
+// narrows the issues: Total counts the issues of the window the filter keeps, which with no filter
+// is every finished one, and FinishedTotal every finished issue of the window. A window that holds
+// no issue with a plan or a rating lists none and still counts its finished issues. The zero
+// filter lists every finished issue, as the read did before it had one.
+func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	seedLearnedFrom(t, pool)
+	hours := func(n int) *time.Time { return new(t0.Add(time.Duration(n) * time.Hour)) }
+	everyKey := []string{"LEG-12", "LEG-11", "LEG-10", "LEG-9", "LEG-8", "LEG-7", "LEG-6", "LEG-5", "LEG-4", "LEG-3", "LEG-2", "LEG-1"}
+	plannedOrRated := []string{"LEG-11", "LEG-7", "LEG-5", "LEG-2"}
+	for _, bounded := range []struct {
+		name            string
+		window          Window
+		filter          PlansFilter
+		want            []string
+		total, finished int
+	}{
+		{"no filter", Window{}, PlansFilter{}, everyKey, 12, 12},
+		{"a plan or a rating alone", Window{}, PlansFilter{PlannedOrRated: true}, plannedOrRated, 4, 12},
+		{"a limit alone", Window{}, PlansFilter{Limit: 2}, []string{"LEG-12", "LEG-11"}, 12, 12},
+		{"a limit above what is kept", Window{}, PlansFilter{PlannedOrRated: true, Limit: 10}, plannedOrRated, 4, 12},
+		{"both within a window", Window{Until: hours(7)}, PlansFilter{PlannedOrRated: true, Limit: 1}, []string{"LEG-5"}, 2, 6},
+		{"a window with none kept", Window{Until: hours(2)}, PlansFilter{PlannedOrRated: true, Limit: 3}, []string{}, 0, 1},
+	} {
+		read, err := ProjectPlans(context.Background(), pool, "LEG", bounded.window, bounded.filter)
+		if err != nil {
+			t.Fatalf("%s: read the plans of LEG: %v", bounded.name, err)
+		}
+		keys := []string{}
+		for _, issue := range read.Issues {
+			keys = append(keys, issue.Issue)
+		}
+		if !slices.Equal(keys, bounded.want) || read.Total != bounded.total || read.FinishedTotal != bounded.finished {
+			t.Errorf("%s lists %v and counts %d of %d finished, want %v and %d of %d", bounded.name, keys, read.Total,
+				read.FinishedTotal, bounded.want, bounded.total, bounded.finished)
 		}
 	}
 }

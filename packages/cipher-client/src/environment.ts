@@ -11,7 +11,13 @@ import { isHttpUrl } from "@legion/contracts/log-text";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
-import { messageOf } from "./error-text";
+import { readErrorCode } from "./error-text";
+import {
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+  githubActionsIdentity,
+} from "./github-actions-identity";
+import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import { metadataIdentity } from "./metadata-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
@@ -31,6 +37,7 @@ import {
 } from "./signins";
 import type { TokenSource } from "./source";
 import { BrokerTokenClient } from "./token-client";
+import { SCOPE_READ } from "./wire";
 
 /** Names the secrets broker, as it does for every other form of `agent-secrets`. */
 export const BROKER_URL_VAR = "AGENT_SECRETS_URL";
@@ -40,9 +47,9 @@ export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
 /** The projected Kubernetes service-account token file, which {@link IDENTITY_KUBERNETES} reads
  *  and {@link IDENTITY_POOL} federates. */
 export const MACHINE_TOKEN_FILE_VAR = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
-/** The audience of this machine's Google identity token: the metadata server mints it for that
- *  audience, and a pool mint names it as the minted token's own. */
-export const MACHINE_AUDIENCE_VAR = "AGENT_SECRETS_MACHINE_AUDIENCE";
+/** The audience of this machine's identity token, held in `machine-audience.ts`, which imports
+ *  nothing, so the identities this module builds read it too. */
+export { MACHINE_AUDIENCE_VAR };
 /** The directory a session's agent-secrets identity lives in: in a pod, the role's own, where
  *  `agent-secrets keygen` wrote {@link ROLE_KEY_FILE} before the role's first hello (Go's
  *  `KeyDirVar`). {@link brokerTokenClient} reads it beside {@link IDENTITY_VAR}. */
@@ -73,6 +80,10 @@ export const IDENTITY_METADATA = "metadata";
  *  {@link MACHINE_TOKEN_FILE_VAR} names (`pool-identity.ts`): a machine with no Google service
  *  account of its own. */
 export const IDENTITY_POOL = "pool";
+/** A GitHub Actions run's OIDC token, asked of GitHub at {@link ACTIONS_ID_TOKEN_REQUEST_URL_VAR}
+ *  with {@link ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR} for {@link MACHINE_AUDIENCE_VAR}
+ *  (`github-actions-identity.ts`): a job that holds `id-token: write`. */
+export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 /** A machine's device login at the broker's device grant, kept in the file
  *  `AGENT_SECRETS_DEVICE_LOGIN_FILE` names (`device-login.ts`), which `dispatch login --device`
  *  makes: a machine with no platform identity of its own, such as a person's laptop. Only this
@@ -80,7 +91,8 @@ export const IDENTITY_POOL = "pool";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
 
 /**
- * The variables this package reads, by name: this module's, `device-login.ts`'s
+ * The variables this package reads, by name: this module's, `github-actions-identity.ts`'s
+ * `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `device-login.ts`'s
  * `AGENT_SECRETS_DEVICE_LOGIN_FILE`, and those `signins.ts` reads to find a person's sign-in on
  * this machine and the client that renews it, whose names that module
  * holds (`SIGNIN_DIR_VAR`, `PERSON_VAR`, `SIGNIN_ISSUER_VAR`, `SIGNIN_CLIENT_ID_VAR` and
@@ -100,6 +112,8 @@ export const BROKER_VARIABLES = [
   PROJECTS_VAR,
   POOL_AUDIENCE_VAR,
   POOL_ACCOUNT_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
   DEVICE_LOGIN_FILE_VAR,
   SIGNIN_DIR_VAR,
   "XDG_STATE_HOME",
@@ -138,7 +152,10 @@ function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: str
  * naming them, since a deployment that asked for one and gave it nothing has a mistake in it.
  * Each kind reads the variables Go's `MachineIdentity` reads for it
  * (`packages/envoy/internal/cipherclient/environment.go`), in the same order; a device login,
- * which Go has no kind for, reads the broker it was made at and the file that keeps it.
+ * which Go has no kind for, reads the broker it was made at and the file that keeps it. Go's also
+ * takes `github-actions`, a CI job's own identity, which this client never trades: a job's
+ * `dispatch result` holds the proxy placeholder of its run, and the broker holds the run's
+ * token.
  */
 export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined {
   const kind = value(env, IDENTITY_VAR);
@@ -161,6 +178,12 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
         tokenAudience,
       });
     }
+    case IDENTITY_GITHUB_ACTIONS: {
+      const requestUrl = required(env, ACTIONS_ID_TOKEN_REQUEST_URL_VAR, kind);
+      const requestToken = required(env, ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR, kind);
+      const audience = required(env, MACHINE_AUDIENCE_VAR, kind);
+      return githubActionsIdentity({ requestUrl, requestToken, audience });
+    }
     case IDENTITY_DEVICE_LOGIN: {
       const brokerUrl = required(env, BROKER_URL_VAR, kind);
       return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
@@ -168,7 +191,7 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
     default:
       // Its value is not quoted: a secret pasted into the wrong variable would be printed.
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL} or ${IDENTITY_DEVICE_LOGIN}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
       );
   }
 }
@@ -227,28 +250,32 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
   return sorted;
 }
 
+/** What a refusal of the role's key calls it: the key in the directory {@link KEY_DIR_VAR} names,
+ *  by the variable and never the path, which can be a token a person pasted where the directory
+ *  goes (Go's `MachineKey` names it the same way). */
+const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
+
 /**
  * The key a machine trade proves (Go's `MachineKey`). A role in a pod, where {@link IDENTITY_VAR}
  * is {@link IDENTITY_KUBERNETES} and {@link KEY_DIR_VAR} names the role's own agent-secrets
  * directory, proves the key in that directory's {@link ROLE_KEY_FILE}, because the broker refuses
  * a pod session's exchange whose DPoP key is not the one its registration names, which is that
- * key. A file there that cannot be read, or is no P-256 key, throws naming its path: a fresh key
- * in its place would be refused at the broker in words that name neither the file nor the key.
- * Every other machine proves a key of this process's own, made here.
+ * key. A file there that cannot be read, or is no P-256 key, throws naming the directory by
+ * {@link KEY_DIR_VAR} and a read's failure by its code ({@link readErrorCode}), with no cause,
+ * since the runtime's error repeats the path: a fresh key in its place would be refused at the
+ * broker in words that name neither the file nor the key. Every other machine proves a key of
+ * this process's own, made here.
  */
 async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const dir = value(env, KEY_DIR_VAR);
   if (value(env, IDENTITY_VAR) !== IDENTITY_KUBERNETES || dir === "") return await newDpopKey();
-  const path = join(dir, ROLE_KEY_FILE);
   let pem: string;
   try {
-    pem = await readFile(path, "utf8");
+    pem = await readFile(join(dir, ROLE_KEY_FILE), "utf8");
   } catch (error) {
-    throw new Error(`read this role's agent-secrets key ${path}: ${messageOf(error)}`, {
-      cause: error,
-    });
+    throw new Error(`read ${ROLE_KEY_NAMED}: ${readErrorCode(error)}`);
   }
-  return await importDpopKey(pem, `this role's agent-secrets key ${path}`);
+  return await importDpopKey(pem, ROLE_KEY_NAMED);
 }
 
 /** A client {@link brokerTokenClient} made, and the sign-in it trades. */
@@ -263,6 +290,13 @@ export interface MadeBrokerClient {
    * only a new `agent-secrets login`, which makes a box key of its own, cures that refusal.
    */
   readonly signIn: Pick<SignInRecord, "person" | "thumbprint"> | undefined;
+}
+
+/** A trade narrowed to reading, as a caller of {@link brokerTokenClient} asks for one: the scope
+ *  `read` ({@link SCOPE_READ}), and the cut where the token reads as of a past time. */
+export interface ReadTrade {
+  /** The cut, an RFC 3339 time sent as written (`FORM_AS_OF`); absent or empty for none. */
+  readonly asOf?: string | undefined;
 }
 
 /**
@@ -319,10 +353,22 @@ export interface MadeBrokerClient {
  * ({@link PERSON_TRADE_VAR} set to `off`) is refused one: the broker mints its trade as the
  * login's person, so a controller would act on Dispatch and Envoy in its operator's name, and
  * there is no machine identity to trade in its place.
+ *
+ * Where `read` is given, each of the three clients asks for the scope read ({@link SCOPE_READ})
+ * and the cut `read` names: the token keeps the identity the same trade would have had, and only
+ * reads. The person's client and the device login's prove a key that signs launcher proofs, the
+ * box key or the login's key, and the broker binds no read token to such a key, so each makes a
+ * key of its own for the client and sends it as the holder key (`holderKey`): the token is bound
+ * to that key, which signs every proof presented beside it, and the proof key signs the trade
+ * alone. Neither sends `launcher_credential`, which the broker reads as declined for a read
+ * trade. The machine's own client proves a key that holds no launcher credential, one this
+ * process made or a pod role's agent-secrets key, which the broker enrolls as a session key and
+ * mints no launcher credential on, and needs no holder key.
  */
 export async function brokerTokenClient(
   env: BrokerEnvironment,
-  own = ""
+  own = "",
+  read?: ReadTrade | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
@@ -330,6 +376,11 @@ export async function brokerTokenClient(
   // Not quoted: every trade's text names this URL, and a value that is none may be a token pasted
   // into the variable.
   if (!isHttpUrl(brokerUrl)) throw new Error(`${BROKER_URL_VAR} is not an http or https URL`);
+  const narrowed = read === undefined ? {} : { scope: SCOPE_READ, asOf: read.asOf };
+  // A read trade of a client whose key signs launcher proofs, the person's or the device login's,
+  // with a holder key made for that client alone.
+  const heldApart = async () =>
+    read === undefined ? {} : { ...narrowed, holderKey: await newDpopKey() };
   if (machine instanceof DeviceLoginIdentity) {
     if (personTradeOff(env)) {
       throw new Error(
@@ -342,6 +393,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
       projects: tradeProjects(env),
+      ...(await heldApart()),
     });
     return { client, signIn: undefined };
   }
@@ -353,6 +405,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
+      ...narrowed,
     });
     return { client, signIn: undefined };
   }
@@ -369,6 +422,7 @@ export async function brokerTokenClient(
     actor: machine,
     session: own.trim() || signInSessionName(record),
     projects: tradeProjects(env),
+    ...(await heldApart()),
   });
   return { client, signIn: { person: record.person, thumbprint: record.thumbprint } };
 }

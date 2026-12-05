@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -44,6 +45,7 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 // would let a garbage token pin a goroutine and a file descriptor for the whole boot wait, with no
 // cap on how many a client could open.
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
+	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	resolve := sup.helloResolver(api.NewBootTokens(fixedClaimStore{found: false}), resolveTimeout)
@@ -69,6 +71,7 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 // stored claim has its machine, the boot orphan reconciliation has run and the terminal replay has
 // applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {
+	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
@@ -101,6 +104,7 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 // (daemon.go's run), so every held hello returns rather than leaking the goroutine and the
 // connection it would otherwise pin forever.
 func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	sup := newSupervisor(ctx, nil, "PROJECT", "", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
@@ -151,10 +155,11 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 // and the shim's redial, which follows any hello it gets no ack for, is accepted once the store
 // answers. The listener and the resolver are the daemon's own; the two dials are the shim's.
 func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
+	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
 	const bootToken = "the-pane-boot-token"
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-	sup.machines[token] = &member{}
+	sup.members.Store(token, &member{})
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
 
@@ -260,6 +265,16 @@ func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, st
 	return true, nil
 }
 
+// ReadClaim is the current row, as the store's own read answers it; this fake keeps no delivery.
+func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current.Token != token {
+		return supervise.Claim{}, false, nil
+	}
+	return s.current, true, nil
+}
+
 // A claim stored mid-launch across a restart (generation 1, no locator) is written at generation 2
 // while a shim's hello for generation 1's own token is already held in helloResolver, resolved once
 // before the hold started. Judging that hold by the first resolve alone would accept the old
@@ -274,6 +289,7 @@ func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, st
 // BootTokens though it never minted it, so the second resolve comes back Stale, refused as "stale
 // worker generation", and generation 2's own, freshly minted hello is accepted.
 func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNotMissed(t *testing.T) {
+	t.Parallel()
 	type result struct {
 		stale bool
 		known bool
@@ -318,7 +334,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			}
 
 			sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-			sup.machines[claim.Token("a-claim")] = &member{}
+			sup.members.Store(claim.Token("a-claim"), &member{})
 			const resolveTimeout = 20 * time.Millisecond
 			resolve := sup.helloResolver(tokens, resolveTimeout)
 
@@ -375,6 +391,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 // instead would store the claim registered with no process, which restore keeps as it is, arming
 // a registration deadline that has no process to probe or retire.
 func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch(t *testing.T) {
+	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	store := &outboxClaimStore{}
@@ -384,7 +401,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 			Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-			PluginContract: api.DaemonAPIVersion,
+			PluginContract: api.DaemonAPIVersion(),
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		if launches != nil {
@@ -413,7 +430,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	go func() {
 		registered <- m.Handle(context.Background(), supervise.RequestRegister{
 			Claim: token, Generation: 1, Session: "ses_late", SessionFile: "/sessions/late.jsonl",
-			CapabilityHash: []byte("late"), PluginContract: api.DaemonAPIVersion,
+			CapabilityHash: []byte("late"), PluginContract: api.DaemonAPIVersion(),
 		})
 	}()
 	stop()
@@ -453,6 +470,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 // read, logs it with the state it was stored in, and the boot relaunches its session once its
 // orphan reconciliation has run.
 func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched(t *testing.T) {
+	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	for _, state := range []supervise.ClaimState{supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
@@ -467,14 +485,14 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				PluginContract: api.DaemonAPIVersion,
+				PluginContract: api.DaemonAPIVersion(),
 				Secrets:        enroller,
 				RefreshGate:    supervise.NewRefreshGate(0),
 			}
 			t.Cleanup(sup.stop)
 			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
 			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
-				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion,
+				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
 				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
 			claims := []supervise.Claim{stored}
 
@@ -509,7 +527,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			}
 
 			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
-			if refused := s.launchUnfinished(context.Background(), unfinished); len(refused) != 0 {
+			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}
 
@@ -577,7 +595,7 @@ func newIssueRig(t *testing.T) *issueRig {
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion,
+		PluginContract: api.DaemonAPIVersion(),
 		Identity: func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 		},
@@ -604,16 +622,7 @@ func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supe
 	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + string(role)},
-	} {
-		if err := machine.Handle(r.ctx, ev); err != nil {
-			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
-		}
-	}
+	r.sayReady(token, machine)
 	return token, machine
 }
 
@@ -648,6 +657,7 @@ func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) er
 // of that turn is posted to the issue's other claims once the implementer's own machine has
 // recorded it (wakeIssue), and the waiting task is adopted and sent then.
 func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
+	t.Parallel()
 	rig := newIssueRig(t)
 	implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
 	testerConn := fake.NewConn()
@@ -706,6 +716,7 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 // copy they share at the same time (dispatch://INFRA-314). The held task goes at the end of the
 // turn that send started, as it does for a turn already running.
 func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
+	t.Parallel()
 	rig := newIssueRig(t)
 	gated := newGatedPrompt()
 	implementer, writing := rig.ready(claim.RoleImplementer, gated)
@@ -763,5 +774,114 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	made := rig.rt.CallsOf("AdoptWorkingCopy")
 	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
 		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
+	}
+}
+
+// supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
+// map add stores each new machine in. After each Create, every claim created so far, the ones
+// before it and the one it added, is found as the machine its Create returned, and a claim the
+// daemon does not supervise is found nowhere. An add that lost an earlier machine, or did not
+// store the new one, fails here.
+func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	unsupervised := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	if machine, found := sup.supervisedMachine(unsupervised); found {
+		t.Fatalf("with no claim supervised, supervisedMachine(%s) = %p, want none", unsupervised, machine)
+	}
+	var added []claim.Token
+	created := map[claim.Token]*supervise.Machine{}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+		token := mustClaimToken(t, "LEGION-208", role)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Fatalf("create %s: %v", token, err)
+		}
+		added = append(added, token)
+		created[token] = machine
+		for _, each := range added {
+			if got, found := sup.supervisedMachine(each); !found || got != created[each] {
+				t.Errorf("after %d claims, supervisedMachine(%s) = (%p, %t), want (%p, true), the machine its Create returned", len(added), each, got, found, created[each])
+			}
+		}
+		if machine, found := sup.supervisedMachine(unsupervised); found {
+			t.Errorf("after %d claims, supervisedMachine(%s) = %p, want none: the daemon does not supervise it", len(added), unsupervised, machine)
+		}
+	}
+}
+
+// Readers of supervised range over the machines and append to what they got while Creates add
+// machines: add appends to the list's spare capacity under mu, and supervised hands each reader
+// its list clipped to its length, so neither a read nor a reader's append touches the slot add
+// writes. Each reader sees every machine of its list set; the race detector, which the daemon's
+// race legs run this package under, holds that the readers race with no add. The last step holds
+// the clip on every run, with no timing: once add's next append fits in the list's spare capacity,
+// a reader takes its list, the next Create adds a machine into that capacity, and the reader
+// appends to its list. The machine stays at its place, since the reader's append went to a copy.
+func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	create := func(i int) *supervise.Machine {
+		issue := fmt.Sprintf("LEGION-%d", 300+i)
+		token := mustClaimToken(t, issue, claim.RoleImplementer)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Errorf("create %s: %v", token, err)
+		}
+		return machine
+	}
+	const claims = 64
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				read := sup.supervised()
+				for i, m := range read {
+					if m == nil {
+						t.Errorf("supervised()[%d] of %d is nil, want each machine of the list set", i, len(read))
+						return
+					}
+				}
+				_ = append(read, nil)
+			}
+		}()
+	}
+	for i := range claims {
+		create(i)
+	}
+	close(done)
+	readers.Wait()
+	if got := len(sup.supervised()); got != claims {
+		t.Fatalf("supervised() holds %d machines after %d Creates, want %d", got, claims, claims)
+	}
+
+	added := claims
+	for held := sup.all.Load(); cap(*held) == len(*held); held = sup.all.Load() {
+		create(added)
+		added++
+	}
+	read := sup.supervised()
+	next := create(added)
+	if next == nil {
+		t.Fatal("the Create after the reader took its list made no machine")
+	}
+	_ = append(read, nil)
+	got := sup.supervised()
+	if len(got) != len(read)+1 {
+		t.Fatalf("supervised() holds %d machines after one more Create than the reader's list of %d, want %d", len(got), len(read), len(read)+1)
+	}
+	if got[len(read)] != next {
+		t.Errorf("after a reader appended to its list of %d, supervised()[%d] = %p, want %p, the machine the next Create added: "+
+			"the reader's append wrote into the capacity add appends to", len(read), len(read), got[len(read)], next)
 	}
 }

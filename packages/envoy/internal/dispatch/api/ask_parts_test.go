@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -212,6 +213,7 @@ func answerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login stri
 // drain. The order here is the order the routes allow: an answered ask is closed to edits
 // (ASK_NOT_OPEN), so the rewording and the dropped option come before the answer.
 func TestAnAsksPartsAreIndexedOnEveryWrite(t *testing.T) {
+	t.Parallel()
 	const (
 		monday      = "Monday — Ship at the start of the week."
 		tuesday     = "Tuesday — Ship once the review lands."
@@ -278,6 +280,7 @@ func TestAnAsksPartsAreIndexedOnEveryWrite(t *testing.T) {
 // The edit's own update of edited_at is queued and has not run when the plan reads the index, so
 // the ask is planned as edited from the edited_at the route holds on its row.
 func TestAnEditThatFirstIndexesAnAsksPartsRecordsNoMakingTime(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "First indexed by an edit", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
@@ -332,9 +335,12 @@ func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *
 // kind (restoreWordings), and its parts move with its row: the restoration is a write of the
 // ask's question and options, so it indexes them, and leaves nothing owed.
 func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, ServerURL: "https://dispatch.example", Settle: time.Hour})
+		// Settling past the run (pastTheRun), so no settlement restores the wording before the
+		// test's own restoration does.
+		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
@@ -351,12 +357,14 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, "https://dispatch.example"); err != nil || !indexed {
+		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
 	}
 	requireAskParts(t, database, ask.ID, "the earlier release's rewording", "b1@3 b2@3 b3@1 b4@2", 3)
 
-	restoring := time.Now().UTC()
+	// The restoration stamps its parts at its transaction's now(), so the moment it must not be
+	// before is read off that clock (databaseNow), not the test process's.
+	restoring := databaseNow(t, database.Pool)
 	restored, copies, err := documentService.RestoreDecidedWordings(context.Background())
 	if err != nil || restored != 1 || copies != 0 {
 		t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the one ask", restored, copies, err)
@@ -438,6 +446,7 @@ func askEditedEvents(t *testing.T, database *store.Store, askID string) int {
 // out of nothing else. A link the question alone holds is written by the ask's row and by its
 // question part, and the target counts it once either way.
 func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -471,6 +480,7 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 // An answer is a part, so its text reaches the graph, and the ask.answered event the answer
 // appends names what the answer moved: the targets its own text mentions.
 func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -530,6 +540,7 @@ func askPartTime(t *testing.T, database *store.Store, askID, blockID string) tim
 // the ask's card counts it. Each current part is part_of the ask, so an answer adds one. A part
 // the ask does not hold answers 404 naming the part and the ask.
 func TestAnAskOptionIsAddressable(t *testing.T) {
+	t.Parallel()
 	const option = "Monday — Ship at the start of the week."
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Addressable ask parts", "A spec")
@@ -595,6 +606,7 @@ func TestAnAskOptionIsAddressable(t *testing.T) {
 // revision that first held each; the answerer made the answer part, at the answer's time; each is
 // part of its ask at the revision its text last changed in.
 func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask part facts", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?", map[string]string{"label": "Monday"})
@@ -637,6 +649,7 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 // (after the edit that drops it, with the revision that removed it). The unpinned link reads the
 // current text, or 404 once the part is gone; a pin past the ask's revision answers 404.
 func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
+	t.Parallel()
 	const (
 		tuesday  = "Tuesday — Ship once the review lands."
 		reworded = "Tuesday — Ship once the review lands and the queue is green."
@@ -707,10 +720,13 @@ func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
 
 // The answer's part rows are stamped with the ask.answered event that carried them (refs.Stamp),
 // so a ?since= read of the ask lists the edges the answer wrote, each stamped with that event,
-// and no older one; an unstamped row is invisible to every such read. awaitSinceRead settles
-// which answer of the read after the answer is final.
+// and no older one; an unstamped row is invisible to every such read. The server runs on a
+// clocktest.Held fake the test never moves, so each since read waits out a held-back horizon
+// rather than answering short at referencesSinceWait, and its one answer is final
+// (wholeSinceRead).
 func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	source := createReferenceAPIIssue(t, handler, "OPS")
@@ -725,8 +741,8 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 	theAnswer := answeredEventID(t, database, source.Key)
 
 	since := url.Values{"from": {askRef}, "since": {strconv.FormatInt(beforeTheAnswer, 10)}}
-	awaitSinceRead(t, database, "?from= the ask since the log's head before the answer, wanting the answer part's mention stamped with event "+strconv.FormatInt(theAnswer, 10),
-		func() model.GraphReferences { return readGraph(t, handler, since) },
+	wholeSinceRead(t, "?from= the ask since the log's head before the answer, wanting the answer part's mention stamped with event "+strconv.FormatInt(theAnswer, 10), handler,
+		func(bounded http.Handler) model.GraphReferences { return readGraph(t, bounded, since) },
 		func(read model.GraphReferences) bool {
 			if len(read.Edges) != 1 {
 				return false
@@ -737,14 +753,14 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 				edge.SourceSeq != nil && *edge.SourceSeq == theAnswer
 		})
 
-	// The awaited read listed the answer's mention, so the horizon had passed the ask.answered
-	// event; the horizon only grows, so a read since that same event, the poller's own next read,
-	// answers nothing because of the since filter and not because of a stale horizon.
-	if edges := readGraph(t, handler, url.Values{
-		"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)},
-	}).Edges; len(edges) != 0 {
-		t.Fatalf("?from= the ask since the answer's own event lists %#v, want none", edges)
-	}
+	// The read since the answer's own event, the poller's own next read, waits for a horizon past
+	// every event before it as the read above did, so it answers nothing because of the since
+	// filter and not because of a stale horizon.
+	wholeSinceRead(t, "?from= the ask since the answer's own event, wanting no edges", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return readGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)}})
+		},
+		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 }
 
 // readPartAsk reads GET /api/v1/asks/<id> as a human: the ask as its own read carries it, with
@@ -786,6 +802,7 @@ func askOptionsJSON(t *testing.T, database *store.Store, askID string) string {
 // than guessing it, the answer carries its own id, and the ask carries the revision of its parts
 // that `@v<N>` pins.
 func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
+	t.Parallel()
 	const monday = "Monday — Ship at the start of the week."
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask part ids", "A spec")
@@ -825,6 +842,7 @@ func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
 // without it, so no caller mints a part id or moves one, and the ask's parts keep the ids they
 // were minted with.
 func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Minted part ids", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
@@ -853,6 +871,7 @@ func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 // own text and type, never by its place among them. The option the rewording left alone keeps
 // its part, and the revision the ask's parts have reached is still its own.
 func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Ship on Monday?",
@@ -881,6 +900,7 @@ func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 // where the edit's own event, whose options are the ask's, carries each option's part id. Both
 // carry the revision the ask's parts have reached, which is the ask's own fact.
 func TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask event part ids", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
@@ -942,6 +962,7 @@ func askEventOptions(t *testing.T, handler http.Handler, issueKey, eventType, as
 // human Inbox name each option as the ask's own read names it, so a reader cites an option from
 // the list in front of it.
 func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Listed part ids", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
@@ -984,6 +1005,7 @@ func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
 // reads; a part the ask does not hold is refused; and a reply an older build wrote under the
 // ask, with no block at all, still reads under it naming none.
 func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
+	t.Parallel()
 	const monday = "Monday — Ship at the start of the week."
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask thread replies", "A spec")
@@ -1095,6 +1117,7 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 // either way - the thread hangs under the ask - and each refusal names the item the request
 // named.
 func TestAReplyNamesABlockOfTheItemTheRequestNamed(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Blocks in an ask's thread", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",

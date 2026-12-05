@@ -37,6 +37,7 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 // paths must use the partial events payload index rather than scale with global
 // event history.
 func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
+	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -64,11 +65,12 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		},
 		{
 			name: "load ask edits",
-			sql: `select payload->'previous', payload->'edited_by', created_at
-				from events
-				where type = 'ask.edited' and payload->>'id' = $1
-				order by id asc`,
-			args: []any{"ask-id"},
+			// loadAskEditsByAsk at the present.
+			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+				from events e
+				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])
+				order by e.payload->>'id', e.id`,
+			args: []any{[]string{"ask-id"}},
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -80,6 +82,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 // Owner comment lists and recursive reply traversal are hot interactive paths.
 // They must seek their owner or parent instead of scanning unrelated comments.
 func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
+	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -105,8 +108,18 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 			args: []any{"TEST-1", ""},
 		},
 		{
+			name: "select comment thread page",
+			sql:  commentThreadPageQuery,
+			args: append((threadPage{limit: 20}).args("TEST-1"), "", "in"),
+		},
+		{
 			name: "load comment reply chain",
 			sql:  fmt.Sprintf(replyChainQuery, "reply_to"),
+			args: []any{"10000000-0000-0000-0000-000000000001"},
+		},
+		{
+			name: "load focused comment reply chain",
+			sql:  focusedReplyChainQuery,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{

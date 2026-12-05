@@ -23,6 +23,8 @@ import type { ModLink } from "./mod-link"
  *  wait this long means the mod is gone rather than busy, and the header keeps its last values. */
 const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
 
+export const LIVE_VIEW_READ_FAILED = "the live view could not read this session's "
+
 /**
  * The most row ids this stream remembers having read, so a row that arrives twice is read once.
  *
@@ -36,8 +38,6 @@ const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
 const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
 export interface AgentStreamOptions {
-  /** The link to this session's Claude Code mod (`./mod-link`): its events are the conversation,
-   *  and its `$` calls are what the header's two frames are built from. */
   readonly link: ModLink
   /** The session's own NATS connection: the frames go out on it, and the control subject is
    *  taken on it. The session's NATS user may already publish and subscribe to both. */
@@ -69,8 +69,9 @@ export interface AgentStreamOptions {
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
   readonly now?: () => number
-  /** Where a failure that must not stop the session is written; the server's stderr by default. */
-  readonly warn?: (text: string) => void
+  /** Where a failure that must not stop the session is written: the server's stderr, through its
+   *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
+  readonly warn: (text: string) => void
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
    * consumer and this is it, so whatever else needs them - the router of a person's messages, and
@@ -144,13 +145,9 @@ export interface AgentStreamRunner {
  * publishes no settings and no commands, and its conversation stays empty.
  */
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
-  const { link } = options
+  const { link, warn } = options
   const now = options.now ?? Date.now
-  const warn =
-    options.warn ?? ((text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`))
-  /** The id both subjects name now; it moves with the mod's own id after a `/clear`. */
   let session = options.sessionId
-  /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -188,12 +185,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   /** Whether the mod has said anything at all, which is when its reads are first worth making. */
   let primed = false
 
-  /** The rows this stream has read, newest last and bounded by `AGENT_STREAM_SEEN_ROWS_MAX`:
-   *  what the duplicate guard below answers from. */
   const seenRows = new Set<string>()
 
-  /** Whether this row has been read already, remembering it when it has not. Every event of the
-   *  link passes here, which is the one place both readers below are behind. */
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
     rememberBounded(seenRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
@@ -225,7 +218,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!control.stopped) publishSettings()
       })
       .catch((error: unknown) => {
-        warn(`the live view could not read this session's model — ${messageFor(error)}`)
+        warn(`${LIVE_VIEW_READ_FAILED}model — ${messageFor(error)}`)
       })
       .finally(() => {
         readingSettings = false
@@ -242,7 +235,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!control.stopped) publishCommands()
       })
       .catch((error: unknown) => {
-        warn(`the live view could not read this session's commands — ${messageFor(error)}`)
+        warn(`${LIVE_VIEW_READ_FAILED}commands — ${messageFor(error)}`)
       })
       .finally(() => {
         readingCommands = false
@@ -293,8 +286,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     // still holds, so they are put back under the new id rather than read again.
     publishSettings()
     publishCommands()
-    // The old id's control subject goes at once, and the new id's is taken once the connection
-    // may take it (`AgentStreamOptions.admitted`): a later `/clear` before then takes its own.
     control.moved()
   }
   // The mod's report moves the stream between the conversation's own events. The id the link
@@ -309,8 +300,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         refreshSettings()
         refreshCommands()
       }
-      // A row that has been read already is read no second time, whoever sent it twice
-      // (`AGENT_STREAM_SEEN_ROWS_MAX`).
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
       // Before the stream records it: an event can be the row a person's message turned out to

@@ -76,6 +76,7 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
     {
       // The labels' control is in Details' Labels row: the key opens Details there and presses
       // it, as a reader does.
+      effect: "moves the reader",
       id: "labels",
       keys: "l",
       label: LABELS_CONTROL_NAME,

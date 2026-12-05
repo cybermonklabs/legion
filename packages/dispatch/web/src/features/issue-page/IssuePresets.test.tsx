@@ -1,20 +1,26 @@
-import { expect, spyOn, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
-import type { PresetSignal } from "./presets";
+import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
+import { type Filter, isFilter, type PresetSignal } from "./presets";
 
-const SIGNALS: Readonly<Record<Preset, PresetSignal>> = {
-  conversation: { count: 0 },
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const SIGNALS: Readonly<Record<Filter, PresetSignal>> = {
   decisions: { count: 0 },
   plan: { count: 0 },
   spec: { count: 2 },
@@ -26,13 +32,28 @@ function Address(): ReactNode {
   return <output aria-label="address">{useLocation().pathname}</output>;
 }
 
-function menuItem(preset: Preset): HTMLElement {
-  return screen.getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES[preset]}\\b`) });
+/** The one control's menu while it is open: the shared display menu's panel, a `dialog` named as
+ *  the row is; null while it is closed. */
+function viewMenu(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: CONTROL_LABELS.presets });
 }
 
-// Below 1280 px the row is one control that opens a menu of the five, and it announces a menu
-// button, so the keys are WAI-ARIA's menu button's (the tester's reading of part V at 390 px).
-test("the one control is a menu button: Enter, Space, Down and Up open it on the view that is on, the arrows, Home and End move in it, Escape gives the focus back, and Tab leaves it", async () => {
+function menuItem(preset: Preset): HTMLElement {
+  return screen.getByRole("radio", { name: new RegExp(`^${PRESET_NAMES[preset]}\\b`) });
+}
+
+/** The row of the menu's radio named `name`: its label, which draws the view's name and its
+ *  signal. */
+function menuChoice(name: RegExp | string): Element {
+  const radio = screen.getByRole("radio", { name });
+  return radio.closest("label") ?? radio;
+}
+
+// Below 1280 px the row is one control that opens the shared display menu of the seven. The
+// control keeps a menu button's keys to open it (the tester's reading of part V at 390 px), and
+// Enter in the menu presses the view it is on, as on a menu button's item; the views in it are a
+// radio group, in which an arrow chooses.
+test("the one control opens on the view that is on by Enter, Space, Down and Up, Enter in it presses that view, Down chooses the next view and Up the previous one, each with the focus back on the control, Escape gives the focus back, and Tab closes it on the control", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
@@ -47,50 +68,86 @@ test("the one control is a menu button: Enter, Space, Down and Up open it on the
     for (const key of ["{Enter}", " ", "{ArrowDown}", "{ArrowUp}"]) {
       chooser.focus();
       await user.keyboard(key);
-      expect(screen.queryByRole("menu"), `${key} did not open the menu`).not.toBeNull();
+      expect(viewMenu(), `${key} did not open the menu`).not.toBeNull();
       expect(document.activeElement, `${key} left the focus off the view that is on`).toBe(
         menuItem("spec")
       );
       await user.keyboard("{Escape}");
-      expect(screen.queryByRole("menu"), "Escape did not close the menu").toBeNull();
+      expect(viewMenu(), "Escape did not close the menu").toBeNull();
       expect(document.activeElement, "Escape left the focus off the control").toBe(chooser);
     }
 
-    // Down and Up move one view, wrapping at each end; Home and End go to the ends.
-    await user.keyboard("{ArrowDown}");
+    // Down in the open menu chooses the view after the one on and Up the view before it, as a
+    // radio group does; each choice closes the menu and gives the focus back to the control. The
+    // views are read in `PRESET_ORDER`, so the walk holds whichever views stand beside Spec.
+    const at = PRESET_ORDER.indexOf("spec");
     for (const [key, to] of [
-      ["{ArrowDown}", "verification"],
-      ["{ArrowDown}", "plan"],
-      ["{ArrowDown}", "decisions"],
-      ["{ArrowDown}", "conversation"],
-      ["{ArrowUp}", "decisions"],
-      ["{Home}", "conversation"],
-      ["{End}", "decisions"],
-      ["{ArrowUp}", "plan"],
+      ["{ArrowDown}", PRESET_ORDER[at + 1]],
+      ["{ArrowUp}", PRESET_ORDER[at - 1]],
     ] as const) {
+      await user.keyboard("{ArrowDown}");
       await user.keyboard(key);
-      expect(document.activeElement, `${key} did not move to ${PRESET_NAMES[to]}`).toBe(
-        menuItem(to)
-      );
+      expect(viewMenu(), `${key} in the menu left it open`).toBeNull();
+      expect(
+        screen.getByRole("status", { name: "address" }).textContent,
+        `${key} in the menu did not choose ${PRESET_NAMES[to]}`
+      ).toBe(presetPath("CORE-1", to));
+      expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
     }
-    // Enter on a view chooses it and gives the focus back to the control.
+
+    // Enter on the view that is on presses it, which keeps it on: the menu closes, the address
+    // stays where it was, and the focus goes back to the control.
+    await user.keyboard("{ArrowDown}");
+    const before = screen.getByRole("status", { name: "address" }).textContent;
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
-      presetPath("CORE-1", "plan")
-    );
+    expect(viewMenu(), "Enter on the view that is on left the menu open").toBeNull();
+    expect(
+      screen.getByRole("status", { name: "address" }).textContent,
+      "Enter on the view that is on changed the address"
+    ).toBe(before);
     expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
 
-    // Tab closes the menu and moves on from the control, not through the five.
+    // Tab closes the menu with the focus on the control, and the next Tab moves on from the
+    // control, not through the seven.
     await user.keyboard("{ArrowDown}");
     await user.keyboard("{Tab}");
-    expect(screen.queryByRole("menu"), "Tab left the menu open").toBeNull();
+    expect(viewMenu(), "Tab left the menu open").toBeNull();
+    expect(document.activeElement, "Tab left the focus off the control").toBe(chooser);
+    await user.keyboard("{Tab}");
     expect(document.activeElement, "Tab did not move on from the control").toBe(
       screen.getByRole("button", { name: "after the row" })
     );
   } finally {
     view.unmount();
     restoreMatchMedia();
+  }
+
+  // Enter on Conversation, the view that is on, presses it again: from an address of the issue
+  // that is no view's, it goes to Conversation's own.
+  const restoreConversation = stubViewport(PHONE_WIDTH);
+  const conversation = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
+      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <Address />
+    </MemoryRouter>
+  );
+  try {
+    const chooser = screen.getByRole("button", { name: PRESET_NAMES.conversation });
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement, "Enter left the focus off the view that is on").toBe(
+      menuItem("conversation")
+    );
+    await user.keyboard("{Enter}");
+    expect(viewMenu(), "Enter on Conversation left the menu open").toBeNull();
+    expect(
+      screen.getByRole("status", { name: "address" }).textContent,
+      "Enter on Conversation did not press it again"
+    ).toBe(presetPath("CORE-1", "conversation"));
+    expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
+  } finally {
+    conversation.unmount();
+    restoreConversation();
   }
 });
 
@@ -174,7 +231,7 @@ test("a press on the one control leaves the focus where it is, then opens its me
       row
     );
     await user.pointer({ keys: "[/MouseLeft]", target: chooser });
-    expect(screen.queryByRole("menu"), "the press did not open the menu").not.toBeNull();
+    expect(viewMenu(), "the press did not open the menu").not.toBeNull();
     expect(document.activeElement, "the menu opened with the focus off the view that is on").toBe(
       menuItem("spec")
     );
@@ -184,26 +241,36 @@ test("a press on the one control leaves the focus where it is, then opens its me
   }
 });
 
-/** A dialog over the row that `useDialog` holds open, opened by `?` as the list of keys is. It
- *  names itself no `aria-modal`, so only `useDialog`'s registry says that it is open. */
+/** A dialog over the row that `useDialog` holds open, opened by a press on its own control
+ *  outside the menu, as the Outline control opens the Outline sheet. It names itself no
+ *  `aria-modal`, so only `useDialog`'s registry says that it is open. */
 function DialogOverTheRow(): ReactNode {
   const [open, setOpen] = useState(false);
-  useKeymap("global", [
-    { id: "over-the-row", keys: "?", label: "A dialog over the row", run: () => setOpen(true) },
-  ]);
   const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
-  return open ? (
-    <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
-      <button type="button">in the dialog</button>
-    </div>
-  ) : null;
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open over the row
+      </button>
+      {open ? (
+        <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
+          <p>Words of the dialog</p>
+          <button type="button">in the dialog</button>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
-// Escape closes the innermost layer. A dialog open over the menu takes it even before its focus
-// has moved in, the frame after it opens. Whether a dialog is open is `useDialog`'s registry's
-// answer (`dialogOpen()`, decision 318), the one that decides which dialog the key closes and
-// that Details' drawer asks too, so a dialog's markup does not change it.
-test("below 1280 px, Escape with a dialog open over the menu closes the dialog alone, the focus outside it", async () => {
+// Escape closes the innermost layer. A dialog the reader opens while the menu is open is opened
+// by a press outside the menu, which closes the menu first, as a press outside every shared
+// panel does. The dialog then takes Escape wherever the focus is: on the dialog itself in its
+// first frame, or on the page after a press on the dialog's text. In the second case the key's
+// target is outside the dialog, and only whether a dialog is open tells the page's layers to
+// leave the key to it. That is `useDialog`'s registry's answer (`dialogOpen()`, decision 318),
+// the one that decides which dialog the key closes and that Details' drawer asks too, so a
+// dialog's markup does not change it. The menu, opened again, closes on the next Escape.
+test("below 1280 px, a dialog opened over the menu closes the menu first, and Escape then closes the dialog alone, wherever the focus is", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
@@ -216,6 +283,7 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
   );
   try {
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
+    const opener = screen.getByRole("button", { name: "Open over the row" });
     chooser.focus();
     await user.keyboard("{Enter}");
     expect(document.activeElement, "Enter left the focus off the view that is on").toBe(
@@ -223,28 +291,89 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
     );
     const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
 
-    // The dialog moves the focus into itself a frame after it opens; with that frame held, the
-    // Escape lands on the menu's item.
+    // The dialog holds the focus itself until its control takes it a frame after it opens; with
+    // that frame held, the Escape lands on the dialog.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
-      await user.keyboard("?");
-      expect(dialog(), "? drew no dialog").not.toBeNull();
-      expect(document.activeElement, "the dialog took the focus in its first frame").toBe(
-        menuItem("spec")
+      await user.click(opener);
+      expect(dialog(), "the press drew no dialog").not.toBeNull();
+      expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
+      expect(document.activeElement, "the dialog left the focus behind it as it opened").toBe(
+        dialog()
       );
       await user.keyboard("{Escape}");
     } finally {
       frames.mockRestore();
     }
-    expect(dialog(), "Escape before the dialog took the focus left it open").toBeNull();
-    expect(
-      screen.queryByRole("menu"),
-      "that Escape closed the menu under the dialog"
-    ).not.toBeNull();
+    expect(dialog(), "Escape in the dialog's first frame left it open").toBeNull();
+    expect(viewMenu(), "that Escape opened the menu again").toBeNull();
 
+    // Once its frame has given the focus to its control, a press on the dialog's text puts the
+    // focus on the page, and the Escape's target is no part of the dialog.
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    expect(viewMenu(), "Enter did not open the menu again").not.toBeNull();
+    await user.click(opener);
+    expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement, "the dialog's frame gave its control no focus").toBe(
+        screen.getByRole("button", { name: "in the dialog" })
+      )
+    );
+    await user.click(screen.getByText("Words of the dialog"));
+    expect(document.activeElement, "a press on the dialog's text kept the focus off the page").toBe(
+      document.body
+    );
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu"), "the next Escape left the menu open").toBeNull();
+    expect(dialog(), "Escape with the focus on the page left the dialog open").toBeNull();
+    expect(viewMenu(), "that Escape opened the menu again").toBeNull();
+
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Escape}");
+    expect(viewMenu(), "the next Escape left the menu open").toBeNull();
     expect(document.activeElement, "that Escape left the focus off the control").toBe(chooser);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// The menu closes on a press or Tab, so it stays open while the focus moves to a field outside it
+// with no press, which the case does by script. A reader typing Chinese, Japanese or Korean there
+// drops a candidate with Escape: that Escape is the input method's,
+// marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari
+// sends it (WebKit bug 165004), and the menu stays open. A plain Escape there is the field's own
+// key, as beside every shared panel, which takes Escape only from inside it or from its control:
+// the menu stays open, and a plain Escape in the menu closes it.
+test("below 1280 px, an input method's Escape in a field leaves the menu open, as a plain Escape there does, and a plain Escape in the menu closes it", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+      <textarea aria-label="Issue title" />
+    </MemoryRouter>
+  );
+  try {
+    const chooser = screen.getByRole("button", { name: /^Spec\b/ });
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    expect(viewMenu(), "Enter did not open the menu").not.toBeNull();
+    const field = screen.getByRole("textbox", { name: "Issue title" });
+    act(() => field.focus());
+    expect(viewMenu(), "the focus in the field closed the menu").not.toBeNull();
+
+    expect(
+      pressAsInputMethod(field, "Escape", {
+        beforePlain: () =>
+          expect(viewMenu(), "an input method's Escape closed the menu").not.toBeNull(),
+      })
+    ).toEqual({ composing: true, plain: true, safari: true });
+    expect(viewMenu(), "the plain Escape in the field closed the menu").not.toBeNull();
+    act(() => menuItem("spec").focus());
+    await user.keyboard("{Escape}");
+    expect(viewMenu(), "the plain Escape left the menu open").toBeNull();
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -265,8 +394,8 @@ function missingReferences(within: HTMLElement): string[] {
 // (`slots/view-row.tsx`), since a count drawn then reads as the real one. The row is drawn all
 // the same, each control with its name alone, and no control points at a signal that is not
 // there. The case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row is the
-// row of five.
-test("with no signals the row of five draws every view's control with its name alone, and no description names a missing element", () => {
+// row of six.
+test("with no signals the row of six draws every view's control with its name alone, and no description names a missing element", () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
@@ -298,9 +427,10 @@ test("with no signals the row of five draws every view's control with its name a
   }
 });
 
-// The same below 1280 px, where the one control and each item of its menu are named by their
+// The same below 1280 px, where the one control and each choice of its menu are named by their
 // signal beside their name: with no signals, each is named by its name alone. The case draws it
-// at 390 px (`PHONE_WIDTH`), where the row is the one control.
+// at 390 px (`PHONE_WIDTH`), where the row is the one control. The menu is drawn in the
+// document's body, outside the row's container, so the case reads the whole body.
 test("with no signals the one control and its menu draw every view named alone, and no name points at a missing element", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -313,20 +443,225 @@ test("with no signals the one control and its menu draw every view named alone, 
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
     for (const preset of PRESET_ORDER) {
       expect(
-        screen.getByRole("menuitemradio", { name: PRESET_NAMES[preset] }),
+        screen.getByRole("radio", { name: PRESET_NAMES[preset] }),
         `the menu drew no item for ${PRESET_NAMES[preset]}`
       ).toBeInTheDocument();
     }
     expect(
-      view.container.querySelector("[data-preset-count]"),
+      view.baseElement.querySelector("[data-preset-count]"),
       "the one control or its menu drew a count with no signals"
     ).toBeNull();
     expect(
-      missingReferences(view.container),
+      missingReferences(view.baseElement),
       "the one control or an item of its menu points at an element that is not drawn"
     ).toEqual([]);
   } finally {
     view.unmount();
     restoreMatchMedia();
+  }
+});
+
+/** The room `control` holds for its signal (`data-preset-signal`): whether it is hidden from
+ *  assistive technology, the words it holds, and its class, which sizes it; null where the
+ *  control holds none. */
+function signalRoom(
+  control: Element
+): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
+  const room = control.querySelector("[data-preset-signal]");
+  return room === null
+    ? null
+    : {
+        className: room.className,
+        hidden: room.getAttribute("aria-hidden"),
+        words: room.textContent ?? "",
+      };
+}
+
+// On a large issue the counts arrive seconds after the row, once every read has answered
+// (`slots/view-row.tsx`), and a control that grew then moved every control after it under a press
+// aimed at one of them. So each filter control holds its signal's room from its first draw: drawn
+// empty and hidden from assistive technology until the signal is known, with the class that sizes
+// it, which it keeps once the signal is in it. Dashboard and Conversation draw no signal and hold
+// no room, and Threads, which draws its count only where it has one (`IssuePresets`'s `threads`),
+// holds none either. From 1280 px the signal describes its toggle, so no toggle's name changes as
+// it arrives; below 1280 px the one control and each item of its menu are named by the signal
+// beside their name (WCAG 2.5.3), so each is named by its view's name alone before it and by that
+// name first after it. The case draws the row of seven at 1440 px (`DESKTOP_WIDTH`) and the one
+// control and its menu at 390 px (`PHONE_WIDTH`).
+test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
+  "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(width);
+    const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
+      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+        <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
+      </MemoryRouter>
+    );
+    const view = render(drawn());
+    try {
+      const row = width === DESKTOP_WIDTH;
+      if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
+      // Each control by what it is and the view it is drawn for, found by `named`, its name: the
+      // row's seven toggles, each read in the box it stands in with its signal's label, or the one
+      // control, which draws the view that is on, and each item of its menu.
+      const controls = (
+        named: (preset: Preset) => RegExp | string
+      ): (readonly [string, Preset, Element])[] =>
+        row
+          ? PRESET_ORDER.map((preset) => {
+              const toggle = screen.getByRole("button", {
+                name: named(preset),
+                pressed: preset === "spec",
+              });
+              return [
+                `the ${PRESET_NAMES[preset]} toggle`,
+                preset,
+                toggle.parentElement ?? toggle,
+              ] as const;
+            })
+          : [
+              ["the one control", "spec", screen.getByRole("button", { name: named("spec") })],
+              ...PRESET_ORDER.map(
+                (preset) =>
+                  [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
+              ),
+            ];
+      const classes = new Map<string, string>();
+      for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
+        const room = signalRoom(control);
+        if (!isFilter(preset)) {
+          expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
+          continue;
+        }
+        expect(
+          room,
+          `${what} holds no room for its signal before the counts arrive`
+        ).not.toBeNull();
+        expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
+          "true"
+        );
+        expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
+        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
+        classes.set(what, room?.className ?? "");
+      }
+
+      view.rerender(drawn(SIGNALS));
+      // From 1280 px each toggle is named by its view's name alone after the counts as before them;
+      // below 1280 px each control is named by its view's name first, then its signal.
+      for (const [what, preset, control] of controls((preset) =>
+        row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
+      )) {
+        const room = signalRoom(control);
+        if (!isFilter(preset)) {
+          expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
+          continue;
+        }
+        expect(
+          room?.className,
+          `${what}'s room changed its class when the counts arrived, so its width may change`
+        ).toBe(classes.get(what));
+        expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
+        expect(
+          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
+          `${what}'s room does not draw its count once the counts arrive`
+        ).toBe(String(SIGNALS[preset].count));
+      }
+      expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
+
+test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
+  "Conversation draws no count or missing ARIA reference even when filters have counts (width %i)",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(width);
+    const view = render(
+      <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
+        <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      </MemoryRouter>
+    );
+    try {
+      const conversation = screen.getByRole("button", { name: PRESET_NAMES.conversation });
+      if (width === PHONE_WIDTH) {
+        await user.click(conversation);
+        expect(
+          screen.getByRole("radio", { name: PRESET_NAMES.conversation, checked: true })
+        ).toBeInTheDocument();
+      }
+      expect(
+        view.baseElement.querySelector('[data-preset-count="spec"]')?.textContent,
+        "Spec did not draw its count"
+      ).toBe(String(SIGNALS.spec.count));
+      expect(
+        view.baseElement.querySelector('[data-preset-count="conversation"]'),
+        "Conversation drew a count"
+      ).toBeNull();
+      expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
+
+// dispatch://INFRA-5702/spec#b-r-new-page (R2): Dashboard is the first control of the row, in
+// both its shapes, drawn and pressed as every control is: pressing it while it is on returns to
+// Conversation, at Conversation's own address, and Conversation's control opens that address
+// from Dashboard's, the issue's own among them. Dashboard draws no signal: what waits on the
+// reader is counted in the header.
+test("Dashboard is the first control, draws no count, and a press of it while it is on returns to Conversation", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
+      <Address />
+    </MemoryRouter>
+  );
+  try {
+    const dashboard = screen.getByRole("button", { name: PRESET_NAMES.dashboard, pressed: true });
+    expect(
+      within(screen.getByRole("toolbar")).getAllByRole("button")[0],
+      "Dashboard is not the row's first control"
+    ).toBe(dashboard);
+    expect(dashboard.getAttribute("aria-describedby"), "Dashboard is described by a signal").toBe(
+      null
+    );
+    expect(
+      view.container.querySelector('[data-preset-count="dashboard"]'),
+      "Dashboard drew a count"
+    ).toBeNull();
+    await user.click(dashboard);
+    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
+      presetPath("CORE-1", "conversation")
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+
+  const restorePhone = stubViewport(PHONE_WIDTH);
+  const phone = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
+      <Address />
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: PRESET_NAMES.dashboard }));
+    expect(screen.getAllByRole("radio")[0]).toBeChecked();
+    expect(screen.getAllByRole("radio")[0]).toBe(menuItem("dashboard"));
+    await user.click(menuItem("conversation"));
+    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
+      presetPath("CORE-1", "conversation")
+    );
+  } finally {
+    phone.unmount();
+    restorePhone();
   }
 });

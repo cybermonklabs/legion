@@ -78,27 +78,27 @@ const (
 	CheckedNothing = "it held no name to free, so no broker was asked"
 )
 
-// ErrCarryUnanswered is a release the secrets broker did not answer: the release frees nothing,
-// since nothing else can say that no grant follows a name it would free. A run again can change
-// it.
+// ErrCarryUnanswered is a release the secrets broker did not answer, or answered with an outage
+// (a 5xx, a 408 or a 429) or another refusal a retry can change: the release frees nothing, since
+// nothing else can say that no grant follows a name it would free. A run again can change it.
 var ErrCarryUnanswered = errors.New("the secrets broker did not answer which of the names it still carries")
 
 // ErrCarryRefused is a release whose question the secrets broker refused for good (a
-// PermanentError, a 4xx): the release frees nothing, and a run again answers the same until the
-// refusal is fixed, but for a broker from before the question, which answers it 404 or 405 and
-// may be one replica of several while the broker rolls.
+// PermanentError, a 4xx other than a 408 or a 429): the release frees nothing, and a run again
+// answers the same until the refusal is fixed, but for a broker from before the question, which
+// answers it 404 or 405 and may be one replica of several while the broker rolls.
 var ErrCarryRefused = errors.New("the secrets broker refused the question of which of the names it still carries")
 
 // ErrReleaseUnanswered is a release the secrets broker did not answer that it released the claim's
-// session names (Registrar.ReleasePodSessions) at any attempt: no answer, a 5xx, a 429, or a 404 or
-// 405 from a broker of a build before the release route, which may be one replica of several while
-// the broker rolls. The release frees nothing, since a registration of this daemon's may still
-// admit its pod's trade under a name it frees. A run again can change it.
+// session names (Registrar.ReleasePodSessions) at any attempt: no answer, a 5xx, a 408, a 429, or a
+// 404 or 405 from a broker of a build before the release route, which may be one replica of several
+// while the broker rolls. The release frees nothing, since a registration of this daemon's may
+// still admit its pod's trade under a name it frees. A run again can change it.
 var ErrReleaseUnanswered = errors.New("the secrets broker did not answer that it released the claim's session names")
 
 // ErrReleaseRefused is a release whose session names the secrets broker refused for good to
-// release (a PermanentError that is no RouteUnservedError: any 4xx but a 404, a 405 and a 429):
-// the release frees nothing, and a run again answers the same until the refusal is fixed.
+// release (a PermanentError that is no RouteUnservedError: any 4xx but a 404, a 405, a 408 and a
+// 429): the release frees nothing, and a run again answers the same until the refusal is fixed.
 var ErrReleaseRefused = errors.New("the secrets broker refused to release the claim's session names")
 
 // RouteUnservedError is a broker answer that it serves no such route (cipher's
@@ -163,11 +163,11 @@ func (e *NamesCarriedError) Error() string {
 // it would free name an enrollment of this daemon's that is live or still carries something
 // (Enroller.Carried), and any answer refuses the whole release with a RefusedError holding a
 // NamesCarriedError, naming each enrollment and when its lease or its carry ends, or saying the
-// answer was too long to list (UnlistedCarryError); a broker that does not answer refuses it with
-// ErrCarryUnanswered, and one that refuses the question for good with ErrCarryRefused. Nothing is
-// freed in any of them. The broker's own rows answer every case a time window only estimated: a
-// revoke the daemon missed, a lease a broker outage held live, a sweep that ran late or kept
-// failing, a longer BROKER_SESSION_CARRY_SECONDS.
+// answer was too long to list (UnlistedCarryError); a broker that does not answer, or answers with
+// an outage, refuses it with ErrCarryUnanswered, and one that refuses the question for good with
+// ErrCarryRefused. Nothing is freed in any of them. The broker's own rows answer every case a
+// time window only estimated: a revoke the daemon missed, a lease a broker outage held live, a
+// sweep that ran late or kept failing, a longer BROKER_SESSION_CARRY_SECONDS.
 //
 // Nor can a pod trade under a name it frees. The broker honours a pod-session registration of this
 // daemon's (Deps.Registrar, exchange_audience) for a day past its last write, whether or not its
@@ -210,12 +210,14 @@ func (e *NamesCarriedError) Error() string {
 // (store's recordedNames) and the claim keeps the record of where that session went. The two
 // commit together or not at all: a daemon that stopped between them would leave names other
 // claims may take while the next boot took back for this claim every one nobody took. The mark
-// joins memory's claim only once the transaction commits, so a refused write leaves the claim as
-// it was. The names it would free leave the machine's cache (heldNames) whatever the write
-// answers: a commit whose answer was lost freed them all the same, and a name left cached would
-// let this claim register it again without asking the store, after another claim took it
-// (review of #4355). A name dropped from the cache that the store still holds costs one store
-// call at the claim's next registration of it.
+// joins memory's claim only once the transaction commits, so a failed write leaves the claim as
+// it was: its failure is put to the rule (writeFailed), which logs and tells a refusal, and one
+// the rule owes owes nothing, since memory then holds what the row holds and the operator's next
+// run makes the release again. The names it would free leave the machine's cache (heldNames)
+// whatever the write answers: a commit whose answer was lost freed them all the same, and a name
+// left cached would let this claim register it again without asking the store, after another
+// claim took it (review of #4355). A name dropped from the cache that the store still holds costs
+// one store call at the claim's next registration of it.
 //
 // The broker is asked before that transaction, outside it, and never after it. No transaction
 // or row lock is held while the broker answers, so a slow broker holds only this claim's lock, as
@@ -232,9 +234,12 @@ func (e *NamesCarriedError) Error() string {
 func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.mu.Lock()
 	defer m.unlock()
-	// The read is bounded as a claim write is, as HoldsItsSession bounds its own, so a database
-	// that has stopped answering does not hold the machine's lock for the outage.
-	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
+	if err := m.rereadWait(); err != nil {
+		return ReleasedNames{}, err
+	}
+	// The read is bounded as a claim write is (bounded), as HoldsItsSession bounds its own, so a
+	// database that has stopped answering does not hold the machine's lock for the outage.
+	reading, cancel := m.bounded(ctx)
 	holds, err := m.deps.Store.ClaimHolds(reading, m.claim.Project, m.claim.Token)
 	cancel()
 	if err != nil {
@@ -291,26 +296,42 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 			return ReleasedNames{}, err
 		}
 	}
+	// The release writes the claim row alone, so a take-back the claim must carry goes first
+	// (carryPending, writeCarried).
+	if err := m.writeCarried(ctx); err != nil {
+		return ReleasedNames{}, err
+	}
 	c := m.stored()
 	if mark {
 		c.Abandoned.Released, released.Abandoned = m.deps.Clock.Now(), a.Session
 	}
-	err = m.write(ctx, func(ctx context.Context) error {
-		var err error
-		released.Freed, err = m.deps.Store.ReleaseHolds(ctx, c, free)
-		return err
-	})
+	// The exception to write's retry (Machine.write): made once under its bound, since a second try
+	// after a cut whose first try freed the names would free none and answer an empty Freed as a
+	// success, losing the names the first try freed. A refusal this section met stands for it
+	// too, and so does the window after a refused write's read, and the release reaches no store
+	// (withheld).
+	if err = m.withheld(); err == nil {
+		releasing, cancel := m.bounded(ctx)
+		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		cancel()
+	}
 	// The names leave the cache whatever the write answered (the doc above).
 	for _, h := range free {
 		delete(m.heldNames, h)
 	}
 	if err != nil {
-		return ReleasedNames{}, err
+		m.recorded(ctx, err)
+		return ReleasedNames{}, m.writeFailed("ReleaseHolds", err)
 	}
 	// The write was the claim as memory holds it, the mark aside, so it is also any claim write
-	// the machine owed (settleOwedWrite).
+	// the machine owed (settleOwedWrite) — but for a pause's stop the mark holds, which only its
+	// own transaction records (putStops), so the mark stays for the repair to make.
+	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	m.settleOwedWrite("ReleaseHolds")
+	if len(m.owedStops()) == 0 {
+		m.settleOwedWrite(ctx, "ReleaseHolds")
+	}
+	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
 	return released, nil
@@ -318,7 +339,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 
 // refuseCarried is a release refused because the secrets broker still carries something for some
 // of the names it would free, names of them: logged at Warn, and answered as a RefusedError, which
-// the operator's route answers 409 (operatorFailure).
+// the operator's route answers 409 (operationFailure).
 func (m *Machine) refuseCarried(refusal *NamesCarriedError, names int) error {
 	m.log.Warn("supervise: refused a release of a claim's names: the secrets broker still carries some of them",
 		"names", names, "carried", len(refusal.Carried), "error", refusal.Error())
@@ -567,7 +588,7 @@ func UnholdableNames(session, sessionFile string) []Hold {
 //
 // A name of the current session the store answered as this claim's is kept and not asked again
 // while the claim records that session: the enrollment that follows a registration asks nothing
-// more, forgetSession empties the cache (Machine.heldNames), and an operator's release takes out
+// more, forgetMemory empties the cache (Machine.heldNames), and an operator's release takes out
 // of it every name it frees (ReleaseNames). A refusal is asked again every time, because an
 // operator settles a name held for no claim by recording its rightful holder, and that claim's
 // next decision on this same machine must see it. A hold that would take the claim past
@@ -576,7 +597,7 @@ func UnholdableNames(session, sessionFile string) []Hold {
 // one that needs a new session starts none until an operator runs the command the line gives
 // (ReleaseNamesCommand). A store that does not answer refuses nothing: its error wraps
 // errHoldUnanswered, which a launch tries again at the probe interval charging nothing
-// (launchNow), and any other decision is asked again by the next one.
+// (launchTries), and any other decision is asked again by the next one.
 func (m *Machine) holdRecorded(ctx context.Context, session, sessionFile string) error {
 	return m.holdNames(ctx, session, sessionFile, RecordedHolds(session, sessionFile))
 }
@@ -679,9 +700,21 @@ type heldElsewhereError struct {
 func (e *heldElsewhereError) Error() string { return e.err.Error() }
 func (e *heldElsewhereError) Unwrap() error { return e.err }
 
-// mayForget is nil when the claim may clear the session it records (forgetSession, retry's fresh
-// session), and otherwise why not. A claim holding its session, or recording none, forgets as
-// before and asks nothing more (R9).
+// IsSessionHeldElsewhere is whether err, anywhere in its chain, is holdRecorded's refusal of a
+// name held for another claim or for none (claim.SessionHeldRefusal, carried by
+// heldElsewhereError), whichever of the session's names was refused: its id, its file's name, or
+// an id the file's name gives. It matches the refusal by its kind, not by its value or its status:
+// the two other refusals of a hold, claim.SessionNameUnheldRefusal and claim.HeldNamesCapRefusal,
+// are 409s of the same claim.Refusal type, and neither is this. The controller keeper reads it to
+// ask for a new session when a retry's resume of the recorded session is refused for that alone
+// (internal/daemon's controllerKeeper.keep).
+func IsSessionHeldElsewhere(err error) bool {
+	var held *heldElsewhereError
+	return errors.As(err, &held)
+}
+
+// mayForget is nil when the claim may clear the session it records, and otherwise why not. A claim
+// holding its session, or recording none, forgets and asks nothing more.
 //
 // A claim that records a session it does not hold is the one the outbox withholds its role's
 // messages from (HoldsItsSession), and only while it records that session: once the session is
@@ -701,8 +734,7 @@ func (e *heldElsewhereError) Unwrap() error { return e.err }
 // daemon, since a pod or pane stopped by hand is relaunched under the same id (Machine.died).
 //
 // The lookup is one bounded call (Timeouts.RPC) inside the decision, on a claim with no process,
-// so nothing else of this claim waits behind it but whoever asked: an operator's forget or
-// retry, the controller keeper's retry, or a workflow start row's (review round 16 of #4220, #66).
+// so nothing else of this claim waits behind it but whoever asked.
 func (m *Machine) mayForget(ctx context.Context, request string) error {
 	session := m.claim.Session
 	if session == "" {
@@ -748,7 +780,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 		// A holder that is suspended, retired or failed runs no process under the session, so
 		// its suspend changes nothing: the process under it may be this claim's own, which only
 		// the wait ends (review round 16 of #4220, #61).
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (`legion claims suspend --claim %s`; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",
@@ -830,7 +862,7 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 	}
 	holds := RecordedHolds(c.Session, c.SessionFile)
 	if len(holds) > 0 {
-		asking, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
+		asking, cancel := m.bounded(ctx)
 		holders, err := m.deps.Store.HoldSessions(asking, c.Project, c.Token, holds)
 		cancel()
 		switch {

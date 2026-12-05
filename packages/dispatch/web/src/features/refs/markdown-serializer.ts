@@ -4,17 +4,17 @@ import { DOMSerializer, Schema } from "prosemirror-model";
 
 import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
 import type { DocumentJSON } from "./markdown-parse.worker";
-import { buildDispatchReference, buildReferencePath, pictureReference } from "./routes";
+import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
+import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
 /**
  * The half of the Markdown engine written against ProseMirror's own classes, behind the same
  * `import()` as the headless editor it serializes for (`markdown-engine.ts`, `loadEngine`): a
  * `DOMSerializer` cannot be built before that editor's schema exists, so parsing `prosemirror-
  * model` on the first route - a quarter of a megabyte, for a page that may render no Markdown at
- * all before the reader asks for some - buys nothing. The serializer's own `renderSpec`, which
- * the sliced painter opens a node with (`MarkdownBody`, `paintBlockInSlices`), travels on the
- * engine for the same reason: it is a static of that class, so a page that named it to call it
- * after the engine existed would parse the library before its first paint anyway. The display
+ * all before the reader asks for some - buys nothing. `MarkdownBody`'s `appendNode`, called by
+ * `buildBlockInSlices`, opens a node with `renderSpec`. That static method comes from the engine
+ * so a surface can call it without importing the library on the first route. The display
  * schema a tree the server sent is drawn into (`displaySchemaOf`) and the drawing itself
  * (`buildEngine`'s `draw`) are built here for the same reason again: both name `Schema`, and
  * neither can run before the editor's own schema exists.
@@ -47,7 +47,11 @@ function pictureSerializer(schema: Schema): DOMSerializer {
           return image(node);
         }
         const { named, route } = picture;
-        if (named === undefined) {
+        // The gate every sink of a typed reference goes through (`appHref`): a picture whose
+        // reference names no artifact, and one whose route opens no page of this dashboard,
+        // keeps the address its author wrote rather than a path that opens nothing.
+        const href = named === undefined ? undefined : referenceHref(route);
+        if (href === undefined) {
           return ["a", { href: picture.source }];
         }
         return [
@@ -55,7 +59,7 @@ function pictureSerializer(schema: Schema): DOMSerializer {
           {
             "data-dispatch-picture": buildDispatchReference(route),
             "data-picture-caption": picture.caption,
-            href: buildReferencePath(route),
+            href,
           },
         ];
       },
@@ -78,7 +82,7 @@ const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 function displaySchemaOf(schema: Schema): Schema {
   return new Schema({
     marks: schema.spec.marks.addToEnd(DISPLAY_HIGHLIGHT_MARK, {
-      toDOM: () => ["mark", { "data-search-highlight": "" }],
+      toDOM: () => ["mark", { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }],
     }),
     nodes: schema.spec.nodes,
     topNode: schema.spec.topNode,
@@ -109,9 +113,9 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
         return undefined;
       }
     },
-    parse(markdown, softBreaks = "space") {
+    parse(markdown, softBreaks = "space", rawHtml = "refuse") {
       try {
-        return proof.parseMarkdown(markdown, softBreaks);
+        return proof.parseMarkdown(markdown, softBreaks, rawHtml);
       } catch {
         return undefined;
       }

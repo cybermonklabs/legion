@@ -31,18 +31,21 @@ type (
 // The variables a program reads to build this machine's identity; internal/cipherclient's
 // environment.go documents each.
 const (
-	BrokerURLVar        = internal.BrokerURLVar
-	IdentityVar         = internal.IdentityVar
-	MachineTokenFileVar = internal.MachineTokenFileVar
-	MachineAudienceVar  = internal.MachineAudienceVar
-	PoolAudienceVar     = internal.PoolAudienceVar
-	PoolAccountVar      = internal.PoolAccountVar
-	SessionVar          = internal.SessionVar
-	KeyDirVar           = internal.KeyDirVar
-	RoleKeyFile         = internal.RoleKeyFile
-	IdentityKubernetes  = internal.IdentityKubernetes
-	IdentityMetadata    = internal.IdentityMetadata
-	IdentityPool        = internal.IdentityPool
+	BrokerURLVar                  = internal.BrokerURLVar
+	IdentityVar                   = internal.IdentityVar
+	MachineTokenFileVar           = internal.MachineTokenFileVar
+	MachineAudienceVar            = internal.MachineAudienceVar
+	PoolAudienceVar               = internal.PoolAudienceVar
+	PoolAccountVar                = internal.PoolAccountVar
+	ActionsIDTokenRequestURLVar   = internal.ActionsIDTokenRequestURLVar
+	ActionsIDTokenRequestTokenVar = internal.ActionsIDTokenRequestTokenVar
+	SessionVar                    = internal.SessionVar
+	KeyDirVar                     = internal.KeyDirVar
+	RoleKeyFile                   = internal.RoleKeyFile
+	IdentityKubernetes            = internal.IdentityKubernetes
+	IdentityMetadata              = internal.IdentityMetadata
+	IdentityPool                  = internal.IdentityPool
+	IdentityGitHubActions         = internal.IdentityGitHubActions
 )
 
 // New forwards to internal/cipherclient.New.
@@ -69,6 +72,10 @@ func TradeSession(getenv func(string) string, own string) string {
 
 // HTTPClient forwards to internal/cipherclient.HTTPClient.
 func HTTPClient() *http.Client { return internal.HTTPClient() }
+
+// SetTransport forwards to internal/cipherclient.SetTransport: every client HTTPClient answers
+// from then on sends over rt, nil for http.DefaultTransport.
+func SetTransport(rt http.RoundTripper) { internal.SetTransport(rt) }
 
 // NewDPoPTransport forwards to internal/cipherclient.NewDPoPTransport: a RoundTripper that signs
 // a DPoP proof of key for each request it sends through base, carrying ath beside an

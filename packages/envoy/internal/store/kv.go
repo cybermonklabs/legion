@@ -1,16 +1,137 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
+
+// JSONKeys are the object keys encoding/json writes for t's exported fields. A record type that
+// keeps the keys of a newer build passes them to DecodeKeeping as the keys it knows.
+func JSONKeys(t reflect.Type) []string {
+	keys := make([]string, 0, t.NumField())
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch name {
+		case "-":
+			continue
+		case "":
+			name = field.Name
+		}
+		keys = append(keys, name)
+	}
+	return keys
+}
+
+// DecodeKeeping reads data into value, the fields value's type names, and returns the JSON of every
+// key of the object not in known, or nil when there is none: the fields a newer build writes, which
+// EncodeKeeping writes back.
+//
+// The object's keys are read first, with no value decoded (onlyKnownKeys), and the object is
+// decoded into a map only when one of them is not in known, so a record of this build's own -
+// nearly every record - costs value's decode alone. That map's decode is not only work thrown
+// away: each decoder encoding/json pools keeps the strings it made (makeString in
+// encoding/json/v2), so a string many records repeat, such as a session's "aside" capability, is
+// one allocation they share, and the map's keys decoded between two records' values take its
+// place there ("topics" and "aside" share a slot), each record then keeping a copy of its own:
+// 1.6 MB over the 100,000 records session.TestKnownSessionsMemoryForAHundredThousandRecords holds.
+func DecodeKeeping(data []byte, value any, known []string) (map[string]json.RawMessage, error) {
+	if err := json.Unmarshal(data, value); err != nil {
+		return nil, err
+	}
+	if onlyKnownKeys(data, known) {
+		return nil, nil
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	for _, key := range known {
+		delete(all, key)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all, nil
+}
+
+// onlyKnownKeys reports whether data is a JSON object each of whose keys is written, with no
+// escape, as one of known. It decodes no value and keeps no string, and it answers false for
+// anything else - a key written with an escape, a key the object repeats, text it cannot read - so
+// DecodeKeeping decodes that object whole and decides as it always has.
+func onlyKnownKeys(data []byte, known []string) bool {
+	scanner, held := keyScanners.Get().(*keyScanner)
+	if !held {
+		scanner = &keyScanner{}
+		scanner.decoder = jsontext.NewDecoder(&scanner.reader)
+	}
+	defer keyScanners.Put(scanner)
+	scanner.reader.Reset(data)
+	scanner.decoder.Reset(&scanner.reader)
+	if scanner.decoder.PeekKind() != '{' {
+		return false
+	}
+	if _, err := scanner.decoder.ReadToken(); err != nil {
+		return false
+	}
+	for scanner.decoder.PeekKind() == '"' {
+		name, err := scanner.decoder.ReadValue()
+		if err != nil || !slices.Contains(known, string(name[1:len(name)-1])) {
+			return false
+		}
+		if err := scanner.decoder.SkipValue(); err != nil {
+			return false
+		}
+	}
+	_, err := scanner.decoder.ReadToken()
+	return err == nil
+}
+
+// keyScanner reads one object's keys for onlyKnownKeys. The decoder and the reader under it are
+// kept between reads (keyScanners), as internal/dispatch/api's eventBodyTexts keeps its payload
+// scanner, since every record a cache decodes is read so and each would otherwise allocate a
+// buffer its size.
+type keyScanner struct {
+	reader  bytes.Reader
+	decoder *jsontext.Decoder
+}
+
+// keyScanners holds those scanners between reads.
+var keyScanners sync.Pool
+
+// EncodeKeeping writes value's fields and the unknown keys it was decoded with (DecodeKeeping) as one
+// object, value's fields winning over an unknown key of the same name.
+func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error) {
+	known, err := json.Marshal(value)
+	if err != nil || len(unknown) == 0 {
+		return known, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(known, &fields); err != nil {
+		return nil, err
+	}
+	all := maps.Clone(unknown)
+	maps.Copy(all, fields)
+	return json.Marshal(all)
+}
 
 type Registry struct {
 	// kvMu guards roleKV, which Rewatch moves to a replacement connection. The interest bucket's
@@ -22,9 +143,15 @@ type Registry struct {
 	openedAt              time.Time
 	restoredRoleRevisions map[string]uint64
 	mu                    sync.RWMutex
-	// cache is the copy of the interest bucket: its interests, revision fence, marks and read epoch
-	// (kvwatch.Copy, newInterestCopy), which every write site reaches through.
-	cache kvwatch.Copy[Interest]
+	// cache is the copy of the interest bucket: its interests with the layout each is stored in,
+	// its revision fence, marks and read epoch (kvwatch.Copy, newInterestCopy), which every write
+	// site reaches through.
+	cache kvwatch.Copy[storedRow]
+	// chunks is the copy of the interest bucket's chunks (kvchunk.Prefix), fed and swept by the
+	// same reads as cache (interestCache): the cache joins a chunked record's row from it
+	// (decodeStoredLocked), and the reaper collects from it the chunks no row names
+	// (collectInterestChunks).
+	chunks *kvchunk.Chunks
 	// index indexes the cached interests' topic patterns by subject token (subjectIndex), which is
 	// what Match walks rather than every cached interest. The copy's own hooks keep it
 	// in step (indexInterestLocked, unindexInterestLocked), so a recreated bucket's read takes its
@@ -54,9 +181,20 @@ type Registry struct {
 	// renewalFailures is this registry's record of the role claim renewals that failed, by role
 	// and holder session (RenewalFailedWithin), under a mutex of its own (role_renewal.go).
 	renewalFailures renewalFailures
+	// changedRoles is every role whose holder the work under holdersMu stored or removed, which
+	// unlockHoldersAndNotify reports once that lock is released. Guarded by holdersMu.
+	changedRoles []string
+	// roleChangeMu guards onRoleChange, the functions OnRoleHolderChange registered, by
+	// registration number.
+	roleChangeMu   sync.Mutex
+	onRoleChange   map[uint64]func(role string)
+	nextRoleChange uint64
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
+	// chunkBarrierWait bounds how long collectInterestChunks waits for the copy to catch up with
+	// the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
+	chunkBarrierWait time.Duration
 }
 
 // OpenOption configures the registry.
@@ -68,6 +206,9 @@ type openOpts struct {
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
+	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
+	// tests set them.
+	roleScan roleScanSeams
 }
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
@@ -124,7 +265,13 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 }
 
 // Open opens the interest and role claim buckets on conn, creating or raising each to the
-// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims.
+// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
+// the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
+// grace is read from. A run of the scan during which conn reconnects is made again, from an empty
+// result, up to four runs in all, and that path ends 70 s after the first run started
+// (roleClaimScanDeadline); a run that meets no reconnect on a connection that stays connected keeps
+// only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
+// run fails Open with an error that names the role claim scan, which fails the listener's start.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default()}
 	for _, o := range options {
@@ -142,7 +289,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := roleRevisions(roleKV, kvwatch.ScanIdleTimeout, opts.log)
+	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +303,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		legacySubjects:        opts.legacySubjects,
 	}
 	r.cache = newInterestCopy(r)
+	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log))
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)

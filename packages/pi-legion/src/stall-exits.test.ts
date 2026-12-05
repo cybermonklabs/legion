@@ -251,7 +251,7 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
 async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   const input = { command: "sleep 100000", pty: true };
   rig.watchdog.callRequested({ toolName: "bash", toolCallId, input });
-  rig.watchdog.executionStarted({ toolName: "bash", toolCallId, input });
+  rig.watchdog.executionStarted({ toolName: "bash", toolCallId, args: input });
   rig.tick(10 * MINUTE + SECOND);
   await rig.watchdog.sweep();
   rig.tick(2 * MINUTE);
@@ -362,10 +362,10 @@ test("a run whose evidence and owner's notice were not written does not reach th
     session: () => ({ kind: "controller" }),
     claim: () => undefined,
     project: undefined,
-    readRecord: async () => {
+    readOwed: async () => {
       throw new Error("the daemon is not asked for the controller's own notice");
     },
-    publisher: () => undefined,
+    publisher: async () => undefined,
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },

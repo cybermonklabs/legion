@@ -3,22 +3,27 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type testAdviceAsk struct {
@@ -97,6 +102,7 @@ func adviceSessionActor(id string) map[string]any {
 }
 
 func TestWriteAdviceCountsDecisionBlocksAtDocumentWriteTime(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "ADVICE")
 
@@ -169,6 +175,7 @@ Which transport?
 }
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
+	t.Parallel()
 	blocks := readDocumentBlocks(":::callout{#broken}\nUnclosed\n")
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
@@ -194,9 +201,36 @@ func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) 
 	}
 }
 
+// An advised response is the payload's own fields with "advice" after them, each value byte for
+// byte as it encodes alone, with no comma after a payload that has no field; a payload that is no
+// JSON object is refused.
+func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T) {
+	t.Parallel()
+	advice := map[string]int{"decision_blocks": 2}
+	for _, row := range []struct {
+		name    string
+		payload any
+		want    string
+	}{
+		{"fields", map[string]any{"key": "ACME-1", "ok": true}, `{"key":"ACME-1","ok":true,"advice":{"decision_blocks":2}}`},
+		{"no field", struct{}{}, `{"advice":{"decision_blocks":2}}`},
+	} {
+		encoded, err := json.Marshal(withRawAdvice(row.payload, advice))
+		if err != nil || string(encoded) != row.want {
+			t.Errorf("%s: %s, %v; want %s", row.name, encoded, err, row.want)
+		}
+	}
+	for _, payload := range []any{[]int{1}, "text", nil} {
+		if encoded, err := json.Marshal(withRawAdvice(payload, advice)); err == nil {
+			t.Errorf("payload %#v: %s, want a refusal", payload, encoded)
+		}
+	}
+}
+
 // A code block before an ask - a spec that shows a snippet, then asks about it - neither hides the
 // ask from the count nor adds the opening quoted in the code to the openings stored as text.
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
+	t.Parallel()
 	blocks := readDocumentBlocks("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
 	if blocks == nil || blocks.DecisionBlocks != 1 || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 1 {
 		t.Fatalf("blocks = %#v (unparsed %#v), want one ask block and the one opening after it", blocks, blocks.UnparsedOpeners)
@@ -206,6 +240,7 @@ func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 // An opening longer than the stretch an example quotes - a long name, or a long run of colons - is
 // quoted whole rather than taking the write's response down after the write committed.
 func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
+	t.Parallel()
 	name := strings.Repeat("n", 90)
 	colons := strings.Repeat(":", 90)
 	blocks := readDocumentBlocks("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
@@ -220,6 +255,7 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 // that it is text rather than only that the document holds no decisions (LEGION-416). A mention
 // in code is not an opening, and a document whose openings all became blocks reports none.
 func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "OPENERS")
 
@@ -249,7 +285,8 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 }
 
 func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createAdviceProject(t, handler, "COUNT")
 	spec := "# Count\n"
 	issue := createAdviceIssue(t, handler, "COUNT", "Count writes", &spec)
@@ -316,7 +353,8 @@ func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
 // number as "You've sent N messages on KEY with no human response", so a second session's writes
 // must not inflate the first session's count, and a human event resets both.
 func TestWriteAdviceCountsOnlyTheCallingSessionsOwnWrites(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createAdviceProject(t, handler, "OWN")
 	spec := "# Own writes\n"
 	issue := createAdviceIssue(t, handler, "OWN", "Own writes", &spec)
@@ -378,6 +416,7 @@ func appendAdviceSystemEvent(t *testing.T, database *store.Store, issueKey strin
 }
 
 func TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "ASKS")
 	spec := "# Asks\n"
@@ -429,7 +468,8 @@ func TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk(t *testing.T) 
 }
 
 func TestWriteAdviceLimitsOpenAsksToTwoOldest(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createAdviceProject(t, handler, "LIMIT")
 	spec := "# Limited advice\n"
 	issue := createAdviceIssue(t, handler, "LIMIT", "Limit open asks", &spec)
@@ -463,6 +503,7 @@ func TestWriteAdviceLimitsOpenAsksToTwoOldest(t *testing.T) {
 }
 
 func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "STATUS")
 	spec := "# Status\n"
@@ -539,6 +580,7 @@ func rawAdviceFields(t *testing.T, what, responseBody string) map[string]json.Ra
 // it reads the label in whatever case it was typed and the issue's parents' labels too, and it is
 // resolved only where it decides that line - a session's write on an issue still in triage.
 func TestWriteAdviceAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	actor := adviceSessionActor("session-owner")
 
@@ -585,6 +627,7 @@ func TestWriteAdviceAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 // The walk runs where its answer is used and nowhere else: an issue past triage prints no triage
 // line whatever the answer would be, so an ordinary write on an ordinary issue gains no query.
 func TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	key := labelledIssueKey(t, handler, "PAST", "Already under way", []string{"legion"}, "")
 	moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
@@ -612,6 +655,7 @@ func TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage(t *testing.T) {
 // and persists them only once the advice survives, after it. A failed walk costs its own field
 // alone.
 func TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails(t *testing.T) {
+	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "legion_managed_status", 0)
 	createAdviceProject(t, handler, "WALK")
 	spec := "# Walk failure\n"
@@ -652,6 +696,7 @@ func TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails(t *testing.T) {
 // or in indented code. A block the edit moved or reworded was already there. The inserts are the
 // shared table's rows (decisionBlockInsert), and each one's ask blocks are the ids it names.
 func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "ADDED")
 	const spec = "# Spec\n\nPick a transport.\n\n:::ask{#decision urgency=\"high\"}\nWhich transport?\n:::\n\nContext ends with no drift.\n"
@@ -758,17 +803,11 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 }
 
 func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "EXTERNAL")
-	mapped := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/repo-projects/owner/repo", map[string]string{
-		"project": "EXTERNAL",
-	}, "alice")
-	if mapped.Code != http.StatusOK {
-		t.Fatalf("map external repository: status=%d body=%s", mapped.Code, mapped.Body.String())
-	}
-
 	first := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "owner/repo#777",
+		"external": "owner/repo#777", "project": "EXTERNAL",
 	}, "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("first external create: status=%d body=%s", first.Code, first.Body.String())
@@ -776,6 +815,7 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	ignoredSpec := ":::ask{#ignored urgency=\"med\" multiple=\"false\" state=\"open\"}\nIgnored?\n:::\n"
 	second := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"external": "owner/repo#777",
+		"project":  "EXTERNAL",
 		"spec":     ignoredSpec,
 	}, "alice")
 	advice := adviceFromResponse(t, second.Code, second.Body.String())
@@ -795,90 +835,152 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write on an issue with a long event history still answers its advice, with the full
-// count of the session's writes. The advice's queries run under the 500 ms statement_timeout
-// writeAdvice sets on its savepoint, and a count that runs past that bound is cancelled and costs
-// the write its advice, so a count that is answered ran inside the bound. The hook reads that the
-// bound stood on the savepoint the count runs on. The write's wall-clock time depends on the
-// machine and is not checked.
+// A session's write reports all 5,001 writes even with a long issue history. The count's
+// savepoint must carry the 500 ms statement_timeout. Separately, the count must read only
+// this issue's event range, not the whole log. Read the setting before disabling it for the
+// count and its EXPLAIN, so the result depends on the work done, not on how fast Postgres ran.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	bound := make(chan string, 1)
+	t.Parallel()
+	probe := &adviceCountProbe{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, tracer: probe,
+	})
+	createAdviceProject(t, handler, "PERF")
+	const (
+		seededEvents = 5000
+		writer       = "session-performance"
+	)
+	// An older history by a different session distinguishes a log scan from either an
+	// issue/actor index lookup or a backwards scan that stops at our issue's human event.
+	other := createAdviceIssue(t, handler, "PERF", "Unrelated history", nil)
+	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*seededEvents)
+	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
+	seedAdviceHistory(t, database, issue.Key, writer, seededEvents)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+
+	const statementTimeout = "500ms"
+	// sessionRequest returns after the handler and both hooks have returned.
+	var setting string
+	var plan []byte
 	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
-		if query != "session_writes_since_human" {
-			return nil
-		}
-		var setting string
-		if err := tx.QueryRow(ctx, `select current_setting('statement_timeout')`).Scan(&setting); err != nil {
-			return err
-		}
-		select {
-		case bound <- setting:
-		default:
+		switch query {
+		case "session_writes_since_human":
+			if err := tx.QueryRow(ctx, `show statement_timeout`).Scan(&setting); err != nil {
+				return fmt.Errorf("read the count's statement_timeout: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+				return fmt.Errorf("lift statement_timeout for the count: %w", err)
+			}
+			probe.next.Store(tx.Conn())
+		case "your_open_asks":
+			// Explain the exact SQL and parameters the preceding count sent, on its savepoint.
+			statement := probe.count.Load()
+			if statement == nil {
+				return errors.New("the session-write count sent no statement")
+			}
+			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+statement.SQL, statement.Args...).Scan(&plan); err != nil {
+				return fmt.Errorf("explain the session-write count: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, statementTimeout); err != nil {
+				return fmt.Errorf("restore statement_timeout for the remaining advice: %w", err)
+			}
 		}
 		return nil
 	}
-	createAdviceProject(t, handler, "PERF")
-	spec := "# Performance\n"
-	issue := createAdviceIssue(t, handler, "PERF", "Long event history", &spec)
-
-	const seededEvents = 5000
-	tx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin event seed: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	// The seed appends to the issue's event log as a writer does: under its owner lock, its
-	// sequence read in the statement after it.
-	if err := store.LockOwner(context.Background(), tx, store.IssueOwner(issue.Key)); err != nil {
-		t.Fatalf("lock issue for event seed: %v", err)
-	}
-	var lastSeq int
-	if err := tx.QueryRow(context.Background(), `
-		select last_seq from issues where key = $1
-	`, issue.Key).Scan(&lastSeq); err != nil {
-		t.Fatalf("read issue sequence for event seed: %v", err)
-	}
-	if _, err := tx.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, $2 + ordinal, 'message.created',
-		       '{"kind":"session","id":"session-performance"}'::jsonb, '{}'::jsonb, false
-		from generate_series(1, $3) ordinal
-	`, issue.Key, lastSeq, seededEvents); err != nil {
-		t.Fatalf("seed events: %v", err)
-	}
-	if _, err := tx.Exec(context.Background(), `
-		update issues set last_seq = $2 where key = $1
-	`, issue.Key, lastSeq+seededEvents); err != nil {
-		t.Fatalf("advance issue sequence: %v", err)
-	}
-	if err := tx.Commit(context.Background()); err != nil {
-		t.Fatalf("commit event seed: %v", err)
-	}
 
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "bounded advice", "actor": adviceSessionActor("session-performance"),
+		"body": "bounded advice", "actor": adviceSessionActor(writer),
 	})
+	if setting == "" {
+		t.Fatal("the advice answered without running its count of the session's writes")
+	}
+	if setting != statementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
+	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
 	if advice.SessionWritesSinceHuman != seededEvents+1 {
 		t.Fatalf("session write count = %d, want %d", advice.SessionWritesSinceHuman, seededEvents+1)
 	}
-	select {
-	case setting := <-bound:
-		if setting != "500ms" {
-			t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the 500ms writeAdvice sets", setting)
+	if len(plan) == 0 {
+		t.Fatal("the advice answered without checking its session-write count's plan")
+	}
+	requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
+}
+
+// adviceCountProbe records the first statement the count hook's connection sends after the
+// hook returns. Other connections, including background workers, cannot supply the statement.
+type adviceCountProbe struct {
+	next  atomic.Pointer[pgx.Conn]
+	count atomic.Pointer[pgx.TraceQueryStartData]
+}
+
+func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if p.next.CompareAndSwap(conn, nil) {
+		p.count.Store(&data)
+	}
+	return ctx
+}
+
+func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func requireIssueScopedAdviceCount(t *testing.T, plan []byte, issueEvents int) {
+	t.Helper()
+	root := explaintest.OnePlan(t, plan)
+	var eventRows, bitmapEntries float64
+	for _, node := range explaintest.Nodes(t, root) {
+		visited := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+		switch {
+		case node.Relation == "events":
+			eventRows += visited
+		case node.Type == "Bitmap Index Scan":
+			bitmapEntries += visited
 		}
-	default:
-		t.Fatal("the advice answered without running its count of the session's writes")
+	}
+	// One pass can find the last human event and one can count session events. Sum the
+	// visits across scans and loops, including rows subsequently discarded by a filter.
+	// Count bitmap index entries separately so fetching their heap rows does not double count.
+	if maxRows := float64(2 * issueEvents); eventRows == 0 || eventRows > maxRows || bitmapEntries > maxRows {
+		t.Fatalf("the count visited %.0f event rows and %.0f bitmap entries, want at most %.0f of each (two passes over the issue's history):\n%s",
+			eventRows, bitmapEntries, maxRows, plan)
+	}
+}
+
+func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin event seed: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	// As in a real write, advance the sequence and insert the events under the owner's lock.
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
+		t.Fatalf("lock issue for event seed: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		with advanced as (
+			update issues set last_seq = last_seq + $2 where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select $1, last_seq - $2 + ordinal, 'message.created',
+		       jsonb_build_object('kind', 'session', 'id', $3::text), '{}'::jsonb, false, now()
+		from advanced cross join generate_series(1, $2::int) ordinal
+	`, issueKey, count, actor); err != nil {
+		t.Fatalf("seed events for %s: %v", issueKey, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit event seed: %v", err)
 	}
 }
 
 // A session's write whose advice query cannot finish still commits, without its advice. The
-// failing query sleeps for two seconds, and the 500 ms statement_timeout on the advice's savepoint
-// (writeAdvice) ends it: Postgres cancels it for that timeout, and the server logs the advice as
-// omitted for that reason, so the write did not wait out the two seconds. The write's wall-clock
-// time depends on the machine and is not checked.
+// query queues on a lock that is released at cleanup or at the shared wait's give-up.
+// The server must log that the savepoint's 500 ms statement_timeout ended the query first.
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "FAIL")
 	spec := "# Failure isolation\n"
@@ -917,6 +1019,7 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 // Only a session's write runs the issue-advice queries, so only a session's document edit can
 // meet one that fails; what it keeps is the document's own block count and the block's check.
 func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
+	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "COUNT")
 	spec := "# Count-only advice\n"
@@ -944,47 +1047,54 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	}
 }
 
+// newFailingAdviceHandler makes the named advice read hit Postgres's statement_timeout.
+// The server's own timers stay on a held clock. suggestionTimeout still selects the
+// related-item check's allowance, including an allowance already spent on entry.
 func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.Duration) (http.Handler, *store.Store) {
 	t.Helper()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, ServerURL: "https://dispatch.example",
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun,
 	})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
+	served.suggestionTimeout = suggestionTimeout
+
+	// Advisory keys are local to this test's database. Hold the lock on a different
+	// connection from the handler's so only the savepoint's statement_timeout can
+	// end the blocked query before the shared wait gives up.
+	const lockKey int64 = 0x616476696365 // "advice"
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin advice lock transaction: %v", err)
+	}
+	release := sync.OnceFunc(func() {
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Errorf("release advice lock: %v", err)
 		}
 	})
-	seedPeople(t, database, "alice", "bob")
-	deps, err := NewDeps(DepsInput{
-		Store:       database,
-		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL:   "https://dispatch.example",
-		Docs:        documentService,
-		Events:      broker,
+	t.Cleanup(release)
+	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey); err != nil {
+		t.Fatalf("hold advice lock: %v", err)
+	}
+	stopRelease := context.AfterFunc(ctx, release)
+	t.Cleanup(func() { stopRelease() })
+
+	var reached atomic.Bool
+	t.Cleanup(func() {
+		if !reached.Load() {
+			t.Errorf("the %s advice read never reached the held lock", query)
+		}
 	})
-	if err != nil {
-		t.Fatalf("new API dependencies: %v", err)
+	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, got string) error {
+		if got != query {
+			return nil
+		}
+		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
+		reached.Store(true)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
+		}
+		return err
 	}
-	s := &server{
-		deps:              deps,
-		lifetime:          t.Context(),
-		suggestionTimeout: suggestionTimeout,
-		adviceQueryHook: func(ctx context.Context, tx pgx.Tx, got string) error {
-			if got != query {
-				return nil
-			}
-			_, err := tx.Exec(ctx, "select pg_sleep(2)")
-			return err
-		},
-	}
-	mux := http.NewServeMux()
-	routes := s.routes()
-	s.routeIndex = routeIndexEntries(routes)
-	for _, route := range routes {
-		mux.HandleFunc(route.Method+" "+route.Pattern, route.Handler)
-	}
-	return mux, database
+	return handler, database
 }

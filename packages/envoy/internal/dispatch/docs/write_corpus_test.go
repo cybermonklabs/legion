@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // writeCorpusLine is one spec's record in the dump: what each pass wrote, in pass order.
@@ -251,20 +252,17 @@ func writeCorpusSha256(text string) string {
 // operation with "<mode>/<transaction>/<operation>".
 func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, observe func(step string)) writeCorpusLine {
 	t.Helper()
-	t.Cleanup(func() { pmdoc.SetBlockIDGenerator(nil) })
+	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
 	if observe == nil {
 		observe = func(string) {}
 	}
 	ctx := context.Background()
 	line := writeCorpusLine{File: specName}
 	for _, mode := range writeCorpusModes {
-		started := time.Now()
 		writeCorpusBlockIDs(mode)
 		artifactID := seedWriteCorpusDocument(t, service, "write-corpus-"+mode, markdown)
-		seeded := time.Since(started)
 		quotes := chooseWriteCorpusQuotes(t, persistedProofTree(t, service.store, artifactID))
 		pass := writeCorpusPass{Mode: mode}
-		timings := []string{fmt.Sprintf("seed %s", seeded.Round(time.Millisecond))}
 
 		// transaction runs write as one committed transaction named name, with the room loaded
 		// first (warm) or none holding the document (cold), and records the step it fills in with
@@ -278,14 +276,12 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 				t.Fatalf("%s %s: load the document's room: %v", mode, name, err)
 			}
 			step := writeCorpusStep{Name: name}
-			began := time.Now()
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				observe(mode + "/" + name + "/begin")
 				return write(ctx, &step, func(operation string) { observe(mode + "/" + name + "/" + operation) })
 			}); err != nil {
 				t.Fatalf("%s %s: %v", mode, name, err)
 			}
-			timings = append(timings, fmt.Sprintf("%s %s", name, time.Since(began).Round(time.Millisecond)))
 			text, token, err := service.TextWithToken(ctx, artifactID)
 			if err != nil {
 				t.Fatalf("%s %s: read the document: %v", mode, name, err)
@@ -479,14 +475,14 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			pass.Blocks[index] = writeCorpusBlock{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Token: block.Token}
 		}
 		line.Passes = append(line.Passes, pass)
-		// The timing is only logged, never dumped: it differs on every run and would break cmp.
-		t.Logf("%s %s (%d bytes, %d blocks): %s; total %s", specName, mode, len(markdown), len(blocks),
-			strings.Join(timings, ", "), time.Since(started).Round(time.Millisecond))
+		t.Logf("%s %s (%d bytes, %d blocks)", specName, mode, len(markdown), len(blocks))
 	}
 	return line
 }
 
 func TestWriteCorpus(t *testing.T) {
+	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
+	// (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {
 		t.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to dump the writes on them")

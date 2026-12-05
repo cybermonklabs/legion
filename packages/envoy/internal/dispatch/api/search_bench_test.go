@@ -20,6 +20,7 @@ import (
 // this test from a base checkout and this one against the same copy, alternately, and gates on
 // the two. It is deliberately env-gated so CI never runs it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
+	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
@@ -74,7 +75,7 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, ServerURL: "https://dispatch.example", Settle: time.Hour,
+		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {

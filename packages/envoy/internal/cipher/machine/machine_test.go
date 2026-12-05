@@ -15,15 +15,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -46,14 +51,34 @@ func newFixture(t *testing.T) *Service {
 	t.Helper()
 	st := storetest.Open(t)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour}
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}
 	enr.Chain = enroll.NewChainVerifier(st, testAudience, time.Minute)
 
 	return &Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, secrets.NewLocal()),
+		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
 		Audience: testAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
 	}
+}
+
+// identities is the identity registry of the three providers, each trusting no issuer and
+// listing nothing, as cmd/cipherd composes them: the reader of a launcher credential's subject an
+// enroll.Service holds (Subjects).
+func identities(t testing.TB) *identity.Registry {
+	t.Helper()
+	pods, err := kubernetes.New(kubernetes.Config{})
+	if err != nil {
+		t.Fatalf("kubernetes.New: %v", err)
+	}
+	fleets, err := google.New(google.Config{})
+	if err != nil {
+		t.Fatalf("google.New: %v", err)
+	}
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets}, nil)
+	if err != nil {
+		t.Fatalf("identity.NewRegistry: %v", err)
+	}
+	return registry
 }
 
 // signMachineLogin builds a machine's own credential-request object for a launcher_credential
@@ -93,7 +118,7 @@ func openLogin(t *testing.T, svc *Service, compact string) (code string, err err
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	form := url.Values{"request": {compact}, "dpop_jkt": {jkt}}
+	form := url.Values{"request": {compact}, "dpop_jkt": {jkt}, "scope": {oauthwire.Scope}}
 	if err := svc.LoginDevice(oauthstore.WithTx(ctx, tx), form, code); err != nil {
 		return "", err
 	}
@@ -116,7 +141,7 @@ func approvedCredential(t *testing.T, svc *Service) (recordID, credentialID stri
 	if err != nil {
 		t.Fatalf("LookupByCode: %v", err)
 	}
-	_, credentialID, err = svc.ApplyDecision(ctx, view.RecordID, true, testApprover, code)
+	_, credentialID, err = applyDecision(ctx, svc, view.RecordID, true, testApprover, code, store.IssuerSubject{}, nil, nil)
 	if err != nil {
 		t.Fatalf("ApplyDecision: %v", err)
 	}
@@ -161,7 +186,7 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 	}
 
 	beforeDecision := time.Now()
-	state, credentialID, err := svc.ApplyDecision(ctx, view.RecordID, true, testApprover, code)
+	state, credentialID, err := applyDecision(ctx, svc, view.RecordID, true, testApprover, code, store.IssuerSubject{}, nil, nil)
 	afterDecision := time.Now()
 	if err != nil {
 		t.Fatalf("ApplyDecision: %v", err)
@@ -228,11 +253,11 @@ func TestApplyDecisionTakesTheCodeThenOnlyTheApproversLogin(t *testing.T) {
 		t.Fatalf("LookupByCode: %v", err)
 	}
 
-	if _, _, err := svc.ApplyDecision(ctx, view.RecordID, true, testApprover, "WRONG-CODE"); !errors.Is(err, ErrCodeMismatch) {
+	if _, _, err := applyDecision(ctx, svc, view.RecordID, true, testApprover, "WRONG-CODE", store.IssuerSubject{}, nil, nil); !errors.Is(err, ErrCodeMismatch) {
 		t.Fatalf("ApplyDecision(approver, wrong code) = %v, want ErrCodeMismatch", err)
 	}
 	for _, approve := range []bool{true, false} {
-		if _, _, err := svc.ApplyDecision(ctx, view.RecordID, approve, "mallory", code); !errors.Is(err, record.ErrNotApprover) {
+		if _, _, err := applyDecision(ctx, svc, view.RecordID, approve, "mallory", code, store.IssuerSubject{}, nil, nil); !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyDecision(approve=%v, mallory, right code) = %v, want record.ErrNotApprover", approve, err)
 		}
 	}
@@ -240,7 +265,7 @@ func TestApplyDecisionTakesTheCodeThenOnlyTheApproversLogin(t *testing.T) {
 		t.Fatalf("recordState after refused decisions = %q, %v, want pending", state, err)
 	}
 
-	if state, _, err := svc.ApplyDecision(ctx, view.RecordID, true, "  SJawhar ", code); err != nil || state != "issued" {
+	if state, _, err := applyDecision(ctx, svc, view.RecordID, true, "  SJawhar ", code, store.IssuerSubject{}, nil, nil); err != nil || state != "issued" {
 		t.Fatalf("ApplyDecision(approver in another casing) = %q, %v, want issued", state, err)
 	}
 	var login, actor string
@@ -309,7 +334,7 @@ func TestAMachineLoginNamingAnyoneIsDecidedByNoOne(t *testing.T) {
 		t.Fatalf("insert the record an older binary opened: %v", err)
 	}
 	for _, login := range []string{"bob@example.com", record.AnyoneApprover} {
-		if _, _, err := svc.ApplyDecision(ctx, body.ID(), true, login, code); !errors.Is(err, record.ErrNotApprover) {
+		if _, _, err := applyDecision(ctx, svc, body.ID(), true, login, code, store.IssuerSubject{}, nil, nil); !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyDecision(%q) = %v, want record.ErrNotApprover", login, err)
 		}
 	}
@@ -319,19 +344,19 @@ func TestAMachineLoginNamingAnyoneIsDecidedByNoOne(t *testing.T) {
 	}
 }
 
-// fakeTokens is an enroll.PodVerifier whose VerifyAccount answers one account's claims, or one
+// fakeTokens is an identity.PodVerifier whose VerifyAccount answers one account's claims, or one
 // refusal; a pod's own token never reaches it.
 type fakeTokens struct {
-	claims enroll.AccountClaims
+	claims identity.AccountClaims
 	err    error
 }
 
-func (f fakeTokens) VerifyAccount(context.Context, string) (enroll.AccountClaims, error) {
+func (f fakeTokens) VerifyAccount(context.Context, string) (identity.AccountClaims, error) {
 	return f.claims, f.err
 }
 
-func (f fakeTokens) Verify(context.Context, string) (enroll.PodClaims, error) {
-	return enroll.PodClaims{}, errors.New("fakeTokens verifies no pod's token")
+func (f fakeTokens) Verify(context.Context, string) (identity.PodClaims, error) {
+	return identity.PodClaims{}, errors.New("fakeTokens verifies no pod's token")
 }
 
 // daemonTokenAccount is the ServiceAccount the token-login tests list for legion-daemon.
@@ -340,7 +365,7 @@ const daemonTokenAccount = "system:serviceaccount:legion-system:legion-daemon-te
 // withTokenAccount lists daemonTokenAccount for legion-daemon and has svc's verifier answer a
 // token for it issued at issued and expiring at expires.
 func withTokenAccount(svc *Service, issued, expires time.Time) {
-	svc.Enroll.Pod = fakeTokens{claims: enroll.AccountClaims{Subject: daemonTokenAccount, IssuedAt: issued, Expiry: expires}}
+	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: daemonTokenAccount, IssuedAt: issued, Expiry: expires}}
 	svc.Enroll.ServiceLogins = map[string]string{daemonTokenAccount: "legion-daemon"}
 }
 
@@ -433,11 +458,18 @@ func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 // opened one, naming approver, and returns its id, its code and the machine's key.
 func insertServiceRecord(t *testing.T, svc *Service, approver string) (recordID, code string, machineKey *ecdsa.PrivateKey) {
 	t.Helper()
+	return insertServiceRecordFor(t, svc, approver, testAudience)
+}
+
+// insertServiceRecordFor is insertServiceRecord for a request object whose aud is audience: the
+// broker's address, or another spelling of its origin, such as one with a trailing slash.
+func insertServiceRecordFor(t *testing.T, svc *Service, approver, audience string) (recordID, code string, machineKey *ecdsa.PrivateKey) {
+	t.Helper()
 	machineKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	compact, err := record.Sign(machineKey, testAudience, []record.AuthorizationDetail{
+	compact, err := record.Sign(machineKey, audience, []record.AuthorizationDetail{
 		{Type: "launcher_credential", Identifier: "cluster", Service: "legion-daemon"},
 	}, "", "", nil, time.Now())
 	if err != nil {
@@ -469,14 +501,14 @@ func TestAPendingServiceLoginIsNeverApprovedButMayBeDenied(t *testing.T) {
 		svc := newFixture(t)
 		ctx := context.Background()
 		recordID, code, _ := insertServiceRecord(t, svc, approver)
-		if _, _, err := svc.ApplyDecision(ctx, recordID, true, "bob@example.com", code); !errors.Is(err, ErrServiceLogsInWithToken) {
+		if _, _, err := applyDecision(ctx, svc, recordID, true, "bob@example.com", code, store.IssuerSubject{}, nil, nil); !errors.Is(err, ErrServiceLogsInWithToken) {
 			t.Fatalf("approver %q: ApplyDecision(approve) = %v, want ErrServiceLogsInWithToken", approver, err)
 		}
 		var minted int
 		if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from launcher_credentials`).Scan(&minted); err != nil || minted != 0 {
 			t.Fatalf("approver %q: launcher credentials = %d, %v; want none", approver, minted, err)
 		}
-		state, credentialID, err := svc.ApplyDecision(ctx, recordID, false, "bob@example.com", code)
+		state, credentialID, err := applyDecision(ctx, svc, recordID, false, "bob@example.com", code, store.IssuerSubject{}, nil, nil)
 		if err != nil || state != "denied" || credentialID != "" {
 			t.Fatalf("approver %q: ApplyDecision(deny, bob) = %q, %q, %v; want denied", approver, state, credentialID, err)
 		}
@@ -594,7 +626,7 @@ func TestExpirePendingMarksOverdueLoginsExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode(decided): %v", err)
 	}
-	if _, _, err := svc.ApplyDecision(ctx, decidedView.RecordID, false, testApprover, decidedCode); err != nil {
+	if _, _, err := applyDecision(ctx, svc, decidedView.RecordID, false, testApprover, decidedCode, store.IssuerSubject{}, nil, nil); err != nil {
 		t.Fatalf("ApplyDecision(deny decided): %v", err)
 	}
 
@@ -628,7 +660,7 @@ func TestApplyDecisionRefusesALoginPastItsExpiry(t *testing.T) {
 		t.Fatalf("LookupByCode: %v", err)
 	}
 	for _, approve := range []bool{true, false} {
-		_, _, err := svc.ApplyDecision(ctx, view.RecordID, approve, testApprover, code)
+		_, _, err := applyDecision(ctx, svc, view.RecordID, approve, testApprover, code, store.IssuerSubject{}, nil, nil)
 		if !errors.Is(err, ErrLoginExpired) {
 			t.Fatalf("ApplyDecision(approve=%v) before the sweep = %v, want ErrLoginExpired", approve, err)
 		}
@@ -637,7 +669,7 @@ func TestApplyDecisionRefusesALoginPastItsExpiry(t *testing.T) {
 		t.Fatalf("ExpirePending: %v", err)
 	}
 	for _, approve := range []bool{true, false} {
-		_, _, err := svc.ApplyDecision(ctx, view.RecordID, approve, testApprover, code)
+		_, _, err := applyDecision(ctx, svc, view.RecordID, approve, testApprover, code, store.IssuerSubject{}, nil, nil)
 		if !errors.Is(err, ErrLoginExpired) {
 			t.Fatalf("ApplyDecision(approve=%v) after the sweep = %v, want ErrLoginExpired", approve, err)
 		}
@@ -690,7 +722,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 	}
 	decided := make(chan error, 1)
 	go func() {
-		_, _, err := svc.ApplyDecision(ctx, view.RecordID, true, testApprover, code)
+		_, _, err := applyDecision(ctx, svc, view.RecordID, true, testApprover, code, store.IssuerSubject{}, nil, nil)
 		decided <- err
 	}()
 	waitForLockWait(t, ctx, svc.Store, "insert into launcher_credentials%", decided)
@@ -706,7 +738,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 	if swept != nil {
 		t.Fatalf("ExpirePending while a decision holds the record's row lock = %v, want it to commit", swept)
 	}
-	if err := <-decided; !errors.Is(err, ErrLoginExpired) {
+	if err := testwait.Receive(t, "the decision to return once the sweep committed", decided); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("ApplyDecision once the sweep committed = %v, want ErrLoginExpired", err)
 	}
 	if state, _, err := svc.recordState(ctx, view.RecordID); err != nil || state != "expired" {
@@ -722,7 +754,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 // the waiting operation's result if it returns first (Dispatch's docs tests use the same probe).
 func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like string, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(10*time.Second, 2*time.Millisecond, func() bool {
+	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
@@ -730,13 +762,11 @@ func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like st
 		}
 		var waiting int
 		if err := st.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like $1`, like).Scan(&waiting); err != nil {
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like $1`, like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		return waiting > 0
-	}) {
-		t.Fatalf("no statement waiting on a lock matching %s", like)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // TestChainVerificationRefusesADecisionTheBrokerDidNotWrite pins what AuthenticateLauncher's

@@ -48,6 +48,7 @@ func starts(g *rig) int {
 // ENVOY_TOKEN launch secret, which a daemon that holds no bearer never hands out. The control is
 // ListenerBroker with the exchange audience and no bearer, which configures.
 func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		move func(*Options)
 		want string
@@ -87,6 +88,7 @@ func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 // Dispatch launch under dispatch_token_broker with no transition token is. The control is the
 // same kept pod relaunched by a daemon that still holds the bearer: it starts, as before.
 func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
+	t.Parallel()
 	t.Run("no Envoy bearer", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(dispatchBearer))
 		loc := g.spawn(workerSpec(t))
@@ -133,6 +135,7 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 // each start with no ENVOY_TOKEN among the start command's files and no ENVOY_TOKEN_FILE told to
 // the role, which trades the pod's identity for its own broker token instead.
 func TestAPodWithTheExchangeIdentityStartsWithNoEnvoyBearer(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(listenerBroker))
 	spec := workerSpec(t)
 	spec.Secrets = maps.Clone(spec.Secrets)

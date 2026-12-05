@@ -10,20 +10,21 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// retagDuringRead is a secrets.Reader that runs during once, after Values has checked its policy
+// retagDuringRead is a secretstore.Reader that runs during once, after Values has checked its policy
 // and before the store read it wraps answers, then reads the store as it stands after during.
 type retagDuringRead struct {
-	secrets.Reader
+	secretstore.Reader
 	once   *sync.Once
 	during func(ctx context.Context) error
 	err    *error
 }
 
-func (r retagDuringRead) Read(ctx context.Context, source string) (string, error) {
+func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	r.once.Do(func() { *r.err = r.during(ctx) })
-	return r.Reader.Read(ctx, source)
+	return r.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores: a grant made while its secret was
@@ -33,6 +34,7 @@ func (r retagDuringRead) Read(ctx context.Context, source string) (string, error
 // for good, as a type change found before the read ends it. Each route to a grant is held to it: a
 // grant made at once, the same grant a later request reuses, and one a person approved.
 func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T) {
+	t.Parallel()
 	const canary = "refresh-token-canary-9f3c"
 	for _, route := range []string{"automatic", "reused", "approved"} {
 		t.Run(route, func(t *testing.T) {
@@ -53,7 +55,7 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 					return secrets.Minted{Value: "access-token"}, nil
 				},
 			}
-			request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "RACED_LOGIN"), "", nil)
+			request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "RACED_LOGIN"), "")
 			if err != nil {
 				t.Fatalf("Create = %v", err)
 			}
@@ -65,7 +67,7 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 				}
 				grantID = *request.GrantID
 			case "reused":
-				reused, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read again", "RACED_LOGIN"), "", nil)
+				reused, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read again", "RACED_LOGIN"), "")
 				if err != nil || reused.GrantID == nil || request.GrantID == nil || *reused.GrantID != *request.GrantID {
 					t.Fatalf("second Create = %+v, %v; want the first request's grant reused", reused, err)
 				}
@@ -90,7 +92,7 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 				store.Put(policytest.TypeSecret("RACED_LOGIN", fixtureOperator, tier, policy.TypeGoogleLogin, canary))
 				return nil
 			}}
-			release, err := machine.Values(t.Context(), grantID, enrollmentID, nil, ReleaseCall{})
+			release, err := machine.Values(t.Context(), grantID, enrollmentID, ReleaseCall{})
 			if duringErr != nil {
 				t.Fatalf("the retag during the read: %v", duringErr)
 			}

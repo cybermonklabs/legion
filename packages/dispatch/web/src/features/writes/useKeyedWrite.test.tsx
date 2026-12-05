@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -8,21 +8,36 @@ import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { writesOf } from "./write-store";
+import { defineWriteKind, writesOf } from "./write-store";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
 
+/** What a surface does once its write settles, where a test counts it: its rollback (`onError`)
+ *  and its landing (`onSuccess`). */
+interface AnswerWriteSettled {
+  readonly onError?: () => void;
+  readonly onSuccess?: (data: unknown) => void;
+}
+
 /** A surface's write of an answer, as `AskCard`'s form makes it, over one app's queue. */
-function renderAnswerWrite() {
+function renderAnswerWrite(settled: AnswerWriteSettled = {}) {
   return renderOnQueue(() =>
     useKeyedWrite({
       inline: true,
       label: () => "Answer to “Ship?”",
+      ...settled,
       method: "POST",
       write: (input: { selected: string[] }, bounds) =>
         api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
@@ -201,6 +216,94 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
   } finally {
     hook.unmount();
     answerAsk.mockRestore();
+    tab.close();
+    realClock();
+  }
+});
+
+/** A write of a priority's title over a list of texts, as far as the hook is concerned, and the
+ *  same title over one text, the form a build of Dispatch from before the list reads. */
+const overList: WriteRequest = {
+  body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
+  method: "PATCH",
+  path: "/api/v1/priorities/p1",
+};
+const overOne: WriteRequest = {
+  ...overList,
+  body: { expected: { title: "Old" }, title: "Mine, more" },
+};
+
+/** A write whose record says whether its request names a list: one such Dispatch refuses
+ *  `400 INVALID_JSON` its kind makes again over one text (`WriteKind.fallback`). */
+const listWrite = defineWriteKind<{ readonly list: boolean }>({
+  fallback: (detail, refusal) =>
+    detail.list && refusal instanceof ApiError && refusal.code === "INVALID_JSON"
+      ? { detail: { list: false }, request: overOne }
+      : undefined,
+  kept: (value): value is { readonly list: boolean } =>
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "list") === "boolean",
+  name: "test-hook-list",
+});
+
+// The same where the shell's Retry of the stopped press meets an older build, which refuses its
+// list: the write its kind makes in its place goes under a key of its own (`WriteKind.fallback`),
+// and lands. The hook follows the write to that landing, so it holds the press no longer and its
+// error goes.
+test("a stopped press the store's Retry lands after its kind made another write in its place is the hook's stopped press no longer", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const keys: string[] = [];
+  let answer = (_request: WriteRequest): Promise<unknown> => Promise.reject(refusal);
+  const send = spyOn(api, "send").mockImplementation(((
+    request: WriteRequest,
+    bounds: WriteBounds
+  ) => {
+    keys.push(bounds.key);
+    bounds.sent?.(request);
+    return answer(request);
+  }) as typeof api.send);
+  const { client, hook } = renderOnQueue(() =>
+    useKeyedWrite({
+      detail: () => ({ list: true }),
+      kind: listWrite,
+      label: () => "Rename the priority",
+      request: () => overList,
+      target: () => "priority:p1",
+    })
+  );
+
+  try {
+    act(() => hook.result.current.mutate());
+    await stopTheLateWrite(client);
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    const [row] = writesOf(client).rows();
+    const stoppedKey = row?.key;
+
+    answer = (request) =>
+      request === overList
+        ? Promise.reject(
+            new ApiError(400, {
+              code: "INVALID_JSON",
+              error: "the body is not the JSON it should be",
+            })
+          )
+        : Promise.resolve({ id: "p1" });
+    const tries = send.mock.calls.length;
+    act(() => writesOf(client).retry(row?.id ?? 0));
+    await tick(0);
+
+    expect(send.mock.calls.slice(tries).map(([request]) => request)).toEqual([overList, overOne]);
+    expect(keys.at(-2)).toBe(stoppedKey);
+    expect(keys.at(-1)).not.toBe(stoppedKey);
+    expect(writesOf(client).rows(), "the store's Retry did not land").toEqual([]);
+    expect(hook.result.current.error, "the landed press still ends stopped").toBeNull();
+    expect(
+      hook.result.current.stopped(() => true),
+      "the hook still holds the landed press"
+    ).toBe(undefined);
+  } finally {
+    hook.unmount();
+    send.mockRestore();
     tab.close();
     realClock();
   }
@@ -434,19 +537,12 @@ test("a write answered KEY_COMMITTED succeeds with null: no error and no rollbac
   );
   let rolledBack = 0;
   const succeeded: unknown[] = [];
-  const { client, hook } = renderOnQueue(() =>
-    useKeyedWrite({
-      inline: true,
-      label: () => "Answer to “Ship?”",
-      onError: () => {
-        rolledBack += 1;
-      },
-      onSuccess: (data) => succeeded.push(data),
-      method: "POST",
-      write: (input: { selected: string[] }, bounds) =>
-        api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
-    })
-  );
+  const { client, hook } = renderAnswerWrite({
+    onError: () => {
+      rolledBack += 1;
+    },
+    onSuccess: (data) => succeeded.push(data),
+  });
 
   try {
     let resolved: unknown = "unset";
@@ -463,6 +559,53 @@ test("a write answered KEY_COMMITTED succeeds with null: no error and no rollbac
   } finally {
     hook.unmount();
     answerAsk.mockRestore();
+    tab.close();
+  }
+});
+
+// W27 again, for the other answer a landed write can get: a repeat under the key that Dispatch
+// answers with the first answer's own 2xx, replayed (`Idempotency-Replayed: ?1`), and a body that
+// reads ANSWER_NOT_KEPT, since it keeps no copy of that answer. The write was made, so it too
+// succeeds with `null`: nothing is rolled back, nothing shows as failed, and it is not sent again.
+test("a write whose replayed answer Dispatch kept no copy of succeeds with null: no error and no rollback", async () => {
+  const tab = keptTab();
+  const answerPath = "/api/v1/asks/ask-1/answer";
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL
+  ) =>
+    String(input) === answerPath
+      ? Response.json(
+          { code: "ANSWER_NOT_KEPT", error: "Dispatch kept no copy of this answer" },
+          { headers: { "Idempotency-Replayed": "?1" }, status: 200 }
+        )
+      : Response.json(
+          { code: "NOT_FOUND", error: "no such route" },
+          { status: 404 }
+        )) as typeof fetch);
+  let rolledBack = 0;
+  const succeeded: unknown[] = [];
+  const { client, hook } = renderAnswerWrite({
+    onError: () => {
+      rolledBack += 1;
+    },
+    onSuccess: (data) => succeeded.push(data),
+  });
+
+  try {
+    let resolved: unknown = "unset";
+    await act(async () => {
+      resolved = await hook.result.current.mutateAsync({ selected: ["Ship"] });
+    });
+    expect(resolved).toBeNull();
+    expect(fetched.mock.calls.map(([input]) => String(input))).toEqual([answerPath]);
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(hook.result.current.data).toBeNull();
+    expect(rolledBack).toBe(0);
+    expect(succeeded).toEqual([null]);
+    expect(writesOf(client).rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    fetched.mockRestore();
     tab.close();
   }
 });
@@ -541,13 +684,6 @@ function renderHeldWrite() {
   return { answer, client, hook, reads, server, stopReading };
 }
 
-/** Waits long enough for a read that is not held to have asked. */
-function aMoment(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 20);
-  return promise;
-}
-
 // A read asked while an optimistic write is out could be answered before Dispatch takes the
 // write, and would put back the value the press replaced. It waits for the write's answer, which
 // it then reads; the write still settles though its `onSettled` reads the query again.
@@ -560,15 +696,16 @@ test("a write that holds its query keeps a read asked while it is out until its 
     await waitFor(() => expect(client.getQueryData<string>(["things"])).toBe("optimistic"));
     await act(async () => {
       void client.invalidateQueries({ queryKey: ["things"] });
-      await aMoment();
     });
+    // The read is asked - TanStack marks its query fetching and calls the query's function in the
+    // same call - and the hold keeps it there before it reads.
+    expect(client.getQueryState(["things"])?.fetchStatus).toBe("fetching");
     expect(reads).toEqual(["before"]);
     expect(client.getQueryData<string>(["things"])).toBe("optimistic");
 
     server.value = "after";
     await act(async () => {
       answer.resolve("after");
-      await aMoment();
     });
     await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
     expect(reads.length).toBeGreaterThan(1);
@@ -590,13 +727,13 @@ test("a write that holds its query lets the reads it held go once its refusal is
     act(() => hook.result.current.mutate());
     await act(async () => {
       void client.invalidateQueries({ queryKey: ["things"] });
-      await aMoment();
     });
+    // Asked, and held before it reads, as above.
+    expect(client.getQueryState(["things"])?.fetchStatus).toBe("fetching");
     expect(reads).toEqual(["before"]);
 
     await act(async () => {
       answer.reject(verdict);
-      await aMoment();
     });
     await waitFor(() => expect(hook.result.current.isError).toBe(true));
     expect(reads.length).toBeGreaterThan(1);

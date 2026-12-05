@@ -15,11 +15,11 @@ package daemon
 //
 // So each builder is pinned where it writes its row. In every case the daemon's own builder writes
 // the row, through the fact the daemon applies or the pass it runs, and the real outbox executes
-// that row against machines wired as the daemon wires its supervisor (adoptingAsTheDaemonDoes): an
-// App identity per role, and the daemon's own answer to which claim of an issue is in a turn. An
-// adoption is the fake runtime's record of it, attributed to the claim its locator names. The pod
-// update round's asks are pinned beside the fleet round
-// (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
+// that row against machines given the daemon's App identity per role and its answer to which claim
+// of an issue is in a turn, but not its background read, since these agents send no activity
+// report (adoptingWithNoBackgroundRead). An adoption is the fake runtime's record of it,
+// attributed to the claim its locator names. The pod update round's asks are pinned beside the
+// fleet round (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
 
 import (
 	"context"
@@ -65,9 +65,10 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it: the App identity and the turn answer (adoptingAsTheDaemonDoes), the phase
-// check (Deps.PhaseHolds), the root architect's two answers (Deps.RootHears, Deps.RootTask), and
-// the ready and failure facts each claim's machine reports (workflowRuntime.terminal).
+// as daemon.go wires it but for the background read: the App identity and the turn answer
+// (adoptingWithNoBackgroundRead), the phase check (Deps.PhaseHolds), the root architect's two
+// answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
+// reports (workflowRuntime.terminal).
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -105,7 +106,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	sup.deps.PhaseHolds = answers.phaseHolds
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	adoptingAsTheDaemonDoes(sup)
+	adoptingWithNoBackgroundRead(sup)
 	sup.OnDurableState(answers.terminal)
 	return &adoptionRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -244,7 +245,7 @@ func (r *adoptionRig) run() {
 		if err := r.runner.execute(r.ctx, row); err != nil {
 			r.t.Fatalf("run the start row %d of %s: %v", row.ID, row.Issue, err)
 		}
-		if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
 		}); err != nil {
 			r.t.Fatalf("finish the start row %d: %v", row.ID, err)
@@ -367,6 +368,7 @@ func (r *adoptionRig) heldTask(issue string, role claim.Role) supervise.Delivery
 // phase tasks are adopted once each by the phase owner alone, and a phase task waits, unadopted,
 // while another role of the issue is in a turn.
 func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  func(r *adoptionRig)
@@ -470,10 +472,10 @@ func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 		r.boot(adoptionMember, role)
 	}
 
-	member := readIssue(r.t, r.pool, adoptionMember)
+	want := resumeTaskOf(r.t, r.pool, r.engine, adoptionMember)
 	resume := r.heldTask(adoptionMember, claim.RoleImplementer)
-	if resume.Task != workflow.ResumePhaseTask(*member) {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, workflow.ResumePhaseTask(*member))
+	if resume.Task != want {
+		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, want)
 	}
 	r.wantSent(adoptionMember, claim.RoleImplementer, resume.ID, "legion-implementer[bot]")
 	for _, role := range others {
@@ -506,7 +508,7 @@ func aReadyOwnersResumeTaskIsAdoptedOnce(r *adoptionRig) {
 		r.t.Fatalf("the tester's death relaunched its session %d times, want once", resumed)
 	}
 	start := theOneStartRow(r.t, r.pool, issue.Key)
-	if start.role != claim.RoleTester || start.stands != phase.Testing || start.task != workflow.ResumePhaseTask(issue) {
+	if start.role != claim.RoleTester || start.stands != phase.Testing || start.task != resumeTaskOf(r.t, r.pool, r.engine, issue.Key) {
 		r.t.Fatalf("the ready wrote the start %+v, want the tester's testing resume task", start)
 	}
 	r.run()
@@ -532,7 +534,7 @@ func aPhaseStartWaitsOutATurn(r *adoptionRig) {
 		Status: "in_progress", Rank: "U", HandedOver: true}
 	planner := r.token(issue.Key, claim.RolePlanner)
 	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RolePlanner))
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: planner})
 	}); err != nil {
 		r.t.Fatalf("record the planner's phases row: %v", err)

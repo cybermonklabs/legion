@@ -8,9 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // firedAt is the counts hook has fired at so far, oldest first: one number for each firing, read
@@ -27,16 +25,6 @@ func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 	return counts
 }
 
-// clearsConflicting is the daemon's read of GitHub that judges head, the pull request's own
-// recorded head, mergeable again, which takes the conflict mark off it (workflow's
-// mergeability). A read naming another head than the record holds is dropped whole, so the head
-// is named here.
-func clearsConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head string) {
-	t.Helper()
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
-		Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable})
-}
-
 // A hook counts the moves back it selects and fires on its own multiple of them.
 //
 // Two hooks stand on the work-back event here: one over every move back, every 5, and one over
@@ -46,10 +34,13 @@ func clearsConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head st
 // A build that counted every move back for both hooks fires the second hook at the third move
 // back of the run, which is a tester's and two reviews, where the hook has counted two of its
 // own; a build that read the first hook of the list and stopped leaves the second hook's firings
-// missing altogether. The move made at a conflicting head fires neither hook, since it raised no
-// pair: nobody sent the work back. Every move whose hook's count is not a multiple fires nothing,
-// which is what the steps between the firings read.
+// missing altogether. The review's request for changes made while the daemon's merge request of
+// the head is open (asksMergeAfterTechnicalReview) raises no pair and fires neither hook, though
+// the review-loop hook selects its kind. The move into implementing drops that request, so the
+// moves after it, at the same conflicting head, count as any other. Every move whose hook's count
+// is not a multiple fires nothing, which is what the steps between the firings read.
 func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := workBackEngine(50,
 		Hook{Name: "every-move", On: HookEventWorkBack, Every: 5,
@@ -90,11 +81,11 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			reviewLoop: []int{3},
 		},
 		{
-			moved: "a tester's fail at a head the record holds conflicting with its base, which raises no pair",
+			moved: "a review's request for changes while the merge request of the head is open, which raises no pair",
 			drive: func() {
 				marksConflicting(t, pool, engine, headOne)
-				testerFails(t, pool, engine, "2")
-				clearsConflicting(t, pool, engine, headOne)
+				asksMergeAfterTechnicalReview(t, pool, engine, "conflict", headOne)
+				reviewAppRequestsChanges(t, pool, engine, "conflict", headOne)
 			},
 			everyMove:  []int{5},
 			reviewLoop: []int{3},

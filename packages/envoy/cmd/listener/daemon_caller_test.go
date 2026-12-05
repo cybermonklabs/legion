@@ -67,6 +67,7 @@ func cleanStopPath(session string) string {
 // that is no daemon's (notDaemonAnswers). The control is the rule as it stood: sessionNotBound
 // alone refuses the daemon's clean stop too.
 func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerRig(t)
 	const daemonToken = "access-token-of-the-daemon"
 	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
@@ -160,6 +161,7 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 // counted, whatever the burst. Every token that is no daemon's (notDaemonAnswers) is counted as
 // before: its message past the burst is refused 429 naming its session.
 func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerRig(t)
 	const daemonToken = "access-token-of-the-publishing-daemon"
 	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))

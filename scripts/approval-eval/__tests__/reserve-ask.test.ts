@@ -37,7 +37,6 @@ const VERSIONS = [
   "### The rule",
 ].join("\n\n");
 
-/** Each issue's parent over time: the event that set it, and the parent it set. */
 const HISTORY: Record<string, [number, unknown][]> = {
   "ACME-1": [[10, null]],
   "ACME-2": [[11, null]],
@@ -67,7 +66,6 @@ const HISTORY: Record<string, [number, unknown][]> = {
   "ACME-40": [[28, 5]],
 };
 
-/** An issue's own log, as the route pages it. */
 function logOf(key: string, after: number, limit: number): unknown[] {
   return (HISTORY[key] ?? [])
     .map(([id, parent], index) => ({
@@ -85,9 +83,7 @@ const BEFORE_V2 = "2026-11-15T12:00:00Z";
 const V2 = "2026-11-17T12:00:00Z";
 const V3 = "2026-11-18T06:00:00Z";
 
-/** Each ask the fake serves, by an id of the ask's shape. */
 const ASKS: Record<string, Record<string, unknown>> = {};
-/** An ask on `issue`, first opened at `opened`, with `fields` set over the usual ones or left out. */
 function askFor(
   issue: string | null,
   opened: string,
@@ -126,9 +122,7 @@ const V3_IN_CYCLE = askFor("ACME-20", V3);
 const V3_UNDER_MISSING = askFor("ACME-30", V3);
 const V3_UNDER_BAD_PARENT = askFor("ACME-40", V3);
 
-/** The registration's text the fake serves, which a test may change. */
 let markdown = VERSIONS;
-/** Each path the fake served, in order. */
 const seen: string[] = [];
 
 let server: { stop(closeActiveConnections?: boolean): void | Promise<void> } | undefined;
@@ -166,7 +160,6 @@ beforeAll(async () => {
       }
       const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(path)?.[1];
       if (issue !== undefined && Object.hasOwn(HISTORY, issue)) {
-        // The parent now is the last one the issue's history set.
         return Response.json({ key: issue, parent: HISTORY[issue]?.at(-1)?.[1] });
       }
       return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
@@ -211,60 +204,90 @@ describe("the fake's trees", () => {
   });
 });
 
+/*
+ * `claim.ts` records the owner's written release of the reserve, so `decideAsk` keeps every ask.
+ * The tests below read the facts the rule decides on, which `decideAsk` still reads from Dispatch
+ * and prints: each root and whether it is listed. `reserve.test.ts` reads the rule over those
+ * facts as it held before the release.
+ */
 describe("decideAsk from version 3's cut", () => {
-  test("an ask is kept only when its root at the opening and its root now are both listed", async () => {
+  test("reads both roots and whether each is listed, and keeps a listed tree and an unlisted one", async () => {
     expect(await decide(V3_UNDER_LISTED)).toMatchObject({
       issue: "ACME-12",
       opening_root: "ACME-4",
       root_now: "ACME-4",
       decision: "kept",
     });
-    expect((await decide(V3_ON_UNLISTED)).decision).toBe("held");
-    // Version 2's hash picks no root from version 3's cut: an unlisted root is held either way.
-    expect((await decide(V3_UNDER_UNLISTED)).decision).toBe("held");
+    expect(await decide(V3_ON_UNLISTED)).toMatchObject({
+      opening_root: "ACME-3",
+      root_now: "ACME-3",
+      opening_listed: false,
+      now_listed: false,
+      decision: "kept",
+    });
+    expect(await decide(V3_UNDER_UNLISTED)).toMatchObject({
+      opening_root: "ACME-1",
+      root_now: "ACME-1",
+      opening_listed: false,
+      now_listed: false,
+      decision: "kept",
+    });
   });
 
-  test("a tree that moved under a listed root since the opening stays held", async () => {
+  test("a tree that moved under a listed root since the opening: its root at the opening is not listed", async () => {
     expect(await decide(V3_MOVED_UNDER_LISTED)).toMatchObject({
       opening_root: "ACME-3",
       root_now: "ACME-4",
       opening_listed: false,
       now_listed: true,
-      decision: "held",
+      decision: "kept",
     });
   });
 
-  test("a tree that moved out of a listed root since the opening is held", async () => {
+  test("a tree that moved out of a listed root since the opening: its root now is not listed", async () => {
     expect(await decide(V3_MOVED_OUT_OF_LISTED)).toMatchObject({
       opening_root: "ACME-4",
       root_now: "ACME-3",
-      decision: "held",
+      opening_listed: true,
+      now_listed: false,
+      decision: "kept",
     });
   });
 });
 
 describe("decideAsk before version 3's cut", () => {
-  test("version 2's hash holds a picked root, and a listed root at the opening releases", async () => {
-    expect((await decide(V2_ON_PICKED)).decision).toBe("held");
-    expect((await decide(V2_ON_PICKED_LISTED)).decision).toBe("kept");
+  test("a picked root, a listed root and an unpicked root are each read and kept", async () => {
+    expect(await decide(V2_ON_PICKED)).toMatchObject({
+      opening_root: "ACME-1",
+      root_now: "ACME-1",
+      opening_listed: false,
+      decision: "kept",
+    });
+    expect(await decide(V2_ON_PICKED_LISTED)).toMatchObject({
+      opening_root: "ACME-2",
+      opening_listed: true,
+      decision: "kept",
+    });
     expect((await decide(V2_ON_UNPICKED)).decision).toBe("kept");
   });
 
-  test("a listed root now releases nothing when the root at the opening was not listed", async () => {
+  test("a listed root now is read apart from the unlisted root at the opening", async () => {
     expect(await decide(V2_MOVED_UNDER_LISTED)).toMatchObject({
       opening_root: "ACME-1",
       root_now: "ACME-2",
-      decision: "held",
+      opening_listed: false,
+      now_listed: true,
+      decision: "kept",
     });
   });
 
-  test("a root now that the hash does not pick frees nothing the root at the opening holds", async () => {
+  test("a root now that the hash does not pick is read apart from the picked root at the opening", async () => {
     expect(await decide(V2_MOVED_UNDER_UNPICKED)).toMatchObject({
       opening_root: "ACME-1",
       root_now: "ACME-3",
       opening_listed: false,
       now_listed: false,
-      decision: "held",
+      decision: "kept",
     });
   });
 

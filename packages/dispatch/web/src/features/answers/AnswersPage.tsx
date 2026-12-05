@@ -3,25 +3,32 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { MyAnswerRow, MyAnswersResponse } from "../../api/types";
+import { nextOffsetPage } from "../../api/queries";
+import type { MyAnswerRow } from "../../api/types";
+import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
+import { LabelPill, Pill } from "../../components/Pill";
+import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskCard } from "../inbox/AskCard";
 import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { PostPreview } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { focusOnDocument } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 const PAGE_SIZE = 50;
@@ -29,7 +36,13 @@ const PAGE_SIZE = 50;
 /** The ask a row's Change answer opens, read through the same `["ask-thread", id]` key the
  *  card's own thread query uses, so one fetch serves both; mounted in `change` mode, the card
  *  opens its form seeded with the current answer. */
-function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
+function ChangeAnswerCard({
+  askId,
+  takeFocus,
+}: {
+  askId: string;
+  takeFocus: () => boolean;
+}): ReactNode {
   const thread = useQuery({
     queryFn: () => api.getAsk(askId),
     queryKey: ["ask-thread", askId],
@@ -41,9 +54,38 @@ function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
       <p className={`text-sm ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
     );
   }
-  return <AskCard ask={thread.data.ask} initialThread={thread.data} mode="change" />;
+  return (
+    <AskCard
+      ask={thread.data.ask}
+      initialThread={thread.data}
+      mode="change"
+      takeInitialChangeFocus={takeFocus}
+    />
+  );
 }
 
+/** Why a current answer offers no Change answer, or undefined when it can be changed: the
+ *  server changes an answer only on an answered question, and never an approval's
+ *  (`POST /api/v1/asks/{id}/answer`); a question open again takes a new answer instead. */
+function unchangeableReason(row: MyAnswerRow): string | undefined {
+  if (row.ask_kind === "approval") return "An approval can't be changed";
+  if (row.ask_state === "resolved") return "Closed, so it can't be changed";
+  if (row.ask_state !== "answered") return "Open again: answer it from the Inbox";
+  return undefined;
+}
+
+/**
+ * One answer or reply of the reader's, in four named groups in this order:
+ *
+ * - **Meta**: when it was written, the issue or document the ask belongs to, and "Changed since"
+ *   on an answer the reader has since replaced. Wraps as whole entries.
+ * - **Question**: the ask's question, two lines at most, the whole of it in its title.
+ * - **Answer**: the options picked, as chips that wrap their own words (`options`, a data group
+ *   capped at ten with a "+N" for the rest), then the text written, or the reply.
+ * - **Actions**: Open, and Change answer on a current answer that can be changed. A current
+ *   answer that cannot be changed says why in its place, as Changed since says it for a replaced
+ *   one, so the control never goes for a reason the row does not show.
+ */
 function AnswerRow({
   changing,
   onChange,
@@ -53,15 +95,13 @@ function AnswerRow({
   onChange: () => void;
   row: MyAnswerRow;
 }): ReactNode {
-  // Every text of the row is the ask's: its question, the answer written on it, and a reply in
-  // its thread, which takes the ask's scope (`refs.ScopeOf`). So a `#id` in any of them resolves
-  // against the document the server scopes the ask to, read once for the row.
-  const source = textSourceOf("ask", row.ask_id);
-  const changeable =
-    row.kind === "answer" &&
-    row.current &&
-    row.ask_state === "answered" &&
-    row.ask_kind !== "approval";
+  // Every text of the row is the ask's: its question, the labels of the options an answer chose,
+  // the answer written on it, and a reply in its thread, which takes the ask's scope
+  // (`refs.ScopeOf`). So a `#id` in any of them resolves against the document the server scopes
+  // the ask to, read once for the row.
+  const source = textSourceOf("ask", row.ask_id, row.owner.issue?.key);
+  const unchangeable = row.kind === "answer" && row.current ? unchangeableReason(row) : undefined;
+  const changeable = row.kind === "answer" && row.current && unchangeable === undefined;
   return (
     <li className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-answer-row={row.ask_id}>
       <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`}>
@@ -70,30 +110,50 @@ function AnswerRow({
         <AskOwnerLink owner={row.owner} />
         {row.kind === "answer" && !row.current ? <LabelPill>Changed since</LabelPill> : null}
       </div>
+      {/* The question is Markdown its asker wrote, so it is formatted and then cut to two lines,
+          as the reply below is to three; the note the person answered with is drawn whole
+          (`MarkdownBody`). */}
       <MarkdownPreview
         className={`mt-1 text-sm font-medium ${textPrimaryOnCanvas}`}
         fullTitle
         lines={2}
         markdown={row.question}
         source={source}
+        surface="answers-subject"
         tree={row.question_tree}
       />
       {row.kind === "answer" && row.answer !== undefined ? (
         <div className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
           {(row.answer.selected ?? []).length === 0 ? null : (
-            <div className="flex flex-wrap gap-1.5">
-              {(row.answer.selected ?? []).map((label) => (
-                <LabelPill key={label} selected>
-                  {label}
-                </LabelPill>
+            // One chip per option picked. An option's label can be a whole sentence, so a chip is
+            // never wider than the row: its words wrap inside it, an unbroken run breaking
+            // anywhere, where a label pill keeps its words on one line.
+            <CappedGroup className="flex flex-wrap gap-1.5" label="options" name="options">
+              {(row.answer.selected ?? []).map((label, index) => (
+                <Pill className="max-w-full" key={label} tone="selected-label">
+                  <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                    {/* Each label is drawn from its own tree, beside it at the same index. Only
+                        a server older than `selected_trees` answers a label with no tree, and the
+                        renderer then parses it, as it parses every stored text of that server's
+                        answers. */}
+                    <MarkdownBody
+                      markdown={label}
+                      source={source}
+                      surface="answers-chosen-options"
+                      tree={row.answer?.selected_trees?.[index]}
+                      variant="inline"
+                    />
+                  </span>
+                </Pill>
               ))}
-            </div>
+            </CappedGroup>
           )}
           {row.answer.text === null || row.answer.text === "" ? null : (
             <div className="mt-1">
               <MarkdownBody
                 markdown={row.answer.text}
                 source={source}
+                surface="answers-answer"
                 tree={row.answer.text_tree}
               />
             </div>
@@ -101,15 +161,21 @@ function AnswerRow({
         </div>
       ) : null}
       {row.kind === "reply" && row.reply !== undefined ? (
-        <p className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
-          <span className={`font-medium ${textMutedOnCanvas}`}>Replied:</span>{" "}
-          <MarkdownBody
+        <div className={`mt-2 flex items-baseline gap-1 text-sm ${textPrimaryOnCanvas}`}>
+          <span className={`shrink-0 font-medium ${textMutedOnCanvas}`}>
+            Replied
+            <EditedMark at={row.reply.edited_at} deleted={postDeletion(row.reply)} />:
+          </span>{" "}
+          <PostPreview
+            className="min-w-0 flex-1"
+            deleted={postDeletion(row.reply)}
+            lines={3}
             markdown={row.reply.body}
             source={source}
+            surface="answers-reply"
             tree={row.reply.body_tree}
-            variant="inline"
           />
-        </p>
+        </div>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` is the ask's own item route: an issue ask's lands an anchored ask on
@@ -126,6 +192,11 @@ function AnswerRow({
             Change answer
           </button>
         ) : null}
+        {unchangeable === undefined ? null : (
+          <span className={`text-xs ${textMutedOnCanvas}`} data-answer-unchangeable="">
+            {unchangeable}
+          </span>
+        )}
       </div>
     </li>
   );
@@ -137,16 +208,30 @@ function AnswerRow({
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
   useDocumentTitle("Answered by you · Dispatch");
-  const [changingAsk, setChangingAsk] = useState<string | null>(null);
+  const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
+    null
+  );
   const answers = useInfiniteQuery({
-    getNextPageParam: (last: MyAnswersResponse) =>
-      last.offset + (last.rows ?? []).length < last.total
-        ? last.offset + (last.rows ?? []).length
-        : undefined,
+    getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => api.listMyAnswers({ limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["me", "answers"],
   });
+
+  const openChange = (askId: string) => {
+    // The thread read can outlast the press. Give its form the focus once, unless the reader
+    // has moved it elsewhere in the meantime.
+    const from = document.activeElement;
+    let taken = false;
+    setChanging({
+      askId,
+      takeFocus: () => {
+        const take = !taken && (focusOnDocument() || document.activeElement === from);
+        taken = true;
+        return take;
+      },
+    });
+  };
 
   if (answers.isPending) return <LoadingSkeleton label="Loading your answers" />;
   if (answers.isError) {
@@ -157,9 +242,9 @@ export function AnswersPage(): ReactNode {
   // the new answer's row, so the card the person is looking at stays mounted where they are. A
   // reply the person wrote on the same ask can sort above it, and is never the card's row.
   const cardRow =
-    changingAsk === null
+    changing === null
       ? -1
-      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changingAsk);
+      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changing.askId);
 
   return (
     <section aria-label="Answered by you">
@@ -190,31 +275,26 @@ export function AnswersPage(): ReactNode {
                 key={
                   row.kind === "reply" ? `reply:${row.reply?.id}` : `answer:${row.ask_id}:${row.at}`
                 }
-                onChange={() => setChangingAsk(row.ask_id)}
+                onChange={() => openChange(row.ask_id)}
                 row={row}
               />
             );
-            return index === cardRow
+            return index === cardRow && changing !== null
               ? [
                   item,
                   <li data-answer-card={row.ask_id} key={`card:${row.ask_id}`}>
-                    <ChangeAnswerCard askId={row.ask_id} />
+                    <ChangeAnswerCard askId={row.ask_id} takeFocus={changing.takeFocus} />
                   </li>,
                 ]
               : [item];
           })}
         </ul>
       )}
-      {answers.hasNextPage ? (
-        <button
-          className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-          disabled={answers.isFetchingNextPage}
-          onClick={() => void answers.fetchNextPage()}
-          type="button"
-        >
-          {answers.isFetchingNextPage ? "Loading…" : "Show more"}
-        </button>
-      ) : null}
+      <ShowMore
+        fetching={answers.isFetchingNextPage}
+        hasMore={answers.hasNextPage}
+        onFetch={() => void answers.fetchNextPage()}
+      />
     </section>
   );
 }

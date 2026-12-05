@@ -1,11 +1,20 @@
-import { expect, jest, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { keptWrites } from "./__tests__/kept-sends-harness";
+import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
-import { aliceWrite, keptWrites, otherTab, renderApp } from "./app-sign-out-fixture";
+import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // The sign-out rows of another tab's sign-out, which holds this tab's writes for the person it
 // signs out until that tab says how it ended, or goes: the writes are discarded once Dispatch has
@@ -28,7 +37,7 @@ test("the writes held for a tab that went are discarded once whoami says the sig
   });
   const signer = otherTab("tab-2");
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     await waitFor(() =>
       expect(signer.told).toContainEqual(expect.objectContaining({ here: true }))
     );
@@ -67,7 +76,7 @@ test("the writes held for a tab that went go on once whoami still names the pers
   });
   const signer = otherTab("tab-2");
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     await waitFor(() =>
       expect(signer.told).toContainEqual(expect.objectContaining({ here: true }))
     );
@@ -94,7 +103,7 @@ test("the writes held for a tab that went go on once whoami still names the pers
         .rows()
         .map((row) => row.label)
     ).toEqual(["CORE-1 set to done"]);
-    expect(screen.getByText("Signed in as alice")).toBeTruthy();
+    expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
   } finally {
     realClock();
     signer.close();
@@ -125,7 +134,7 @@ async function holdingForAnotherTab() {
     },
   });
   const signer = otherTab("tab-2");
-  await screen.findByText("Signed in as alice");
+  await screen.findByText(wholeText("Signed in as alice"));
   await waitFor(() => expect(signer.told).toContainEqual(expect.objectContaining({ here: true })));
   const attempts: string[] = [];
   void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
@@ -283,15 +292,16 @@ test("a tab holding writes for another tab's sign-out resumes them once its leas
   // On the fake clock, so the lease and the settle after it are moved past in steps of
   // `STEP_MS` rather than waited out, and the time the writes resume is counted in those steps:
   // the steps are the only thing that moves the clock between the hold and the resume, with the
-  // real turns each step needs for what it set going (`onRealTurns`), so no poll of `waitFor`,
-  // whose count depends on how loaded the machine is, moves it (dispatch://INFRA-1505).
+  // real turns each step needs for what it set going (`onRealTurns`, one step every
+  // `TURNS_PER_STEP` turns), so no poll of `waitFor`, whose count depends on how loaded the
+  // machine is, moves it (dispatch://INFRA-1505).
   jest.useFakeTimers();
   const app = renderApp({
     whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
   });
   const signer = otherTab("tab-2");
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     await waitFor(() =>
       expect(signer.told).toContainEqual(expect.objectContaining({ here: true }))
     );
@@ -301,17 +311,31 @@ test("a tab holding writes for another tab's sign-out resumes them once its leas
 
     signer.say({ signingOut: "alice" });
     const waiting = "CORE-1 set to done — Waiting for a sign-out in another tab";
-    await onRealTurns(() => screen.queryByText(waiting) !== null);
+    await onRealTurns(
+      () => screen.queryByText(waiting) !== null,
+      "alice's write to say it waits for the other tab's sign-out"
+    );
     expect(screen.getByText(waiting)).toBeInTheDocument();
     const made = attempts.length;
 
     const STEP_MS = 100;
+    const TURNS_PER_STEP = 20;
     let held = 0;
-    while (attempts.length === made && held <= SIGN_OUT_SETTLE_MS + 7_500) {
-      act(() => jest.advanceTimersByTime(STEP_MS));
-      held += STEP_MS;
-      await onRealTurns(() => attempts.length > made, 20);
-    }
+    let turns = 0;
+    await onRealTurns(
+      () => attempts.length > made,
+      "alice's held writes to resume once the lease lapses",
+      {
+        each: () => {
+          if (turns % TURNS_PER_STEP === 0) {
+            act(() => jest.advanceTimersByTime(STEP_MS));
+            held += STEP_MS;
+          }
+          turns += 1;
+        },
+        state: () => `the clock moved ${held} ms past the hold, in steps of ${STEP_MS} ms`,
+      }
+    );
     expect(attempts.length).toBeGreaterThan(made);
     expect(held).toBeGreaterThanOrEqual(SIGN_OUT_SETTLE_MS + 5_500);
     expect(held).toBeLessThanOrEqual(SIGN_OUT_SETTLE_MS + 6_500);

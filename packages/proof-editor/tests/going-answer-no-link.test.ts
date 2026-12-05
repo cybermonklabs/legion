@@ -35,12 +35,13 @@ import { remarkSoftBreakAsSpace } from "../src/dispatch-soft-breaks.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "../src/html-blocks.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "../src/nested-links.js";
+import { remarkRawHtmlAsText } from "../src/raw-html.js";
+import { remarkKeepAddressesWhole } from "../src/whole-addresses.js";
 
 /** The golden the Go suite writes: every probe it holds, and what the filter emitted for it. */
 interface FilteredAnswer {
   /** The name the Go suite knows the probe by, which a failure here names back. */
   probe: string;
-  /** The answer the model wrote. */
   answer: string;
   /** The whole text of every frame the filter emitted for it: what a reader is given. */
   filtered: string;
@@ -51,7 +52,6 @@ interface FilteredAnswers {
   answers: FilteredAnswer[];
 }
 
-/** As much of an mdast node as this walk reads. */
 interface TreeNode {
   type: string;
   url?: string;
@@ -67,13 +67,16 @@ const LINKING: Record<string, true> = { link: true, image: true, html: true };
 
 /**
  * The plugins `src/lib-headless.ts`'s `buildParser` installs, in its order, up to the soft-break
- * policy. Two of them read HTML rather than links: `remarkStrictHtmlFlow` ends a block of HTML
- * where the browser editor's own grammar ends it, and `remarkHtmlBlockParagraphs` turns a block
- * of HTML into a paragraph holding the same text, which the schema has a node for. Both are in
- * the parse here, because a tag is one of the three things a reader can follow (`LINKING`) and
- * this file is the ground truth of what the app's parse makes of one. The two it installs after that policy (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`,
- * or `remarkReadOnlyDirectives`) shape typed blocks against a block schema and a ProseMirror
- * schema; they make no link, and they need an engine, so the parse here ends at the policy.
+ * policy. Three of them read HTML rather than links: `remarkStrictHtmlFlow` ends a block of HTML
+ * where the browser editor's own grammar ends it, `remarkRawHtmlAsText` is the body policy's step
+ * (`rawHtml: 'text'`, which drops HTML comments and leaves other raw HTML as text, and which a
+ * document's parse does not install), and `remarkHtmlBlockParagraphs` turns a block of HTML into
+ * a paragraph holding the same text, which the schema has a node for. All three are in the parse
+ * here, because a tag is one of the three things a reader can follow (`LINKING`) and this file is
+ * the ground truth of what the app's parse makes of a body. The two it installs after that policy
+ * (`remarkTypedBlocks` with `remarkUnfitTypedBlocks`, or `remarkReadOnlyDirectives`) shape typed
+ * blocks against a block schema and a ProseMirror schema; they make no link, and they need an
+ * engine, so the parse here ends at the policy.
  *
  * The guard below compares these names, in this order, and not the options each plugin is
  * installed with. That is the whole of what can move this parse away from the app's: the chain
@@ -86,10 +89,12 @@ const APP_PARSE_PLUGINS = [
   "remarkParse",
   "remarkFrontmatter",
   "remarkGfm",
+  "remarkKeepAddressesWhole",
   "remarkContainerDirectives",
   "remarkStrictHtmlFlow",
   "remarkProofMarks",
   "remarkDispatchMarks",
+  "remarkRawHtmlAsText",
   "remarkHtmlBlockParagraphs",
   "remarkInlineLinks",
   "remarkHoistNestedLinks",
@@ -108,10 +113,12 @@ const answerParser = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ["yaml"])
   .use(remarkGfm)
+  .use(remarkKeepAddressesWhole)
   .use(remarkContainerDirectives)
   .use(remarkStrictHtmlFlow)
   .use(remarkProofMarks)
   .use(remarkDispatchMarks)
+  .use(remarkRawHtmlAsText)
   .use(remarkHtmlBlockParagraphs)
   .use(remarkInlineLinks)
   .use(remarkHoistNestedLinks)
@@ -128,9 +135,11 @@ const renderer = `remark-gfm ${rendererManifest.version}`;
 const fixturePath = join(import.meta.dir, "../../envoy/going/testdata/filtered-answers.json");
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as FilteredAnswers;
 
-/** Every link, image and raw tag the parse of `markdown` holds, each named with its target. */
+/** Every link, image and raw tag the parse of `markdown` holds, each named with its target. The
+ *  markdown is the run's file, as the app's parser hands it over: `remarkKeepAddressesWhole`
+ *  reads each link's opener from it. */
 function linkingNodes(markdown: string): string[] {
-  const tree = answerParser.runSync(answerParser.parse(markdown)) as TreeNode;
+  const tree = answerParser.runSync(answerParser.parse(markdown), markdown) as TreeNode;
   const found: string[] = [];
   const walk = (node: TreeNode): void => {
     if (LINKING[node.type]) found.push(`${node.type}:${node.url ?? node.value ?? ""}`);

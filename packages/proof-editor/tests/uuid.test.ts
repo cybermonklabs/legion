@@ -4,7 +4,6 @@ import { uuidV4 } from "../src/editor/schema/uuid";
 
 const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Runs `body` with `crypto[name]` replaced, then restores the own property or its absence. */
 function withCryptoProperty<T>(
   name: "getRandomValues" | "randomUUID",
   value: unknown,

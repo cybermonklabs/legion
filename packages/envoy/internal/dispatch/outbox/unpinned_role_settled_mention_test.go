@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +26,7 @@ import (
 // session, but only one of them can still be pinned anywhere, and a key that stands for one
 // mention stands beside no other.
 func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.T) {
+	t.Parallel()
 	const routed = "routed-to-a-session-the-live-mention-may-name"
 	const settled = "mentioned-first-whose-attempt-has-settled"
 	const live = "mentioned-second-whose-attempt-is-live"
@@ -56,7 +56,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 	})
 	// The first mention's sender resolved its role to no session and failed the attempt, which
 	// settles it: no send of it is owed, and it names no session for any copy to be keyed by.
-	// The second is a send a sender claimed just now, and it can be pinned to this very holder.
+	// The second stays live through the test and can be pinned to this very holder.
 	seedDelivery(t, rig.database, commentID, settledTarget, "", "failed")
 	seedDelivery(t, rig.database, commentID, liveTarget, "", "pending")
 
@@ -64,8 +64,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 
 	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, liveTarget, "steer"))
 	prefixed := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
-	waitFor(t, 10*time.Second, "the forward the live mention's key covers", func() bool { return len(recv.received()) > 0 })
-	forwards := recv.received()
+	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
 		t.Fatalf("%s was sent %+v in the pass that read the comment, want one copy under %q, the key the mention of %s carries wherever its sender pins it: the settled mention of %s is no unpinned attempt of this comment, so that one key stands for the one mention still owed. A copy under %q is a key that host never claimed, and the mention a sender pins here would land beside it",
 			holder, forwards, want, liveTarget, settledTarget, prefixed)
@@ -89,6 +88,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 // mentions past that lease wait, because no key can serve both, and the same comment with one of
 // them settled does not, because then one key serves the one that is left.
 func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testing.T) {
+	t.Parallel()
 	const routed = "routed-to-a-session-the-lapsed-mention-may-name"
 	const settled = "mentioned-first-whose-attempt-has-settled"
 	const lapsed = "mentioned-second-whose-attempt-is-past-its-lease"
@@ -98,6 +98,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
+	rig.database, _ = frozenDatabaseClock(t, rig.database)
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+settled)
@@ -125,8 +126,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 
 	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, lapsedTarget, "steer"))
 	prefixed := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
-	waitFor(t, 10*time.Second, "the forward the lapsed mention's key covers", func() bool { return len(recv.received()) > 0 })
-	forwards := recv.received()
+	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
 		t.Fatalf("%s was sent %+v in the pass that read the comment, want one copy under %q, the key the mention of %s carries wherever the resend pins it: the settled mention of %s is no unpinned attempt of this comment, so that one key stands for the resend still owed. A copy under %q is a key that host never claimed, and the resend a sweep pins here would land beside it",
 			holder, forwards, want, lapsedTarget, settledTarget, prefixed)
@@ -150,6 +150,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 // TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease), and a key minted for a mention
 // nothing is owed of would be a key no send of this comment will ever repeat.
 func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
+	t.Parallel()
 	const routed = "routed-to-a-session-no-mention-of-the-comment-reaches"
 	const mentioned = "mentioned-and-settled-before-the-outbox-read-it"
 	const holder = "ses_holds_the_routed_role"
@@ -182,8 +183,7 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 
 	want := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
 	mentionKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
-	waitFor(t, 10*time.Second, "the forward the settled mention holds back no longer", func() bool { return len(recv.received()) > 0 })
-	forwards := recv.received()
+	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
 		t.Fatalf("%s was sent %+v in the pass that read the comment, want one copy under %q: the comment's one unnamed mention has settled, so nothing is owed for the forward to wait on and no send of this comment will ever carry %q, which a copy keyed by that mention would claim at this host",
 			holder, forwards, want, mentionKey)

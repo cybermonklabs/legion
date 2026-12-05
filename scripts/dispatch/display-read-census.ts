@@ -11,8 +11,9 @@
 // stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md:
 // a version is read with `GET /api/v1/artifacts/{id}/versions/{n}`, never `/text`, which renders
 // the live tree again; each project's issues come from one unpaged `GET /api/v1/issues?project=`,
-// because offset paging repeats and skips issues while others write; a network failure or a 5xx
-// is retried; the corpus lives under $TMPDIR and is never committed.
+// because offset paging repeats and skips issues while others write; a network failure or an
+// outage (`outage`: a 5xx, a 408 or a 429) is retried; the corpus lives under $TMPDIR and is never
+// committed.
 //
 // ## The two readers
 //
@@ -83,6 +84,7 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import {
@@ -100,7 +102,7 @@ const GO_PACKAGE = "./internal/dispatch/pmdoc";
 const DEFAULT_RATE = 5;
 /** Requests in flight at once: enough to keep the rate up over a slow answer, no more. */
 const IN_FLIGHT = 8;
-/** A network failure or a 5xx is tried this many times before the unit is recorded as failed. */
+/** A network failure or an outage is tried this many times before the unit is recorded as failed. */
 const ATTEMPTS = 5;
 /** The shortest stored paragraph `--check-no-stored-text` judges, in normalised characters: a
  * shorter one ("Done.", "Approve") says nothing about where a file's words came from. */
@@ -149,7 +151,6 @@ export interface StoredText {
   readonly markdown: string;
 }
 
-/** One version of one document, named by a list the census already read. */
 interface VersionRef {
   readonly artifact: string;
   readonly number: number;
@@ -173,7 +174,6 @@ interface UnitRecord {
   readonly ms: number;
 }
 
-/** A ProseMirror node, as both readers write one. */
 export interface PmNode {
   readonly type: string;
   readonly text?: string;
@@ -194,31 +194,26 @@ export interface TextReading {
   readonly go: PmNode | null;
   /** The browser's reading, from the engine the text's group takes. */
   readonly browser: PmNode | null;
-  /** The engine's own throw, when it threw. */
   readonly browserError?: string;
 }
 
-/** One stored text, where it is stored and the class the census puts it in. */
 export interface ClassedText {
   readonly id: string;
   readonly group: Group;
   readonly class: TextClass;
 }
 
-/** One class's count, and how it splits by group. */
 export interface ClassCount {
   readonly class: TextClass;
   readonly texts: number;
   readonly groups: Readonly<Partial<Record<Group, number>>>;
 }
 
-/** Every number one run counts, as both output modes print them. */
 export interface CensusReport {
   readonly texts: number;
   readonly requests: number;
   /** Wall-clock seconds spent reading production, over every pass the corpus holds. */
   readonly readSeconds: number;
-  /** Wall-clock seconds spent running the two readers and classing what they read. */
   readonly classSeconds: number;
   readonly failedUnits: number;
   readonly classes: readonly ClassCount[];
@@ -239,8 +234,6 @@ interface RunOptions {
   readonly rate: number;
   readonly checkFiles: readonly string[];
 }
-
-// --- the stored texts of one answer -------------------------------------------------------
 
 /** A text the census reads, left out when it is empty: an empty text has no tree to compare. */
 function text(id: string, group: Group, markdown: unknown): StoredText[] {
@@ -353,8 +346,8 @@ export class Rate {
   }
 }
 
-/** A 5xx or a network failure is the server's weather and is retried; a 4xx is this run's own
- * answer and is recorded as the unit's error. */
+/** An outage (`outage`: a 5xx, a 408 or a 429) or a network failure is the server's weather and is
+ * retried; any other refusal is this run's own answer and is recorded as the unit's error. */
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -370,7 +363,6 @@ interface Spend {
   requests: number;
 }
 
-/** One read of Dispatch, as JSON: a 5xx or a failed connection tried again, a 4xx answered. */
 export async function get<T>(
   config: DispatchConfig,
   path: string,
@@ -393,7 +385,9 @@ export async function get<T>(
       });
       if (response.ok) return (await response.json()) as T;
       const body = (await response.text()).slice(0, 200);
-      if (response.status < 500) throw new HttpError(response.status, `${response.status} ${body}`);
+      if (!outage(response.status)) {
+        throw new HttpError(response.status, `${response.status} ${body}`);
+      }
       last = `${response.status} ${body}`;
     } catch (error) {
       if (error instanceof HttpError) throw error;
@@ -586,7 +580,6 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
-/** Every stored text of a corpus file, in the order it was read, each text once. */
 export function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
   for (const unit of jsonLines<UnitRecord>(path)) {
@@ -745,8 +738,6 @@ async function readCorpus(
 
 const BLOCK_ID = "blockId";
 
-/** An attribute set with the block id and every null dropped, keys in order; undefined where
- * nothing is left, so a node carrying only a block id compares as one carrying none. */
 function canonicalAttrs(
   attrs: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
@@ -889,14 +880,12 @@ interface TextPlace {
   readonly group: Group;
 }
 
-/** Every text of a corpus, in order, by id and group alone. */
 function textPlaces(corpus: string): TextPlace[] {
   const places: TextPlace[] = [];
   for (const stored of storedTexts(corpus)) places.push({ id: stored.id, group: stored.group });
   return places;
 }
 
-/** One shard of a batch: where its three readings are written, and the texts they follow. */
 interface Shard {
   readonly dir: string;
   readonly places: TextPlace[];
@@ -1087,7 +1076,6 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
   }
   return places.map((place) => ({
     ...place,
-    // Every text is either in the verdicts already or in a shard just classed.
     class: verdicts.get(place.id) as TextClass,
   }));
 }
@@ -1150,8 +1138,6 @@ function printReport(report: CensusReport): void {
   console.log("Texts in a class that must be empty");
   console.table(report.defects);
 }
-
-// --- the guard: no stored text in the repository -------------------------------------------------
 
 /** A paragraph as the guard compares it: every run of whitespace one space, the ends trimmed. A
  * file that re-wrapped a stored paragraph still holds it. */
@@ -1282,8 +1268,8 @@ function parseArguments(argv: readonly string[]): RunOptions {
   };
 }
 
-function dispatchConfig(): DispatchConfig {
-  const { dispatch: resolution, warnings } = sessionDispatchSettings(
+async function dispatchConfig(): Promise<DispatchConfig> {
+  const { dispatch: resolution, warnings } = await sessionDispatchSettings(
     sessionConfigFile("command", process.env),
     process.env,
     { cwd: process.cwd() }
@@ -1307,7 +1293,7 @@ async function main(options: RunOptions): Promise<number> {
     return checkNoStoredText(options.checkFiles, options.corpus);
   }
   if (options.fetch) {
-    const config = dispatchConfig();
+    const config = await dispatchConfig();
     const rate = new Rate(options.rate);
     const projects =
       options.projects.length > 0

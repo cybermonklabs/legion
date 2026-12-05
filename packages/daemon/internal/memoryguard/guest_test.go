@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -318,8 +319,8 @@ func (h *guestHarness) awaitKills(n int) []Kill {
 	return h.reported()
 }
 
-// run starts the watch and returns once its start and its first scan are done.
-func (h *guestHarness) run() *guestHarness {
+// start starts the watch.
+func (h *guestHarness) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel, h.done = cancel, make(chan struct{})
 	go func() {
@@ -327,6 +328,11 @@ func (h *guestHarness) run() *guestHarness {
 		h.g.Run(ctx)
 	}()
 	h.t.Cleanup(h.stop)
+}
+
+// run starts the watch and returns once its start and its first scan are done.
+func (h *guestHarness) run() *guestHarness {
+	h.start()
 	h.pending = h.nextWait()
 	return h
 }
@@ -338,7 +344,7 @@ func (h *guestHarness) nextWait() fakeWait {
 		return w
 	case <-h.done:
 		h.t.Fatalf("Run returned before ctx ended; the log:\n%s", strings.Join(h.log.all(), "\n"))
-	case <-time.After(testwait.Bounded(h.t, time.Minute, time.Second)):
+	case <-time.After(testwait.Remaining(h.t)):
 		h.t.Fatalf("the watch never waited for its next scan; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	return fakeWait{}
@@ -359,7 +365,9 @@ func (h *guestHarness) tickAfter(extra time.Duration) {
 // once that scan is done. The scan's evidence pass opens the pipe among its status reads, and it
 // reads the session processes it holds once, after them; then between runs, and only then is
 // status written into the pipe, so the pass reads status after between and before anything it
-// reads after its status reads. pid's status is then a file holding status, for every later read.
+// reads after its status reads. pid's status is then a file holding status, for every later read:
+// the file takes the pipe's place before status is written into the pipe the pass holds open, so no
+// read after the pass's, such as the scan's read for a processes line, opens a pipe no writer opens.
 func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, between func()) {
 	h.t.Helper()
 	path := filepath.Join(pod.proc, strconv.Itoa(pid), "status")
@@ -369,7 +377,7 @@ func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, b
 	var o openedPipe
 	select {
 	case o = <-open:
-	case <-time.After(testwait.Bounded(h.t, time.Minute, time.Second)):
+	case <-time.After(testwait.Remaining(h.t)):
 		h.t.Fatalf("no evidence pass read pid %d's status; the log:\n%s", pid, h.logged())
 	}
 	if o.err != nil {
@@ -378,11 +386,11 @@ func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, b
 	// A test that fails in between still lets the pass's read of the pipe end.
 	h.t.Cleanup(func() { _ = o.writer.Close() })
 	between()
+	pod.writeWhole(path, status)
 	_, err := o.writer.WriteString(status)
 	if err := errors.Join(err, o.writer.Close()); err != nil {
 		h.t.Fatal(err)
 	}
-	pod.writeWhole(path, status)
 	h.pending = h.nextWait()
 }
 
@@ -465,6 +473,78 @@ func TestGuestRaisesARolesCommandsAndKeepsItsOwnProcessesAtTheStartingScore(t *t
 	}
 }
 
+// A panic in a step of the guest watch, here its classifier's at a scan, turns the watch off for
+// good with one off line that names the panic and where it was raised: the watch asks for no next
+// scan, and Run returns at its context's end alone. A panic that left Run would end the launcher,
+// PID 1 of the pod, which runs the watch on a goroutine of its own.
+func TestGuestTurnsOffOnAPanicInAScanAndRunsOnUntilItsContextEnds(t *testing.T) {
+	const start = 300
+	pod := newFakePod(t)
+	pod.setSelfScore(start)
+	classes := guestTree(pod, start)
+	h := newGuestHarness(t, pod.proc, newFakeCgroup(t, cgroupV2).dir, classes)
+	var panicking atomic.Bool
+	h.g.classify = func(*Table) map[int]Class {
+		if panicking.Load() {
+			panic("a test's classifier panics")
+		}
+		return classes
+	}
+	h.run()
+	panicking.Store(true)
+	w := h.pending
+	w.fire <- h.clock.advance(w.d)
+	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
+		t.Fatalf("the watch wrote no off line after its classifier panicked; the log:\n%s", h.logged())
+	}
+	want := "launcher: guest memory: off reason=panic: a test's classifier panics at "
+	if off := h.lines("off "); len(off) != 1 || !strings.HasPrefix(off[0], want) || !strings.Contains(off[0], "guest_test.go:") {
+		t.Fatalf("the watch's off lines are %q, want one starting %q that names this test's file", off, want)
+	}
+	h.stop()
+	if len(h.clock.waits) != 0 {
+		t.Fatalf("the watch waited for another scan after its classifier panicked")
+	}
+}
+
+// A panic in the guest watch's first scan, which its start takes once it has started its wake on
+// memory.events (watchKills), stops that wake at once, with the off line, as a panic at any later
+// step does: the watch reads no file-modified event, and holds no inotify descriptor, while it
+// waits for its context's end. The wake is stopped once.
+func TestGuestStopsItsWakeAtOnceOnAPanicInItsFirstScan(t *testing.T) {
+	const start = 300
+	pod := newFakePod(t)
+	pod.setSelfScore(start)
+	classes := guestTree(pod, start)
+	h := newGuestHarness(t, pod.proc, newFakeCgroup(t, cgroupV2).dir, classes)
+	h.g.classify = func(*Table) map[int]Class { panic("a test's classifier panics") }
+	var stops atomic.Int32
+	h.g.watchModified = func(string) (*fileWatch, error) {
+		return &fileWatch{modified: make(chan struct{}), stop: func() { stops.Add(1) }}, nil
+	}
+	h.start()
+	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
+		t.Fatalf("the watch wrote no off line after its first scan panicked; the log:\n%s", h.logged())
+	}
+	want := "launcher: guest memory: off reason=panic: a test's classifier panics at "
+	if off := h.lines("off "); len(off) != 1 || !strings.HasPrefix(off[0], want) {
+		t.Fatalf("the watch's off lines are %q, want one starting %q", off, want)
+	}
+	if off := h.lines("wake off"); len(off) != 0 {
+		t.Fatalf("the watch logged %q, want its wake started before its first scan", off)
+	}
+	if !testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return stops.Load() > 0 }) {
+		t.Fatalf("the watch's wake still ran 5 seconds after its first scan panicked, want it stopped at once; the log:\n%s", h.logged())
+	}
+	h.stop()
+	if n := stops.Load(); n != 1 {
+		t.Fatalf("the watch stopped its wake %d times, want once", n)
+	}
+	if len(h.clock.waits) != 0 {
+		t.Fatalf("the watch waited for a scan after its first scan panicked")
+	}
+}
+
 // The counter rising by one while a command of the tester's shows the kernel's kill, still in /proc
 // with SIGKILL pending while its memory is freed (reaped), names that command: the guard's own
 // line with its role, its executable and its resident size at the scan before, the cgroup's
@@ -490,7 +570,7 @@ func TestGuestNamesTheProcessTheKernelKilledAndTellsItsRole(t *testing.T) {
 			h.tick()
 			at := h.clock.Now()
 
-			want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d executable="python3"`,
+			want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3"`,
 				load, 1500*mib, 3500*mib, 3900*mib, 32*mib, podLimit)
 			if got := h.log.with("ended "); !slices.Equal(got, []string{want}) {
 				t.Fatalf("the kill lines are %q, want %q; the log:\n%s", got, want, h.logged())
@@ -500,7 +580,7 @@ func TestGuestNamesTheProcessTheKernelKilledAndTellsItsRole(t *testing.T) {
 					Guard: h.g.ID(), Sequence: 1, PID: load, Executable: "python3", SizeBytes: 1500 * mib,
 					ReadingBytes: 3500 * mib, CounterBytes: 3900 * mib, LimitBytes: podLimit, At: at, Cause: shimwire.MemoryKillCauseKernel,
 				},
-				Role: "tester",
+				Role: "tester", Rule: "kernel", Sizes: "kernel",
 			}
 			kills := h.reported()
 			if len(kills) != 1 || kills[0] != wantKill {
@@ -1469,7 +1549,7 @@ func TestGuestReportsAKillOfARolesProtectedProcessWithTheProtectedCause(t *testi
 	h.tick()
 	at := h.clock.Now()
 
-	want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d executable="omp"`,
+	want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="omp"`,
 		guestAgent, 2*gib, 3500*mib, 3900*mib, 32*mib, podLimit)
 	if got := h.log.with("ended "); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the kill lines are %q, want %q; the log:\n%s", got, want, h.logged())
@@ -1479,7 +1559,7 @@ func TestGuestReportsAKillOfARolesProtectedProcessWithTheProtectedCause(t *testi
 			Guard: h.g.ID(), Sequence: 1, PID: guestAgent, Executable: "omp", SizeBytes: 2 * gib,
 			ReadingBytes: 3500 * mib, CounterBytes: 3900 * mib, LimitBytes: podLimit, At: at, Cause: shimwire.MemoryKillCauseKernelProtected,
 		},
-		Role: "tester",
+		Role: "tester", Rule: "kernel", Sizes: "kernel",
 	}
 	kills := h.reported()
 	if len(kills) != 1 || kills[0] != wantKill {
@@ -1505,10 +1585,10 @@ func TestGuestReportsAKillOfARolesProtectedProcessWithTheProtectedCause(t *testi
 
 // A role whose session ends during the wait names nothing for the rest of the burst: role-init's
 // drain ends what the role left running with a SIGKILL that shows in ShdPnd as the kernel's does
-// (kill(-1) in runRoleShim). The kernel kills the tester's python3, whose parent reaps it before
-// any scan reads it. The tester's agent then leaves /proc, and the drain leaves the tester's rg
-// with SIGKILL pending. rg is not named, the kill has its unnamed line once the wait ends, and the
-// tester is told nothing.
+// (internal/launcher's killDescendants). The kernel kills the tester's python3, whose parent reaps
+// it before any scan reads it. The tester's agent then leaves /proc, and the drain leaves the
+// tester's rg with SIGKILL pending. rg is not named, the kill has its unnamed line once the wait
+// ends, and the tester is told nothing.
 func TestGuestNamesNoProcessOfARoleWhoseSessionEndedDuringTheWait(t *testing.T) {
 	const python, rg = 930, 931
 	pod := newFakePod(t)
@@ -1635,14 +1715,14 @@ func TestGuestNamesARolesZombieAgentAndTakesTheZombieForNoDepartureUntilItsShimR
 
 // A pass that sees a session process leave /proc, at its read of the session processes after its
 // status reads, cannot order that departure against a SIGKILL those reads saw: on the stop path
-// role-init sends kill(-1) as soon as it has reaped the shim, and the shim's finish ends the
-// renewer through exec's Cancel once it has reaped the agent, each just after a departure. So the
-// pass records the departure, which ends the role's session at that same pass, and sets aside
-// each process of the role that shows the kill. The kernel kills the tester's python3, whose
-// parent reaps it at once. While the pass at the next scan waits on the status of the tester's
-// rg, the tester's agent and shim leave /proc, and then rg's status shows SIGKILL pending. rg is
-// named at no pass, the tester is told nothing, and the kill has its unnamed line once the wait
-// ends. The same departures before that scan name nothing either.
+// role-init sends its SIGKILL (killDescendants) as soon as it has reaped the shim, and the shim's
+// finish ends the renewer through exec's Cancel once it has reaped the agent, each just after a
+// departure. So the pass records the departure, which ends the role's session at that same pass,
+// and sets aside each process of the role that shows the kill. The kernel kills the tester's
+// python3, whose parent reaps it at once. While the pass at the next scan waits on the status of
+// the tester's rg, the tester's agent and shim leave /proc, and then rg's status shows SIGKILL
+// pending. rg is named at no pass, the tester is told nothing, and the kill has its unnamed line
+// once the wait ends. The same departures before that scan name nothing either.
 func TestGuestNamesNoProcessOfARoleWhoseSessionLeavesWhileThePassReadsStatuses(t *testing.T) {
 	const python, rg = 936, 937
 	for _, tc := range []struct {
@@ -1693,14 +1773,14 @@ func TestGuestNamesNoProcessOfARoleWhoseSessionLeavesWhileThePassReadsStatuses(t
 }
 
 // A departure that a pass sees after its status reads ends its own role's session alone:
-// role-init's kill(-1), the renewer's Cancel and the warm-up's WaitDelay, which it can come just
-// before, each reach the processes of that role and no other. The kernel kills the tester's agent,
-// which shows the kill while its memory is freed. While the pass at the next scan waits on the
-// status of the reviewer's cargo, the reviewer's shim leaves /proc, and then cargo's status shows
-// the SIGKILL of the reviewer's role-init. That pass sets cargo aside and names the agent, to the
-// tester, with the kernel's protected cause, at its size before the kill; the tester's shim then
-// reaps the agent before the next pass, which leaves the kill named. The reviewer is told nothing,
-// and no kill is left unnamed.
+// role-init's SIGKILL (killDescendants), the renewer's Cancel and the warm-up's WaitDelay, which
+// it can come just before, each reach the processes of that role and no other. The kernel kills
+// the tester's agent, which shows the kill while its memory is freed. While the pass at the next
+// scan waits on the status of the reviewer's cargo, the reviewer's shim leaves /proc, and then
+// cargo's status shows the SIGKILL of the reviewer's role-init. That pass sets cargo aside and
+// names the agent, to the tester, with the kernel's protected cause, at its size before the kill;
+// the tester's shim then reaps the agent before the next pass, which leaves the kill named. The
+// reviewer is told nothing, and no kill is left unnamed.
 func TestGuestNamesAnotherRolesKillAtAPassThatSeesASessionLeaveAfterItsStatusReads(t *testing.T) {
 	const legion = "/usr/local/bin/legion"
 	const reviewerShim, cargo = 960, 961
@@ -1746,13 +1826,13 @@ func TestGuestNamesAnotherRolesKillAtAPassThatSeesASessionLeaveAfterItsStatusRea
 	}
 }
 
-// role-init's kill(-1) lands up to its drain after the role's shim has left /proc, so a burst
-// whose first rise comes within GuestConfig.SessionDrain after the watch saw a session process of
-// a role leave names nothing of that role either. The tester's shim leaves at one scan, with no
-// kill pending. A second later the counter rises while the drain's SIGKILL is pending in the
-// ShdPnd of the tester's rg, and no other process shows the kill: rg is not named, and the kill has
-// its unnamed line once the wait ends. Where the rise comes after the bound has passed, or the
-// bound is zero, so only a departure during the wait counts, rg is named.
+// role-init's SIGKILL (killDescendants) lands up to its drain after the role's shim has left
+// /proc, so a burst whose first rise comes within GuestConfig.SessionDrain after the watch saw a
+// session process of a role leave names nothing of that role either. The tester's shim leaves at
+// one scan, with no kill pending. A second later the counter rises while the drain's SIGKILL is
+// pending in the ShdPnd of the tester's rg, and no other process shows the kill: rg is not named,
+// and the kill has its unnamed line once the wait ends. Where the rise comes after the bound has
+// passed, or the bound is zero, so only a departure during the wait counts, rg is named.
 func TestGuestNamesNoProcessOfARoleWhoseShimLeftWithinTheSessionDrainBeforeTheRise(t *testing.T) {
 	const rg = 935
 	const drain = 3 * time.Second
@@ -1819,7 +1899,9 @@ func requireInotify(t *testing.T) {
 // write of a rise of oom_kill raises, and names the process that shows the kernel's kill at once,
 // with no scan after the rise: the tester's python3, still in /proc with SIGKILL pending while its
 // memory is freed, has the guard's own line, and the tester one Kill, at the wake's time, with its
-// size at the scan before and the cgroup's memory at the rise.
+// size at the scan before and the cgroup's memory at the rise. The wake's passes make no read for
+// the kill's processes line: the next scan writes it, after the kill's line, from the one read of
+// every process the pod shows that it makes for it, with the usage then.
 func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan(t *testing.T) {
 	requireInotify(t)
 	const python = 920
@@ -1830,6 +1912,7 @@ func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan
 	classes[python] = Class{Role: "tester"}
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes)
+	reads := recordProcessesReads(h)
 	h.g.watchModified = watchModified
 	h.run()
 	if off := h.lines("wake off"); len(off) != 0 {
@@ -1846,15 +1929,33 @@ func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan
 			Guard: h.g.ID(), Sequence: 1, PID: python, Executable: "python3", SizeBytes: 1500 * mib,
 			ReadingBytes: 3500 * mib, CounterBytes: 3900 * mib, LimitBytes: podLimit, At: h.clock.Now(), Cause: shimwire.MemoryKillCauseKernel,
 		},
-		Role: "tester",
+		Role: "tester", Rule: "kernel", Sizes: "kernel",
 	}
 	if len(kills) != 1 || kills[0] != wantKill {
 		t.Fatalf("the sink took %+v, want the one kill %+v; the log:\n%s", kills, wantKill, h.logged())
 	}
-	want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d executable="python3"`,
+	want := fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3"`,
 		python, 1500*mib, 3500*mib, 3900*mib, 32*mib, podLimit)
 	if got := h.log.with("ended "); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the kill lines are %q, want %q; the log:\n%s", got, want, h.logged())
+	}
+	if got := h.lines("processes "); len(got) != 0 {
+		t.Fatalf("the watch wrote %q by the wake, want the kill's processes line at the next scan", got)
+	}
+
+	h.tickAfter(time.Minute)
+	lines := guestProcessesLines(t, h)
+	if len(lines) != 1 || lines[0].trigger != triggerKill || lines[0].window != stamp(testStart) || lines[0].at != stamp(h.clock.Now()) ||
+		lines[0].reading != 3900*mib || lines[0].limit != podLimit || lines[0].leftOut != 0 {
+		t.Fatalf("the processes lines are %q, want one of trigger kill for the hour from %s, read at the scan after the wake, %s, with the usage %d and the limit %d; the log:\n%s",
+			h.lines("processes "), stamp(testStart), stamp(h.clock.Now()), 3900*mib, podLimit, h.logged())
+	}
+	if ended, processes := guestLineIndexes(h, linePrefix+"ended "), guestLineIndexes(h, guestPrefix+"processes "); ended[0] >= processes[0] {
+		t.Fatalf("the ended line is at %d and the processes line at %d, want the processes line after it; the log:\n%s", ended[0], processes[0], h.logged())
+	}
+	pids := []int{guestInit, guestShim, guestAgent, guestBroker, guestMux, guestGopls, guestEval, guestBash, guestOutsider, guestTestDB, python}
+	if got := slices.Sorted(slices.Values(reads())); !slices.Equal(got, pids) {
+		t.Fatalf("the reads for processes lines read the statuses of %v, want %v: the scan's one read, of each process once, and none by the wake", got, pids)
 	}
 }
 

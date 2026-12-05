@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
@@ -46,12 +47,18 @@ func WebhookOwner(webhooks []string, name string) Owner {
 // is made of. The component checks it and writes its Variables into the container definitions;
 // `envoy-infra render webhook-listener-env` checks and prints it the same way.
 type ListenerEnv struct {
-	MachineID      string
-	NatsUrls       []string
-	ListenHost     string
-	NatsReplicas   int
-	Webhooks       []string
-	ReviewerAppId  *string // written only with github
+	MachineID     string
+	NatsUrls      []string
+	ListenHost    string
+	NatsReplicas  int
+	Webhooks      []string
+	ReviewerAppId *string // written only with github
+	// VerdictAppId is the verdict App's id, ENVOY_VERDICT_APP_ID: the listener records a tester or
+	// architect check run only from that App and no legion-verdict run from any App, and leaves the
+	// App's own check suites out of the CI record. It is optional, and written only with github and
+	// only when given; without it the listener reads ReviewerAppId's ENVOY_REVIEWER_APP_ID in its
+	// place.
+	VerdictAppId   *string
 	MentionTrigger *string // written only with github
 	// The sender limit as the component's inputs give it, nil for an input left unset; Check
 	// refuses it by core.CheckSenderLimit.
@@ -69,12 +76,29 @@ func (e ListenerEnv) Check() error {
 	set := func(v *string) bool { return v != nil && strings.TrimSpace(*v) != "" }
 	github := WebhookOwner(e.Webhooks, "github")
 	if err := CheckOwnedInputs([]OwnedInput{
-		// The listener refuses to start without it.
+		// The listener reads it as the verdict App's id while VerdictAppId is not given. It stays
+		// required when VerdictAppId is given: an earlier listener requires ENVOY_REVIEWER_APP_ID
+		// whatever ENVOY_VERDICT_APP_ID holds, so a rollback to one needs it.
 		{Owner: github, Field: "reviewerAppId", Given: e.ReviewerAppId != nil, Set: set(e.ReviewerAppId)},
 		// The listener would fall back to a trigger of its own without it.
 		{Owner: github, Field: "mentionTrigger", Given: e.MentionTrigger != nil, Set: set(e.MentionTrigger)},
 	}); err != nil {
 		return err
+	}
+	// The verdict App's id is optional: without it the listener reads reviewerAppId's
+	// ENVOY_REVIEWER_APP_ID in its place. Given, it is github's like the two above, a blank one
+	// would write an empty variable, and one that is not a GitHub App's id would stop the listener
+	// at start (webhook.LoadWebhookConfig).
+	if e.VerdictAppId != nil {
+		if !github.Present {
+			return core.InputErrorf("verdictAppId", "verdictAppId is given for %s, %s", github.Name, github.Absent)
+		}
+		if !set(e.VerdictAppId) {
+			return core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
+		}
+		if !contracts.IsGithubAppID(*e.VerdictAppId) {
+			return core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *e.VerdictAppId)
+		}
 	}
 	if !slices.ContainsFunc(supportedWebhooks, func(w []string) bool { return slices.Equal(e.Webhooks, w) }) {
 		supported := make([]string, len(supportedWebhooks))
@@ -110,10 +134,11 @@ func (e ListenerEnv) Check() error {
 // container definitions list it: core.ListenerConfig.Env's, which writes the listen host after the
 // port where the reference lists it and the sender limit only when it is set, then the replicas
 // and the webhooks: ENVOY_WEBHOOKS only when one is listed, and the GitHub variables only with
-// github. It refuses NatsUrls as Env does, and the sender limit as Check does, since it reads the
-// limit through the same rule; it expects the rest to have passed Check, which the component and
-// the render command run first, and runs none of Check's other checks itself, so the container
-// definitions are written for any webhook list.
+// github, ENVOY_VERDICT_APP_ID last and only when it is given. It refuses NatsUrls as Env does,
+// and the sender limit as Check does, since it reads the limit through the same rule; it expects
+// the rest to have passed Check, which the component and the render command run first, and runs
+// none of Check's other checks itself, so the container definitions are written for any webhook
+// list.
 func (e ListenerEnv) Variables() ([]string, error) {
 	config, err := e.config()
 	if err != nil {
@@ -132,6 +157,9 @@ func (e ListenerEnv) Variables() ([]string, error) {
 			"ENVOY_GITHUB_MENTION_TRIGGER="+*e.MentionTrigger,
 			"ENVOY_REVIEWER_APP_ID="+*e.ReviewerAppId,
 		)
+		if e.VerdictAppId != nil {
+			variables = append(variables, "ENVOY_VERDICT_APP_ID="+*e.VerdictAppId)
+		}
 	}
 	return variables, nil
 }

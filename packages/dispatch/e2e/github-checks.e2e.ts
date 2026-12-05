@@ -1,15 +1,20 @@
 import { createIssue, createProject, patchIssue } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
 // The repository is used by no other spec: the server remembers which installation covers a
-// repository it has read, so reusing one another spec expects to be unavailable would leak.
+// repository it has read, so reusing one another spec expects to be unavailable would leak. Each
+// row reads a pull request of its own, since the server keeps a GitHub answer it read for 15 s
+// whatever the database reset between rows does, and a pull request one row seeded would answer
+// the next row with the first row's head and title.
 const repository = "acme/checks-pill";
 
-/** Seeds pull request #7 of `repository` at `headSHA` with those runs and opens its issue. */
+/** Seeds pull request `number` of `repository` at `headSHA` with those runs and opens its issue. */
 async function expectChecksPill(
   browser: Browser,
+  number: string,
   headSHA: string,
   title: string,
   checkRuns: {
@@ -27,7 +32,7 @@ async function expectChecksPill(
       check_runs: { [headSHA]: checkRuns },
       contents: "read",
       installation_id: 256,
-      pulls: { "7": { head_sha: headSHA, state: "open", title } },
+      pulls: { [number]: { head_sha: headSHA, state: "open", title } },
       pull_requests: "read",
       workflow_runs: { [headSHA]: workflowRuns },
     },
@@ -35,15 +40,17 @@ async function expectChecksPill(
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Checks pill" });
   await patchIssue(issue.key, {
-    external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/7` }],
+    external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` }],
   });
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const link = page.getByRole("link", { name: `#7 ${title}` });
-    await expect(link).toHaveAttribute("title", `${repository}#7: ${title}`);
+    // The issue's pull requests are a row of the header's Details.
+    await openIssueDetails(page);
+    const link = page.getByRole("link", { name: `#${number} ${title}` });
+    await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
     await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
   } finally {
     await context.close();
@@ -58,6 +65,7 @@ test("the checks pill ignores a cancelled run its newer run of the same event pa
 }) => {
   await expectChecksPill(
     browser,
+    "7",
     "1111111111111111111111111111111111111111",
     "A re-run title check",
     [
@@ -93,6 +101,7 @@ test("the checks pill keeps a check that failed for one event and passed for ano
 }) => {
   await expectChecksPill(
     browser,
+    "8",
     "2222222222222222222222222222222222222222",
     "A title check failed on one event",
     [
@@ -128,6 +137,7 @@ test("the checks pill ignores checks of events GitHub does not evaluate for a pu
 }) => {
   await expectChecksPill(
     browser,
+    "9",
     "3333333333333333333333333333333333333333",
     "A review comment check failed",
     [

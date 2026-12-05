@@ -21,7 +21,9 @@
 // which every owner lock's fleet read takes (store.LockOwner): a row at 0 counts there until it is
 // deregistered or pruned (store.OwnerLockLegacyWindow, PruneAge), and its insert, an earlier
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
-// 20261115200014).
+// 20261115200014). It records too whether the process takes the Legion daemons' observations from
+// their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
+// before it takes a project's starting point (EarlierLegionIntake).
 package processes
 
 import (
@@ -31,18 +33,23 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The registry's intervals. Variables rather than constants only so this package's tests can
-// shorten them; nothing else sets them.
+// The registry's intervals. Variables rather than constants only so this package's serial tests,
+// and cmd/dispatch's boot under DISPATCH_TEST_PROCESS_HEARTBEAT before anything reads them, can
+// shorten them; nothing else sets them. A test of another package runs beside tests that read
+// them, so a reader it needs on another window takes the window as a value of its own, as the API
+// server's CI reconcile passes routes do (cireconcile.RecentPasses, cireconcile.Passes).
 var (
 	// HeartbeatInterval is how often a registered process stamps its row's heartbeat_at.
 	HeartbeatInterval = 5 * time.Second
@@ -62,7 +69,8 @@ var (
 
 // heartbeatTimeout bounds one heartbeat's transaction, well inside HeartbeatInterval so that a
 // database that has stopped answering costs a heartbeat and not the loop: the next tick tries
-// again.
+// again. It runs on the wall clock whatever the registration's clock is (Instance.Clock), since
+// what it bounds is a round trip to the database.
 const heartbeatTimeout = 2 * time.Second
 
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
@@ -87,7 +95,8 @@ const pruneLease = "server-processes"
 var ErrKeySetMismatch = errors.New("this process's signing key set does not match a live server process's")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537).
+// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
+// timers in the registry run on, which no row holds.
 type Instance struct {
 	// Commit is the legion commit the binary was stamped with, "" for an unstamped build.
 	Commit string
@@ -106,6 +115,11 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
+	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
+	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
+	// stays live by the database's now().
+	Clock clock.Clock
 }
 
 // Process is one row of the registry.
@@ -154,6 +168,36 @@ const selectLive = `
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
 
+// LegionStateIntake is the Legion state intake this build registers in server_processes
+// (legion_state_intake, migration 20261118212431_legion_events; admit): 1, a build that writes the
+// Legion observations from each daemon's state events (legion.Intake) and reads a daemon's state
+// whole only for a reason it logs. A row at 0, the column's default, is written by a build before
+// this one, whose sampler reads each daemon's state whole every minute and writes its rows at its
+// own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
+// rule of legion's startBlocked.
+const LegionStateIntake = 1
+
+// selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
+// (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
+// heartbeat is within $1 seconds of the database's now().
+const selectEarlierLegionIntake = `
+	select exists (
+		select from server_processes
+		where legion_state_intake = 0
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
+// fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
+// store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
+// row of an earlier build, so until that row is deregistered or pruned (PruneAge).
+func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
+	var earlier bool
+	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
+	}
+	return earlier, nil
+}
+
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db Querier) ([]Process, error) {
@@ -198,8 +242,11 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 type Registration struct {
 	// ID is the row's instance id.
 	ID string
-	// instance is what the row was registered with, kept so a heartbeat that finds the row gone
-	// can write it again.
+	// instance is what the row holds, kept so a heartbeat that finds the row gone can write it
+	// again: what it was registered with, and the schema numbers RefreshSchema last wrote. mu
+	// guards it, since RefreshSchema runs on the schema installer's goroutine and the heartbeat
+	// on its own.
+	mu       sync.Mutex
 	instance Instance
 	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
 	// (Register says why it is not the shared pool).
@@ -255,46 +302,62 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
 	}
 	id := uuid.NewString()
-	if err := waitForAdmission(ctx, own, id, instance); err != nil {
+	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
+	if err := waitForAdmission(ctx, clk, own, id, instance); err != nil {
 		own.Close()
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
 	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
-	go registration.heartbeat(beating)
+	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
 
 // waitForAdmission is Register's wait: tryRegister every HeartbeatInterval until it admits the
 // process, or until LiveWindow and one HeartbeatInterval have passed since its first refusal, when
-// that last refusal is returned. A refusal naming another process than the one before is logged
-// again, so the log names every process the wait was on.
-func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) error {
+// that last refusal is returned. Both spans are read on clk, the registration's clock
+// (Instance.Clock); whether a refusing row is still live is the database's clock's to say. A
+// refusal naming another process than the one before is logged again, so the log names every
+// process the wait was on.
+//
+// ctx ending ends the wait with an error wrapping ctx's error, whether it ends between two tries
+// or during one. A try's own error does not always carry it: when ctx ends while a statement is
+// being written, pgx's context watcher sets a deadline on the socket and the statement fails with
+// the write's error ("write failed: … i/o timeout", pgproto3's writeError), which wraps no context
+// error (TestRegistersWaitEndsWithItsContext, CI run 43596122521). So a try
+// that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
+// tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
+// clean stop - and the log still reads what the statement hit.
+func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
 	for {
 		refusal, err := tryRegister(ctx, pool, id, instance)
 		if err != nil {
+			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+				return fmt.Errorf("register this server process: %w: %w", ctx.Err(), err)
+			}
 			return fmt.Errorf("register this server process: %w", err)
 		}
 		if refusal == nil {
 			return nil
 		}
+		now := clk.Now()
 		if giveUp.IsZero() {
-			giveUp = time.Now().Add(LiveWindow + HeartbeatInterval)
+			giveUp = now.Add(LiveWindow + HeartbeatInterval)
 		}
-		if !time.Now().Before(giveUp) {
+		if !now.Before(giveUp) {
 			return refusal
 		}
 		if refusal.Error() != logged {
 			logged = refusal.Error()
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
-				"instance", id, "refusal", refusal, "gives_up_in", time.Until(giveUp).Round(time.Millisecond))
+				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("register this server process: %w", ctx.Err())
-		case <-time.After(HeartbeatInterval):
+		case <-clk.After(HeartbeatInterval):
 		}
 	}
 }
@@ -326,7 +389,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
 // carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do.
+// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
+// column's default, 0, is an earlier build's, which legion's startBlocked reads
+// (EarlierLegionIntake).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -343,12 +408,13 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			legion_state_intake)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -378,23 +444,28 @@ func describe(peer Process) string {
 	return fmt.Sprintf("%s, started %s", peer.Build(), peer.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// heartbeat stamps the row's heartbeat_at every HeartbeatInterval until ctx ends. It runs for as
-// long as the process serves, through its HTTP drain, so a draining process counts as live until
-// its last request is answered and Deregister ends it. It ends early, once, when a beat refuses
-// to count this process as live again (beat); Lost delivers that refusal.
-func (r *Registration) heartbeat(ctx context.Context) {
+// heartbeat stamps the row's heartbeat_at every HeartbeatInterval of clk, the registration's clock
+// (Instance.Clock, clock.Real() where that is nil), until ctx ends. It runs for as long as the
+// process serves, through its HTTP drain, so a draining process counts as live until its last
+// request is answered and Deregister ends it. It ends early, once, when a beat refuses to count
+// this process as live again (beat); Lost delivers that refusal. Its ticks are a clock.Ticker's,
+// which come as a time.Ticker's do: a beat that overran its period is followed at once by the tick
+// it overran, and only the ones after it are dropped.
+func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 	defer close(r.stopped)
-	ticker := time.NewTicker(HeartbeatInterval)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(clk, HeartbeatInterval, false)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
 			if refusal := r.beat(ctx); refusal != nil {
 				r.lost <- refusal
 				return
 			}
+			ticks.Next()
 		}
 	}
 }
@@ -437,6 +508,10 @@ func (r *Registration) beat(ctx context.Context) error {
 // never later than the moment this transaction acquires the lock the registrant held, so a row the
 // registrant counted as gone is one this transaction counts as lapsed too: a process never stamps
 // itself live again past a registrant that did not check its keys against it.
+//
+// It takes the registry pool's one connection, for its transaction, and then r.mu, to read the
+// instance it rejoins with. That is the one order the two are taken in, and RefreshSchema takes
+// them in it as well.
 func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -461,7 +536,10 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		}
 		return nil, tx.Commit(ctx)
 	}
-	refusal, err = admit(ctx, tx, r.ID, r.instance)
+	r.mu.Lock()
+	instance := r.instance
+	r.mu.Unlock()
+	refusal, err = admit(ctx, tx, r.ID, instance)
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +556,45 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	slog.Warn("dispatch: this server process's heartbeat had lapsed; it shares its signing keys with every live server process and rejoined the registry",
 		"instance", r.ID, "row", row)
 	return nil, nil
+}
+
+// RefreshSchema writes the document schema numbers current answers - the version this process
+// reads and the highest since among the elements it may create (pmdoc.SchemaVersion,
+// pmdoc.SchemaCreatable) - into this process's row, where they differ from what the row holds.
+// The row is written once at Register, and a reinstall of the store's schema can move either
+// number while the process runs: a type migration the store takes, at or below this build's
+// version, moves the version it installs, and a type the store adds or retires moves what it may
+// create. Every process's document socket admission reads the rows (docs.readSchemaFleet), this
+// process's own among them, so the server refreshes the row on each reinstall that moved the
+// schema, before it closes its document sockets, and the reconnects are admitted against the
+// numbers it serves now. current is called under the registration's lock, so of two refreshes
+// that race the one that read last writes last.
+//
+// The registry's pool holds one connection, and this takes it before r.mu, which is the order
+// renew takes the two: renew begins its transaction on that connection and only then reads
+// r.instance under r.mu, so a refresh holding r.mu while it waited for the connection would
+// wait on a heartbeat that waits on it. Both waits would then run out - the heartbeat at
+// heartbeatTimeout, holding the registry's advisory lock all the while, so every other process
+// misses a beat - and the numbers this writes would stay stale until the next switch.
+func (r *Registration) RefreshSchema(ctx context.Context, current func() (version, creatable int)) error {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("refresh this server process's schema numbers: %w", err)
+	}
+	defer conn.Release()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	version, creatable := current()
+	if version == r.instance.SchemaVersion && creatable == r.instance.SchemaCreatable {
+		return nil
+	}
+	if _, err := conn.Exec(ctx, `
+		update server_processes set schema_version = $2, schema_creatable = $3 where instance = $1`,
+		r.ID, version, creatable); err != nil {
+		return fmt.Errorf("refresh this server process's schema numbers: %w", err)
+	}
+	r.instance.SchemaVersion, r.instance.SchemaCreatable = version, creatable
+	return nil
 }
 
 // Deregister stops the heartbeat, deletes the row and closes the registry's pool. It is called

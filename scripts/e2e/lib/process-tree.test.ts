@@ -1,9 +1,10 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "./own-group";
+import { rowWaits, untilGone } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
 // lib/process-tree.sh (sourced through lib/rig.sh): how a proof knows a process it started by the
@@ -17,12 +18,12 @@ const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
 const dir = temporaryDirectory("process-tree-test");
 // perl: run starts every harness through ownGroup (lib/own-group.ts).
-const skip = skipWithout("bash", "sleep", "sh", "perl");
+const host = hostGate({ programs: ["bash", "sleep", "sh", "perl"] });
 const program = join(dir, "program");
 const literalPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const other = join(dir, "other");
 beforeAll(() => {
-  if (skip) return;
+  if (host.missing) return;
   const sleep = hostTool("sleep");
   if (sleep === null) throw new Error("sleep is not on PATH");
   copyFileSync(sleep, program);
@@ -37,6 +38,15 @@ beforeAll(() => {
 // whose init runs as this user). The harness shell, and so everything it starts with `&`, runs in
 // a process group of its own (ownGroup): the rows stop what they end, and a stopped member of the
 // test runner's own group hangs the runner up where that group is orphaned, as in a Legion pod.
+//
+// Each wait of a row, its shell's (until_true) and the TypeScript side's (untilGone,
+// lib/row-waits.ts), ends on the event it waits for, and is bounded only by the row's bound, 20 s
+// before it, never by the wait's own seconds: a loaded host took more than 10 s to deliver a zombie
+// (2026-11-20, main d36289cb84, 8 busy loops on two CPUs). Every row's bound is `slow`, which
+// every runner reads whatever its command line; Bun ends a row at its bound and kills what the
+// row's shell left running, so a wait gives up first, to name what it waited for.
+const slow = 60_000;
+const waits = rowWaits(slow);
 function run(body: string) {
   const script = `set -Eeuo pipefail
 trap 'echo "ERR trap: $BASH_COMMAND" >&2' ERR
@@ -45,6 +55,7 @@ work=$(mktemp -d "$DIR/work.XXXXXX") evidence=$work timeout_hook=
 note() { :; }
 fail() { echo "fail: $*" >&2; exit 1; }
 . ${JSON.stringify(rig)}
+until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 scratch=$(mktemp -d "$DIR/run.XXXXXX")
 started=()
 # The shell's own "Killed" notice of each job the trap stops goes nowhere: it is no output of a row.
@@ -64,6 +75,17 @@ ended_pid() {
   { wait "$pid" || true; } 2>/dev/null
   printf '%s\\n' "$pid"
 }
+# laid_out PROGRAM PID… holds once each PID runs PROGRAM by the kernel's record and its environment
+# is laid out (environ_laid_out, lib/process-tree.sh): the kernel names PROGRAM in /proc/<pid>/exe
+# before it lays out PROGRAM's environment, and a row that reads the environment in between reads
+# none.
+laid_out() {
+  local want=$1 pid
+  shift
+  for pid; do
+    [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$want" ] && environ_laid_out "$pid" || return 1
+  done
+}
 program=$PROGRAM other=$OTHER
 ${body}`;
   const result = Bun.spawnSync(ownGroup(["bash", "-c", script]), {
@@ -72,28 +94,7 @@ ${body}`;
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
-// gone says whether PID has ended, a zombie counting as ended, within five seconds: what a row
-// started must not outlive it. A SIGKILL's delivery and the end of the process it hits are the
-// kernel's, and no fake clock drives them, so this polls the process itself, as the role-kill rows do.
-async function gone(pid: number): Promise<boolean> {
-  for (let i = 0; i < 100; i++) {
-    let state: string;
-    try {
-      state = readFileSync(`/proc/${pid}/stat`, "utf8")
-        .replace(/^.*\) /, "")
-        .slice(0, 1);
-    } catch {
-      return true;
-    }
-    if (state === "Z" || state === "X") return true;
-    await Bun.sleep(50);
-  }
-  return false;
-}
-
-const slow = 60_000;
-
-describe.skipIf(skip)("record_pid_sh and recorded_pid", () => {
+host.describe("record_pid_sh and recorded_pid", () => {
   test(
     "name the process the command execs into while it runs, and nothing once it has ended",
     () => {
@@ -148,7 +149,7 @@ if recorded_pid "$scratch/other" "$program" >/dev/null; then echo "other program
   );
 });
 
-describe.skipIf(skip)("launched", () => {
+host.describe("launched", () => {
   // A bash that runs `sh -c` of the program as its one child, as controller.go's exec.Command("sh",
   // "-c", …) runs Oh My Pi: bash is a line of one child, sh another, and the program the end of it.
   test(
@@ -165,8 +166,7 @@ found=$(launched "$top" "$program")
       expect(r.err).toBe("");
       const found = /^found the program (\d+)$/.exec(r.out.trim());
       expect(found).not.toBeNull();
-      // The row's own end stops the whole line: the program two levels below what it started too.
-      expect(await gone(Number(found?.[1]))).toBe(true);
+      await untilGone(Number(found?.[1]), "the program below the line", waits.end());
     },
     slow
   );
@@ -197,9 +197,9 @@ echo "one child: status $st: $why"
         lines[1] ?? ""
       );
       expect(two).not.toBeNull();
-      expect(await gone(Number(found?.[1]))).toBe(true);
-      expect(await gone(Number(two?.[1]))).toBe(true);
-      expect(await gone(Number(two?.[2]))).toBe(true);
+      await untilGone(Number(found?.[1]), "the program beside the helper", waits.end());
+      await untilGone(Number(two?.[1]), "a child of the program's parent", waits.end());
+      await untilGone(Number(two?.[2]), "a child of the program's parent", waits.end());
     },
     slow
   );
@@ -246,20 +246,18 @@ echo "line: status $st: $why"
           `^line: status 1: no process below \\d+ runs ${literalPattern(program)}; below it: \\d+ ${literalPattern(other)}$`
         )
       );
-      expect(await gone(Number(two?.[2]))).toBe(true);
-      expect(await gone(Number(two?.[3]))).toBe(true);
+      await untilGone(Number(two?.[2]), "one of the two programs", waits.end());
+      await untilGone(Number(two?.[3]), "one of the two programs", waits.end());
     },
     slow
   );
 });
 
-describe.skipIf(skip)(
-  "child_of, child_running, native_program, first_native and omp_program",
-  () => {
-    test(
-      "child_of names the one child and refuses none; omp_program takes LEGION_OMP_PATH's real path when it is set",
-      () => {
-        const r = run(`
+host.describe("child_of, child_running, native_program, first_native and omp_program", () => {
+  test(
+    "child_of names the one child and refuses none; omp_program takes LEGION_OMP_PATH's real path when it is set",
+    () => {
+      const r = run(`
 bash -c '"$0" 600; :' "$program" </dev/null >/dev/null 2>&1 &
 one=$!
 started+=("$one")
@@ -272,17 +270,17 @@ echo "no child: status $st: \${why//"$kid"/KID}"
 ln -s "$program" "$scratch/omp-link"
 echo "omp_program: $(LEGION_OMP_PATH=$scratch/omp-link omp_program unused-pin)"
 `);
-        expect(r.err).toBe("");
-        expect(r.out).toBe(
-          `one child: the program\nno child: status 1: process KID has no child\nomp_program: ${program}\n`
-        );
-      },
-      slow
-    );
-    test(
-      "child_running takes the child of the pid itself that runs the program; a script and a mise shim are no program",
-      async () => {
-        const r = run(`
+      expect(r.err).toBe("");
+      expect(r.out).toBe(
+        `one child: the program\nno child: status 1: process KID has no child\nomp_program: ${program}\n`
+      );
+    },
+    slow
+  );
+  test(
+    "child_running takes the child of the pid itself that runs the program; a script and a mise shim are no program",
+    async () => {
+      const r = run(`
 bash -c '"$1" 600 & sh -c "\\"\\$0\\" 600; :" "$0" & wait' "$program" "$other" </dev/null >/dev/null 2>&1 &
 top=$!
 started+=("$top")
@@ -305,29 +303,29 @@ why=$(native_program "$scratch/omp") || st=$?
 echo "a mise shim: status $st"
 if native_program "$scratch/mise" >/dev/null; then echo "mise itself: named"; else echo "mise itself: refused"; fi
 `);
-        expect(r.err).toBe("");
-        const lines = r.out.trimEnd().split("\n");
-        expect(lines[0]).toMatch(
-          new RegExp(
-            `^not a child of it: status 1: 0 children of \\d+ run ${literalPattern(program)}$`
-          )
-        );
-        const kid = /^its child: the other program (\d+)$/.exec(lines[1] ?? "");
-        expect(kid).not.toBeNull();
-        expect(lines.slice(2)).toEqual([
-          "a script: status 1",
-          "a script as LEGION_OMP_PATH: status 1",
-          "a mise shim: status 1",
-          "mise itself: named",
-        ]);
-        expect(await gone(Number(kid?.[1]))).toBe(true);
-      },
-      slow
-    );
-    test(
-      "first_native takes the first program itself on PATH, in a directory whose name holds a space, past a script and a mise shim",
-      () => {
-        const r = run(`
+      expect(r.err).toBe("");
+      const lines = r.out.trimEnd().split("\n");
+      expect(lines[0]).toMatch(
+        new RegExp(
+          `^not a child of it: status 1: 0 children of \\d+ run ${literalPattern(program)}$`
+        )
+      );
+      const kid = /^its child: the other program (\d+)$/.exec(lines[1] ?? "");
+      expect(kid).not.toBeNull();
+      expect(lines.slice(2)).toEqual([
+        "a script: status 1",
+        "a script as LEGION_OMP_PATH: status 1",
+        "a mise shim: status 1",
+        "mise itself: named",
+      ]);
+      await untilGone(Number(kid?.[1]), "the other program, the child", waits.end());
+    },
+    slow
+  );
+  test(
+    "first_native takes the first program itself on PATH, in a directory whose name holds a space, past a script and a mise shim",
+    () => {
+      const r = run(`
 mkdir -p "$scratch/a" "$scratch/b" "$scratch/c with space" "$scratch/d"
 printf '#!/bin/sh\\nexec sleep 600\\n' >"$scratch/a/tool" && chmod +x "$scratch/a/tool"
 cp "$program" "$scratch/b/mise" && ln -s "$scratch/b/mise" "$scratch/b/tool"
@@ -339,25 +337,23 @@ st=0
 why=$(PATH="$scratch/a:$scratch/b:$PATH" first_native tool) || st=$?
 echo "none: status $st: \${why%%:*}"
 `);
-        expect(r.err).toBe("");
-        expect(r.out).toBe(
-          "first: the one in the spaced directory\nnone: status 1: no tool on PATH is the program itself\n"
-        );
-      },
-      slow
-    );
-  }
-);
+      expect(r.err).toBe("");
+      expect(r.out).toBe(
+        "first: the one in the spaced directory\nnone: status 1: no tool on PATH is the program itself\n"
+      );
+    },
+    slow
+  );
+});
 
 // The rig helpers' process-scan rows: signalable and stop_tree (lib/process-tree.sh) and the proc_*
-// reads they use each read only the /proc entries of the processes they ask about (the failure note
-// of parked-decision-devbox.sh's wait_for_run_processes is parked-decision-cleanup.test.ts's). Each
+// reads they use each read only the /proc entries of the processes they ask about. Each
 // row puts a stand-in for ps, pgrep and pkill first on PATH that logs every call and runs nothing:
 // those read every process on the machine (procps-ng's `ps -p` included), so a helper that still
 // calls one is named in the log, and the row fails. The traced row, where strace is on the host,
 // also holds that the helpers list no directory but the task directory of a process they ask about
 // and open no other process's entry.
-const noStrace = skipWithout("strace");
+const strace = hostGate({ programs: ["strace"] });
 const logPsPgrepPkillCalls = `mkdir -p "$scratch/bin"
 for n in ps pgrep pkill; do printf '#!/bin/sh\\necho "$0 $*" >>%s/calls\\nexit 1\\n' "$scratch" >"$scratch/bin/$n"; chmod +x "$scratch/bin/$n"; done
 PATH="$scratch/bin:$PATH"`;
@@ -373,7 +369,7 @@ started+=("$g")
 until_true 10 "two children of $g" sh -c '[ "$(cat /proc/$1/task/*/children | wc -w)" = 2 ]' sh "$g"
 kids=$(cat /proc/"$g"/task/*/children)`;
 
-describe.skipIf(skip)("the rig helpers' process-scan rows", () => {
+host.describe("the rig helpers' process-scan rows", () => {
   test(
     "signalable refuses this shell and its group's leader, stop_tree refuses a wrong parent and then ends a tree, and none starts ps, pgrep or pkill",
     async () => {
@@ -388,16 +384,21 @@ leader=\${fields[2]}
 # it, a CI step's or a pod's bash tool's. The child says so when it leads its group itself, which
 # would make the question vacuous.
 bash -c '. "$1"; g=$(proc_group $$); if [ "$g" = $$ ]; then echo "the child leads its own group"; elif signalable "$g" 2>/dev/null; then echo "signalable took the group leader $g"; else echo "its group'"'"'s leader: refused"; fi' - "$root/scripts/e2e/lib/process-tree.sh"
+# Every signal stop_tree sends goes through kill, here a function that records it and sends it,
+# so what the wrong parent's stop sent is read from the record, never from a state that a signal
+# still in flight has not changed yet. The right parent's stop then must fill the record, so an
+# empty one after the wrong parent's is a record that could see a signal.
+kill() { printf '%s\\n' "$*" >>"$scratch/kills"; builtin kill "$@"; }
 stop_tree "$g" 1
-sleep 1
-read -r stat </proc/"$g"/stat
-case \${stat##*) } in S* | R*) echo "a wrong parent: left running" ;; *) echo "a wrong parent: acted on, state \${stat##*) }" ;; esac
+echo "a wrong parent: sent [$(paste -sd, "$scratch/kills" 2>/dev/null || :)]"
 # The shell's own "Killed" notice of the tree it reaps goes nowhere: it is no output of the row.
 exec 3>&2 2>/dev/null
 stop_tree "$g"
 wait "$g" || :
 exec 2>&3 3>&-
+unset -f kill
 echo "stopped: $g" $kids
+if [ -s "$scratch/kills" ]; then echo "the record: holds the right parent's stop"; else echo "the record: empty after the right parent's stop"; fi
 [ "$(proc_parent $$) $(proc_group $$)" = "$PPID $leader" ] && echo "proc_parent and proc_group: this shell's" || echo "proc_parent and proc_group: $(proc_parent $$) $(proc_group $$)"
 echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)$(proc_describe 999999999)]"
 calls=$(cat "$scratch/calls" 2>/dev/null || :)
@@ -410,17 +411,20 @@ echo "calls: [\${calls//$'\\n'/;}]"
       expect([lines[0], lines[1], lines[2], ...lines.slice(4)]).toEqual([
         "this shell: refused",
         "its group's leader: refused",
-        "a wrong parent: left running",
+        "a wrong parent: sent []",
+        "the record: holds the right parent's stop",
         "proc_parent and proc_group: this shell's",
         "a pid that runs nothing: []",
         "calls: []",
       ]);
-      for (const pid of stopped?.slice(1) ?? []) expect(await gone(Number(pid))).toBe(true);
+      for (const pid of stopped?.slice(1) ?? []) {
+        await untilGone(Number(pid), "a process of the tree stop_tree ended", waits.end());
+      }
     },
     slow
   );
 
-  test.skipIf(noStrace)(
+  strace.test(
     "the helpers open no other process's /proc entry and list no directory but the task directories of the processes they ask about",
     async () => {
       // strace follows the traced shell and every process it starts. The traced shell records the
@@ -477,13 +481,15 @@ echo "scratch: $scratch"
         listed: [],
         readsStat: true,
       });
-      for (const pid of asked.slice(0, 3)) expect(await gone(Number(pid))).toBe(true);
+      for (const pid of asked.slice(0, 3)) {
+        await untilGone(Number(pid), "a process of the tree the traced shell stopped", waits.end());
+      }
     },
     slow
   );
 });
 
-describe.skipIf(skip)("incarnation_pid, env_has and freeze_if", () => {
+host.describe("incarnation_pid, env_has and freeze_if", () => {
   test(
     "incarnation_pid names a pid only with its own start ticks, and refuses a reused, an ended and a malformed incarnation",
     () => {
@@ -518,7 +524,7 @@ pad=$(printf '%0100000d' 0)
 env -i LEGION_GRANT_FILE=/grant PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
 pid=$!
 started+=("$pid")
-until_true 10 "the program's environment" sh -c '[ "$(readlink /proc/$1/exe)" = "$2" ]' sh "$pid" "$program"
+until_true 40 "the program's environment" laid_out "$program" "$pid"
 for name in LEGION_GRANT_FILE LEGION_GRANT; do st=0; env_has "$pid" "$name" || st=$?; echo "$name $st"; done
 echo "value $(env_of "$pid" LEGION_GRANT_FILE)"
 st=0; env_has "$(ended_pid)" HOME 2>/dev/null || st=$?; echo "unreadable $st"
@@ -573,121 +579,7 @@ echo "pid $pid"
           "stopped already, its check fails once stopped: 1, sent -STOP, stopped\n" +
           `its check holds: 0, sent -STOP,-TERM,-CONT\npid ${pid}\n`
       );
-      expect(await gone(pid)).toBe(true);
-    },
-    slow
-  );
-});
-
-// stage3-4b13b-acceptance.sh sources ACCEPT_ROOT's lib/rig.sh, which can be another checkout's. Its
-// require_process_tree fails before the run starts anything, naming each lib/process-tree.sh
-// function that lib lacks and ACCEPT_ROOT, where a lib from before that file passed every other
-// guard and died later on "command not found". An older ACCEPT_ROOT is a shell that sourced no
-// process-tree.sh; this checkout's lib is the run() harness, which sources it through rig.sh.
-const requireProcessTree = scriptFunctions(
-  join(import.meta.dir, "..", "stage3-4b13b-acceptance.sh")
-)("require_process_tree");
-describe.skipIf(skip)("require_process_tree", () => {
-  test("names each missing function and ACCEPT_ROOT for a lib from before lib/process-tree.sh, and passes this checkout's", () => {
-    const older = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -Eeuo pipefail\nroot=/older/checkout\nfail() { echo "FAIL: $*"; exit 1; }\n${requireProcessTree}\nrequire_process_tree\necho "went on"`,
-      ],
-      { env: { PATH: process.env.PATH ?? "" } }
-    );
-    expect({
-      code: older.exitCode,
-      out: older.stdout.toString(),
-      err: older.stderr.toString(),
-    }).toEqual({
-      code: 1,
-      out: "FAIL: ACCEPT_ROOT's scripts/e2e/lib/rig.sh (/older/checkout) predates lib/process-tree.sh and has no omp_program launched incarnation_pid env_of env_has stop_marked_processes: point ACCEPT_ROOT at a checkout that has it\n",
-      err: "",
-    });
-    const current = run(`${requireProcessTree}\nrequire_process_tree\necho "went on"`);
-    expect(current).toEqual({ code: 0, out: "went on\n", err: "" });
-  });
-});
-
-// stage3-4b13b-acceptance.sh's merger-pane-mints-no-grant reads the merger pane's environment for
-// LEGION_GRANT_FILE and LEGION_GRANT through env_has, and holds an absence only on its status 1.
-const carriesNoGrant = scriptFunctions(join(import.meta.dir, "..", "stage3-4b13b-acceptance.sh"))(
-  "carries_no_grant"
-);
-describe.skipIf(skip)("carries_no_grant", () => {
-  test(
-    "fails while a grant stands first in a 200 KB environment and when the environment cannot be read, and holds only for an environment without one",
-    () => {
-      const r = run(`${carriesNoGrant}
-pad=$(printf '%0100000d' 0)
-env -i LEGION_GRANT_FILE=/grant PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-granted=$!
-started+=("$granted")
-env -i PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-clean=$!
-started+=("$clean")
-until_true 10 "both programs to run" sh -c '[ "$(readlink /proc/$1/exe)" = "$3" ] && [ "$(readlink /proc/$2/exe)" = "$3" ]' sh "$granted" "$clean" "$program"
-for p in "$granted" "$clean" "$(ended_pid)"; do
-  st=0
-  why=$(carries_no_grant "$p") || st=$?
-  echo "status $st: $why"
-done
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "status 1: still carries LEGION_GRANT_FILE\nstatus 0: \nstatus 1: has an environment that could not be read (env_has status 2)\n"
-      );
-    },
-    slow
-  );
-});
-
-// stage3-4b13b-acceptance.sh's and stage3-devbox-workflow.sh's endpoint_mismatch read an Oh My Pi's
-// environment for the rig's endpoints (env_of) and then for the ANTHROPIC_API_KEY it must not carry
-// (env_has): the key's absence holds only on env_has's status 1, and an environment either read
-// could not read is a mismatch, never a clean one.
-describe.skipIf(skip)("endpoint_mismatch", () => {
-  test.each(["stage3-4b13b-acceptance.sh", "stage3-devbox-workflow.sh"])(
-    "%s's holds only for the rig's endpoints and no key, and fails closed on an environment either read could not read",
-    (script) => {
-      const endpointMismatch = scriptFunctions(join(import.meta.dir, "..", script))(
-        "endpoint_mismatch"
-      );
-      // The third program ends between the two reads: env_has, shadowed, kills and reaps it before
-      // its own read, after env_of has read every endpoint, so env_has finds no environment. check
-      // runs endpoint_mismatch in this shell, not a substitution, so the wait reaps the harness's
-      // own child and the pid is gone, not a zombie, when env_has reads it.
-      const r = run(`${endpointMismatch}
-port_dispatch=1 port_listener=2 port_nats=3 state=/rig
-rig=(DISPATCH_URL=http://127.0.0.1:1 DISPATCH_TOKEN_FILE=/rig/secrets/dispatch-token ENVOY_URL=http://127.0.0.1:2 ENVOY_NATS_URL=nats://127.0.0.1:3)
-env -i "\${rig[@]}" "$program" 600 </dev/null >/dev/null 2>&1 &
-clean=$!
-env -i "\${rig[@]}" ANTHROPIC_API_KEY=k "$program" 600 </dev/null >/dev/null 2>&1 &
-keyed=$!
-env -i "\${rig[@]}" "$program" 600 </dev/null >/dev/null 2>&1 &
-ending=$!
-started+=("$clean" "$keyed" "$ending")
-until_true 10 "the three programs to run" sh -c 'p=$1; shift; for pid; do [ "$(readlink /proc/$pid/exe)" = "$p" ] || exit 1; done' sh "$program" "$clean" "$keyed" "$ending"
-check() { local st=0; endpoint_mismatch "$2" >"$scratch/found" || st=$?; echo "$1: status $st: $(cat "$scratch/found")"; }
-check clean "$clean"
-check keyed "$keyed"
-check unreadable "$(ended_pid)"
-eval "real_$(declare -f env_has)"
-env_has() {
-  if [ "$1" = "$ending" ]; then builtin kill -KILL "$1"; { wait "$1" || true; } 2>/dev/null; fi
-  real_env_has "$@"
-}
-check "ended between the reads" "$ending"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "clean: status 1: \n" +
-          "keyed: status 0: ANTHROPIC_API_KEY set, want unset\n" +
-          "unreadable: status 0: an environment that could not be read (env_of status 2)\n" +
-          "ended between the reads: status 0: an environment that could not be read (env_has status 2)\n"
-      );
+      await untilGone(pid, "the program freeze_if sent TERM", waits.end());
     },
     slow
   );
@@ -708,7 +600,7 @@ const killTheAgent = [
 ]
   .map(cleanStop)
   .join("\n");
-describe.skipIf(skip)("kill_the_agent", () => {
+host.describe("kill_the_agent", () => {
   test(
     "kills the agent below the pane its incarnation names, and nothing when the incarnation's start ticks are not the pane's own",
     async () => {
@@ -734,22 +626,30 @@ echo "agent $agent"
       expect(r.out).toBe(
         `another pane's ticks: status 1, agent S\nits own ticks: killed\nagent ${agent}\n`
       );
-      expect(await gone(agent)).toBe(true);
+      await untilGone(agent, "the agent kill_the_agent killed", waits.end());
     },
     slow
   );
 });
 
+// ps: the row of the block below that answers through ps where there is no /proc.
+const ps = hostGate({ programs: ["ps"] });
+
 // proc_start gives a zombie no start, since a zombie runs nothing any more and a signal held to its
-// start would reach no process; and the environment readers (env_of, env_has, env_length,
+// start would reach no process; and the environment readers (env_of, env_has,
 // names_dir) answer 2 for an environment that is empty, a process that has gone or one with no
 // variable at all, never 1, the answer of an environment that lacks the name.
-describe.skipIf(skip)("proc_start and the environment readers", () => {
+host.describe("proc_start and the environment readers", () => {
+  // The zombie is a child of a bash that execs sleep, which never reaps it. The child ends only once
+  // its parent runs sleep: one that ended before the exec was reaped by the parent's bash and never
+  // became a zombie, which happened once in 60 runs and every time with a second's sleep before the
+  // exec. It gives up at the end of the row's waits, and the wait for the zombie then names it.
   test(
     "proc_start gives a zombie no start and a live process its own",
     () => {
       const r = run(`
-bash -c 'sleep 600 & "$0" 0 </dev/null >/dev/null 2>&1 & echo $!; exec sleep 600' "$program" </dev/null >"$scratch/zombie" 2>/dev/null &
+printf '%s\\n' 'end=$((SECONDS + $2))' 'until [ "$(readlink "/proc/$PPID/exe")" = "$1" ]; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep 0.05; done' >"$scratch/child"
+bash -c 'sleep 600 & bash "$1" "$2" "$3" </dev/null >/dev/null 2>&1 & echo $!; exec sleep 600' parent "$scratch/child" "$(realpath -e -- "$(command -v sleep)")" "$((until_true_deadline - SECONDS))" </dev/null >"$scratch/zombie" 2>/dev/null &
 parent=$!
 started+=("$parent")
 until_true 10 "the child to be a zombie" sh -c 'read -r z <"$1" && read -r s </proc/$z/stat && s=\${s##*) } && [ "\${s%% *}" = Z ]' sh "$scratch/zombie"
@@ -758,9 +658,9 @@ echo "zombie: [$(proc_start "$zombie")]"
 echo "live: [$(proc_start "$parent")] [$(start_of "$parent")]"
 `);
       expect(r.err).toBe("");
-      const live = /^live: \[(\d+)\] \[(\d+)\]$/m.exec(r.out);
-      expect(r.out).toStartWith("zombie: []\n");
-      expect(live?.[1]).toBe(live?.[2]);
+      // One match, so a proc_start that printed nothing for the live parent fails too: the zombie
+      // has no start, and the parent's start is a number equal to its stat field 22.
+      expect(r.out).toMatch(/^zombie: \[\]\nlive: \[(\d+)\] \[\1\]\n$/);
     },
     slow
   );
@@ -770,7 +670,7 @@ echo "live: [$(proc_start "$parent")] [$(start_of "$parent")]"
   // of an instance that may have exited already), and a failure ends that caller with no word of
   // why. The row makes the helper's own test of /proc/self read false, and the host's ps answers
   // through a wrapper that counts its calls, so the row shows the fallback was the path taken.
-  test.skipIf(hostTool("ps") === null)(
+  ps.test(
     "proc_parent, proc_group and proc_start answer through ps where there is no /proc: nothing, and success, for a process that is gone, and a live one's own",
     () => {
       const r = run(`mkdir -p "$scratch/bin"
@@ -812,19 +712,46 @@ empty=$!
 env -i NAME=value "$program" 600 </dev/null >/dev/null 2>&1 &
 full=$!
 started+=("$empty" "$full")
-until_true 10 "both to run" sh -c '[ "$(readlink /proc/$1/exe)" = "$3" ] && [ "$(readlink /proc/$2/exe)" = "$3" ]' sh "$empty" "$full" "$program"
+until_true 20 "the full one's environment" laid_out "$program" "$full"
+# The empty one has no variable to wait for. Its command line reads once its exec has laid out its
+# arguments and set where its environment starts and ends (fs/proc/base.c reads neither before),
+# which for an empty environment is all of it.
+args_laid_out() { local -a words; [ "$(readlink "/proc/$1/exe" 2>/dev/null || :)" = "$program" ] && process_args "$1" words; }
+until_true 20 "the empty one's arguments" args_laid_out "$empty"
 for pid in "$empty" "$full"; do
   st=0; v=$(env_of "$pid" NAME) || st=$?; printf 'env_of %s [%s]; ' "$st" "$v"
   st=0; env_has "$pid" OTHER || st=$?; printf 'env_has %s; ' "$st"
-  st=0; v=$(env_length "$pid" NAME) || st=$?; printf 'env_length %s [%s]; ' "$st" "$v"
   st=0; names_dir /elsewhere NAME "$pid" || st=$?; printf 'names_dir %s\\n' "$st"
 done
 `);
       expect(r.err).toBe("");
       expect(r.out).toBe(
-        "env_of 2 []; env_has 2; env_length 2 []; names_dir 2\n" +
-          "env_of 0 [value]; env_has 1; env_length 0 [5]; names_dir 1\n"
+        "env_of 2 []; env_has 2; names_dir 2\n" + "env_of 0 [value]; env_has 1; names_dir 1\n"
       );
+    },
+    slow
+  );
+});
+
+// A row that fails in until_true (lib/rig.sh) exits inside it, through the harness's `fail`, so the
+// harness's EXIT trap runs where until_true's locals are in scope. One of them was named `started`,
+// and the trap then read that number in place of the row's `started` pids and stopped none of them.
+// The subshell clears the row's until_true_deadline, so its until_true fails at its own 1 s, not at
+// the end of the row's waits.
+host.describe("the row harness", () => {
+  test(
+    "an EXIT trap that runs when until_true fails reads the row's own started pids",
+    () => {
+      const r = run(`
+"$program" 600 </dev/null >/dev/null 2>&1 &
+started+=("$!")
+(trap 'echo "the trap reads [\${started[*]}]"' EXIT; until_true_deadline=; until_true 1 "nothing" false) 2>/dev/null || :
+echo "the row started [\${started[*]}]"
+`);
+      expect(r.err).toBe("");
+      const lines = r.out.trim().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(lines[0].replace("the trap reads", "")).toBe(lines[1].replace("the row started", ""));
     },
     slow
   );

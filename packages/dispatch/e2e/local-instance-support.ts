@@ -1,16 +1,20 @@
-/** What `e2e/local-instance.ts` and `e2e/harness-start.ts` run on: the processes they start and
- *  stop, the refusal of a database the command must not truncate, and the quoting of the commands
- *  it prints; and the waits the command and the seed (`e2e/workspace.ts`) make for the fact they
- *  read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`), the
- *  spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
+/** What `e2e/local-instance.ts`, `e2e/harness-start.ts` and `e2e/harness-bus.ts` run on: the
+ *  processes they start and stop, the reading of a started process's output and the wait for it to
+ *  come up (`watchOutput`, `startCheck`, `startRefusal`), the refusal of a database the command
+ *  must not truncate, the quoting of the commands it prints and the hand-over it prints
+ *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
+ *  fact they read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`),
+ *  the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
  *  (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the live view's
- *  first frame (`agentViewRefusal`). Nothing here runs on import, and nothing here imports a value
- *  of another e2e module, so `e2e/__tests__/local-instance-support.test.ts` drives it without a
- *  server. */
+ *  first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e modules
+ *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
+ *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Ask, InboxRow } from "../web/src/api/types";
+import { splitDatabaseUrl } from "./pg-url";
 
 export class Interrupted extends Error {}
 
@@ -165,6 +169,100 @@ export class Supervisor {
   }
 }
 
+/** How many of a process's last lines a refusal quotes. */
+const tailLines = 20;
+
+/** A process started by `startPiped`, whose output `watchOutput` reads. */
+export interface WatchedOutput {
+  readonly child: ChildProcess;
+  /** The file its output goes to, or undefined when it goes to this process's stderr. */
+  readonly log: string | undefined;
+  /** Its last lines of output. */
+  readonly tail: readonly string[];
+  /** Settles once the process has closed its output and all of it is written. */
+  readonly drained: Promise<void>;
+}
+
+/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
+ *  line to `see`, which reads it for what its caller waits on: a listener's report
+ *  (e2e/harness-start.ts), natsd's client port and its readiness (e2e/harness-bus.ts). */
+export function watchOutput(
+  running: PipedRunning,
+  log: string | undefined,
+  see: (line: string) => void
+): WatchedOutput {
+  const file = log === undefined ? undefined : createWriteStream(log);
+  const tail: string[] = [];
+  const read = (line: string) => {
+    tail.push(line);
+    if (tail.length > tailLines) tail.shift();
+    see(line);
+  };
+  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
+  // bytes are cut into lines for `see`, which is what finds what the caller waits on. The
+  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
+  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
+  const pump = async (stream: Readable) => {
+    const decoder = new TextDecoder();
+    let partial = "";
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      if (file === undefined) process.stderr.write(chunk);
+      else file.write(chunk);
+      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) read(line);
+    }
+    partial += decoder.decode();
+    if (partial !== "") read(partial);
+  };
+  const { child } = running;
+  // Both streams write the one file, so it ends only once the process has closed both.
+  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
+    const ended = Promise.withResolvers<void>();
+    if (file === undefined) ended.resolve();
+    else file.end(ended.resolve);
+    return ended.promise;
+  });
+  return { child, drained, log, tail };
+}
+
+/** The refusal for a process of the harness that did not come up: `head` names it and what it
+ *  did, and the refusal names its log file, where it has one, and quotes its last lines. */
+export function startRefusal(watched: WatchedOutput, head: string): Error {
+  const where = watched.log === undefined ? "" : ` (${watched.log})`;
+  return new Error(
+    `The Dispatch e2e harness cannot start: ${head}${where}. Its last lines:\n` +
+      watched.tail.join("\n")
+  );
+}
+
+/** The check a wait for a starting process makes between two looks at whether it is up, bounded
+ *  by `boundMs` from this call. Once the process has exited it throws `refuse`'s refusal for
+ *  "exited <code or signal> <before>", so a process whose build failed is reported at once rather
+ *  than when the wait runs out; once the bound has passed it throws the refusal for "did not
+ *  <toDo> within <seconds> s"; otherwise it sleeps 100 ms, or throws Interrupted as soon as
+ *  `supervisor` stops. */
+export function startCheck(
+  watched: WatchedOutput,
+  supervisor: Supervisor,
+  boundMs: number,
+  refuse: (reason: string) => Error
+): (before: string, toDo: string) => Promise<void> {
+  const { child } = watched;
+  const deadline = Date.now() + boundMs;
+  return async (before, toDo) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      // The last lines are the reason; let the output reach the tail first.
+      await Promise.race([watched.drained, sleep(1000)]);
+      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
+    }
+    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
+    // A starter's pause before it reads the output of the process it launched again, which the
+    // deadline above bounds and no row of the suite spends.
+    await supervisor.untilInterrupted(sleep(100));
+  };
+}
+
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
 
 /** Why `raw` may not be the database this command truncates, or undefined when it names this
@@ -203,6 +301,77 @@ export function databaseUrlRefusal(raw: string): string | undefined {
  *  packages/envoy/scripts/fixtures/shell-quote.json. */
 export function shellQuote(value: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** What `handOverMessage` prints from. */
+export interface HandOver {
+  readonly baseUrl: string;
+  readonly broadcastId: string;
+  readonly plannerSessionId: string;
+  readonly fakeEnvoy: string;
+  /** The database the instance truncates and seeds. */
+  readonly databaseUrl: string;
+  /** Whether a person gave `databaseUrl` in DATABASE_URL, rather than the command making it on
+   *  the repository's dev container. */
+  readonly supplied: boolean;
+  /** Each port the harness reported, by its variable. */
+  readonly ports: Readonly<Record<string, string>>;
+  /** The environment the broker switch (e2e/harness-broker.ts) is read from. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/** What `bun run dispatch:local` prints once its instance is up: the URLs to open, the database,
+ *  and a command that runs a spec against the instance, with each harness input it needs.
+ *
+ *  A password a person supplied in DATABASE_URL is printed nowhere. The database line and the
+ *  command carry the URL without it (`splitDatabaseUrl`, the split psql gets), and a line says to
+ *  give it in PGPASSWORD instead. The command's run has DISPATCH_E2E_REUSE_SERVERS=1, for which
+ *  e2e/global-setup.ts starts no server and no Postgres, so its one reader of DATABASE_URL is
+ *  e2e/psql.ts, which hands psql a URL that holds no password whole, with the caller's own
+ *  PGPASSWORD in psql's environment. The dev container's URL, which the command makes when no
+ *  DATABASE_URL is given, is printed whole: its one password, `dispatch`, is a literal of this
+ *  repository (packages/envoy/scripts/dev-postgres.sh, which prints that URL itself). */
+export function handOverMessage(handOver: HandOver): string {
+  const { baseUrl, env, fakeEnvoy } = handOver;
+  const database = handOver.supplied
+    ? splitDatabaseUrl(handOver.databaseUrl)
+    : { url: handOver.databaseUrl, password: undefined };
+  const passwordLeftOut = database.password !== undefined;
+  const switches = [
+    "DISPATCH_E2E_AGENT_SECRETS_URL",
+    "DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+  ].filter((variable) => env[variable] !== undefined);
+  const harnessEnvironment = [
+    `DATABASE_URL=${shellQuote(database.url)}`,
+    ...Object.entries(handOver.ports).map(([variable, port]) => `${variable}=${port}`),
+    ...switches.map((variable) => `${variable}=${shellQuote(env[variable] ?? "")}`),
+  ].join(" ");
+  return (
+    "\nDispatch local instance is up.\n" +
+    `  Open (signed in as alice): ${baseUrl}/auth/_dev/signin?login=alice&next=/\n` +
+    `  Sign in as bob:            ${baseUrl}/auth/_dev/signin?login=bob&next=/\n` +
+    `  Seeded broadcast:          ${baseUrl}/agents/broadcasts/${handOver.broadcastId}\n` +
+    `  Planner's live view:       ${baseUrl}/agents/${handOver.plannerSessionId}/live\n` +
+    `  Agent bearer:              e2e-token (for a local Oh My Pi session: DISPATCH_URL=${baseUrl} ` +
+    "DISPATCH_TOKEN=e2e-token, with DISPATCH_TOKEN_FILE unset since it wins)\n" +
+    `  Database (truncated and reseeded on every start): ${database.url}\n` +
+    (passwordLeftOut
+      ? "  (The password of the DATABASE_URL you gave is printed nowhere here.)\n"
+      : "") +
+    `  Fake Envoy: live sessions GET ${fakeEnvoy}/v1/sessions; ` +
+    `reseed them with PUT ${fakeEnvoy}/__fixture/sessions\n` +
+    "  Run a spec against it from packages/dispatch (this empties the instance; restart it to " +
+    "reseed)" +
+    (passwordLeftOut
+      ? ", with the password of the DATABASE_URL you gave exported as PGPASSWORD in that shell, " +
+        "where the run's psql reads it"
+      : "") +
+    ":\n" +
+    `    DISPATCH_E2E_REUSE_SERVERS=1 ${harnessEnvironment} bunx ` +
+    "playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts\n" +
+    "Open exactly that origin: 'localhost' is another Host and the server refuses it (421).\n" +
+    "Press Ctrl-C to stop."
+  );
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -288,7 +457,7 @@ class FactGaveUp extends Error {
  * the deadline whatever the reads do. The abort of `signal` rejects with Interrupted at once,
  * whether the wait is on a read or between reads.
  */
-async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
+export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
   const { boundMs, closing = [], fact, holds, intervalMs, read, show, signal } = wait;
   if (signal?.aborted) throw new Interrupted("interrupted");
   const started = Date.now();

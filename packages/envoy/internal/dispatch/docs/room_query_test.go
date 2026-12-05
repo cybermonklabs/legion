@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Room queries (room_query.go) are how one process asks every other one about a document room: a
@@ -36,21 +36,19 @@ import (
 // room resident, while task A holds none.
 func newQueryProcesses(t *testing.T) processPair {
 	t.Helper()
-	pair := newSeededProcessPair(t, lostEditDocument)
+	return newQueryProcessesTo(t, nil)
+}
+
+// newQueryProcessesTo is newQueryProcesses with both processes writing their lines to logger
+// (newSeededProcessPairTo).
+func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
+	t.Helper()
+	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 	return pair
-}
-
-// captureWarnings sends every log line at WARN and above to the returned log until the test ends,
-// and gives the log package its output back then (logtest.SetDefault).
-func captureWarnings(t *testing.T) *storetest.LockedLog {
-	t.Helper()
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	return logs
 }
 
 // storedDocumentWith is the stored document's rendering with updates applied over it.
@@ -85,6 +83,7 @@ func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, 
 // gate opens, with the edit stored and task B's answer saying it holds the room. It names no
 // actors: only a share's asker reads them.
 func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
@@ -119,6 +118,7 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 // and the store does not - here bob's paragraph, whose append is under way and held at the gate -
 // and an answer that large crosses in several notifications and is put back together whole.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
@@ -171,6 +171,7 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 // waiting is woken, no update the room recorded before the query lingers any more, and none
 // lingers while the answer waits (askRoomAppends).
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
@@ -211,6 +212,7 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 // whose call has not taken it yet. Once the gate opens, both are stored once and the instance
 // lists neither: a stored update is unlisted exactly once, by its own call.
 func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, "Bob's first paragraph.\n"))
@@ -251,9 +253,11 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 // What a share holds past roomShareLimit is not sent: the answer says too_large, carries no
 // updates, and the asker logs a WARN and judges without them.
 func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
-	pair := newQueryProcesses(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelWarn)
+	pair := newQueryProcessesTo(t, logger)
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, strings.Repeat("Bob's huge paragraph. ", 4000)+"\n"))
-	logs := captureWarnings(t)
+	mark := logs.Len()
 
 	answers, _, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil {
@@ -262,8 +266,8 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	if len(answers) != 1 || !answers[0].holds || !answers[0].tooLarge || len(answers[0].updates) != 0 {
 		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room, too large and with no updates", answers)
 	}
-	if warned := logs.Lines("more not-yet-stored updates than one query shares"); !strings.Contains(warned, pair.taskB.ProcessID()) {
-		t.Fatalf("task A logged no WARN naming task B for its too-large share; logged:\n%s", logs.String())
+	if warned := linesHolding(logs.String()[mark:], "more not-yet-stored updates than one query shares"); !strings.Contains(warned, pair.taskB.ProcessID()) {
+		t.Fatalf("task A logged no WARN naming task B for its too-large share; logged:\n%s", logs.String()[mark:])
 	}
 }
 
@@ -271,7 +275,9 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 // the wait and no more, and a WARN naming it. The silent member here holds the listener
 // connection's name, which is all membership reads, and listens to nothing.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
-	pair := newQueryProcesses(t)
+	// Not parallel: it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
+	logs, logger := testLogger(slog.LevelWarn)
+	pair := newQueryProcessesTo(t, logger)
 	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
 	pair.taskA.roomQueries.wait = roomQueryWait
 	silent := uuid.NewString()
@@ -279,8 +285,8 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the silent member: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	logs := captureWarnings(t)
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	mark := logs.Len()
 
 	for _, kind := range []string{roomQueryHolds, roomQueryFlush, roomQueryShare} {
 		started := time.Now()
@@ -296,7 +302,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 			t.Fatalf("%s answers = %+v, want task B's alone", kind, answers)
 		}
 	}
-	if warned := logs.Lines("did not answer a document room query"); strings.Count(warned, silent) != 3 {
+	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {
 		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
 	}
 }
@@ -305,8 +311,10 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 // process's append waits on: it would wait out every member. The query reads the lock from the
 // database, skips the flush at once and logs it at ERROR.
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
-	pair := newQueryProcesses(t)
-	logs := captureWarnings(t)
+	// Not parallel: it holds the skipped flush to less than half of roomQueryWait, 250 ms.
+	logs, logger := testLogger(slog.LevelWarn)
+	pair := newQueryProcessesTo(t, logger)
+	mark := logs.Len()
 	ctx := context.Background()
 	tx, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
@@ -334,8 +342,8 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	if waited := time.Since(started); waited >= roomQueryWait/2 {
 		t.Fatalf("a flush under the lock took %v; want it skipped at once", waited)
 	}
-	if logged := logs.Lines("level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
-		t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String())
+	if logged := linesHolding(logs.String()[mark:], "level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
+		t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String()[mark:])
 	}
 }
 
@@ -346,6 +354,7 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 // (in two tabs) on task B - once each, and not the writer, connected on task B too. The refused
 // write leaves bob's delete to be stored, once the gate opens.
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -389,6 +398,7 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 // through task A, which holds no room, waits for the append rather than forking a store without
 // the delete, and is refused as an edit whose target is gone.
 func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutTopLevelBlock("Alpha paragraph."))
 	released := time.AfterFunc(150*time.Millisecond, pair.gateB.release)
@@ -409,6 +419,7 @@ func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 // for that append, and the write's lost operations name the one bob removed. The write loads no
 // room on task A, publishing into none.
 func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(t *testing.T) {
+	t.Parallel()
 	pair := newQueryProcesses(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	var once sync.Once
@@ -462,6 +473,7 @@ func withoutFirstTopLevelBlock(tree *pmdoc.Node) *pmdoc.Node {
 // without that lock, the write's fork could miss an edit the other process stored under it, and
 // the version recorded a cursor over text it did not hold.
 func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
@@ -512,12 +524,13 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 // actors and then the updates spread across them, the last flagged; put back together, it is the
 // answer that was split.
 func TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts(t *testing.T) {
+	t.Parallel()
 	actors := make([]model.Actor, 0, 300)
 	for index := range 300 {
 		actors = append(actors, model.Actor{Kind: "user", ID: fmt.Sprintf("reader-with-a-long-login-%03d", index)})
 	}
 	updates := []byte(strings.Repeat("an update's bytes ", 2000))
-	payloads, err := roomAnswerPayloads(roomAnswerPart{ID: "query", Process: "member", Holds: true}, actors, base64.StdEncoding.EncodeToString(updates))
+	payloads, err := roomAnswerPayloads(nil, roomAnswerPart{ID: "query", Process: "member", Holds: true}, actors, base64.StdEncoding.EncodeToString(updates))
 	if err != nil {
 		t.Fatalf("split the answer: %v", err)
 	}

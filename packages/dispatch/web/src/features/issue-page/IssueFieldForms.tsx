@@ -1,17 +1,15 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
-  focusBorder,
   focusVisibleRing,
-  pageFailedText,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -20,7 +18,7 @@ import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 /**
  * The colours of each editor and its buttons, the new issue page's, which alone draws them, in a
  * row of Details: the box as the page's other boxes in Details are drawn (`RepoControl.tsx`'s box,
- * `AskCard.tsx`'s answer box) - the page's hairline rule, its paper and its ink, the placeholder in
+ * `AskBody.tsx`'s answer box) - the page's hairline rule, its paper and its ink, the placeholder in
  * the quiet grey, and `main`'s focus rule, the application's one focus indicator - and the route's
  * refusal in the failed red. Save is the page's bordered action (`ApprovalChip.tsx`'s): its rule,
  * its paper and the muted grey, which turns ink under the pointer while Save takes a press and
@@ -143,6 +141,8 @@ export function FormActions({
  *  Escape would close the editor and the whole sheet with it. A press stopped here reaches no
  *  listener above the form either. A press that ends an IME composition gives up what the reader
  *  was composing, not the editor: the form leaves it alone, unmarked, as the registry does. */
+// Safari's press that ends a composition, after its compositionend, is the exception: the guard
+// below marks it, so no enclosing Escape takes it either.
 function EditorForm({
   cancel,
   children,
@@ -156,7 +156,16 @@ function EditorForm({
     <form
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        if (event.key !== "Escape") return;
+        if (inputMethodKey(event)) {
+          // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
+          // `isComposing` false) is marked with preventDefault, so an enclosing Escape that passes
+          // over a press already taken leaves it alone too, as the key registry does with every
+          // input method's key (`shell/keymap.ts`), and the editor is not cancelled. A press still
+          // composing is the input method's alone.
+          if (!event.nativeEvent.isComposing) event.preventDefault();
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         cancel();
@@ -219,8 +228,6 @@ function RouteForm({
         saveLabel={CONTROL_LABELS.save_route}
         saving={isClosed || !drafts.routeIsValid || saving}
       />
-      {/* What the box takes, in words (`HELP_LINES.route_shape`): a refusal while the draft is
-          one Dispatch would not take, and the box's description otherwise. */}
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
         id="issue-route-help"
@@ -282,7 +289,7 @@ function ParentForm({
         saving={isClosed || saving}
       />
       <span className="sr-only" id="issue-parent-help">
-        Parent issue key in {issue.project}; leave empty to clear the parent.
+        Parent issue key, in {issue.project} or another project; leave empty to clear the parent.
       </span>
     </EditorForm>
   );

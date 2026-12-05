@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type contractCreatedRequest struct {
@@ -52,13 +53,14 @@ func (cr *contractRig) sessionReq(t *testing.T, sess *Session, method, path stri
 // file, and the broker hands back the enrollment it already has, so the release still works and
 // nobody is asked to approve anything twice.
 func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("HOME", t.TempDir())
 	cr := newContractRig(t)
 	cr.login(t)
 	sessionID := "11111111-2222-4333-8444-66666666cafe"
 
 	// --- the session registers under its omp session id ---
-	reg := cr.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &sessionID}) // under Call's own 10 s read deadline
+	reg := cr.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &sessionID})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register --session-id: %+v", reg)
 	}
@@ -108,10 +110,9 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
+		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range next.Registry.List() {
-			if next.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			next.Registry.Remove(sess)
 		}
 		next.Registry.Close()
 		cancel()
@@ -184,13 +185,12 @@ func rebootRecords(t *testing.T, cr *contractRig) {
 	}
 }
 
-// awaitEnrollmentsSaved waits, under the test's own deadline and no bound of its own, until cr's
-// records file names, for every session the helper holds with an enrollment, that session's
-// runtime id with that enrollment.
+// awaitEnrollmentsSaved waits, through the shared wait (testwait.Until) and no bound of its own,
+// until cr's records file names, for every session the helper holds with an enrollment, that
+// session's runtime id with that enrollment.
 func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	for {
+	testwait.Until(t, "the helper to save to "+cr.sessionsPath+" the enrollments its sessions hold", func() (map[string]string, bool) {
 		want := map[string]string{}
 		for _, sess := range cr.srv.Registry.List() {
 			if id := sess.identity().EnrollmentID; id != "" {
@@ -206,14 +206,8 @@ func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 				delete(want, rec.RuntimeID)
 			}
 		}
-		if len(want) == 0 {
-			return
-		}
-		if bounded && time.Now().After(deadline) {
-			t.Fatalf("the helper never saved the enrollments %v its sessions hold to %s", want, cr.sessionsPath)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return want, len(want) == 0
+	})
 }
 
 // TestContractASessionThatDoesNotComeBackLosesItsGrant is the other half: the same reboot, and
@@ -224,6 +218,7 @@ func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 // through a later enrollment of the same session name, which is what this test shows nothing
 // here has.
 func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("HOME", t.TempDir())
 	cr := newContractRig(t)
 	cr.login(t)
@@ -278,7 +273,7 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 	// goRevoke), so the broker has answered the revoke before the grant is read, however long a
 	// loaded machine takes; a poll of five seconds failed here under load on main, 1 run of 12
 	// (the pull request records the runs).
-	next.waitRevokes()
+	next.waitRevokes(t)
 	status, body = cr.sessionReq(t, sess, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 	if status == http.StatusOK {
 		t.Fatalf("a session that never came back still released its grant: %d %s", status, body)
@@ -301,6 +296,7 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 // enrollment still there afterwards; it also shows a helper upgraded in place carrying the
 // records it finds at the old path over to the new one.
 func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	runtime := t.TempDir()
 	getenv := func(key string) string {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -51,6 +52,39 @@ describe("searchAnswer: degraded wording", () => {
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
     expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+  });
+
+  test("labels keyword results after the meaning statement times out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain("Searched by keyword only: meaning search timed out.");
+    expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels keyword results at a cut after the meaning statement times out", () => {
+    // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
+    // statement ran out answers its keyword hits at the cut marked as one of the present does.
+    // A hit at a cut can leave out its snippet (`Dispatch-As-Of-Absent`), and its line then names
+    // the cut in the snippet's place, under the same notice.
+    const cut = "2026-11-15T16:30:00Z";
+    const { snippet: _snippet, ...leftOut } = hit;
+    const search = {
+      ...fakeSearchResponse([leftOut as SearchResult], { took_ms: 9 }),
+      degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
+    };
+    const { text, details } = searchAnswer(
+      search,
+      "astrolabe",
+      undefined,
+      "http://dispatch.test",
+      cut
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search timed out.",
+      `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
+    ]);
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
   test("names the degraded reason even when the fallback finds nothing", () => {
@@ -129,6 +163,24 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHit({
         state: "answered",
         answer: { user: "ada@example.com", selected: [], text: "The silvered one.", at: "t1" },
+      })
+    );
+
+    expect(lines).toEqual([
+      askHeader,
+      askLine,
+      "  Answered by ada@example.com at t1 · options chosen: none",
+      "  Answer text: The silvered one.",
+    ]);
+  });
+
+  // A server may send `selected: null` rather than an empty list; the hit reads as one with no
+  // option chosen, and still shows the answer's text.
+  test("an answered ask whose selected is null reads as none chosen and keeps its text", () => {
+    const lines = searchText(
+      askHit({
+        state: "answered",
+        answer: { user: "ada@example.com", selected: null, text: "The silvered one.", at: "t1" },
       })
     );
 
@@ -302,5 +354,79 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHeader,
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
+  });
+});
+
+describe("searchAnswer: a deleted post's hit", () => {
+  // A deleted post is no hit once its delete commits, which takes its windows with its body;
+  // the mark is the backstop for a hit of one all the same, whose snippet is empty. The line says who deleted it and when where the snippet would be, and a post nobody
+  // deleted keeps its snippet.
+  test("prints the deleted line in place of the snippet, on an issue's hit and a document's", () => {
+    const deleted = {
+      deleted_at: "2026-10-02T00:00:00Z",
+      deleted_by: { kind: "user", id: "alice" },
+      edited_at: "2026-10-01T00:00:00Z",
+      snippet: "",
+    } as const;
+    const onDocument: SearchResult = {
+      ...hit,
+      ...deleted,
+      id: "comment-4",
+      owner: {
+        kind: "document",
+        project: "CORE",
+        slug: "notes",
+        name: "Notes",
+        artifact_id: "a-1",
+      },
+      href: "/projects/CORE/documents/notes?comment=comment-4",
+    };
+
+    expect(searchText({ ...hit, ...deleted })).toEqual([
+      askHeader,
+      "LEGION-2 [triage] Astrolabe - comment: Deleted by user alice at 2026-10-02T00:00:00Z -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+    expect(searchText(onDocument)).toEqual([
+      askHeader,
+      "dispatch://CORE/artifact/notes [document] Notes - comment: Deleted by user alice at 2026-10-02T00:00:00Z -> http://dispatch.test/projects/CORE/documents/notes?comment=comment-4",
+    ]);
+    expect(searchText(hit)).toEqual([
+      askHeader,
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+  });
+});
+
+describe("searchAnswer: an edited post's hit", () => {
+  // A hit's snippet is of the words the post holds now, which an edit replaced: the line says the
+  // post was edited and when, beside them, as every line that prints an edited post does. A post
+  // nobody edited keeps its snippet alone.
+  test("prints the edited mark after the snippet of a post its author edited", () => {
+    expect(searchText({ ...hit, edited_at: "2026-10-01T00:00:00Z" })).toEqual([
+      askHeader,
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** · edited 2026-10-01T00:00:00Z -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+    expect(searchText(hit)).toEqual([
+      askHeader,
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+  });
+});
+
+describe("searchAnswer: the id of the search's record", () => {
+  // Dispatch answers a search with the id of its record (search_id), which the command
+  // bar reports an opened hit under. This client reads the members it knows by name and names no
+  // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
+  // a Dispatch built before the record does.
+  test("an answer that carries search_id reads as one without it", () => {
+    const without = fakeSearchResponse([hit], { took_ms: 9 });
+    const carrying: SearchResponse & { readonly search_id: string } = {
+      ...without,
+      search_id: "0b7f3c1e-5d2a-4c8e-9f61-2a4b6c8d0e1f",
+    };
+
+    expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
+      searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
+    );
   });
 });

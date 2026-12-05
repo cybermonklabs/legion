@@ -5,23 +5,33 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // removeArtifact removes a document of an issue that is still untouched: one made by typing a
 // title and never written in. It answers 204 and no body.
 //
-// It needs the person scope (routeScopes) and takes two locks: the owner's lock (store.LockOwner,
+// It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
 // which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
 // and a removal of one owner cannot each miss the other, and then the document's room
 // (docs.LockDocumentRoom), which is the lock a durable write of the document takes. In that
 // order, which is the one docs/persistence.go states: the owner's lock first, then the room, as a
 // settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
+//
+// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
+// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
+// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
+// led by its key's column. A wait past it ends the statement, the transaction rolls back with
+// nothing removed, and the route answers as it answers any statement that failed.
 //
 // Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
 // project's document (artifactRowIsUntouched). The removal answers them from the row
@@ -43,6 +53,26 @@ import (
 // cascade. The artifact.removed event is appended after them and outlives the document: an issue
 // document's events are the issue's (events_one_owner, ownerForArtifact), so that row carries no
 // artifact id.
+//
+// The document's node is stated gone before its row goes, in the store's order (node, row, event,
+// facts), and the state tuple is appended in the batch that appends the artifact.removed event
+// (appendCausingEvent). The node
+// is addressed by the document's ref_key, which a later document of the same issue and slug takes
+// again: that document's create finds the node gone and states it live under its own event,
+// rather than finding a live node that states nothing and keeps this document's cause. A node
+// keeps its made_at and made_by over its life, as every node of the store does, so a document a
+// build before this one created, where the store holds no node at its address yet, first gets the
+// node its create would have written - live, made by its creator at its created_at, at the
+// sentinel, as the backfill writes it (graphcensus's backfillObjectNodes) - and only then is it
+// stated gone, by the person who removed it, at the time this transaction reads from the
+// database's clock under the owner lock it holds, before its first write (graphstore.StatementTime),
+// and past that first node's: later than every statement about the address, so a document made
+// there next is dated later still. Where the
+// store holds a node already, live or gone, no first node is written: a live one is stated gone,
+// and a gone one (an earlier document's, whose address a build before this one took again) is
+// left as it is, rather than moved live at a created_at that may predate its gone statement. The
+// first node stays for good: a rollback to any earlier release, and a write an older build makes
+// in any later roll, still reach it.
 //
 // The room is closed on every process that holds one, through the room-sync notification this
 // transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
@@ -68,7 +98,14 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// the spec, of a role document or of anything that is no document waits for no lock a room's
 	// own writers hold.
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	// From here on each lock the removal waits for, the room's first, waits at most
+	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
+	// issue waits for it.
+	if _, err := tx.Exec(r.Context(), artifactRemovalLockTimeout); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
 	}
 	// The document's room, taken after the owner's lock and before anything of the document is
@@ -76,47 +113,91 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// would be deleted with the document, and one still in flight at the artifact's own delete
 	// would meet the foreign key of doc_updates rather than this handler's refusal.
 	if err := docs.LockDocumentRoom(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The refusals that need the lock: the versions, the edits that have not settled, what
 	// points at the document and what links to it.
 	if refusal := artifactIsUntouched(r.Context(), tx, artifact); refusal != nil {
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
+	}
+	// What the document's node write reads - whether the store holds the node, and the time its
+	// gone statement takes - is read here, under the locks and before the first write, so no read
+	// of it runs while the transaction holds an id (#2468's write phase). The time is past every
+	// statement the store holds about the address, and past the first node a missing one is
+	// given below, which is dated at the document's creation.
+	fits := graphstore.AddressFits(artifact.RefKey)
+	var held bool
+	var removedAt time.Time
+	if fits {
+		var err error
+		if _, held, err = graphstore.ReadNode(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if removedAt, err = graphstore.StatementTime(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !held && !removedAt.After(artifact.CreatedAt) {
+			removedAt = artifact.CreatedAt.Add(time.Microsecond)
+		}
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
 		if _, err := tx.Exec(r.Context(), clear.statement, clear.args...); err != nil {
-			s.writeHandlerError(w, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
 	}
 	// What package refs holds for the document: its own mentions, the index it is owed and the
 	// backoff its own mentions were deferred under, through that package's own statements.
 	if err := refs.ForgetDocument(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The document's node, stated gone before its row goes; its state tuple waits for the event.
+	var goneNode graphstore.Uncaused
+	if fits {
+		if !held {
+			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
+			if err := graphstore.Write(r.Context(), tx, []graphstore.Node{made}, nil); err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
+				return
+			}
+		}
+		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
+		gone.State = graphstore.StateGone
+		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
+		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, goneNode)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			return
+		}
+	}
 	if _, err := tx.Exec(r.Context(), `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
 	}
 	// Every process closes its room of the document, from this transaction's commit. Sent here,
 	// after the row is gone and before the commit, for the reason the seam gives: a removal that
 	// fails to commit announces nothing.
 	if err := docs.AnnounceDocumentRemoved(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, ownerForArtifact(artifact).event(
+	// The event and the gone statement it causes, in one batch (appendCausingEvent).
+	event, err := s.appendCausingEvent(r.Context(), tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
-	))
+	), goneNode)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), event)
@@ -128,6 +209,26 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
+// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
+// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
+// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
+// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
+// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
+// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
+// document stands as it was, and the removal sent again once the holder lets go removes it.
+//
+// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
+// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
+// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
+// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
+// without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
+// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored
+// and refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer
+// that ran longer.
+const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
 // is a document of an issue. These are the four tests R10 names first - the kind, the role, the
@@ -199,12 +300,12 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
 	// An edit that has not settled, in the durable terms a room is read by: a doc_updates row
-	// above the latest version's doc_update_version, the cursor writeDocumentVersion stamps
-	// (artifacts.go). A live room is not read, in either of the ways the rebuild route reads one
-	// (docs/rebuild.go): a removal from the document's own page always has its room open, and a
-	// room that is merely open stores no update. doc_settlements_pending and doc_pending_authors
-	// are no part of this either, for the same reason: a settlement pass that writes nothing may
-	// leave a row in each, and both cascade with the artifact row.
+	// above the latest version's doc_update_version, the cursor a version's insert stamps
+	// (docs.Ledger.QueueVersion). A live room is not read, in either of the ways the rebuild route
+	// reads one (docs/rebuild.go): a removal from the document's own page always has its room
+	// open, and a room that is merely open stores no update. doc_settlements_pending and
+	// doc_pending_authors are no part of this either, for the same reason: a settlement pass that
+	// writes nothing may leave a row in each, and both cascade with the artifact row.
 	var unsettled bool
 	if err := tx.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
@@ -271,7 +372,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 // typing a title made, and anything in it or about it is somebody's work, which a removal would
 // take with it.
 func artifactNotUntouched(artifact model.Artifact, reason string) error {
-	return errorf(http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
+	return errorf(apicode.ArtifactNotUntouched,
 		"artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
 		artifact.Slug, artifact.Name, reason)
 }
@@ -280,7 +381,7 @@ func artifactNotUntouched(artifact model.Artifact, reason string) error {
 // project document's events are its own (events.artifact_id under events_one_owner), so its
 // removal event would need the row the removal deletes.
 func projectDocumentRemovalRefusal(artifact model.Artifact) error {
-	return errorf(http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
+	return errorf(apicode.ArtifactProjectDocument,
 		"artifact %s (%s) belongs to project %s; a project's document is not removed",
 		artifact.Slug, artifact.Name, artifact.Project)
 }

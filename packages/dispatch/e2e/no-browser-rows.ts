@@ -110,9 +110,25 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It ships empty: every row of the suite drives a browser.
+ * It holds two entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
+ * its own process and a real Dispatch together; and `reset.e2e.ts`'s row, whose claim is the reset
+ * every row starts from, ending the reset an earlier row gave up on (the comment above
+ * `resetDatabaseOnce`, e2e/seed.ts, tells of it).
  */
-export const exemptions: readonly Exemption[] = [];
+export const exemptions: readonly Exemption[] = [
+  {
+    file: "artifact-dry-run.e2e.ts",
+    title: "combination",
+    reason:
+      "`dispatch artifact --dry-run` is held to the call, each run of the real command its own process against a real Dispatch, over every row of api/testdata/text-refusals.json: a bun test has only a fake Dispatch and a Go test has no command, so no other layer holds both halves of the claim",
+  },
+  {
+    file: "reset.e2e.ts",
+    title: '"a reset ends the backend of a reset its row gave up on, then empties the database"',
+    reason:
+      "the claim is `resetDatabase()` itself, the reset every row of this suite starts from: it asks the harness's real Dispatch to close its documents and empties a database that server migrated, under the harness psql session a worker holds; a bun test has no real Dispatch, no migrated database and no worker session, and a Go test has neither the harness nor its psql",
+  },
+];
 
 /** The fixtures that are a browser. Playwright's `request` is not one of them: it is
  *  Playwright's HTTP client, which opens no page. */

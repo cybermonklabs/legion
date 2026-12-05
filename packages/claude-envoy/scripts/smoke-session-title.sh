@@ -35,7 +35,7 @@ readonly chosen_name="eeny meeny"
 readonly renamed="miny moe"
 readonly register_timeout=30
 
-package_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+package_dir="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly package_dir
 repo_root="$(cd "${package_dir}/../.." && pwd)"
 readonly repo_root
@@ -47,7 +47,8 @@ fail() {
 }
 
 # nats-server is a `go install` away and lands in GOPATH's bin, which is often off PATH. The
-# listener refuses a nats-server below natsversion's floor, so install the hub's v2.15.1.
+# listener refuses a nats-server below natsversion's floor, so install v2.15.1, the version
+# packages/envoy/go.mod pins.
 if ! command -v nats-server >/dev/null 2>&1; then
   PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
   export PATH

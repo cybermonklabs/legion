@@ -1,0 +1,388 @@
+package conflicts
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// maintainEvery is how many fetches, comparisons and forward-merge answers a repository runs
+// between two maintenance passes. Each comparison writes its merge results into the shared object
+// store as loose objects, and each fetch, and each blob a merge lacks, arrives from the promisor
+// remote as a pack of its own, so without a pass the volume and the pack count grow with the
+// worker's uptime. A pass repacks the whole clone and holds every fetch and comparison off while
+// it runs: 256 of them make a pass rare, and leave little beside the clone between two passes.
+var maintainEvery int64 = 256
+
+// maintainTimeout bounds one maintenance pass, which no request's deadline governs.
+const maintainTimeout = 10 * time.Minute
+
+// fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
+// <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
+// server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
+// with none, every fetch would bring the whole history of what it asks for again.
+const fetchedRefs = "refs/fetched/"
+
+// keepFetchedRefs is how many fetched refs a maintenance pass keeps: those of the latest fetches,
+// by their stamps. A commit's own dates are its author's to choose, so they order nothing here.
+var keepFetchedRefs = 1024
+
+// A repository is one owner/name's bare, blobless clone. fetch serializes fetches and
+// maintenance. objects lets comparisons read and write the shared object store together, and
+// gives a maintenance pass the store alone. Each comparison keeps its refs in a bare repository
+// of its own under scratch, so simultaneous questions cannot move each other's change, priority
+// and landed names, which also label conflict markers.
+type repository struct {
+	fetch      sync.Mutex
+	objects    sync.RWMutex
+	work       atomic.Int64
+	dir        string
+	scratch    string
+	home       string
+	url        string
+	fileOrigin bool
+}
+
+// A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
+// are the clone's.
+type gitRunner struct {
+	repo       *repository
+	dir, token string
+	shared     bool
+}
+
+// repository answers the clone of repo, refusing a repo that is not exactly <owner>/<name>
+// (parseRepo) or whose directory would leave the git root. An owner never starts with a dot, so
+// the clones cannot meet the worker's own .home and .comparisons directories.
+func (h *handler) repository(repo string) (*repository, error) {
+	repo, err := parseRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	h.reposMu.Lock()
+	defer h.reposMu.Unlock()
+	if r := h.repos[repo]; r != nil {
+		return r, nil
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	dir := filepath.Join(h.gitDir, owner, name)
+	if rel, err := filepath.Rel(h.gitDir, dir); err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+		return nil, errors.New("repo's clone directory would leave the worker's git directory")
+	}
+	r := &repository{
+		dir:        dir,
+		scratch:    filepath.Join(h.gitDir, ".comparisons"),
+		home:       filepath.Join(h.gitDir, ".home"),
+		url:        h.origin + "/" + repo + ".git",
+		fileOrigin: strings.HasPrefix(h.origin, "file://"),
+	}
+	h.repos[repo] = r
+	return r, nil
+}
+
+// prepareAll makes the clone on first use and fetches, in one fetch, each commit of groups that
+// the clone lacks, with its history and no file contents. Where that fetch fails, it fetches each
+// group's commits on their own, so a commit the origin no longer serves fails only the groups that
+// name it. It answers one error per group, nil where the clone holds the group's commits.
+func (r *repository) prepareAll(ctx context.Context, token string, groups [][]string) []error {
+	errs := make([]error, len(groups))
+	err := r.prepare(ctx, token, slices.Concat(groups...))
+	if err == nil {
+		return errs
+	}
+	if len(groups) == 1 {
+		errs[0] = err
+		return errs
+	}
+	for i, group := range groups {
+		errs[i] = r.prepare(ctx, token, group)
+	}
+	return errs
+}
+
+// prepare makes the clone on first use and fetches, in one fetch, each of shas the clone lacks.
+func (r *repository) prepare(ctx context.Context, token string, shas []string) error {
+	fetched, err := r.fetchMissing(ctx, token, shas)
+	if fetched {
+		r.worked(ctx)
+	}
+	return err
+}
+
+func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	if err := r.create(ctx); err != nil {
+		return false, err
+	}
+	g := gitRunner{repo: r, dir: r.dir, token: token}
+	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
+	var refspecs []string
+	seen := map[string]bool{}
+	for _, sha := range shas {
+		if sha == "" || seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		if _, err := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			refspecs = append(refspecs, sha+":"+stamp+sha)
+		}
+	}
+	if len(refspecs) == 0 {
+		return false, nil
+	}
+	_, err := g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	return true, err
+}
+
+// create makes the clone when it has none. It initialises a repository beside the clone and
+// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
+// no HEAD is no clone and is replaced. The clone's remote lives in no file: every git call names
+// it (execute).
+func (r *repository) create(ctx context.Context) error {
+	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("prepare the worker's git directories: %w", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.RemoveAll(r.dir); err != nil {
+		return err
+	}
+	made, err := os.MkdirTemp(r.scratch, "clone-")
+	if err != nil {
+		return err
+	}
+	g := gitRunner{repo: r, dir: made}
+	if err := g.initBare(ctx); err != nil {
+		_ = os.RemoveAll(made)
+		return err
+	}
+	if err := os.Rename(made, r.dir); err != nil {
+		_ = os.RemoveAll(made)
+		return err
+	}
+	return nil
+}
+
+// worked counts one fetch, comparison or forward-merge answer, and runs a maintenance pass after
+// every maintainEvery of them.
+func (r *repository) worked(ctx context.Context) {
+	if r.work.Add(1)%maintainEvery != 0 {
+		return
+	}
+	maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
+	defer cancel()
+	if err := r.maintain(maintainCtx); err != nil {
+		slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err)
+	}
+}
+
+// judge answers q in a comparison repository of its own.
+func (r *repository) judge(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
+	defer r.worked(ctx) // Maintenance may take the object store's write lock.
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := os.MkdirTemp(r.scratch, "comparison-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	if err := g.initBare(ctx); err != nil {
+		return "", nil, err
+	}
+	return g.judge(ctx, base, q)
+}
+
+// forwardMergeOnly answers whether pair.To only merges base into pair.From: From is an ancestor
+// of To, and every commit of From..To that base does not hold is a merge whose parents other than
+// its first base holds.
+func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, error) {
+	defer r.worked(ctx)
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	g := gitRunner{repo: r, dir: r.dir, token: token}
+	if ancestor, err := g.isAncestor(ctx, pair.From, pair.To); err != nil || !ancestor {
+		return false, err
+	}
+	out, err := g.run(ctx, nil, "rev-list", "--parents", pair.From+".."+pair.To, "--not", base, "--")
+	if err != nil {
+		return false, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
+	}
+	var others []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		commit := strings.Fields(line)
+		if len(commit) == 0 {
+			continue
+		}
+		if len(commit) < 3 {
+			return false, nil
+		}
+		others = append(others, commit[2:]...)
+	}
+	if len(others) == 0 {
+		return true, nil
+	}
+	outside, err := g.run(ctx, nil, append(append([]string{"rev-list", "--max-count=1"}, others...), "--not", base, "--")...)
+	if err != nil {
+		return false, fmt.Errorf("read whether the base holds what %s merges: %w", pair.To, err)
+	}
+	return len(bytes.TrimSpace(outside)) == 0, nil
+}
+
+// maintain repacks every fetched object into one promisor pack, deletes the loose objects, and
+// keeps keepFetchedRefs fetched refs, those of the latest fetches. Only comparisons write loose
+// objects, since a fetch from a promisor remote always keeps its pack, so the pass deletes merge
+// results alone; a repack keeps every promisor object, whether a ref reaches it or not. It holds
+// the fetch lock and the store alone: no fetch or comparison runs meanwhile.
+func (r *repository) maintain(ctx context.Context) error {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	r.objects.Lock()
+	defer r.objects.Unlock()
+	g := gitRunner{repo: r, dir: r.dir}
+	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
+		return err
+	}
+	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
+	if err != nil {
+		return err
+	}
+	for _, dir := range loose {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
+	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-refname", "--format=%(refname)", "--", fetchedRefs)
+	if err != nil {
+		return err
+	}
+	if refs := strings.Fields(string(out)); len(refs) > keepFetchedRefs {
+		var deletes bytes.Buffer
+		for _, ref := range refs[keepFetchedRefs:] {
+			fmt.Fprintf(&deletes, "delete %s\n", ref)
+		}
+		if _, err := g.run(ctx, deletes.Bytes(), "update-ref", "--stdin"); err != nil {
+			return err
+		}
+	}
+	_, err = g.run(ctx, nil, "pack-refs", "--all", "--prune")
+	return err
+}
+
+// execute is the only entry to git. No token is in argv, persisted config, or
+// error output. Lazy promisor blob reads inherit the same per-request header.
+// git's environment is this function's alone, none of the worker's own: no variable of the process
+// (a GIT_DIR, a HOME, a locale, a proxy) changes what git reads, runs or prints, and Dispatch reads
+// its environment only through cmd/dispatch's settings table (internal/textcheck). git finds its
+// own helpers through its exec path. Remote calls name their origin without storing it.
+func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+	if withRemote {
+		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
+		if g.repo.fileOrigin {
+			config = append(config, "-c", "protocol.file.allow=always")
+		}
+	}
+	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
+	cmd.Dir = g.dir
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+	if g.shared {
+		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
+	}
+	var auth string
+	if withRemote && g.token != "" {
+		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
+	}
+	cmd.Env = env
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return stdout.Bytes(), ctx.Err()
+		}
+		message := strings.TrimSpace(stderr.String())
+		if auth != "" {
+			message = strings.ReplaceAll(message, g.token, "[redacted]")
+			message = strings.ReplaceAll(message, auth, "[redacted]")
+		}
+		if len(message) > 2048 {
+			message = message[:2048]
+		}
+		return stdout.Bytes(), &gitError{cause: err, message: message}
+	}
+	return stdout.Bytes(), nil
+}
+
+func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	return g.execute(ctx, stdin, true, args...)
+}
+
+// local runs git with no remote, so the call can fetch nothing: a commit the clone lacks fails it,
+// where under the promisor remote git would fetch the commit lazily, with its whole history and no
+// fetched ref (fetchMissing's probe reads absence this way).
+func (g *gitRunner) local(ctx context.Context, args ...string) ([]byte, error) {
+	return g.execute(ctx, nil, false, args...)
+}
+
+// isAncestor answers whether ancestor is an ancestor of commit, or the error of a git that could
+// not tell.
+func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
+	_, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", ancestor, commit)
+	if err == nil {
+		return true, nil
+	}
+	if exitOne(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// initBare makes the runner's directory an empty bare repository.
+func (g *gitRunner) initBare(ctx context.Context) error {
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	return err
+}
+
+type gitError struct {
+	cause   error
+	message string
+}
+
+func (e *gitError) Error() string {
+	if e.message == "" {
+		return "git: " + e.cause.Error()
+	}
+	return "git: " + e.message
+}
+
+func (e *gitError) Unwrap() error { return e.cause }
+
+func exitOne(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
+}

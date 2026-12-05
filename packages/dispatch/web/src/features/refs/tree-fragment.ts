@@ -23,19 +23,19 @@ function childrenOf(node: DisplayTree): readonly DisplayTree[] | undefined {
   return content;
 }
 
-/** The words a node holds, its children's included, with no symbol the author typed to format
- *  them. It is also what `pmdoc.FindQuote` matches a quote against, since a quote names the
- *  document's text and never its markdown. The server writes one space wherever two text runs
- *  are not adjacent in the document's own positions (`pmdoc.buildFlattenedText`), which is
- *  wherever anything was entered, left or passed between them: the break inside a wrapped line,
- *  or the end of one list item and the start of the next. Two runs are adjacent only as
- *  consecutive children of one parent, so everything else this walk crosses opens the space the
- *  server wrote. */
-export function wordsOf(node: DisplayTree): string {
+/** A raw-HTML node's characters (`attrs.value`), or `undefined` for any other node. */
+function htmlOf(node: DisplayTree): string | undefined {
+  if (node.type !== "html") return undefined;
+  const attrs = node.attrs as { readonly value?: unknown } | undefined;
+  return typeof attrs?.value === "string" ? attrs.value : undefined;
+}
+
+/** The runs `runOf` reads out of a node and its children, joined as `wordsOf` says. */
+function joinedRuns(node: DisplayTree, runOf: (node: DisplayTree) => string | undefined): string {
   let words = "";
   let apart = false;
   const read = (current: DisplayTree): void => {
-    const text = textOf(current);
+    const text = runOf(current);
     if (text !== undefined) {
       words += apart && words !== "" ? ` ${text}` : text;
       apart = false;
@@ -54,6 +54,67 @@ export function wordsOf(node: DisplayTree): string {
   };
   read(node);
   return words;
+}
+
+/** The words a node holds, its children's included, with no symbol the author typed to format
+ *  them. It is also what `pmdoc.FindQuote` matches a quote against, since a quote names the
+ *  document's text and never its markdown. The server writes one space wherever two text runs
+ *  are not adjacent in the document's own positions (`pmdoc.buildFlattenedText`), which is
+ *  wherever anything was entered, left or passed between them: the break inside a wrapped line,
+ *  or the end of one list item and the start of the next. Two runs are adjacent only as
+ *  consecutive children of one parent, so everything else this walk crosses opens the space the
+ *  server wrote. */
+export function wordsOf(node: DisplayTree): string {
+  return joinedRuns(node, textOf);
+}
+
+/** The words a body shows of a node the server read in the body mode: `wordsOf`'s, with each
+ *  `html` node read as the characters it holds, as a body draws raw HTML. Only the body mode has
+ *  dropped every HTML comment from its `html` nodes; a tree read in any other mode keeps each one
+ *  as an `html` node, which this would read as words. */
+export function bodyWordsOf(node: DisplayTree): string {
+  return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
+}
+
+/** Whether a node holds any words, its children's included: whether `wordsOf(node)` holds
+ *  anything but spaces, read without joining its text. `wordsOf` joins its text runs with at most
+ *  one space, so its words are blank exactly where every text run is. */
+function holdsWords(node: DisplayTree): boolean {
+  const text = textOf(node);
+  if (text !== undefined) return text.trim() !== "";
+  return childrenOf(node)?.some(holdsWords) ?? false;
+}
+
+/** The blocks `firstWordedBlock` walks into rather than reads whole. */
+const CONTAINER_BLOCKS: ReadonlySet<string> = new Set([
+  "blockquote",
+  "bullet_list",
+  "list_item",
+  "ordered_list",
+]);
+
+/**
+ * `reading` holding the first of its blocks that holds any words (`wordsOf`) and nothing else;
+ * undefined for a reading none of whose blocks holds a word. A bulleted or numbered list, a list
+ * item and a block quote are each walked into by this same rule. Later items and paragraphs
+ * drop out, but the containers stay around the block they hold. An ordered list keeps the
+ * number of the retained item by adding its original index to the list's starting number.
+ * The words only choose the block: the projection reads it for a node's line (`lineReading`)
+ * or a chip's name (`chipLineReading`).
+ */
+export function firstWordedBlock(reading: DisplayTree): DisplayTree | undefined {
+  const children = childrenOf(reading);
+  if (children === undefined) return undefined;
+  const at = children.findIndex(holdsWords);
+  const block = children[at];
+  if (block === undefined) return undefined;
+  const kept = CONTAINER_BLOCKS.has(block.type) ? (firstWordedBlock(block) ?? block) : block;
+  if (reading.type === "ordered_list" && at > 0) {
+    const attrs = reading.attrs as { readonly order?: unknown } | undefined;
+    const order = typeof attrs?.order === "number" ? attrs.order : 1;
+    return { ...reading, attrs: { ...attrs, order: order + at }, content: [kept] };
+  }
+  return { ...reading, content: [kept] };
 }
 
 /** What a cut of one node left: the node to keep, absent where nothing of it fits, and how many

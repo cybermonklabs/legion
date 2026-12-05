@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -17,7 +18,7 @@ import (
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
 // GET /api/v1/comments/{id} reads the comment (itemBlocks).
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment") {
+	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)
@@ -34,9 +35,13 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	answer, err := s.itemBlocks(r.Context(), kind, r.PathValue("id"))
+	who, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -50,12 +55,12 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 // the stored body is the one the index split, so its split holds each indexed block where the row
 // says. Were the parser to read the body otherwise since, the two disagree and the item reads as
 // not indexed, as an owed one does, until the reconciliation indexes it again.
-func (s *server) itemBlocks(ctx context.Context, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
+func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, s.deps.Store.Pool, kind, id)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
-	item, found, err := refs.Node(ctx, s.deps.Store.Pool, string(kind), id, false)
+	item, found, err := refs.Node(ctx, s.deps.Store.Pool, who, string(kind), id, false)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
@@ -143,8 +148,10 @@ type storedItemBlocks struct {
 	rows       []itemBlockRow
 }
 
-// itemBlockRow is one current block row of an item; a message block has no changed revision or
-// time.
+// itemBlockRow is one current block row of an item; a message's query reads neither changed
+// fact, since a message records no revisions and its blocks route answers neither
+// (model.ItemBlock), though message_blocks.changed_at stands at the edit that last rewrote the
+// block and the block's graph node carries it (refs/item_block_nodes.go).
 type itemBlockRow struct {
 	blockID, nodeType, textSHA256 string
 	position                      int
