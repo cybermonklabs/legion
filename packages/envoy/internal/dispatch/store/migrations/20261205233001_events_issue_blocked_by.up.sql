@@ -1,0 +1,51 @@
+-- pgmigrate:non-transactional
+-- 20261205233001_events_issue_blocked_by.up.sql
+--
+-- Serves asof.IssuesNamingBlocker, the candidate read that an issue's read at a cut takes before
+-- it builds any issue's state: api's read of the issues an issue blocks
+-- (issueBlocksStatementAtCut). That read reads issue_links by target_key, which the issue_links
+-- shadow takes from the text elements of the blocked_by array in the payload of each issue's
+-- newest whole-issue event at the cut. The shadow is a NOT MATERIALIZED member, and PostgreSQL
+-- pushes no filter on a value that a member takes from a payload into it, so without this index
+-- the read builds the state of every issue in the database to keep the few that name the target.
+-- With it, the read first takes the keys of the issues whose whole-issue events name the target,
+-- and builds the state of those issues alone; the shadow's own links still decide the answer.
+--
+-- The predicate's type list is asof.IssueStateTypes word for word, in its order
+-- (asof.TestEachEventIndexNamesTheTypesItsShadowReads): the planner uses a partial index only when
+-- it can prove that the read's condition implies the predicate. The predicate also holds
+-- jsonb_typeof(payload->'blocked_by') = 'array' and payload->'blocked_by' <> '[]'::jsonb, a
+-- blocked_by that is an array with at least one element, so a whole-issue event whose blocked_by
+-- names no issue adds no entry. The read's containment test does not prove those clauses to the
+-- planner, so asof.IssuesNamingBlocker repeats them word for word. model.Issue.BlockedBy is
+-- `json:"blocked_by"` with no omitempty, so a nil list is written as JSON null, and the shorter
+-- payload->'blocked_by'->0 is not null would index every such event: under ->0 a JSON null or a
+-- scalar reads as its own first element. The two clauses keep out JSON null, a scalar, an object,
+-- an empty array and a missing key, and never raise, where jsonb_array_length raises on a value
+-- that is not an array, and one such payload would fail the build.
+--
+-- A GIN index has no order by time. So the read takes from it every whole-issue event whose
+-- blocked_by names the target, at any time, and drops those after the cut by their created_at,
+-- the events shadow's created_at <= cut. A second key column of btree_gin's created_at would not
+-- bound the read to the cut: GIN reads the entries of each key column apart and intersects them,
+-- and the entries of created_at at or before the cut are nearly the whole log at most cuts.
+--
+-- fastupdate is off. With the pending list on, GIN keeps new entries in a list beside the index
+-- until a vacuum or the list's size limit moves them into it, and every search reads the whole
+-- list as well as the index. With it off, each insert that matches the predicate writes its
+-- entries into the index at once and no read pays for a list.
+--
+-- The size of the index was not measured on production. Each insert of an issue.created,
+-- issue.updated or issue.closed whose blocked_by names an issue adds one entry for each issue it
+-- names, and the outbox's publish update writes them again for the event's new row version until
+-- vacuum removes the dead version.
+--
+-- Built concurrently outside the runner's transaction because events is past
+-- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
+-- from its size limit, and the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read
+-- or write of events. A failed build leaves an INVALID index of this name, which the runner drops
+-- with DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
+-- until then, and slower.
+create index concurrently if not exists events_issue_blocked_by
+    on events using gin ((payload->'blocked_by') jsonb_path_ops) with (fastupdate = off)
+    where type in ('issue.created', 'issue.updated', 'issue.closed') and jsonb_typeof(payload->'blocked_by') = 'array' and payload->'blocked_by' <> '[]'::jsonb;

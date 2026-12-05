@@ -257,8 +257,8 @@ type issueReadV2 struct {
 	model.Issue
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
 	// include=blocks: the issue_links rows blocked_by reads, read by their target
-	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
-	// of a long read still has it.
+	// (issueBlocksStatement, or issueBlocksStatementAtCut at a cut). It comes before the lists
+	// below, so a reader that keeps only the start of a long read still has it.
 	Blocks *[]string `json:"blocks,omitempty"`
 	// CommentCount is how many comments GET /api/v2/issues/{key}/comments lists with no artifact=,
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as

@@ -21,7 +21,9 @@ import (
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
 // their renames through events_artifact_renamed; the projects read their settings through
-// events_project_setting. The bound of an event log's page reads the ids at the cut through
+// events_project_setting. An issue's children and the issues it blocks take their candidates at
+// the cut through events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
+// asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
 // events_created_at. A partial index applies only when the planner can prove that the read's
 // condition implies the index's predicate. If a shadow's type list or expression drifts from its
 // index, the shadow still answers right, but reads each event of each issue or ask again. On the
@@ -134,6 +136,24 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: asof.AskAnchorBlocksNotGivenStatement,
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
 			index:     "events_ask_state",
+		},
+		{
+			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
+			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
+			// parent, before the shadow builds their state.
+			name:      "the children of an issue",
+			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
+			arguments: []any{"IDX-1"},
+			index:     "events_issue_parent",
+		},
+		{
+			// The candidates of the issues an issue blocks at the cut (api's
+			// issueBlocksStatementAtCut): the issues whose whole-issue events name the target in
+			// blocked_by, before the shadow builds their state.
+			name:      "the issues an issue blocks",
+			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
+			arguments: []any{"IDX-6"},
+			index:     "events_issue_blocked_by",
 		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -472,10 +492,13 @@ var postEditStatistics = []string{`
 }
 
 // Each partial index that a shadow reads names, in its predicate, the event types that its shadow
-// reads, in its order. A migration writes the list by hand, since a migration is SQL that never
-// changes once applied: a type the shadow reads later would leave the index unused, and a type
-// the shadow no longer reads would keep its events in the index for nothing. The activity index
-// names the whole-issue types as `type not in`, which its read names the same way.
+// reads, in its order, and so does each that a candidate read in front of a shadow reads
+// (events_issue_parent and events_issue_blocked_by, asof.IssuesNamingParent and
+// asof.IssuesNamingBlocker), whose read names the same list. A migration writes the list by hand,
+// since a migration is SQL that never changes once applied: a type the shadow reads later would
+// leave the index unused, and a type the shadow no longer reads would keep its events in the index
+// for nothing. The activity index names the whole-issue types as `type not in`, which its read
+// names the same way.
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	for _, index := range []struct {
 		name  string
@@ -483,6 +506,8 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	}{
 		{"events_issue_claim", asof.IssueClaimTypes()},
 		{"events_issue_state", asof.IssueStateTypes()},
+		{"events_issue_parent", asof.IssueStateTypes()},
+		{"events_issue_blocked_by", asof.IssueStateTypes()},
 		{"events_ask_state", asof.AskStateTypes()},
 		{"events_issue_activity", asof.IssueStateTypes()},
 		{"events_project_setting", asof.ProjectSettingTypes()},
@@ -530,7 +555,10 @@ func indexedTypes(t *testing.T, index string) []string {
 // message.created, 18 comment.created, an issue.claimed, an issue.updated, an ask.opened, an
 // ask.answered and an ask.follower_added, one a second from n × 30 seconds after
 // 2026-11-01T00:00Z for issue n, then six comment.edited, a comment.deleted and a message.edited.
-// Most of an issue's events do not record its state, as in production. The events run to 03:20,
+// Most of an issue's events do not record its state, as in production. The issue.updated of
+// every tenth issue names a parent, IDX-1 for issues 10 to 90 and one more for each next hundred,
+// and blocked_by names IDX-6 for those issues and one more for each next hundred, for the
+// candidate reads of events_issue_parent and events_issue_blocked_by. The events run to 03:20,
 // past the test's cut. The edits and deletes fill events_post_text_changes (20261121160853),
 // the index of every post's text change, keyed by event id, as production's holds every edit and
 // delete of every post; no read of a post's edits may take it
@@ -577,6 +605,8 @@ func seedIndexedReads(t *testing.T, w world) {
 				when s = 21 then jsonb_build_object('claim', jsonb_build_object('actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', '2026-11-01T00:00:00Z'))
 				when s in (23, 24) then jsonb_build_object('id', md5('ask-' || n)::uuid)
 				when s = 25 then jsonb_build_object('ask_id', md5('ask-' || n)::uuid, 'session_id', 'session-' || n)
+				when s = 22 and n % 10 = 0 then jsonb_build_object('parent', 'IDX-' || (n / 100 + 1),
+					'blocked_by', jsonb_build_array('IDX-' || (n / 100 + 6)))
 				else '{}'::jsonb end,
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
