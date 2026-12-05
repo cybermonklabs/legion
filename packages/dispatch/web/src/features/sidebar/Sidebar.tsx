@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -26,7 +26,7 @@ import {
   railNeedsYouBadgeText,
   railSecondaryText,
 } from "../../theme/shell-classes";
-import { useLiveViewState } from "../agent-view/live-views";
+import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
@@ -35,27 +35,22 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
+  AGENT_WORKSPACE_PATH,
   buildIssuePath,
   buildProjectPath,
-  liveViewSessionOf,
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
   unknownToShell,
 } from "../refs/page-routes";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";
 
 /**
- * One pinned agent in the rail (INFRA-812, R1): its running state and name, both `AgentName`'s,
- * its unread replies, what its live view is doing (`live`, `live 30s` or `asleep`, the word the
- * registry computes), and the control that unpins it.
- *
- * The name is the link into the session's live view, and it `replace`s the address when the
- * reader is already in one: a move between pinned agents from the rail is one step of their
- * reading, so Back walks the pages they came from rather than every agent they looked at. Every
- * other link into a live view - `AgentName`'s elsewhere, the Inbox's, a pasted address - pushes.
+ * One pinned agent in the rail: its running mark, name, unread replies and unpin control.
+ * The name links to the workspace. Opening another agent there replaces the workspace address.
  */
 function PinnedAgentRow({
   onNavigate,
@@ -73,7 +68,6 @@ function PinnedAgentRow({
   unread: number;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const viewState = useLiveViewState(sessionId);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -94,9 +88,6 @@ function PinnedAgentRow({
           {unread}
         </span>
       )}
-      {/* What the session's view is doing, which only the registry knows: the rail renders the
-          word and computes none of it (`live-views.ts`). */}
-      <span className={`shrink-0 text-xs ${railSecondaryText}`}>{viewState}</span>
       <PinButton label={`Unpin ${name} from the sidebar`} onClick={onUnpin} pinned quiet />
     </li>
   );
@@ -215,16 +206,16 @@ export function Sidebar({
   const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
-  // The rail's own list: the person's pinned agents, oldest pin first, and the control that
-  // unpins one from here. The registry is told the whole set in the shell (`app.tsx`), not
-  // here, because this rail is a sheet behind the Menu control below 1280 pixels and is not on
-  // the page at all while the sidebar is collapsed.
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
-  // The live view the reader is in, which its row marks as the page and which makes a move to
-  // another pinned agent a replacement rather than a step of its own.
-  const currentLiveView = liveViewSessionOf(location.pathname);
+  const workspace = useContext(AgentWorkspaceNavigation);
+  const views = useLiveViews();
+  const hasOpenAgents = useSyncExternalStore(
+    views.subscribe,
+    () => views.opened(user.login).length > 0
+  );
+  const currentLiveView = workspace?.activeSession;
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
   // so no row is the page there, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
@@ -334,7 +325,7 @@ export function Sidebar({
                     key={sessionId}
                     onNavigate={onNavigate}
                     onUnpin={() => writePin(sessionId, false)}
-                    replace={currentLiveView !== undefined}
+                    replace={currentLiveView != null}
                     selected={sessionId === currentLiveView}
                     sessionId={sessionId}
                     unread={agentState?.[sessionId]?.unread_replies ?? 0}
@@ -343,6 +334,15 @@ export function Sidebar({
               </ul>
             )
           ) : null}
+          {workspace?.shown === true || !hasOpenAgents ? null : (
+            <Link
+              className={`mt-1 block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              onClick={onNavigate}
+              to={AGENT_WORKSPACE_PATH}
+            >
+              Agent workspace
+            </Link>
+          )}
         </section>
         <section>
           <ul className="mt-1 space-y-0.5">

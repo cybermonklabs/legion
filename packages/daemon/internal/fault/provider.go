@@ -16,7 +16,7 @@ const ProviderBoundary Boundary = "provider"
 const Turn Op = "turn"
 
 const (
-	// CyberPolicy is the provider code for a content refusal that holds the issue.
+	// CyberPolicy is the provider code for OpenAI's refusal of a session's content for cyber policy.
 	CyberPolicy = "cyber_policy"
 	// CostCap is the host code for a session that reached its configured cost limit.
 	CostCap = "cost_cap"
@@ -28,12 +28,13 @@ const (
 // refusal's own explanation can be refused when sent back, so it never
 // belongs in a prompt or notice.
 //
-// The host's cyber_policy code wins even under a gateway's 503. Retrying
-// sends a prompt from outside the session, which ends Oh My Pi's hold and
-// sends the refused content again. A different 4xx can mean the request
-// itself was malformed, so it is permanent unless it is an outage or a
-// credential failure. A provider outage says to retry. A 401 or 403 needs
-// a fleet credential fixed, not a failure against every affected claim.
+// The host's cyber_policy code wins over any status, a gateway's 503 or 400
+// among them, and clears: the plugin has already moved the session to the next
+// model of its chain, and the refused model's cooldown ends by its time alone.
+// A different 4xx can mean the request itself was malformed, so it is
+// permanent unless it is an outage or a credential failure. A provider outage
+// says to retry. A 401 or 403 needs a fleet credential fixed, not a failure
+// against every affected claim.
 //
 // A statusless content filter can clear after the plugin changes models.
 // A statusless credential failure (empty !command output or temporarily
@@ -91,10 +92,10 @@ func providerHTTPCode(in providerInput) string {
 
 var providerRows = [...]ruleRow[providerInput]{
 	{Turn, Architect, []rule[providerInput]{
-		// Retrying through a gateway's 503 would end the session's hold and
-		// send the refused content again.
+		// A gateway relays a cyber_policy refusal as a 503 or a 400, and a 400
+		// alone would fail the claim; the plugin has already moved its model.
 		{
-			input: "cyber_policy, any status", class: Permanent, code: CyberPolicy,
+			input: "cyber_policy, any status", class: Transient, code: CyberPolicy,
 			matches: func(in providerInput) bool { return in.code == CyberPolicy },
 		},
 		// An outage can clear; a credential failure needs a fleet credential
