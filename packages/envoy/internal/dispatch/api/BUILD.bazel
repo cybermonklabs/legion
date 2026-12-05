@@ -1014,6 +1014,7 @@ go_test(
         "events_test.go",
         "every_create_stores_its_node_test.go",
         "every_question_reaches_a_person_test.go",
+        "excerpt_answers_test.go",
         "file_upload_precondition_test.go",
         "files_test.go",
         "github_app_installation_test.go",
@@ -1420,6 +1421,7 @@ go_test(
         "settings_delivery_test.go",
         "settings_legion_test.go",
         "socket_admission_test.go",
+        "spec_form_bound_plain_test.go",
         "spec_form_bound_test.go",
         "spec_form_carry_test.go",
         "spec_form_fixtures_test.go",
@@ -1766,8 +1768,12 @@ go_test_part(
     ],
 )
 
-# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements (envoy-go's
-# pg-stat unit passes its DISPATCH_TEST_DATABASE_URL).
+# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
+# target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
+# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
+# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
+# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
+# over --test_env, so the target names the variable, never the URL.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -1781,11 +1787,14 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
 # The two tests of the work of the walks of the list of terms, which read raceEnabled: the plain
 # build counts each walk's statements in a counted test binary it builds with the host go in the
-# checkout (spec_form_terms_counted_test.go), for envoy-go's race-impossible unit.
+# checkout (spec_form_terms_counted_test.go); and the read route's 1 MB bound, a ratio of the
+# judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go,
+# //go:build !race): at full size, for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -1794,6 +1803,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
+            "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],

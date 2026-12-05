@@ -437,12 +437,17 @@ jobs:
   # The rest of the plain run the race build cannot make, beside the legs.
   envoy-go-race-impossible:
     name: envoy-go (race-impossible)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
-    # The harness pool starts all four Go test commands at once. Each has a 10-minute timeout.
-    # Allow 10 minutes for the tests and about 2 to compile them, after about 2 of setup and the
-    # pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record and the
-    # round-trip probe's 7 (5+2), so 27.
+    # The unit's one bazel test runs its four targets at once. Its step's timeout-minutes of 12 is
+    # the targets' --test_timeout of 8 minutes and about 4 to compile them, after about 2 of setup
+    # and the pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record and
+    # the round-trip probe's 7 (5+2), so 27. The figures, from this job's Bazel runs when the
+    # pg-stat target had a step of its own: the norace targets' step took up to 322 s (run
+    # 47505700920), whose longest binary ran 128 s, so about 194 s went to compiling;
+    # api_pg_stat_test's binary ran up to 223 s; docs_norace_test's ran up to 103 s, plus 88.6 s and
+    # 35.9 s for the settlement past ygo's queue and the upload past the decode cap, which it runs
+    # since (job 145210735110), so about 228 s. 8 minutes is twice the longest.
     timeout-minutes: 27
     services:
       postgres:
@@ -469,9 +474,8 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/internal/bus:bus_norace_test
         //packages/envoy/internal/dispatch/api:api_norace_test
+        //packages/envoy/internal/dispatch/api:api_pg_stat_test
         //packages/envoy/internal/dispatch/docs:docs_norace_test
-      BAZEL_UNIT_2: envoy-go/pg-stat
-      BAZEL_TARGETS_2: //packages/envoy/internal/dispatch/api:api_pg_stat_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -522,52 +526,43 @@ jobs:
           export-go-env: 'true'
       # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
-      # rule 7), which preloads nothing, so start a second container on port 5433 before pg-stat.
-      # It starts before the tests, as the round-trip probe below measures it from their start.
+      # rule 7), which preloads nothing, so start a second container on port 5433 for
+      # api_pg_stat_test. It starts before the tests, as the round-trip probe below measures it
+      # from their start.
       # why: .github/ci-notes/ci.md#why-envoy-go-race-impossible-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
         timeout-minutes: 3
         run: |
           docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
-      # The probe names the second Postgres, and the pg-stat run's invocation on it (the events
-      # file bazel-test writes for the unit's target, go_cpu_record.py's PG_STAT_INVOCATIONS), only
-      # where the pg-stat unit is reached, as only then does that container run.
+      # The probe names the second Postgres, and api_pg_stat_test's invocation on it (the events
+      # file bazel-test writes for that target of the unit, go_cpu_record.py's PG_STAT_INVOCATIONS).
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
-        env:
-          ROUND_TRIPS_MODE: "${{ inputs.round-trips }}"
-          PG_STAT: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null }}
-        run: |
-          services=("postgres=${{ job.services.postgres.id }}:5432")
-          if [ "$PG_STAT" = true ]; then
-            services=(--invocation bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements "${services[@]}" pg-stat-statements=pg-stat-statements:5433)
-          fi
-          .github/scripts/postgres-roundtrips.sh start "${services[@]}"
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        run: >-
+          .github/scripts/postgres-roundtrips.sh start
+          --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements
+          "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
       # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
-      # two counts of the work of the walks of the list of terms, and internal/dispatch/docs memory
-      # bounds and render-reuse storms).
+      # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
+      # judgment and the priorities read's four tests, and internal/dispatch/docs memory bounds,
+      # render-reuse storms, upload past the decode cap and settlement past ygo's default queue), the
+      # unit's four targets at once. api_pg_stat_test reads its server from
+      # DISPATCH_PG_STAT_DATABASE_URL (its env names that variable), the others from the service's
+      # DISPATCH_TEST_DATABASE_URL.
       - name: Test what the race build cannot run at all or at full size
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
+        timeout-minutes: 12
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600
-      - name: Test the priorities read against pg_stat_statements
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: envoy-go
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: pg-stat
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600 --test_env=DISPATCH_TEST_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+          flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

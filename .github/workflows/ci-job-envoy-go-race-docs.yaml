@@ -77,8 +77,8 @@ jobs:
           --health-retries 5
     # Load-bearing, not boilerplate: this package's TestMain is storetest.Main
     # (`packages/envoy/internal/dispatch/docs/persistence_test.go#TestMain`), and storetest.Open skips every test that
-    # opens the store when DISPATCH_TEST_DATABASE_URL is unset
-    # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#t.Skip(DatabaseURLEnv`). A skip is a pass, so without the
+    # opens the store when the server's variable, DISPATCH_TEST_DATABASE_URL for these targets, is unset
+    # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#t.Skip(serverVariable()`). A skip is a pass, so without the
     # service this job would be green having run almost nothing.
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

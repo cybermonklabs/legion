@@ -554,7 +554,6 @@ GROUPS = [
         "TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument",
         "TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt",
         "TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom",
-        "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
         "TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway",
         "TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands",
         "TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded",

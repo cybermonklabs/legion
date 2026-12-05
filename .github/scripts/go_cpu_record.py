@@ -144,9 +144,10 @@ a log that gives no job line, or a total that does not agree; 0 otherwise. A Go 
 not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
-its package and contains its start; where two or more such files contain it, to the one whose
-events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$` list)
-and no other top-level test. Two such files are an ambiguity; where there is none, the row is
+its package and contains its start (a Bazel target's file, which holds no times, holds instead the
+rows its window was taken from, bazel_window); where two or more such files contain it, to the one
+whose events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$`
+list) and no other top-level test. Two such files are an ambiguity; where there is none, the row is
 refused, naming that cause. When no file matches, only the skip counter's control step can supply a
 match, and only if no other step shares that second. A control key adds the CPU row's class and
 rank by start; `-test.run` is shown beside it. It prints each row's CPU and wall seconds, then
@@ -339,11 +340,14 @@ GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
-# The pg-stat run's invocation: its gotestsum file before the Bazel cutover, and after
-# it the events .github/actions/bazel-test writes for the pg-stat unit's one target.
+# The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
+# .github/actions/bazel-test wrote for the pg-stat unit's one target; and now the events it writes
+# for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
+# bazel test. The older names stay for the runs that wrote them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+    "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
 )
 PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.

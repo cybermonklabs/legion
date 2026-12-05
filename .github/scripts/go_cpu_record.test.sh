@@ -1502,17 +1502,20 @@ mv "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl" "$work/remove
 rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91001
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
-# A Bazel run's pg-stat events are the file bazel-test writes for the pg-stat unit's target, and
-# the race job's probe declares that name: it reads on the same service.
-bazel_stat_inv=bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test
-mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
-cp "$race_art/pg/services.tsv" "$work/stat-services"
-printf '%s\t%s\n' "$bazel_stat_inv" pg-stat-statements > "$race_art/pg/services.tsv"
-read_captured "$rt" roundtrips --runs 91001
-check "a Bazel run's pg-stat invocation, declared under its own name, reads its own service" \
-  "$(is "$status:$(pick 'roundtrips rows' "key=$race:$bazel_stat_inv:$api" service localhost_p50_us)" $'0:pg-stat-statements\t3100')"
-mv "$race_art/$bazel_stat_inv.jsonl" "$race_art/$stat_inv.jsonl"
-mv "$work/stat-services" "$race_art/pg/services.tsv"
+# A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
+# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
+# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+  bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
+  mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
+  cp "$race_art/pg/services.tsv" "$work/stat-services"
+  printf '%s\t%s\n' "$bazel_stat_inv" pg-stat-statements > "$race_art/pg/services.tsv"
+  read_captured "$rt" roundtrips --runs 91001
+  check "a Bazel run's pg-stat invocation, declared under its own name ($bazel_stat_inv), reads its own service" \
+    "$(is "$status:$(pick 'roundtrips rows' "key=$race:$bazel_stat_inv:$api" service localhost_p50_us)" $'0:pg-stat-statements\t3100')"
+  mv "$race_art/$bazel_stat_inv.jsonl" "$race_art/$stat_inv.jsonl"
+  mv "$work/stat-services" "$race_art/pg/services.tsv"
+done
 
 printf '%s\t%s\n' half-bound private > "$art/pg/services.tsv"
 rt_load "$art/pg/roundtrips-private.tsv" "$rt_start.100000" 7200 4800
@@ -1988,9 +1991,9 @@ k_change "$outside/artifacts/go-test-events-$race_id/cpu/$api_cpu.json" '.start=
 read_captured "$outside" cpu --by-invocation --run 92101
 check "a CPU row outside both invocation windows exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: no invocation window holds start")" '1:true')"
-# The pooled step runs the two API commands at once: here both windows run from the default
-# file's first event to the pg-stat file's last, so each holds both rows' starts, and each file's
-# top-level run events name the tests of its own command's -test.run.
+# Before the race-impossible step ran Bazel targets, it ran the two API commands at once: here both
+# windows run from the default file's first event to the pg-stat file's last, so each holds both
+# rows' starts, and each file's top-level run events name the tests of its own command's -test.run.
 overlapping="$k/race-overlapping-api-windows"
 cp -R "$race_b" "$overlapping"
 art="$overlapping/artifacts/go-test-events-$race_id"

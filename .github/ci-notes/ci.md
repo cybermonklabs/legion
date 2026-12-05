@@ -2371,13 +2371,15 @@ tests of their code stay in the race build. Those are out of the race build alto
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
-walk found, and the API's first line in the step counts each walk's statements in a build of the
-package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres, and runs the 1 MB bound. The API's second line runs the four on the
-Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
-(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
-pg_stat_statements, which a server loads only at its start, and the service starts on the one
-command line every Postgres service is held to, which preloads nothing. The four assert no time: the
+walk found, and the API's target in the step (`api_norace_test`) counts each walk's statements in a
+build of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the
+service's Postgres, and runs the 1 MB bound. The API's second target in the step
+(`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
+pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
+server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
+database time from pg_stat_statements, which a server loads only at its start, and the service
+starts on the one command line every Postgres service is held to, which preloads nothing. The
+four assert no time: the
 bound's test holds the answers of the reads it times, their shape under each plan (the statements,
 the round trips and the event probes) and each form's buffers on the generic plan against the plan
 for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
@@ -2404,16 +2406,18 @@ checks that every `//go:build !race` test and every `raceEnabled` test of a pack
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
 naming it.
 
-The step's one `bazel test` runs the unit's three targets (`bus_norace_test`, `api_norace_test`
-and `docs_norace_test`) at the same time, as Bazel runs the test targets it is given when no
-`exclusive` tag holds one apart, and the pg-stat unit's `api_pg_stat_test` runs in the job's next
-step, "Test the priorities read against pg_stat_statements".
+The step's one `bazel test` runs the unit's four targets (`bus_norace_test`, `api_norace_test`,
+`api_pg_stat_test` and `docs_norace_test`) at the same time, as Bazel runs the test targets it is
+given when no `exclusive` tag holds one apart.
 That is safe because none of their tests holds a bound on the wall clock, and the rows that a load
 on the runner can fail stay in envoy-go-alone, as above. Each moved row is still a serial test in
 its own test process, so no other test runs in that process while the row reads its heap or its
-thread's CPU time. Each target keeps its own test log and events file, `-test.run`, 10-minute
-`--test_timeout`, GODEBUG and database URL, and `bazel test` names each target that failed and
-fails the step if any did.
+thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
+database URL, and runs under the step's 8-minute `--test_timeout`, twice the longest target's run
+(the job's comment gives the figures), and `bazel test` names each target that failed and fails
+the step if any did. One step keeps the job within the 27 minutes it had when the four were go
+test commands started at once: as two steps, the pg-stat target's 223 s would follow the other
+targets' instead of running beside them.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
@@ -2426,7 +2430,7 @@ which `check-workflow-files.sh`'s rule 7 holds every Postgres service to and whi
 nothing. So `envoy-go-race-impossible`'s step "Start a Postgres that preloads pg_stat_statements"
 (`.github/workflows/ci-job-envoy-go.yaml`) starts one more Postgres, from the service's own image,
 which the runner already holds, on port 5433, with the settings those checks name, and holds it
-to preloading the module before the Bazel step runs the `pg-stat` unit on it. Its 3 minutes bound
+to preloading the module before the Bazel step runs `api_pg_stat_test` on it. Its 3 minutes bound
 the seconds a server takes to start.
 
 ## The round trips of each envoy-go job's Postgres
@@ -2438,7 +2442,7 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation by the events file of its package whose time window holds the row's start, and where two windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's pooled step do, by the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window; where two such windows of one package overlap, as the two `internal/dispatch/api` commands of envoy-go-race-impossible's step did when they ran at once before the step ran Bazel targets, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test; a row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
