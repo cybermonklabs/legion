@@ -1715,6 +1715,7 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
 }
 
 function claudeToolNamesMarker(host: ClaudeHost, from: number, marker: string): boolean {
+  const encodedMarker = JSON.stringify(marker).slice(1, -1);
   return host
     .rows()
     .slice(from)
@@ -1728,7 +1729,7 @@ function claudeToolNamesMarker(host: ClaudeHost, from: number, marker: string): 
             block !== null &&
             "type" in block &&
             block.type === "tool_use" &&
-            JSON.stringify(block).includes(marker)
+            JSON.stringify(block).includes(encodedMarker)
         )
     );
 }
