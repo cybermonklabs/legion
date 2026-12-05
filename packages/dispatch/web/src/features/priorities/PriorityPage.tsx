@@ -94,8 +94,8 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  // The work under the priority, which its table lists, read a page at a time: the table's open
-  // read and this one are one read (`useIssuePages`), so the page sends each page once.
+  // The work under the priority, which its table lists, read in pages: the table's open read and
+  // this one are one read (`useIssuePages`), so the page sends its first page and whole read once.
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useIssuePages(listing, true, id !== "");
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers

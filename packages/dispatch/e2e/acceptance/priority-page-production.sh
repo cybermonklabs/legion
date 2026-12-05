@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # Measures in production the time the server takes to answer the read the priority page draws its
-# first rows from (the check c-paged-page-production, dispatch://INFRA-5609 R5): the p90 of the
-# access log's `elapsed_ms` over 200 reads of the page's own first-rows request on the live
-# priority with the most open issues, which this script sends itself through the API, as
-# priority-list-production.sh sends its forms, read back from the deployment's container logs.
+# first rows from (the check c-paged-page-production): the p90 of the access log's `elapsed_ms`
+# over 200 reads of the page's own first-rows request on the live priority with the most open
+# issues, which this script sends itself through the API, as priority-list-production.sh sends its
+# forms, read back from the deployment's container logs.
 #
-# No browser runs here. Production's page signs in a person alone (`/auth/whoami` answers an agent
-# bearer 401 NO_IDENTITY, dispatch://INFRA-5609/comment/af62353f-80bf-4a35-a8e5-7dea4d93f669), and
-# the owner chose to measure the page's request in production
-# (dispatch://INFRA-1098/ask/32e99efd-41e2-4ca9-8fc4-a8aba438546b): the page itself - its first
-# rows in a browser, its paging, and its filters and sort over the whole result - is c-paged-page's,
-# in the lab (priority-page-lab.sh). This script changes no sign-in and uses no person's session.
+# No browser runs here. Production's page signs in a person alone: /auth/whoami answers an agent
+# bearer 401 NO_IDENTITY. This script measures the page's request without changing sign-in or
+# using a person's session. The browser's first rows, paging, filters and sort over the whole
+# result are checked in the lab by priority-page-lab.sh.
 #
 # The request is the one the page at this checkout sends first for its table's rows (`useIssuePages`
 # in PriorityPage.tsx, `advancesIssuePage` in web/src/api/queries.ts):
@@ -106,11 +104,7 @@ else
   # page asks for cannot measure that request. BEFORE_DEPLOY=1 sends `main`'s, which names none.
   page_rows=''
   if ((!before_deploy)); then
-    require_commands bun
-    page_rows="$(bun -e 'import(process.argv.at(-1)).then((m) => console.log(m.ISSUE_PAGE_ROWS ?? ""), () => console.log(""))' \
-      "$page_module" 2>/dev/null)" || page_rows=''
-    [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] ||
-      cannot_measure "$page_module holds no ISSUE_PAGE_ROWS, so this checkout does not say what its page asks for: it read ${page_rows:-nothing}"
+    read_issue_page_rows "$page_module"
   fi
   readonly page_rows
 

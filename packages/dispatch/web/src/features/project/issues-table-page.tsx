@@ -33,6 +33,7 @@ import {
   UNCLAIMED_FACET,
   writeUrl,
 } from "./issues-table-model";
+import { StartNextButton } from "./StartNextButton";
 
 /** The type of a status segment, with its name or with its count alone. */
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
@@ -428,8 +429,8 @@ export function IssueTableSelection({
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
    *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
   barRef: RefObject<HTMLElement | null>;
-  /** Whether every row of the listing is in: false while the later pages of a listing read in
-   *  pages load, or after one of them failed, when the rows the filters match are part of the
+  /** Whether every row of the listing is in: false while the whole read of a listing read in
+   *  pages is out, or after it failed, when the rows the filters match are part of the
    *  listing's. */
   everyRowIn: boolean;
   /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
@@ -477,15 +478,13 @@ export function IssueTableSelection({
     >
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
-      <StepButton
-        ariaDisabled={busy || !everyRowIn}
+      <StartNextButton
+        busy={busy}
+        everyRowIn={everyRowIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
-        size="compact"
-      >
-        Start next{everyRowIn ? null : " once every issue is in"}
-      </StepButton>
+      />
       {/* Two steps, since a Move reparents every selected issue: the list stages an epic and
           Move commits it, so no press or key in the list writes anything. While a press is out
           the list is held as a `StepButton` is, and for the same reason: it opens on nothing,

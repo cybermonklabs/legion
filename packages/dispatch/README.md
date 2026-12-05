@@ -892,43 +892,58 @@ build Job, with `DISPATCH_TEST_DATABASE_URL` naming a loopback Postgres server, 
    with the server's access log in a file of the run, and the last open issue of `priority-01` in
    the server's order is given an assignee no other issue has;
 3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
-   the User-Agent `priority-page-lab/<n>`, records the reads the first rows come from, and reads
-   the whole result once every page is in: the Assignee filter and the Key sort, descending. It
-   then opens the page with that sort, and with the sort and that filter, already set, holds each
-   load's later pages in the browser until it has read the table, and reads it again once they
-   are in: the table must draw no part of the result as the whole;
-4. the script sends the priorities page's two fault lists and the issues table's `listAll` 20 times
-   each, as the checkout's web app sends them: the parked fault list whole, and the in-flight fault
-   list and `listAll` a page of `ISSUE_PAGE_ROWS` at a time, the count `web/src/api/issue-pages.ts`
-   exports, or whole under `READS_WHOLE=1`.
+   the User-Agent `priority-page-lab/<n>`, records the reads the first rows come from (the page's
+   whole read, sent beside its first page, is kept in the browser there), and reads the whole
+   result once every issue is in: the Assignee filter and the Key sort, descending. It then opens
+   the page with that sort, and with the sort and that filter, already set, holds each load's
+   whole read in the browser until it has read the table drawn from the first page alone, and
+   reads it again once the whole read is in: the table must draw no part of the result as the
+   whole. It counts the whole reads it held for each of those two loads and writes the counts to
+   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
+   earlier line already missed, which keeps exit 1;
+4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
+   and the in-flight list as the web app reads it, its first page and one whole read together.
+   It also sends `listAll` 20 times: in each run first `main`'s single read of the listing alone,
+   then the first page and the whole read together. Each request's span is timed on the script's
+   `EPOCHREALTIME` clock, from its start to its answer, client and process overhead included. The
+   whole read's p90 must not exceed the single read's p90 in the same Job, with no slack; the line
+   prints the first page's p90 beside it. A `listAll split` line beside it splits each of the
+   three spans into the server's time for that request and the client and connection overhead.
 
 The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
 cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
 import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
 whole form, and the script cannot measure a checkout that exports the count under it.
 
-It prints the form it reads in, the check's nine lines, and the server's time for the reads of
-one `listAll` together, and exits 0 when each of the nine holds, 1 when one misses, and 2 when it
-cannot measure. `cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs
-the form's choice against stand-ins of every tool the steps after it start.
+It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
+1 when one misses, and 2 when it cannot measure. Under `READS_WHOLE=1`, `listAll` sends one whole
+read per run and compares its span with the 75 ms control bound.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
+against stand-ins of every tool the steps after it start.
 
 A work table read in pages holds both its row and selection-bar **Start next** controls until
-every issue is in. Each held control says it waits, so an action cannot choose a predecessor from
-part of Legion's queue. This adds no request to an ordinary load or a completed-table action.
+every issue is in, and its Queue column draws no place until then. Each held control says it
+waits, so an action cannot choose a predecessor from part of Legion's queue, and no place counted
+over part of that queue is shown. This adds no request to an ordinary load or a completed-table
+action.
 
-After the last page, the table and an action's full-list read check that every page reports the
-same total and that the unique rows match it. A mismatch restarts the read, with at most two
-additional full reads before failure. This does not provide a snapshot: a removal and an
-insertion between the same two page reads can preserve every count while an issue is missed.
+The paged work table starts its first page and one whole read together. It draws the first page
+as soon as it answers, and swaps to the whole list when the whole read answers; until then no
+filter, sort, queue place or Start next applies. Once the whole list is in, nothing reads the
+first page again: a refresh, `listAll` and Start next use the whole read. One rule
+(`issueReadDecision`) decides whether the whole read holds the listing, is read again, or gives
+up: a failed whole read is read again at most twice in a row, counted per listing, so a table
+that mounts while a listing is read again shares its count.
 
-`e2e/acceptance/priority-page-production.sh` is the driver of the check
-`c-paged-page-production` (INFRA-5609, R5): it measures in production the server's time for the
-read the priority page draws its first rows from, the page's own first request for its table's
-rows, which it sends itself through the API, as `priority-list-production.sh` above sends its
-forms. On the live priority with the most open issues it sends
-`GET /api/v1/issues?advances=<id>&open=true&limit=<ISSUE_PAGE_ROWS>&offset=0`, its parameters in
-the page's order and `ISSUE_PAGE_ROWS` read from this checkout's `web/src/api/issue-pages.ts`, with
-the `Dispatch-Trees: 1` header the web app sends, 200 times, one at a time, each with the
+`e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
+it measures in production the server's time for the read the priority page draws its first rows
+from, the page's own first request for its table's rows, which it sends itself through the API,
+as `priority-list-production.sh` above sends its forms. On the live priority with the most open
+issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<ISSUE_PAGE_ROWS>&offset=0`, its
+parameters in the page's order and `ISSUE_PAGE_ROWS` read from this checkout's
+`web/src/api/issue-pages.ts` (its test builds that request through `advancesIssuePage` and
+compares the two), with the `Dispatch-Trees: 1` header the web app sends, 200 times, one at a
+time, each with the
 User-Agent `priority-page-production/<probe id>`, and reads back from the container logs the
 `elapsed_ms` of each read. It opens no browser: production signs in no agent's browser, and the
 page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the lab. It takes the

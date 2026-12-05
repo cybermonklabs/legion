@@ -8,10 +8,10 @@
  *  fresh contexts, one at a time, each signed in as alice with `User-Agent: priority-page-lab/<n>`.
  *  For each load it records:
  *  - `sent`: each read of the priority's work (`GET /api/v1/issues?advances=<id>`) the page sent,
- *    in order. It lets no later page of it (`offset` over 0) leave the browser, and answers every
- *    other issue list read, the sidebar's pinned issues, with none, so the access log's issue list
- *    lines of the load's user agent are exactly these reads, in this order, and the script reads
- *    their `elapsed_ms` by their place;
+ *    in order. Where the page reads in pages, its whole read (the read naming no `limit`) never
+ *    leaves the browser, and every other issue list read, the sidebar's pinned issues, is answered
+ *    with none, so the access log's issue list lines of the load's user agent are exactly these
+ *    reads, in this order, and the script reads their `elapsed_ms` by their place;
  *  - `behind`: the places in `sent` of the reads whose rows the table's first rows are, the rows
  *    drawn when the first row shows; with no row within 30 s, every read sent;
  *  - `firstRowMs`: the time from navigation to the first row shown, by this process's clock.
@@ -23,22 +23,24 @@
  *  opens the page with every status (`w.nofilter=1`), waits again, sorts by Key, descending, and
  *  records the first row's key beside the highest key of the priority's issues, which it reads
  *  from the API 200 rows at a time: the highest number, the first in the server's order of two
- *  that share it, as the Key column sorts. A later page that fails to load there fails the row,
+ *  that share it, as the Key column sorts. A whole read that fails to load there fails the row,
  *  which the script reads as a run that cannot measure.
  *
  *  A third context (`priority-page-lab/waiting`) opens the page twice with a view already set:
  *  sorted by Key, descending, over every status (`w.nofilter=1&w.sort=-key`), and that sort with
- *  the Assignee filter set to `PRIORITY_PAGE_LAB_ASSIGNEE` (`w.f.assignee`). Each load's later
- *  pages of the work are held in the browser until the table, drawn from the pages before them,
- *  has been read: the keys of the rows it draws (`held`) and the words it says in place of rows
- *  (`says`). They are then let through, and once every issue is in it records the rows drawn
- *  again (`after`). A table that sorts or filters the rows in so far draws a part of the result as
+ *  the Assignee filter set to `PRIORITY_PAGE_LAB_ASSIGNEE` (`w.f.assignee`). Where the page reads
+ *  in pages, each load's whole read of the work is held in the browser until the table, drawn from
+ *  the first page alone, has been read: the keys of the rows it draws (`held`), the words it says
+ *  in place of rows (`says`) and the whole reads the browser held (`heldRequests`). They are then
+ *  let through, and once every issue is in it records the rows drawn again (`after`). A table that
+ *  sorts or filters the rows in so far draws a part of the result as
  *  the whole; this one draws no row and says it waits. It writes all of that as JSON to
  *  `PRIORITY_PAGE_LAB_OUT`; the script prints the check's lines from it. */
 import { writeFileSync } from "node:fs";
 import { expect, type Page, type Request, test } from "@playwright/test";
 
 import { drawnKeys, holdToFirstRowReads, isIssueList, keysOf, ROW } from "./priority-page-reads";
+import { settledState } from "./settled";
 import { signIn } from "./users";
 
 const out = process.env.PRIORITY_PAGE_LAB_OUT;
@@ -70,7 +72,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     const page = await context.newPage();
     const sent: Request[] = [];
     const answers = new Map<Request, Promise<string[]>>();
-    await holdToFirstRowReads(page, priority, sent);
+    await holdToFirstRowReads(page, priority, sent, process.env.READS_WHOLE !== "1");
     page.on("response", (response) => {
       if (!isIssueList(response.url())) return;
       answers.set(
@@ -102,7 +104,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   const page = await context.newPage();
   // The table says every issue is in once its notice of the rest goes. A page that draws no row
   // within the wait, as one whose first read the server refuses, shows neither whole-result row.
-  // A later page that fails ends the notice too, with the table's alert in its place: the rows in
+  // A whole read that fails ends the notice too, with the table's alert in its place: the rows in
   // are then not every issue, and the run cannot measure the whole result.
   const everyIssueIn = async (on: Page = page) => {
     try {
@@ -114,7 +116,7 @@ test("the priority page's first rows, the reads behind them, and the whole resul
       timeout: 180_000,
     });
     const failed = on.getByRole("alert").filter({ hasText: /Could not load (closed )?issues\./ });
-    // The render that ends the notice draws this alert where a later page failed, so one read holds.
+    // The render that ends the notice draws this alert where the whole read failed, so one read holds.
     if ((await failed.count()) > 0)
       throw new Error(
         `a page of ${priority}'s issues did not load: ${await failed.first().innerText()}`
@@ -173,23 +175,30 @@ test("the priority page's first rows, the reads behind them, and the whole resul
   }
   await context.close();
 
-  // While later pages load: two loads whose address already sets a sort, and a filter beside it,
-  // each with its later pages of the work held in the browser until the table has been read.
+  // While the whole read is out: two loads whose address already sets a sort, and a filter beside
+  // it, each with its whole read of the work held in the browser until the table has been read.
   const waitingContext = await browser.newContext({ userAgent: `${agentPrefix}/waiting` });
   await signIn(waitingContext, "alice");
   const waitingPage = await waitingContext.newPage();
   let later = Promise.withResolvers<void>();
+  let heldRequests = 0;
   await waitingPage.route(isIssueList, async (route) => {
     const url = new URL(route.request().url());
+    // The whole read of the work, the one read of it that names no `limit`: held in the paged
+    // form so the table is read with its first page alone. The whole form's first read is it.
     if (
+      process.env.READS_WHOLE !== "1" &&
       url.searchParams.get("advances") === priority &&
-      Number(url.searchParams.get("offset") ?? "0") > 0
-    )
+      !url.searchParams.has("limit")
+    ) {
+      heldRequests += 1;
       await later.promise;
+    }
     return route.continue();
   });
   const whileLoading = async (search: string) => {
     later = Promise.withResolvers<void>();
+    heldRequests = 0;
     await waitingPage.goto(`/priorities/${priority}${search}`);
     const waits = waitingPage.getByText(WAITS_WORDS, { exact: true });
     const nothing = waitingPage.getByText(NO_MATCH, { exact: true });
@@ -198,16 +207,31 @@ test("the priority page's first rows, the reads behind them, and the whole resul
     try {
       // The table drawn from the pages before the held ones: rows, or words in their place.
       await waitingPage.locator(ROW).first().or(waits).or(nothing).waitFor({ timeout: 60_000 });
+      if (process.env.READS_WHOLE !== "1") {
+        // Observe after the route actually holds a request, not merely after the first render.
+        // Record zero on timeout; the driver decides error precedence against earlier defects.
+        try {
+          await expect.poll(() => heldRequests, { timeout: 10_000 }).toBeGreaterThan(0);
+        } catch {
+          // A zero count remains evidence that this case did not exercise a hold.
+        }
+      }
+      // What the table shows in place of the held whole read, once it has settled on one state:
+      // its words that it waits, its words that nothing matches, or rows.
+      const drawn = await settledState("the table while the whole read is held", [
+        ["waits", waits],
+        ["nothing", nothing],
+        ["rows", waitingPage.locator(ROW).first()],
+      ]);
+      says = drawn === "waits" ? WAITS_WORDS : drawn === "nothing" ? NO_MATCH : null;
       held = await drawnKeys(waitingPage);
-      says =
-        (await waits.count()) > 0 ? WAITS_WORDS : (await nothing.count()) > 0 ? NO_MATCH : null;
     } catch {
       // Neither rows nor words within the wait: `held` stays empty and `says` null.
     } finally {
       later.resolve();
     }
     const after = (await everyIssueIn(waitingPage)) ? await drawnKeys(waitingPage) : [];
-    return { held, says, after };
+    return { held, says, after, heldRequests };
   };
   const sorted = await whileLoading("?w.nofilter=1&w.sort=-key");
   const filtered = await whileLoading(`?w.sort=-key&w.f.assignee=${encodeURIComponent(assignee)}`);

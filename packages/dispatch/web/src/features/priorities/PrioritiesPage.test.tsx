@@ -519,9 +519,9 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   const faults = await screen.findByRole("table", {
     name: "Active under no priority table",
   });
-  // The narrowing is the server's: the no-priority list names the statuses work is done in, read a
-  // page at a time and never whole, and the backlog-or-icebox list those two statuses with the
-  // move into them, read whole. Neither reads a closed issue.
+  // The narrowing is the server's: the no-priority list names the statuses work is done in, read
+  // as its first page and one whole read beside it, and the backlog-or-icebox list those two
+  // statuses with the move into them, read whole. Neither reads a closed issue.
   expect(pages).toHaveBeenCalledWith({
     advances: ["none"],
     status: ["in_progress", "testing", "needs_review", "retro"],
@@ -529,7 +529,13 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     limit: 200,
     offset: 0,
   });
-  expect(listing.mock.calls.some(([options]) => options?.advances?.includes("none"))).toBe(false);
+  expect(
+    listing.mock.calls
+      .filter(([options]) => options?.advances?.includes("none"))
+      .map(([options]) => options)
+  ).toEqual([
+    { advances: ["none"], status: ["in_progress", "testing", "needs_review", "retro"], open: true },
+  ]);
 
   const cellsOf = async (table: HTMLElement, name: string) => {
     const headers = within(table)

@@ -5,6 +5,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar, withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -138,12 +139,16 @@ function table(
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     full,
     open,
+    whole,
     inMain = false,
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
     open?: Promise<IssueSummary[]>;
+    /** What every whole read of a priority's work (`advances`) answers, as a table read in pages
+     *  reads it beside its first page: a promise the row settles when it lets the read through. */
+    whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
   } = {},
   props: {
@@ -178,7 +183,9 @@ function table(
     );
   };
   const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
-    Promise.resolve(answered(options))
+    whole !== undefined && options.advances !== undefined
+      ? whole
+      : Promise.resolve(answered(options))
   );
   // A priority's work is read a page at a time (`readsInPages`), answered from the same rows, cut
   // where the request names.
@@ -3837,7 +3844,7 @@ test("a column filter press that sends the List off to read its issues leaves th
 // byte order. An issue on a later page can therefore be ahead of every queued issue on the first.
 // Neither a row nor the selection bar may choose a predecessor from that partial queue.
 for (const from of ["row", "selection bar"] as const) {
-  test(`Start next from the ${from} waits for a held later page before placing an issue in the queue`, async () => {
+  test(`Start next from the ${from} waits for the held whole read before placing an issue in the queue`, async () => {
     const user = userEvent.setup();
     const sent: { path: string; body: unknown }[] = [];
     const send = spyOn(api, "send").mockImplementation(async (request) => {
@@ -3856,13 +3863,13 @@ for (const from of ["row", "selection bar"] as const) {
     );
     // Last in the server's rank collation but first in Legion's byte-ordered queue.
     rows.push(issue("CORE-201", { advances, labels: ["legion"], priority: 1, rank: "B" }));
-    const { pages } = table(rows, "", undefined, { listing: { advances: "ship-it" } });
-    const answer = pages.getMockImplementation();
     const later = Promise.withResolvers<void>();
-    pages.mockImplementation(async (options) => {
-      if (options.offset > 0) await later.promise;
-      return (await answer?.(options)) as never;
-    });
+    table(
+      rows,
+      "",
+      { whole: later.promise.then(() => rows) },
+      { listing: { advances: "ship-it" } }
+    );
     try {
       await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
       const row = await waitFor(() => {
@@ -5640,7 +5647,8 @@ test("a scoped table lists the issues the server answers for the priority, over 
       issue("OPS-3", { advances: [{ id: "PRI-7", inherited: true }] }),
     ],
     "",
-    undefined,
+    // The app's own query client, so the reads counted below are the ones the page sends.
+    { client: appQueryClient() },
     // A scoped table that names no layout, the fallback: the priority's own listing, no project
     // and the priorities' titles. `PriorityPage` passes the same with a layout and key of its own
     // (`priority-page-work`).
@@ -5654,11 +5662,14 @@ test("a scoped table lists the issues the server answers for the priority, over 
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
   // The narrowing is the server's, and it names no project: a priority belongs to none. The
-  // priority's work is read a page at a time, in the server's order, and never whole.
+  // priority's work is read as its first page, in the server's order, and exactly one whole read
+  // of the same open listing beside it.
   expect(pages.mock.calls.map(([options]) => options)).toEqual([
     { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
   ]);
-  expect(listing).not.toHaveBeenCalled();
+  expect(listing.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true },
+  ]);
   // The table is named for what it lists rather than for a project it does not stand on.
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
@@ -7767,4 +7778,44 @@ describe("selection bar line pointer focus and List keymap", () => {
       unregisterHelp();
     }
   });
+});
+
+test("Queue places stay hidden while the whole read is held and then show the complete queue order", async () => {
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    issue(`CORE-${index + 1}`, {
+      advances,
+      labels: ["legion"],
+      rank: `a${String(index + 1).padStart(3, "0")}`,
+    })
+  );
+  rows.push(issue("CORE-201", { advances, labels: ["legion"], rank: "B" }));
+  const release = Promise.withResolvers<void>();
+  table(
+    rows,
+    "",
+    { whole: release.promise.then(() => rows) },
+    {
+      listing: { advances: "ship-it" },
+      layout: { key: "held-queue-places", opens: ["key", "title", "queue"] },
+    }
+  );
+  try {
+    await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+    const drawn = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>("[data-issue-row]");
+      if (row === null) throw new Error("No issue row is drawn");
+      return row;
+    });
+    const number = Number(drawn.dataset.issueRow?.slice("CORE-".length));
+    expect(screen.queryAllByTitle("Legion starts issues in this order")).toHaveLength(0);
+    await act(async () => release.resolve());
+    await waitFor(() =>
+      expect(within(drawn).getByTitle("Legion starts issues in this order")).toHaveTextContent(
+        `#${number + 1}`
+      )
+    );
+  } finally {
+    await act(async () => release.resolve());
+  }
 });

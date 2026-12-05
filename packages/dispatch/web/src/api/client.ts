@@ -1360,9 +1360,10 @@ export class DispatchApiClient {
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
-   *  count of every issue the filters match, which says where the next page starts
-   *  (`nextOffsetPage`). A server answers a request that names `limit` with the page object
-   *  alone, and the read rejects a bare list (`pageNotOffered`). */
+   *  count of every issue the filters match, which a table read in pages shows while its whole
+   *  read is out.
+   *  A server answers a request that names `limit` with the page object alone, and the read
+   *  rejects a bare list (`pageNotOffered`). */
   async listIssuePage(
     query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {

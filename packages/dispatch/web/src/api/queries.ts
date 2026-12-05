@@ -3,7 +3,9 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   keepPreviousData,
+  type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -27,8 +29,6 @@ import type {
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
-  IssueSummary,
-  IssueSummaryPage,
   LegionIssueResponse,
   MyRepliesResponse,
   ReferenceTarget,
@@ -502,82 +502,68 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
 
 /** One page of an advances listing, `ISSUE_PAGE_ROWS` issues from `offset`
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`): what the paged read and the whole read
- *  a page at a time each ask for. */
-const advancesIssuePage = (listing: AdvancesListing, open: boolean, offset: number) =>
+ *  a page at a time each ask for. The production probe's test builds the first page through it,
+ *  so the probe sends the request this page sends. */
+export const advancesIssuePage = (listing: AdvancesListing, open: boolean, offset: number) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset });
 
-/** Where the page after `page` of an issue listing starts, or undefined after its last
- *  (`nextOffsetPage`). */
-const nextIssueOffset = (page: IssueSummaryPage) => nextOffsetPage({ ...page, rows: page.issues });
-
-/** The issues of `pages`, read one after another from one listing, each issue once. The pages are
- *  consecutive reads, not one snapshot: a row a write moves across a page's edge between two of
- *  them is read twice, and the copy read last is kept in the place of the first, as a read of the
- *  listing whole holds each issue once. `useIssuePages` and `everyAdvancesIssue` read their pages
- *  through it. */
-export function issuesOfPages(pages: readonly IssueSummaryPage[]): IssueSummary[] {
-  const byKey = new Map<string, IssueSummary>();
-  for (const page of pages) for (const issue of page.issues ?? []) byKey.set(issue.key, issue);
-  return [...byKey.values()];
-}
-
-/** Whether the pages disagree on the listing's total, or the unique rows (`issuesOfPages`) do
- *  not match that total. Each page reads the listing as it stands then (`issue_page.go`): a
- *  removal before a page edge can skip a row while a stale row keeps the unique count equal to
- *  the final total. Comparing every page's total detects that change too, and the listing is
- *  read again from the first page. This is not a snapshot check: a removal and an insertion
- *  between the same two page reads can preserve every total and the unique count while a row
- *  is missed. These counts cannot detect that case. */
-export function missesAnIssue(
-  pages: readonly IssueSummaryPage[],
-  issues: readonly IssueSummary[]
-): boolean {
-  const total = pages.at(-1)?.total ?? 0;
-  return issues.length !== total || pages.some((page) => page.total !== total);
-}
-
-/** How many times a listing read a page at a time is read again, one time after another, while
- *  its pages fail the consistency check (`missesAnIssue`), before the read fails: a listing that
- *  changes under every read, or a server whose rows never reach its count, would otherwise be
- *  read again without end. */
-export const ISSUE_PAGES_READ_AGAIN = 2;
-
-/** The pages of an advances listing, `ISSUE_PAGE_ROWS` issues each, in the order the server
- *  answers the listing in: lifecycle status, then rank (`advancesIssuePage`). Its key is the
- *  listing's own with `pages` after it, under `["issues", "advances"]` as the listing's is, so the
- *  event feed's refresh of that prefix reads every page it holds again, and a refresh that checks
- *  the rows a read holds reads each page's (`priorityWriteTargets`). `useIssuePages` is its one
- *  reader. */
-export const advancesIssuePagesQuery = (listing: AdvancesListing, open = false) =>
+/** The first page of an advances listing, which a table read in pages (`readsInPages`) draws
+ *  while its whole read (`advancesIssuesQuery`) is out. It is an infinite read of that one page,
+ *  so the list caches' pick and refresh handling of paged lists (`isPages`) applies to it. Its key
+ *  sits under the whole read's, so one refresh of the listing reaches both while both are read. */
+export const advancesIssueFirstPageQuery = (listing: AdvancesListing, open = false) =>
   infiniteQueryOptions({
     queryKey: [...advancesIssuesQuery(listing, open).queryKey, "pages"],
-    queryFn: ({ pageParam }) => advancesIssuePage(listing, open, pageParam),
+    queryFn: () => advancesIssuePage(listing, open, 0),
     initialPageParam: 0,
-    getNextPageParam: nextIssueOffset,
+    getNextPageParam: (): number | undefined => undefined,
   });
 
-/** Every issue of an advances listing, closed ones included, read afresh a page of
- *  `ISSUE_PAGE_ROWS` at a time, one page after another, until the count the pages carry is
- *  reached, each issue once (`issuesOfPages`), and read again from its first page where the
- *  pages fail the consistency check (`missesAnIssue`): the listing an issues table action checks
- *  itself against (`listAll`, `issues-table-actions.ts`). The lab's 75 ms bound is per request,
- *  not per action: the action waits for each page in turn, fifteen for the largest priority.
- *  Count agreement does not prove a snapshot; `missesAnIssue` describes the undetectable case. */
-export async function everyAdvancesIssue(listing: AdvancesListing): Promise<IssueSummary[]> {
-  for (let read = 0; ; read++) {
-    const pages: IssueSummaryPage[] = [];
-    for (let offset: number | undefined = 0; offset !== undefined; ) {
-      const page = await advancesIssuePage(listing, false, offset);
-      pages.push(page);
-      offset = nextIssueOffset(page);
-    }
-    const issues = issuesOfPages(pages);
-    if (!missesAnIssue(pages, issues)) return issues;
-    if (read === ISSUE_PAGES_READ_AGAIN)
-      throw new Error(
-        `Could not read every issue of the listing: it changed while its pages were read, ${read + 1} times in a row. Try again.`
-      );
+/** How many times a table's whole read (`useIssuePages`) is read again, one time after another,
+ *  after it fails, before the table says it could not load its issues: a server that refuses the
+ *  read every time would otherwise be asked without end. */
+export const WHOLE_READ_AGAIN = 2;
+
+type IssueReadDecision = "whole" | "read-again" | "give-up";
+interface IssueReadState {
+  checked: number;
+  retries: number;
+  decision: IssueReadDecision;
+}
+
+const issueReadStates = new WeakMap<object, IssueReadState>();
+
+/** The read-again state of the whole read under `queryKey` in `client`: one per listing, which
+ *  every table that reads the listing shares, not one per mounted table. Removing the query
+ *  releases it. */
+export function issueReadState(client: QueryClient, queryKey: QueryKey) {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  if (query === undefined) throw new Error("The issue listing query has not been created.");
+  let state = issueReadStates.get(query);
+  if (state === undefined) {
+    state = { checked: -1, retries: 0, decision: "whole" };
+    issueReadStates.set(query, state);
   }
+  return { query, state };
+}
+
+/** Whether the whole read's settled attempt `attempt` holds the listing (`answered`), is read
+ *  again, or the table gives up and says it could not load its issues. Each attempt counts once
+ *  however many tables check it, and an answer resets the count of reads again in a row. */
+export function issueReadDecision(
+  state: IssueReadState,
+  attempt: number,
+  answered: boolean
+): IssueReadDecision {
+  if (answered) {
+    state.retries = 0;
+    state.decision = "whole";
+  } else if (state.checked !== attempt) {
+    state.decision = state.retries < WHOLE_READ_AGAIN ? "read-again" : "give-up";
+    if (state.decision === "read-again") state.retries += 1;
+  }
+  state.checked = attempt;
+  return state.decision;
 }
 
 /** Every live priority with the work under each and the two faults beside them
@@ -717,8 +703,8 @@ export const deliverySettingsQuery = () =>
 /** Where the next page of an offset-paged list starts, for an infinite query's
  *  `getNextPageParam`: after the rows this page answered, and nowhere once those reach the
  *  total the answer carries. `GET /api/v1/me/answers` and `GET /api/v1/people/{login}/nodes`
- *  answer that shape (api.myAnswersQuery), and a page of `GET /api/v1/issues` answers it with its
- *  rows under `issues` (`advancesIssuePagesQuery`), so each reads its next page from here. */
+ *  answer that shape (api.myAnswersQuery), so both read their next page from here. Issue tables
+ *  read their first page beside one whole read instead (`useIssuePages`). */
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;

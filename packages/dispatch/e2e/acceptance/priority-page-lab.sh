@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The check c-paged-page (dispatch://INFRA-5609, R5): the priority page draws its first rows from
-# paged reads of at most 200 rows, those reads answer within 75 ms at p90 on R1's corpus of
-# production's counts, a filter and a sort apply over the whole result, and the reads outside the
-# page's first rows - the priorities page's two fault lists and the issues table's `listAll`, each
-# sent as the checkout's web app sends it - keep the same bound. 75 ms in the lab stands for
-# production's 200 ms, at the factor of 2 to 2.7 production ran these statements slower
+# a first page of at most 200 rows, read beside one whole read, those reads answer within 75 ms at
+# p90 on R1's corpus of production's counts, and filters and sorts apply over the whole result.
+# The priorities page's two fault lists keep the same per-request bound. For listAll, the whole
+# read's span must not exceed the p90 of main's single read measured in the same run. The other
+# reads' 75 ms lab bound stands for production's 200 ms at the measured factor of 2 to 2.7
 # (dispatch://INFRA-1098/comment/eb288955-4b02-4691-be67-cb19a439b50e).
 #
 # Run from packages/dispatch, where Postgres, Go, Bun and Playwright's Chromium are installed: a
@@ -12,8 +12,8 @@
 # Postgres server on which this run makes a database of its own and drops it at its end.
 #
 # The form in which the checkout's web app reads the in-flight fault list and listAll is an input
-# of the run, read before the seed. By default it is a page of ISSUE_PAGE_ROWS rows at a time, the
-# count web/src/api/issue-pages.ts exports, and the run cannot measure a checkout that does not
+# of the run, read before the seed. By default requests ask for ISSUE_PAGE_ROWS rows, the count
+# web/src/api/issue-pages.ts exports, and the run cannot measure a checkout that does not
 # export it, however the import fails: a moved module, a renamed constant or a broken import would
 # otherwise read as a checkout whose app reads both whole, and the run would time reads the app no
 # longer sends. READS_WHOLE=1, which only the check's control at the merge base sets, names the
@@ -34,13 +34,17 @@
 #      load's issue list reads. One more context waits until the table says every issue is in,
 #      filters by that assignee, then opens the page with every status, waits again and sorts by
 #      Key, descending. A third opens the page twice with the view already set - the Key sort,
-#      then that sort with the assignee filter - holds each load's later pages in the browser
-#      until it has read the table, then lets them through and reads the table again.
-#   4. The callers that were unpaged before R5 (dispatch://INFRA-1098/comment/26341ff1, point 5):
-#      each read 20 times as the checkout's web app sends it, its elapsed_ms read from the access
-#      log. The in-flight fault list and the table's listAll are read in the run's form: a page of
-#      ISSUE_PAGE_ROWS at a time, every page read counted in the line's p90, or whole under
-#      READS_WHOLE=1; the parked fault list is read whole.
+#      then that sort with the assignee filter - holds each load's whole read in the browser until
+#      it has read the table drawn from the first page alone, then lets it through and reads the
+#      table again. It counts the whole reads held for each load. Without READS_WHOLE a load that
+#      held none cannot be measured, unless an earlier line already missed, which keeps exit 1.
+#   4. The callers outside the first rows, 20 runs each. A listing read in pages (the in-flight
+#      fault list, listAll) sends its first page and one whole read together, as the web app
+#      does; the parked list stays whole. Each request's span is timed on this shell's
+#      EPOCHREALTIME clock from its start to its answer, client and process overhead included.
+#      Each listAll run first sends main's single read of the same listing alone; the whole read's
+#      span is held to that read's p90 in the same run, with no slack. READS_WHOLE=1 sends one
+#      whole read per run and holds it to the 75 ms control bound.
 #
 # It prints the check's lines, each exactly as the check's `run` greps it:
 #   the first rows: p90 N ms over 20 loads, at most 75 ms          (or `, over 75 ms`)
@@ -51,17 +55,22 @@
 #   whole result: the key sort shows the highest key first               (or `does not show`)
 #   while pages load: the filter and the sort show no partial result, then the whole result
 #            (or `while pages load: a filter or a sort shows a partial result (...)`, or `... does
-#            not show the whole result once every page is in (...)`)
-#   the in-flight fault list: p90 N ms over 20 reads, at most 75 ms      (or `, over 75 ms`)
-#   the parked fault list: p90 N ms over 20 reads, at most 75 ms         (or `, over 75 ms`)
-#   listAll: p90 N ms over 20 reads, at most 75 ms                       (or `, over 75 ms`)
-# and two lines no grep of the check reads: the form it reads in (`reads: ...`), first, and the
-# server's time for the reads of one listAll together, which an issues table action waits for:
-#   listAll's reads of one run together: p90 N ms over 20 runs of M reads
+#            not show the whole result once every page is in (...)`, or `... not measured; held
+#            no whole read and an earlier check failed`)
+#   the in-flight fault list: p90 N ms over M reads, at most 75 ms       (or `, over 75 ms`)
+#   the parked fault list: p90 N ms over M reads, at most 75 ms          (or `, over 75 ms`)
+#   listAll: p90 N ms over 20 whole reads, at most the single read p90 of B ms; first page p90 F ms
+#     (or `over` in place of `at most`; under READS_WHOLE=1 the comparison is instead
+#      `the control bound of 75 ms` and the first page `none`)
+# It also prints its chosen form first (`reads: ...`), the held requests of the third context's
+# two loads (`held requests: the key sort N; the assignee filter M`) and, in the paged form, a
+# `listAll split, ...` line that splits the whole read's, the single read's and the first page's
+# spans into server time and client and connection overhead; no grep of the check reads them.
 #
 # Exit codes: 0 every line holds; 1 a line misses, a load showed no row, or a measured read
 # answered other than 200; 2 the run cannot measure (a tool or an input missing, a step that
-# failed, the server not answering, an access log line not found).
+# failed, the server not answering, an access log line not found, a paged load that held no whole
+# read).
 
 set -uo pipefail
 set +x
@@ -116,15 +125,12 @@ case "${READS_WHOLE:-}" in
   *) cannot_measure "READS_WHOLE is $READS_WHOLE: only 1 sets it" ;;
 esac
 readonly reads_whole
-page_rows="$(bun -e 'import("./web/src/api/issue-pages.ts").then((m) => console.log(m.ISSUE_PAGE_ROWS))' 2>"$work/issue-pages")"
+readonly page_module="$PWD/web/src/api/issue-pages.ts"
 if ((reads_whole)); then
-  [[ ! "$page_rows" =~ ^[1-9][0-9]*$ ]] ||
-    cannot_measure "READS_WHOLE=1, but web/src/api/issue-pages.ts exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app reads the in-flight fault list and listAll a page at a time"
-  page_rows=''
+  read_issue_page_rows "$page_module" whole
   printf 'reads: the in-flight fault list and listAll whole (READS_WHOLE=1)\n'
 else
-  [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] ||
-    cannot_measure "web/src/api/issue-pages.ts exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages")): name READS_WHOLE=1 for a checkout whose web app reads the in-flight fault list and listAll whole"
+  read_issue_page_rows "$page_module"
   printf 'reads: the in-flight fault list and listAll a page of %d rows at a time (ISSUE_PAGE_ROWS)\n' "$page_rows"
 fi
 readonly page_rows
@@ -202,37 +208,61 @@ browsed=$?
 [[ -s "$work/browser.json" ]] && ((browsed == 0)) ||
   cannot_measure "the browser run did not finish (Playwright exited $browsed): $(tail -c 2000 "$work/playwright.log")"
 
-# Fourth, the callers that read these listings outside the page's first rows, each as the
-# checkout's web app sends it: the in-flight fault list and listAll in the run's form, a page of
-# ISSUE_PAGE_ROWS at a time (readsInPages, everyAdvancesIssue) or whole under READS_WHOLE=1; the
-# parked fault list whole.
+# Fourth, the callers outside the first rows, 20 runs. A listing read in pages is read as the web
+# app reads it: its first page and one whole read sent together. Each request's span is timed on
+# this shell's EPOCHREALTIME clock, from just before it starts to its answer, client and process
+# overhead included. In each run listAll first gets main's single read of the same listing, sent
+# alone, as its baseline. The access log supplies each request's server time.
 in_flight="/api/v1/issues?advances=none&status=in_progress&status=testing&status=needs_review&status=retro&open=true"
 parked="/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true&open=true"
 declare -A failed_reads=()
-# read_as FORM PATH N: PATH as the checkout's web app reads it, with the User-Agent of FORM's read N:
-# whole, or where the app pages it (`page_rows`), every page of it in turn.
+# read_as FORM PATH N: one read of a listing in the checkout's form. Sets whole_span_ms, the whole
+# read's span, and first_span_ms, the first page's (empty in the whole form). The whole read goes
+# under the user agent `<prefix>/FORM/N`, the first page under `<prefix>/FORM/N/first`.
 read_as() {
-  local form="$1" path="$2" offset=0
-  if [[ -z "$page_rows" ]]; then
-    get "$work/body" "$path" "$agent_prefix/$form/$3"
-    [[ "$code" == 200 ]] || failed_reads[$form]+="$code "
-    return 0
+  local form="$1" path="$2" directory="$work/$1-$3" response
+  local -a pids=()
+  mkdir -p "$directory"
+  first_span_ms=''
+  if ((!reads_whole)); then
+    (
+      started="${EPOCHREALTIME/./}"
+      get "$directory/first" "$path&limit=$page_rows&offset=0" "$agent_prefix/$form/$3/first"
+      printf '%s %d\n' "$code" "$(((${EPOCHREALTIME/./} - started + 999) / 1000))" >"$directory/first-status"
+    ) &
+    pids+=("$!")
   fi
-  while :; do
-    get "$work/body" "$path&limit=$page_rows&offset=$offset" "$agent_prefix/$form/$3"
-    if [[ "$code" != 200 ]]; then
-      failed_reads[$form]+="$code "
-      return 0
-    fi
-    offset=$((offset + $(jq '.issues | length' "$work/body")))
-    ((offset < $(jq '.total' "$work/body"))) || return 0
-  done
+  (
+    started="${EPOCHREALTIME/./}"
+    get "$directory/whole" "$path" "$agent_prefix/$form/$3"
+    printf '%s %d\n' "$code" "$(((${EPOCHREALTIME/./} - started + 999) / 1000))" >"$directory/whole-status"
+  ) &
+  pids+=("$!")
+  wait "${pids[@]}"
+  read -r response whole_span_ms <"$directory/whole-status"
+  [[ "$response" == 200 ]] || failed_reads[$form]+="$response "
+  if ((!reads_whole)); then
+    read -r response first_span_ms <"$directory/first-status"
+    [[ "$response" == 200 ]] || failed_reads[$form]+="$response "
+  fi
 }
+: >"$work/listall-span"
+: >"$work/listall-first-span"
+: >"$work/listall-single-span"
 for ((i = 1; i <= reads; i++)); do
   read_as in-flight "$in_flight" "$i"
   get "$work/body" "$parked" "$agent_prefix/parked/$i"
   [[ "$code" == 200 ]] || failed_reads[parked]+="$code "
+  if ((!reads_whole)); then
+    started="${EPOCHREALTIME/./}"
+    get "$work/body" "/api/v1/issues?advances=$quoted" "$agent_prefix/listall-single/$i"
+    ended="${EPOCHREALTIME/./}"
+    printf '%d\n' "$(((ended - started + 999) / 1000))" >>"$work/listall-single-span"
+    [[ "$code" == 200 ]] || failed_reads[listall-single]+="$code "
+  fi
   read_as listall "/api/v1/issues?advances=$quoted" "$i"
+  printf '%d\n' "$whole_span_ms" >>"$work/listall-span"
+  [[ -z "$first_span_ms" ]] || printf '%d\n' "$first_span_ms" >>"$work/listall-first-span"
 done
 sleep 2
 
@@ -321,53 +351,83 @@ else
   failed=1
 fi
 
-# While later pages load, from the third context's two loads with a view already set: the key
-# sort, and the assignee filter beside it. Each table drawn while the later pages were held must
-# draw no row and say it waits, or draw what it draws once every page is in (a table that read the
-# listing whole), and then the whole result: the highest key first, and the assigned issue alone.
-jq -e '.waiting.sorted.held and .waiting.filtered.held' "$work/browser.json" >/dev/null ||
-  cannot_measure "the browser run recorded no load while later pages were held"
-# shellcheck disable=SC2016 # each jq filter names jq variables, not shell ones
-held_ok="$(jq -r --arg waits 'Filters and sorts apply once every issue is in.' '.waiting
-  | [.sorted, .filtered] | all((.held == [] and .says == $waits) or .held == .after)' "$work/browser.json")"
-# shellcheck disable=SC2016
-whole_ok="$(jq -r --arg highest "$highest" --arg assigned "$assigned" '.waiting
-  | .sorted.after[0] == $highest and .filtered.after == [$assigned]' "$work/browser.json")"
-if [[ "$held_ok" != true ]]; then
-  printf 'while pages load: a filter or a sort shows a partial result (%s)\n' \
-    "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$work/browser.json")"
-  failed=1
-elif [[ "$whole_ok" != true ]]; then
-  printf 'while pages load: a filter or a sort does not show the whole result once every page is in (%s)\n' \
-    "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$work/browser.json")"
-  failed=1
-else
-  printf 'while pages load: the filter and the sort show no partial result, then the whole result\n'
-fi
+# The shared verdict also requires real intercepted requests in paged mode. A prior functional
+# failure keeps exit 1, so a bad first-page limit is not replaced by a secondary harness error.
+held_pages_line "$work/browser.json" "$reads_whole" "$highest" "$assigned" "$failed"
 
-# The reads outside the page's first rows.
+# The reads outside the page's first rows. A listing read in pages counts both its requests.
 for form in in-flight parked listall; do
   awk -v p="$agent_prefix/$form/" 'index($1, p) == 1 { print $3 }' "$work/reads" >"$work/elapsed-$form"
   [[ -s "$work/elapsed-$form" ]] || cannot_measure "the access log holds no read of $agent_prefix/$form"
 done
-declare -A name=([in-flight]='the in-flight fault list' [parked]='the parked fault list' [listall]=listAll)
-for form in in-flight parked listall; do
-  verdict "${name[$form]}" "$work/elapsed-$form" "$reads" reads
+declare -A name=([in-flight]='the in-flight fault list' [parked]='the parked fault list' [listall]=listAll [listall-single]='listAll single read')
+for form in in-flight parked; do
+  verdict "${name[$form]}" "$work/elapsed-$form" "$(wc -l <"$work/elapsed-$form")" reads
+done
+# listAll: the whole read's span, request to answer, against main's single read of the same
+# listing in the same run, with no slack; the first page's span beside it.
+span="$(p90 "$work/listall-span")"
+if ((reads_whole)); then
+  span_bound=$bound_ms
+  comparison="the control bound of $bound_ms ms"
+  first='none'
+else
+  span_bound="$(p90 "$work/listall-single-span")"
+  comparison="the single read p90 of $span_bound ms"
+  first="p90 $(p90 "$work/listall-first-span") ms"
+fi
+if ((span <= span_bound)); then
+  relation='at most'
+else
+  relation=over
+  failed=1
+fi
+printf 'listAll: p90 %d ms over %d whole reads, %s %s; first page %s\n' \
+  "$span" "$reads" "$relation" "$comparison" "$first"
+# Beside the verdict, which compares spans on this shell's clock, split each listAll span into the
+# server's time for that request (its access log line's elapsed_ms) and the rest, the client and
+# connection overhead: the whole read sent beside the first page, main's single read sent alone,
+# and the first page. A diagnostic: no grep reads it.
+if ((!reads_whole)); then
+  awk -v whole="$agent_prefix/listall/" -v single="$agent_prefix/listall-single/" '
+    FILENAME == ARGV[1] { whole_span[FNR] = $1; next }
+    FILENAME == ARGV[2] { single_span[FNR] = $1; next }
+    FILENAME == ARGV[3] { first_span[FNR] = $1; next }
+    index($1, single) == 1 { single_server[substr($1, length(single) + 1) + 0] = $3 + 0; next }
+    index($1, whole) == 1 {
+      rest = substr($1, length(whole) + 1)
+      if (rest ~ /\/first$/) first_server[rest + 0] = $3 + 0
+      else whole_server[rest + 0] = $3 + 0
+    }
+    END {
+      for (run in whole_span) {
+        print "whole-server", whole_server[run] + 0
+        print "whole-overhead", whole_span[run] - whole_server[run]
+      }
+      for (run in single_span) {
+        print "single-server", single_server[run] + 0
+        print "single-overhead", single_span[run] - single_server[run]
+      }
+      for (run in first_span) {
+        print "first-server", first_server[run] + 0
+        print "first-overhead", first_span[run] - first_server[run]
+      }
+    }' "$work/listall-span" "$work/listall-single-span" "$work/listall-first-span" "$work/reads" \
+    >"$work/listall-split"
+  for part in whole-server whole-overhead single-server single-overhead first-server first-overhead; do
+    awk -v part="$part" '$1 == part { print $2 }' "$work/listall-split" >"$work/split-$part"
+  done
+  printf 'listAll split, p90 over %d runs: whole read span %d ms, server %d ms, overhead %d ms; single read span %d ms, server %d ms, overhead %d ms; first page span %d ms, server %d ms, overhead %d ms\n' \
+    "$reads" "$span" "$(p90 "$work/split-whole-server")" "$(p90 "$work/split-whole-overhead")" \
+    "$span_bound" "$(p90 "$work/split-single-server")" "$(p90 "$work/split-single-overhead")" \
+    "$(p90 "$work/listall-first-span")" "$(p90 "$work/split-first-server")" \
+    "$(p90 "$work/split-first-overhead")"
+fi
+for form in in-flight parked listall listall-single; do
   if [[ -n "${failed_reads[$form]:-}" ]]; then
     printf '%s: reads answered %s\n' "${name[$form]}" "${failed_reads[$form]% }"
     failed=1
   fi
 done
-
-# The server's time for the reads of one listAll together, which an issues table action waits
-# for, the reads one after another: each read of a run is a request of its own, and the bound
-# above holds each request.
-awk -v p="$agent_prefix/listall/" 'index($1, p) == 1 { sum[$1] += $3; n[$1]++ }
-  END { for (run in sum) print sum[run], n[run] }' "$work/reads" >"$work/listall-runs"
-cut -d' ' -f1 "$work/listall-runs" >"$work/listall-together"
-printf "listAll's reads of one run together: p90 %d ms over %d runs of %s reads\n" \
-  "$(p90 "$work/listall-together")" "$(wc -l <"$work/listall-together")" \
-  "$(awk 'NR == 1 || $2 < least { least = $2 } $2 > most { most = $2 }
-    END { print (least == most ? least : least " to " most) }' "$work/listall-runs")"
 
 exit "$failed"

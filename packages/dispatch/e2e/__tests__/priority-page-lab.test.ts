@@ -34,7 +34,7 @@ const directories = temporaryDirectories("priority-page-lab");
 /** The tools the script requires that a row stands in for: each records its arguments and fails. */
 const standIns = ["bunx", "curl", "go", "psql"] as const;
 
-/** The module of a checkout whose web app reads a page of 200 rows at a time, as R5's does. */
+/** The module of a checkout whose web app asks for pages of 200 rows. */
 const paging = "export const ISSUE_PAGE_ROWS = 200;\n";
 
 /** What one run printed, and the arguments of each call of each stand-in, a line each. */
@@ -151,7 +151,7 @@ for (const [label, module] of [
         refused(looked, "web/src/api/issue-pages.ts exports no ISSUE_PAGE_ROWS count of rows"),
         said(looked)
       ).toEqual({ code: 2, reason: true, lines: [], started: [] });
-      expect(looked.stderr).toContain("name READS_WHOLE=1 for a checkout whose web app reads");
+      expect(looked.stderr).toContain("bun printed");
     },
     rowLimit("short")
   );
@@ -175,13 +175,12 @@ test(
   "READS_WHOLE=1 at a checkout that exports ISSUE_PAGE_ROWS cannot be measured, and nothing is seeded",
   async () => {
     const looked = await run("whole-at-paging", paging, { READS_WHOLE: "1" });
-    expect(
-      refused(
-        looked,
-        "READS_WHOLE=1, but web/src/api/issue-pages.ts exports ISSUE_PAGE_ROWS = 200"
-      ),
-      said(looked)
-    ).toEqual({ code: 2, reason: true, lines: [], started: [] });
+    expect(refused(looked, "exports ISSUE_PAGE_ROWS = 200"), said(looked)).toEqual({
+      code: 2,
+      reason: true,
+      lines: [],
+      started: [],
+    });
   },
   rowLimit("short")
 );
@@ -196,6 +195,69 @@ test(
       lines: [],
       started: [],
     });
+  },
+  rowLimit("short")
+);
+
+/** Exercise the driver's real held-page verdict step without its database/server setup. */
+async function heldCase(whole: number, failed: number): Promise<Printed> {
+  const dir = directories();
+  const file = join(dir, "browser.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      waiting: {
+        sorted: { held: ["CORE-9"], after: ["CORE-9"], says: null, heldRequests: 0 },
+        filtered: { held: ["CORE-5"], after: ["CORE-5"], says: null, heldRequests: 0 },
+      },
+    })
+  );
+  return printed(
+    await runBounded({
+      argv: [
+        "bash",
+        "-c",
+        'source "$1"; held_pages_line "$2" "$3" CORE-9 CORE-5 "$4"; exit "$failed"',
+        "held-pages",
+        join(dispatchPackage, "e2e/acceptance/lib.sh"),
+        file,
+        String(whole),
+        String(failed),
+      ],
+      bound: "short",
+      from: import.meta.url,
+    })
+  );
+}
+
+test(
+  "a paged held-pages case with zero held requests cannot measure",
+  async () => {
+    const looked = await heldCase(0, 0);
+    expect(looked.code, said(looked)).toBe(2);
+    expect(looked.stderr).toContain("cannot measure");
+    expect(looked.stderr).toContain("held no whole read");
+  },
+  rowLimit("short")
+);
+
+test(
+  "the whole-read control may have zero held requests",
+  async () => {
+    const looked = await heldCase(1, 0);
+    expect(looked.code, said(looked)).toBe(0);
+    expect(looked.stdout).toContain("show no partial result, then the whole result");
+  },
+  rowLimit("short")
+);
+
+test(
+  "zero held requests do not replace an earlier defect with a harness exception",
+  async () => {
+    const looked = await heldCase(0, 1);
+    expect(looked.code, said(looked)).toBe(1);
+    expect(looked.stdout).toContain("an earlier check failed");
+    expect(looked.stderr).not.toContain("cannot measure");
   },
   rowLimit("short")
 );

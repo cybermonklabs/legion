@@ -350,6 +350,8 @@ export const defaultView: View = {
  *  other table, orders rows by their place among every queued issue, which only the whole
  *  listing holds. */
 export const SERVER_ORDER: SortingState = [];
+/** Shared by the table's waiting controls, empty state and Start next action. */
+export const ISSUE_ROWS_WAIT = "once every issue is in";
 /** A sort as the address spells it: each column, `-` before a descending one, comma-separated. */
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
@@ -685,12 +687,12 @@ export function narrowsNothing(view: View): boolean {
 }
 /**
  * Whether `view` of a table read in pages shows exactly the rows its read answers, in the order
- * the server answers them, so the rows read so far can be drawn before the last page is in: no
+ * the server answers them, so the first page can be drawn before the whole read is in: no
  * sort of the table's own (`SERVER_ORDER`), no grouping, nothing that narrows the rows
  * (`narrowsNothing`) but the one filter the read applies itself - the open statuses on the open
  * read, none on the read of every issue (`everyIssue`) - and a page of the table that starts
  * within the `rowsIn` rows read so far (`pageStartsIn`). Every other view sorts or narrows the
- * whole listing, or shows rows not read yet, and waits for its last page. The flags beside the
+ * whole listing, or shows rows not read yet, and waits for the whole read. The flags beside the
  * view, Needs you and Unread, narrow it too.
  */
 export function viewAnsweredByRead(view: View, everyIssue: boolean, rowsIn: number): boolean {

@@ -11,7 +11,7 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import {
-  advancesIssuePagesQuery,
+  advancesIssueFirstPageQuery,
   advancesIssuesQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -2153,9 +2153,9 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// A priority's page reads the work under it a page at a time (`advancesIssuePagesQuery`), a read
-// whose data is its pages: a delete reads another priority's paged work again where a row of any of
-// its pages advances the deleted priority, and spares it where none does.
+// A priority's page draws the first page of the work under it (`advancesIssueFirstPageQuery`), a
+// read whose data is its pages: a delete reads another priority's first page again where a row
+// of its pages advances the deleted priority, and spares it where none does.
 test("a priority.updated of a deleted priority refreshes a paged listing whose later page holds an issue advancing it", () => {
   const queryClient = new QueryClient();
   const pageOf = (key: string, ...advances: string[]) => ({
@@ -2165,8 +2165,8 @@ test("a priority.updated of a deleted priority refreshes a paged listing whose l
     total: 2,
   });
   // The keys alone, untyped by the read's data: the rows hold only what the check reads.
-  const holds: QueryKey = advancesIssuePagesQuery({ advances: "oss-verify" }, true).queryKey;
-  const spares: QueryKey = advancesIssuePagesQuery({ advances: "rocq-lean" }, true).queryKey;
+  const holds: QueryKey = advancesIssueFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = advancesIssueFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
   queryClient.setQueryData(holds, {
     pageParams: [0, 1],
     pages: [pageOf("CORE-1", "oss-verify"), pageOf("CORE-2", "oss-verify", "linkage-closure")],

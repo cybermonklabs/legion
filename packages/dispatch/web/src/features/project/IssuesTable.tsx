@@ -44,6 +44,7 @@ import {
   type IssueTableWidths,
   issueTableLayout,
   listingColumns,
+  QueuePlacesContext,
   ROW_ACTIONS_WIDTH,
   useIssueTableColumns,
 } from "./issues-table-columns";
@@ -63,6 +64,7 @@ import {
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
+  ISSUE_ROWS_WAIT,
   type Item,
   isEpic,
   matchesFilters,
@@ -87,9 +89,6 @@ const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status"
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
  *  since a sort or a filter over the pages in so far would answer over part of the listing. */
 const NO_ITEMS: Item[] = [];
-/** When a table read in pages applies a sort or a filter, which its sorts and filters add to
- *  their names while the rest of its pages load (`DataTable`'s `waits`). */
-const WAITS = "once every issue is in";
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -292,14 +291,14 @@ export function IssuesTable({
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
-  // A listing read in pages draws its first rows as soon as they are in, in the server's order,
-  // while the rest load behind them (`useIssuePages`), as long as the view asks for nothing its
-  // read does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups,
-  // narrows the rows any other way or shows a page past the rows in waits for the last page and
-  // draws no row until then: it would otherwise answer over part of the listing. Every sort and
-  // filter of the table says it waits while the rest load (`WAITS`), and the notice under the
-  // toolbar says how much is in. Nothing that counts the rows - the status bar, the pager, Select
-  // all N matching - counts them until the last page is in, nor after a later page failed: it
+  // A listing read in pages draws its first page as soon as it is in, in the server's order,
+  // while its whole read is out (`useIssuePages`), as long as the view asks for nothing its read
+  // does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups, narrows
+  // the rows any other way or shows a page past the rows in waits for the whole read and draws no
+  // row until then: it would otherwise answer over part of the listing. Every sort and filter of
+  // the table says it waits while the whole read is out (`ISSUE_ROWS_WAIT`), and the notice under
+  // the toolbar says how much is in. Nothing that counts the rows - the status bar, the pager,
+  // Select all N matching - counts them until the whole read is in, nor after it failed: it
   // would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
   const rowsIn = issues.data?.length ?? 0;
@@ -308,7 +307,8 @@ export function IssuesTable({
     (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
   // What the listing's alert says it could not load (`listingError`): closed issues where the
   // read of every issue failed before it answered, while the open read's rows are drawn, and
-  // issues where a later page of a read failed, whose missing rows are open issues as well.
+  // issues where the whole read of a listing read in pages failed, whose missing rows are open
+  // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
@@ -343,7 +343,7 @@ export function IssuesTable({
   // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
   // state, so the chip counts what it shows only once the rows the table waits on are in: not
   // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for, or the later pages of a listing read in pages, are still out, where it would
+  // asked for, or the whole read of a listing read in pages, are still out, where it would
   // count rows the table has not read. Until then it names its narrowing alone.
   const counted =
     loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
@@ -488,7 +488,7 @@ export function IssuesTable({
   // the Inbox's marks to, written against the table's own `rowSelection` rather than a second
   // selection beside it. Joined into a string, so the pruning runs when the keys change rather
   // than on every render that rebuilds the rows, and `undefined` while the listing is still out,
-  // or while a listing read in pages withholds its rows until its last page, which prunes
+  // or while a listing read in pages withholds its rows until its whole read is in, which prunes
   // nothing.
   const listedKeys =
     issues.data === undefined || waitingForRows
@@ -690,7 +690,7 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
-            {/* A later page that failed ends the loading: the alert above says so, with Retry. */}
+            {/* A whole read that failed ends the loading: the alert above says so, with Retry. */}
             {loadingRest && !issues.isError ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading the rest of the issues… {issues.data?.length ?? 0} of {issues.total ?? 0}{" "}
@@ -811,64 +811,71 @@ export function IssuesTable({
       {loaded ? (
         <>
           <OpenedLabelsContext.Provider value={openedLabels}>
-            <DataTable
-              empty={
-                waitingForRows
-                  ? pageStartsIn(view, rowsIn)
-                    ? "Filters and sorts apply once every issue is in."
-                    : `Page ${view.page + 1} shows once every issue is in.`
-                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                    ? empty
-                    : "No issues match these filters."
-              }
-              filterCounted={filterCounted}
-              filterCounts={openFacets}
-              filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
-              label={`${name} table`}
-              leaving={leaving}
-              model={model}
-              noun={ISSUE_TABLE_NOUN}
-              onOpenFilterChange={setOpenFilter}
-              openFilter={openFilter}
-              pager={ISSUE_TABLE_PAGER}
-              renderGroup={({ entry, index, measure }) => (
-                <GroupRow
-                  busy={busy}
-                  columns={visibleColumns}
-                  viewportWidth={boxWidth}
-                  continued={entry.continued}
-                  epics={epics}
-                  grouping={grouping[0] ?? ""}
-                  index={index}
-                  measure={measure}
-                  onMerge={mergeEpic === undefined ? undefined : askMerge}
-                  shown={entry.shown}
-                  onRename={renameEpic}
-                  onStartAll={(key) =>
-                    startNext(
-                      allItems.filter((item) => item.epicKey === key).map((item) => item.issue.key)
-                    )
-                  }
-                  row={entry.row}
-                />
-              )}
-              renderRow={({ row, index, measure }) => (
-                <IssueRow
-                  busy={busy}
-                  everyRowIn={issues.allIn}
-                  index={index}
-                  measure={measure}
-                  moved={moved}
-                  onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                  row={row}
-                />
-              )}
-              scrollTestId="issues-table-scroll"
-              size="compact"
-              stackColumn="title"
-              trailingWidth={actions}
-              waits={loadingRest ? WAITS : undefined}
-            />
+            <QueuePlacesContext.Provider value={issues.allIn}>
+              <DataTable
+                empty={
+                  waitingForRows
+                    ? pageStartsIn(view, rowsIn)
+                      ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                      : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                    : empty !== undefined &&
+                        narrowsNothing(view) &&
+                        !flags.needsYou &&
+                        !flags.unread
+                      ? empty
+                      : "No issues match these filters."
+                }
+                filterCounted={filterCounted}
+                filterCounts={openFacets}
+                filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
+                label={`${name} table`}
+                leaving={leaving}
+                model={model}
+                noun={ISSUE_TABLE_NOUN}
+                onOpenFilterChange={setOpenFilter}
+                openFilter={openFilter}
+                pager={ISSUE_TABLE_PAGER}
+                renderGroup={({ entry, index, measure }) => (
+                  <GroupRow
+                    busy={busy}
+                    columns={visibleColumns}
+                    viewportWidth={boxWidth}
+                    continued={entry.continued}
+                    epics={epics}
+                    grouping={grouping[0] ?? ""}
+                    index={index}
+                    measure={measure}
+                    onMerge={mergeEpic === undefined ? undefined : askMerge}
+                    shown={entry.shown}
+                    onRename={renameEpic}
+                    onStartAll={(key) =>
+                      startNext(
+                        allItems
+                          .filter((item) => item.epicKey === key)
+                          .map((item) => item.issue.key)
+                      )
+                    }
+                    row={entry.row}
+                  />
+                )}
+                renderRow={({ row, index, measure }) => (
+                  <IssueRow
+                    busy={busy}
+                    everyRowIn={issues.allIn}
+                    index={index}
+                    measure={measure}
+                    moved={moved}
+                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                    row={row}
+                  />
+                )}
+                scrollTestId="issues-table-scroll"
+                size="compact"
+                stackColumn="title"
+                trailingWidth={actions}
+                waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
+              />
+            </QueuePlacesContext.Provider>
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection

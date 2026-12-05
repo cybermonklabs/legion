@@ -1080,8 +1080,9 @@ function priorityWriteTargets(
     typeof row === "object" &&
     row !== null &&
     ((row as Pick<IssueSummary, "advances">).advances ?? []).some((entry) => entry.id === id);
-  // A listing read a page at a time (`advancesIssuePagesQuery`, an infinite read) holds its pages,
-  // each with its rows under `issues`, as `threadRowsOf` reads the Inbox's dismissed threads.
+  // The first page of a listing read in pages (`advancesIssueFirstPageQuery`, an infinite read)
+  // holds its pages, each with its rows under `issues`, as `threadRowsOf` reads the Inbox's
+  // dismissed threads.
   const when: RefreshCheck = (data) => {
     const pages = (data as { pages?: readonly { issues?: unknown }[] } | undefined)?.pages;
     if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.issues).some(advancesIt));

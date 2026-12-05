@@ -11,13 +11,15 @@
  *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
  *  and, where a row names one, `date`, the host's clock, and `bun`, which answers the read of the
  *  page's rows per page. Every other row reads those with the real `bun`, from this checkout's
- *  `web/src/api/issue-pages.ts`, which this file imports to say what the request must name. */
+ *  `web/src/api/issue-pages.ts`, and the request the probe must send is the first page this
+ *  checkout's `advancesIssuePage` builds (`pageFirstRequest`). */
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { ISSUE_PAGE_ROWS } from "../../web/src/api/issue-pages";
+import { advancesIssuePage } from "../../web/src/api/queries";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
@@ -73,10 +75,40 @@ const priorities = JSON.stringify({
   ],
 });
 
-/** The page's first-rows request on `largest-priority` as #7265's page sends it
- *  (`advancesIssuePage` in `web/src/api/queries.ts`), and as `main`'s page sends it, unpaged
- *  (`advancesIssuesQuery`), which only BEFORE_DEPLOY=1 sends. */
-const pagedPath = `/api/v1/issues?advances=largest-priority&open=true&limit=${ISSUE_PAGE_ROWS}&offset=0`;
+/** The first page's request on `largest-priority` as this checkout's web app builds it:
+ *  `advancesIssuePage` through the client's own request path, with `fetch` answering an empty
+ *  page. The e2e lane loads no DOM, so a document with no script stands in for the page's, and the
+ *  request names no build. Its path and headers are what the probe must send. */
+async function pageFirstRequest(): Promise<{ path: string; headers: [string, string][] }> {
+  const sent: { path: string; headers: [string, string][] }[] = [];
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    sent.push({ path: String(input), headers: [...new Headers(init?.headers)] });
+    return Response.json({ issues: [], total: 0, limit: ISSUE_PAGE_ROWS, offset: 0 });
+  }) as typeof fetch);
+  const hadDocument = "document" in globalThis;
+  if (!hadDocument)
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { querySelectorAll: () => [] },
+    });
+  try {
+    await advancesIssuePage({ advances: "largest-priority" }, true, 0);
+  } finally {
+    fetched.mockRestore();
+    if (!hadDocument) Reflect.deleteProperty(globalThis, "document");
+  }
+  const [request, ...more] = sent;
+  if (request === undefined || more.length > 0)
+    throw new Error(`advancesIssuePage sent ${sent.length} requests, not 1`);
+  return request;
+}
+const pageRequest = await pageFirstRequest();
+const pagedPath = pageRequest.path;
+/** The request `main`'s page sends first, unpaged (`advancesIssuesQuery`), which only
+ *  BEFORE_DEPLOY=1 sends. */
 const unpagedPath = "/api/v1/issues?advances=largest-priority&open=true";
 
 /** What the stand-ins answer in one look. */
@@ -362,7 +394,7 @@ test(
     expect(
       {
         code: run.code,
-        reason: run.stderr.includes("holds no ISSUE_PAGE_ROWS"),
+        reason: run.stderr.includes("exports no ISSUE_PAGE_ROWS count of rows"),
         asked: run.bun.length,
         reads: run.requests.length + run.gcloud.length,
       },
@@ -460,6 +492,27 @@ test(
     });
   },
   rowLimit("short", "short")
+);
+
+test(
+  "the probe sends the first page as advancesIssuePage builds it: its path and the headers the client adds",
+  async () => {
+    const log = [...distinct.map((ms) => line(ms)), ...otherLines];
+    const run = await look("page request", { announcement: servedLong(), log });
+    const sends = (argv: string) =>
+      pageRequest.headers.every(([name, value]) =>
+        argv.toLowerCase().includes(`-h ${name}: ${value}`.toLowerCase())
+      );
+    expect(
+      {
+        clientHeaders: pageRequest.headers.length > 0,
+        paths: [...new Set(readsOf(run))],
+        headers: [...new Set(run.argv.slice(2).map(sends))],
+      },
+      said(run)
+    ).toEqual({ clientHeaders: true, paths: [pageRequest.path], headers: [true] });
+  },
+  rowLimit("short")
 );
 
 for (const [label, elapsed, wanted, code] of [

@@ -199,8 +199,9 @@ function lookOf(
 }
 
 /** The rows `data`, what a list of issues (`cacheOf`'s "list") holds, carries: the list itself,
- *  or, for a list read a page at a time (`advancesIssuePagesQuery`, an infinite read whose data
- *  is its pages), the rows of each of its pages in turn. None for any other value. */
+ *  or, for the first page of a list read in pages (`advancesIssueFirstPageQuery`, an infinite
+ *  read whose data is its pages), the rows of each of its pages in turn. None for any other
+ *  value. */
 function listRows(data: unknown): readonly IssueSummary[] {
   if (isPages<IssueSummaryPage>(data)) return data.pages.flatMap((page) => page.issues ?? []);
   return Array.isArray(data) ? (data as IssueSummary[]) : [];

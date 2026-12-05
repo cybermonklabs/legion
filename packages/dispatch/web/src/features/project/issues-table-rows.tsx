@@ -3,7 +3,6 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
-import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -26,6 +25,7 @@ import {
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
+import { StartNextButton } from "./StartNextButton";
 
 /** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
@@ -74,13 +74,12 @@ export function IssueRow({
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
           onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
-            <button
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy || !everyRowIn, () => onStartNext(issue.key))}
-              type="button"
-            >
-              Start next{everyRowIn ? null : " once every issue is in"}
-            </button>
+            <StartNextButton
+              busy={busy}
+              everyRowIn={everyRowIn}
+              onClick={() => onStartNext(issue.key)}
+              row
+            />
           ) : null
         }
       />
