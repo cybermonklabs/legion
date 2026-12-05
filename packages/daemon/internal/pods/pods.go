@@ -449,7 +449,7 @@ type IdleView struct {
 	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
 	// records a process, each role that still needs the pod — by a claim that may run without a
 	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
-	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacksRole), the hold reads
+	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
 	// as unused while PauseHeld stays true for the all-heads read.
 	PauseRolesOnly []claim.Role
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule

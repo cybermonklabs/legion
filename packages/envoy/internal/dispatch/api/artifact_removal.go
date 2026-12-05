@@ -70,6 +70,11 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // deleted is answered 204 there too, with nothing written and no event appended: the first
 // delete's mark and event stand.
 //
+// Every lock the delete waits for after the owner's lock waits at most
+// artifactRemovalLockTimeout: the room's, and each lock its reads and its writes take. A wait past
+// it ends the statement, the transaction rolls back with nothing written, and the route answers as
+// it answers any statement that failed.
+//
 // Under both locks, and before the mark, the delete withdraws the document's asks: each open block
 // ask and each open approval request of it is resolved document_deleted with an ask.resolved, and
 // each ask its issue's close withdrew becomes document_deleted with an ask.resolved marked quiet
@@ -121,6 +126,13 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// From here on each lock the delete waits for, the room's first, waits at most
+	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
+	// issue waits for it.
+	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the delete of %s: %w", artifact.ID, err))
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
@@ -379,6 +391,25 @@ func (s *server) queueFileTombstones(
 	s.publish(ctx, appendedEvents(removed)...)
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// artifactRemovalLockTimeout bounds each lock wait of a document's delete once it holds the
+// owner's lock: the document's room, and the rows its reads and its writes take. Every comment,
+// ask and upload of the issue queues behind that owner lock, so a delete that meets a lock it
+// cannot take gives up rather than hold them for as long as the lock's holder lives: Postgres ends
+// the waiting statement with lock_not_available (55P03), the transaction rolls back with nothing
+// written, and the route answers 500 INTERNAL, as it answers any statement that failed
+// (writeHandlerError). The document stands as it was, and the delete sent again once the holder
+// lets go deletes it.
+//
+// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
+// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
+// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
+// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
+// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
+// without. The delete waits on purpose for a room's own writer - a batch of browser updates, a
+// compaction, a snapshot - to let the room's lock go, so that the mark commits between two of the
+// room's writes, and 200 ms would refuse a delete behind any such writer that ran longer.
+const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
 // /api/v2/artifacts/{id}/restores, one row the decoder reads the body {actor?} of at both: the
