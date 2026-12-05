@@ -32,16 +32,18 @@ type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 const MAX_TURNS = 6;
 const MAX_EVENTS = 8;
 const MAX_WALK_EVENTS = 30;
-const turns: Turn[] = Array.from({ length: MAX_TURNS }, (_, index) => {
-  const at = index + 1;
-  const id = `t${at}`;
+function turnFrame(id: string, at: number): Turn {
   return {
     kind: "message",
     message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
     seq: AGENT_STREAM_TRANSCRIPT_SEQ,
     v: 1,
   };
-});
+}
+
+const turns = Array.from({ length: MAX_TURNS }, (_, index) =>
+  turnFrame(`t${index + 1}`, index + 1)
+);
 // Processes number frames in disjoint ranges; the attachment itself takes the first number.
 const sequence = (epoch: number, turn: number) => epoch * (MAX_TURNS + 1) + turn;
 // Epoch 1 is the initial publisher. Every event in a walk can restart it.
@@ -141,7 +143,10 @@ interface Controls {
 
 // Adapter: read exactly the controls the hook exposes. The fallback is the reviewed hook's
 // top selector, so running this file at that revision tests behavior, not export availability.
-function controls({ actual: { conversation, history }, link }: Mount): Controls {
+function controls({
+  actual: { conversation, history },
+  link,
+}: Pick<Mount, "actual" | "link">): Controls {
   const disabled =
     link !== "live" ||
     history.beforeReplay !== undefined ||
@@ -179,7 +184,7 @@ function controls({ actual: { conversation, history }, link }: Mount): Controls 
   return { gaps, top: top?.kind === "page" ? { ...top, disabled } : top };
 }
 
-const select = (view: Controls, target: Target) =>
+const select = (view: Controls, target: string) =>
   target === "top" ? view.top : view.gaps.find(({ id }) => id === target);
 
 // Oracle: only host order, delivered frames and continuity demonstrated on the wire.
@@ -324,6 +329,31 @@ interface Run {
   readonly fail: (reason: string) => never;
 }
 
+function receiveFrame(actual: Transcript, frame: AgentStreamFrame): Transcript {
+  const conversation = applyFrame(actual.conversation, frame);
+  const history =
+    conversation.messages === actual.conversation.messages
+      ? actual.history
+      : anchorPendingGap(actual.history, conversation);
+  return { conversation, history };
+}
+
+function startRead(
+  mount: Pick<Mount, "actual" | "link">,
+  read: HistoryPageRead,
+  run: Run
+): Transcript {
+  const actual = { ...mount.actual, history: beginHistoryPage(mount.actual.history, read) };
+  const loading = controls({ ...mount, actual });
+  if (
+    (loading.top?.kind === "page" && !loading.top.disabled) ||
+    loading.gaps.some((gap) => gap.kind === "gap" && !gap.disabled)
+  ) {
+    run.fail("a second history read is enabled while the first is loading");
+  }
+  return actual;
+}
+
 // The hook intercepts this live frame before applying any conversation frames. It changes
 // subscriptions, not chains. The watermark neither delivers a turn nor proves adjacency.
 function hearNotice(
@@ -365,13 +395,12 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         return { host, mount };
       }
       const at = host.count;
-      const conversation = applyFrame(mount.actual.conversation, streamTurns[host.epoch][at - 1]);
       run.coverage.add("live turn");
       return {
         host,
         mount: {
           ...mount,
-          actual: { conversation, history: anchorPendingGap(mount.actual.history, conversation) },
+          actual: receiveFrame(mount.actual, streamTurns[host.epoch][at - 1]),
           delivered: mount.delivered | bit(at),
           lastStreamed: at,
           proof: at > 1 && mount.lastStreamed === at - 1 ? mount.proof | bit(at) : mount.proof,
@@ -501,14 +530,7 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       }
       const { read } = control;
       const { actual, delivered, proof, replays } = mount;
-      const busy = { ...actual, history: beginHistoryPage(actual.history, read) };
-      const loading = controls({ ...mount, actual: busy });
-      if (
-        (loading.top?.kind === "page" && !loading.top.disabled) ||
-        loading.gaps.some((gap) => gap.kind === "gap" && !gap.disabled)
-      ) {
-        run.fail("a second history read is enabled while the first is loading");
-      }
+      const busy = startRead(mount, read, run);
       const response = page(host, read.cursor.before, action.transient);
       let resubscribe = false;
       let provedEmpty = false;
@@ -792,6 +814,242 @@ function inspect(state: State, run: Run): Controls | undefined {
   if (failure !== undefined) run.fail(failure);
   return view;
 }
+
+type ToolResult = Extract<AgentStreamFrame, { kind: "tool-result" }>;
+type JournalRecord = Turn | ToolResult;
+
+function toolJournal(nextId: "a60" | "a100"): readonly JournalRecord[] {
+  const user = turnFrame("u10", 10_000);
+  const caller = turnFrame("a20", 20_000);
+  const next = turnFrame(nextId, Number(nextId.slice(1)) * 1_000);
+  const results = Array.from(
+    { length: 60 },
+    (_, index): ToolResult => ({
+      kind: "tool-result",
+      result: {
+        at: caller.message.at + index + 1,
+        isError: false,
+        output: `output ${index + 1}`,
+        toolCallId: `r${index + 1}`,
+        toolName: "read",
+      },
+      seq: caller.message.at + index + 1,
+      v: 1,
+    })
+  );
+  return [
+    { ...user, seq: user.message.at },
+    {
+      ...caller,
+      message: {
+        ...caller.message,
+        parts: results.map(({ result: { toolCallId, toolName } }) => ({
+          argsText: "{}",
+          toolCallId,
+          toolName,
+          type: "tool-call",
+        })),
+        role: "assistant",
+      },
+      seq: caller.message.at,
+    },
+    ...results,
+    { ...next, message: { ...next.message, role: "assistant" }, seq: next.message.at },
+  ];
+}
+
+const replayState = [
+  { kind: "turn", running: true, seq: 21_001, stoppable: true, turnId: "running", v: 1 },
+  {
+    kind: "settings",
+    model: "model/one",
+    models: ["model/one"],
+    reported: true,
+    seq: 21_002,
+    thinking: null,
+    v: 1,
+  },
+  { contextWindow: 100, kind: "context", seq: 21_003, tokens: 20, v: 1 },
+  { commands: [{ name: "compact", source: "builtin" }], kind: "commands", seq: 21_004, v: 1 },
+] as const satisfies readonly AgentStreamFrame[];
+
+// This host cuts a journal at record boundaries, as the publisher's byte cap does. State
+// frames are appended to a replay after the cut and have no position in the journal.
+function journalWalk(records: readonly JournalRecord[], pageBreaks: readonly string[] = []) {
+  const trace: string[] = [];
+  const run = newRun(trace);
+  const ids = records.map((frame) =>
+    frame.kind === "message" ? frame.message.id : frame.result.toolCallId
+  );
+  const positions = new Map(ids.map((id, index) => [id, index]));
+  const indexOf = (id: string) => positions.get(id) ?? run.fail(`no journal record ${id}`);
+  const pageStarts = [0, ...pageBreaks.map(indexOf)];
+  const token = (index: number) => `before:${ids[index]}`;
+  const beforeIndex = new Map(ids.map((_, index) => [token(index), index]));
+  const delivered = new Set<number>();
+  // An edge at i proves that records i-1 and i are consecutive on the wire. Seeing
+  // both records in different replies is not enough. State frames prove no such edge.
+  const edges = new Set<number>();
+  let actual = freshMount.actual;
+  let replays = 0;
+  let end = 0;
+  let streamedEnd: number | undefined;
+
+  const view = () => controls({ actual, link: "live" });
+  function inspectJournal() {
+    const turns: Turn["message"][] = [];
+    const results: Record<string, ToolResult["result"]> = {};
+    const { gaps } = view();
+    let previous: number | undefined;
+    for (const [index, frame] of records.entries()) {
+      if (!delivered.has(index)) continue;
+      if (frame.kind === "tool-result") {
+        results[frame.result.toolCallId] = frame.result;
+        continue;
+      }
+      turns.push(frame.message);
+      if (previous !== undefined) {
+        let continuous = true;
+        let missingTurn = false;
+        for (let i = previous + 1; i <= index; i += 1) {
+          continuous &&= edges.has(i);
+          missingTurn ||= records[i].kind === "message" && !delivered.has(i);
+        }
+        const marked = gaps.some(({ id }) => id === frame.message.id);
+        if (continuous && marked)
+          run.fail(`inline line before ${frame.message.id} remains after continuity was proved`);
+        if (missingTurn && !marked) run.fail(`missing turn before ${frame.message.id} has no line`);
+      }
+      previous = index;
+    }
+    expect(actual.conversation.messages).toEqual(turns);
+    expect(actual.conversation.results).toEqual(results);
+  }
+
+  function deliver(start: number, end: number) {
+    for (let i = start; i < end; i += 1) {
+      delivered.add(i);
+      if (i > start) edges.add(i);
+    }
+  }
+
+  return {
+    replay(first: string | undefined, next?: string, tail: readonly AgentStreamFrame[] = []) {
+      trace.push(`replay ${first ?? "state only"} up to ${next ?? "end"}`);
+      end = next === undefined ? records.length : indexOf(next);
+      const start = first === undefined ? end : indexOf(first);
+      const earlier = start === 0 ? null : start === end ? "tail" : token(start);
+      actual = acceptHistoryReplay(
+        { ...actual, history: pauseHistory(actual, true) },
+        [...records.slice(start, end), ...tail],
+        earlier,
+        ++replays,
+        true,
+        undefined
+      );
+      deliver(start, end);
+      streamedEnd = start < end ? end : undefined;
+      inspectJournal();
+    },
+    live(id: string) {
+      trace.push(`live ${id}`);
+      const index = indexOf(id);
+      actual = receiveFrame(actual, records[index]);
+      deliver(index, index + 1);
+      if (streamedEnd === index) edges.add(index);
+      end = index + 1;
+      streamedEnd = end;
+      inspectJournal();
+    },
+    read(target: string, whileInFlight?: () => void) {
+      const control = select(view(), target);
+      if ((control?.kind !== "page" && control?.kind !== "gap") || control.disabled) {
+        return run.fail(`no enabled control at ${target}`);
+      }
+      const { read } = control;
+      const { before } = read.cursor;
+      trace.push(`request ${target} [${before}]`);
+      const upper = beforeIndex.get(before);
+      const stop = before === "tail" ? end : (upper ?? run.fail(`unknown cursor ${before}`));
+      const start = pageStarts.findLast((cut) => cut < stop) ?? 0;
+      actual = startRead({ actual, link: "live" }, read, run);
+      // A page can be selected before the live frame that positions the pending gap.
+      whileInFlight?.();
+      trace.push(`page [${ids[start]}, ${ids[stop] ?? "end"})`);
+      actual = acceptHistoryPage(
+        actual,
+        read,
+        records.slice(start, stop),
+        start === 0 ? undefined : token(start),
+        replays
+      );
+      deliver(start, stop);
+      if (upper !== undefined && start < stop) edges.add(upper);
+      inspectJournal();
+    },
+    get conversation() {
+      return actual.conversation;
+    },
+    view,
+  };
+}
+
+test("R8 a results-only page keeps the replay's position until it reaches the retained turn", () => {
+  const walk = journalWalk(toolJournal("a100"), ["r22"]);
+  walk.replay("u10", "r1");
+  walk.replay("r40");
+  expect(walk.view().gaps).toMatchObject([{ error: false, id: "a100", kind: "gap" }]);
+  walk.read("a100"); // r22–r39, strictly before the replay's first result.
+  expect(select(walk.view(), "a100")).toMatchObject({ read: { cursor: { before: "before:r22" } } });
+  walk.read("a100"); // u10, a20, r1–r21, reaching the older turn without passing it.
+  expect(walk.view().gaps).toEqual([]);
+});
+
+test("R8 the first live message positions a results-only replay's cursor", () => {
+  const walk = journalWalk(toolJournal("a60"));
+  walk.replay("u10", "r1");
+  walk.replay("r40", "a60");
+  walk.live("a60");
+  expect(walk.view().gaps).toMatchObject([{ error: false, id: "a60", kind: "gap" }]);
+  walk.read("a60");
+  expect(walk.view().gaps).toEqual([]);
+});
+
+test("the assistant's tool calls can be fetched after their results", () => {
+  const walk = journalWalk(toolJournal("a60"), ["r22"]);
+  walk.replay("u10", "a20");
+  walk.replay("r40", "a60", replayState);
+  walk.live("a60");
+  walk.read("a60");
+  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a60"]);
+  walk.read("a60");
+  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a60"]);
+  expect(walk.view()).toEqual({ gaps: [], top: undefined });
+});
+
+test("a live message positions a pending top read after a results-only page", () => {
+  const walk = journalWalk(toolJournal("a60"), ["r22"]);
+  walk.live("a20"); // The first subscription delivered a live turn but no replay.
+  walk.replay("r40", "a60", replayState);
+  walk.read("top");
+  walk.read("top", () => {
+    walk.live("a60");
+    expect(walk.view().gaps).toMatchObject([{ disabled: true, id: "a60", kind: "gap" }]);
+  });
+  expect(walk.view()).toEqual({ gaps: [], top: undefined });
+});
+
+test("a state-only replay does not position a tail read before the next live message", () => {
+  const walk = journalWalk(toolJournal("a60"));
+  walk.live("a20");
+  walk.replay(undefined, "a60", replayState);
+  const [turn, settings, context, commands] = replayState;
+  expect(walk.conversation).toMatchObject({ commands: commands.commands, context, settings, turn });
+  walk.read("top", () => walk.live("a60"));
+  expect(walk.view().gaps).toMatchObject([{ id: "a60", kind: "gap" }]);
+  walk.read("a60"); // This answer contains a60 and proves the interval.
+  expect(walk.view()).toEqual({ gaps: [], top: undefined });
+});
 
 for (const witness of witnesses) {
   test(witness.name, () => {
