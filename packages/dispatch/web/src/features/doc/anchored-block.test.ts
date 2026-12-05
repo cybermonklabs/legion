@@ -1,8 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import type { AnchoredBlockHost, NodeViewConstructor } from "@legion/proof-editor";
+import {
+  type EditorView,
+  type NodeView,
+  type ProseMirrorNode,
+  Schema,
+} from "@legion/proof-editor/testing";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { type AnchoredBlockHost, installTypedBlocks, type TypedBlockTables } from "./ask-block";
+import { installTypedBlocks, type TypedBlockTables } from "./ask-block";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -128,6 +133,7 @@ function install(
     anchoredBlockId === undefined
       ? undefined
       : { blockId: anchoredBlockId, onHostChange: (host) => hosts.push(host) },
+    undefined,
     undefined,
     tables
   );

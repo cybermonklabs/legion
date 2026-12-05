@@ -16,11 +16,14 @@ import (
 )
 
 // A document's mentions are owed an excerpt until one is recorded at its latest version; once
-// recorded, the reconciliation's drift query finds nothing. A version a binary predating the
-// excerpts wrote leaves its mentions' excerpts behind, and MarkStaleExcerpts makes them owed again
-// without dropping the excerpt the route still serves. No backoff row stands, so the drift is read
-// at the database's now(), as the reconciliation reads it. That the query reads refs only through
-// the partial index that holds the owed rows, never every document's mentions, is
+// recorded, the reconciliation's drift query finds nothing, and the document's freshness is that
+// version. A version written with no record - which no writer of either build writes, and a binary
+// predating the excerpts did - leaves the freshness behind the latest version, and
+// MarkStaleExcerpts makes the rows stamped below it owed again without dropping the excerpt the
+// route still serves, and moves the freshness to the latest version, so a second marking owes
+// nothing. No backoff row stands, so the drift is read at the database's now(), as the
+// reconciliation reads it. That the query reads refs only through the partial index that holds
+// the owed rows, never every document's mentions, is
 // TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone's to hold.
 func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	t.Parallel()
@@ -65,9 +68,10 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-2"); len(stored) != 0 {
 		t.Fatalf("a mention in no block stored %#v; want none", stored)
 	}
+	requireFreshness(t, database.Pool, "the record of version 1", document, 1)
 
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, document); err != nil {
-		t.Fatalf("write version 2 as an older binary would: %v", err)
+		t.Fatalf("write version 2 with no record, as an older binary would: %v", err)
 	}
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 2 {
 		t.Fatalf("marked stale = %d, %v; want both mentions", marked, err)
@@ -78,8 +82,9 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); len(stored) != 0 {
 		t.Fatalf("a mention owed an excerpt serves %#v; want no stored excerpt", stored)
 	}
+	requireFreshness(t, database.Pool, "the marking", document, 2)
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 0 {
-		t.Fatalf("marking again = %d, %v; want none, owed rows are not stale", marked, err)
+		t.Fatalf("marking again = %d, %v; want none, owed rows are not stale and the freshness is the latest version", marked, err)
 	}
 }
 
@@ -361,7 +366,9 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 
 // A version write names the targets whose excerpt it moved (RecordExcerpts): a version
 // that rewrites the block a kept mention sits in moves that mention's excerpt and no other's, and
-// one that writes the same excerpts again moves nothing.
+// one that writes the same excerpts again moves nothing. Each version is written before it is
+// recorded, as a version write records the latest version, and a row is written only where its
+// cut moved, so each keeps the stamp of the version that last moved it.
 func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -381,6 +388,9 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	core1, core2 := Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "issue", ID: "CORE-2"}
 	record := func(version int, excerpts map[Target]model.GraphExcerpt) []Target {
 		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, 'a version', '[]')`, document, version); err != nil {
+			t.Fatalf("write version %d: %v", version, err)
+		}
 		moved, err := RecordExcerpts(ctx, database.Pool, document, version, excerpts)
 		if err != nil {
 			t.Fatalf("record version %d: %v", version, err)
@@ -412,13 +422,25 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	if moved := record(4, reblocked); !slices.Equal(moved, []Target{core2}) {
 		t.Fatalf("moved by a mention's new block = %#v, want CORE-2 alone", moved)
 	}
+	rows := documentRows(t, database.Pool, document)
+	if got, want := rows["CORE-1"].excerpt, stamped(2, rewritten[core1]); got != want {
+		t.Errorf("after version 4 the mention of CORE-1 holds %+v; want version 2's cut, unchanged since, %+v", got, want)
+	}
+	if got, want := rows["CORE-2"].excerpt, stamped(4, reblocked[core2]); got != want {
+		t.Errorf("after version 4 the mention of CORE-2 holds %+v; want version 4's new block, %+v", got, want)
+	}
+	requireFreshness(t, database.Pool, "version 4", document, 4)
 }
 
-// A mention's excerpt is written when it is owed (excerpt_version null) or older than the version
-// recorded, and kept when it already holds that version's: a re-index of a version already
-// indexed - the block index of a document owed one, the forms drain - reads the same text, and the
-// excerpt that version's write stored was cut as the block's own row was, so a cut that moved
-// since never rewrites the mention's excerpt and leaves the block's as it was.
+// A mention's excerpt is written when it is owed (excerpt_version null), or stamped below the
+// version recorded with a cut that differs from the version's where the document's freshness is
+// behind that version, and kept otherwise: a row stamped below the version whose cut is unchanged
+// keeps its stamp, since it holds the version's cut already, and a row that already holds this
+// version's excerpt keeps it, since a re-index of a version already indexed - the block index of
+// a document owed one, the forms drain - reads the same text, and the excerpt that version's write
+// stored was cut as the block's own row was, so a cut that moved since never rewrites the
+// mention's excerpt and leaves the block's as it was. The record moves the freshness to the
+// version.
 func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -431,10 +453,16 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "design")
 	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]')
+	`, document); err != nil {
+		t.Fatalf("write the document's versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
 			('artifact', $1, 'issue', 'CORE-1', null, null, null),
 			('artifact', $1, 'issue', 'CORE-2', 1, 'b2', 'the cut of version 1'),
-			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored')
+			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored'),
+			('artifact', $1, 'issue', 'CORE-4', 1, 'b4', 'a cut version 2 keeps')
 	`, document); err != nil {
 		t.Fatalf("write the document's mentions: %v", err)
 	}
@@ -443,6 +471,7 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 		{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-2"}: {BlockID: "b2", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-3"}: {BlockID: "b3", Text: "a new cut"},
+		{Kind: "issue", ID: "CORE-4"}: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	})
 	if err != nil {
 		t.Fatalf("record version 2: %v", err)
@@ -462,14 +491,16 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan the excerpts: %v", err)
 	}
-	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored"}; !slices.Equal(stored, want) {
+	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored", "CORE-4 v1 a cut version 2 keeps"}; !slices.Equal(stored, want) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
+	requireFreshness(t, tx, "the record of version 2", document, 2)
 }
 
-// The write phase's two halves of RecordExcerpts keep its guard: ExcerptsMoved names the owed
-// mention and the older one, and the update QueueRecordExcerpts queues writes those two and keeps
-// the one already holding this version's excerpt.
+// The write phase's two halves of RecordExcerpts keep its rule: ExcerptsMoved names the owed
+// mention and the older one whose cut changed, and the update QueueRecordExcerpts queues writes
+// those two, keeps the one already holding this version's excerpt, and keeps the older one whose
+// cut is unchanged at its stamp.
 func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -482,18 +513,25 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "design")
 	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]')
+	`, document); err != nil {
+		t.Fatalf("write the document's versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
 			('artifact', $1, 'issue', 'CORE-1', null, null, null),
 			('artifact', $1, 'issue', 'CORE-2', 1, 'b2', 'the cut of version 1'),
-			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored')
+			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored'),
+			('artifact', $1, 'issue', 'CORE-4', 1, 'b4', 'a cut version 2 keeps')
 	`, document); err != nil {
 		t.Fatalf("write the document's mentions: %v", err)
 	}
-	held := []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}, {Kind: "issue", ID: "CORE-3"}}
+	held := []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}, {Kind: "issue", ID: "CORE-3"}, {Kind: "issue", ID: "CORE-4"}}
 	excerpts := map[Target]model.GraphExcerpt{
 		held[0]: {BlockID: "b1", Text: "a new cut"},
 		held[1]: {BlockID: "b2", Text: "a new cut"},
 		held[2]: {BlockID: "b3", Text: "a new cut"},
+		held[3]: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	}
 
 	moved, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
@@ -520,9 +558,10 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan the excerpts: %v", err)
 	}
-	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored"}; !slices.Equal(stored, want) {
+	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored", "CORE-4 v1 a cut version 2 keeps"}; !slices.Equal(stored, want) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
+	requireFreshness(t, tx, "the queued record of version 2", document, 2)
 }
 
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller

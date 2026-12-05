@@ -1,6 +1,5 @@
-import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
+import type { EditorTableFrame, ProseMirrorNode, TableFrameOptions } from "@legion/proof-editor";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type ReactNode,
   useCallback,

@@ -1,6 +1,9 @@
 /** The time a stored spec of twenty Markdown tables takes to draw in the live editor, each table in
  *  its frame with the line above it: the editor opens the server's document over its Yjs room. Its
- *  claim is a wall-clock time, so it runs one row at a time in chromium-alone and in no other. */
+ *  claim is a wall-clock time, so it runs one row at a time in chromium-alone and in no other.
+ *
+ *  @stack real the spec is stored by the server and the timed draw is the live editor opening it
+ *  over the document's Yjs room */
 // The file imports only modules the base has too, so the tester can check it out onto the base
 // with its entry in `clockSpecNames` and nothing else.
 import { createIssue, createProject } from "./api";

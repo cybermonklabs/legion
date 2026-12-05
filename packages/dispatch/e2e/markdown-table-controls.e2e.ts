@@ -1,6 +1,10 @@
 /** Real browser table frame controls over server-stored documents, comments, asks, handoffs,
  *  priorities, live agent turns, and Yjs rooms: proves column resize, sort, search and filter
- *  leave stored Markdown, versions and other readers unchanged. */
+ *  leave stored Markdown, versions and other readers unchanged.
+ *
+ *  @stack real the tables are drawn from the server's stored documents, comments, asks, handoffs,
+ *  priorities and live agent turns, and the rows read back the stored Markdown and versions, and
+ *  what another reader of the document's Yjs room draws, after the controls are used */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

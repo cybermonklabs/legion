@@ -1,12 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor";
-import { NodeSelection } from "@milkdown/kit/prose/state";
+import { NodeSelection, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-import * as Y from "yjs";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";

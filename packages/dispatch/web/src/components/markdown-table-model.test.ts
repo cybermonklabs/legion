@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { ProseMirrorNode } from "@legion/proof-editor/testing";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { createElement } from "react";
 
 import {

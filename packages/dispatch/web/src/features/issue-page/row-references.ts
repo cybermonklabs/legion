@@ -466,6 +466,17 @@ function nameReference(
   element.setAttribute("aria-label", label);
 }
 
+/** Each text node under `root` that `keep` takes, in document order, gathered whole before a pass
+ *  edits any: an edit made while the walk runs would move the walker. */
+export function textNodesUnder(root: HTMLElement, keep: (text: Text) => boolean): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node instanceof Text && keep(node)) texts.push(node);
+  }
+  return texts;
+}
+
 /**
  * The row's own pass over words a reading painted into `root` (`RowText.tsx`): every reference
  * its text holds outside a link and outside code becomes a link to its target - a person, whom
@@ -497,18 +508,8 @@ export function linkRowReferences(
       nameReference(element, { reference, route, written }, naming, issue);
     }
   }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}], ${TABLE_FRAME_CONTROLS}`) ==
-        null
-    ) {
-      texts.push(node);
-    }
-  }
-  for (const text of texts) {
+  const outside = `a, code, pre, [${ROW_REFERENCE}], ${TABLE_FRAME_CONTROLS}`;
+  for (const text of textNodesUnder(root, (node) => node.parentElement?.closest(outside) == null)) {
     const value = text.data;
     const found = rowReferences(value, issues, ambiguous);
     if (found.length === 0) continue;

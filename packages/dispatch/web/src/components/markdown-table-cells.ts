@@ -1,4 +1,4 @@
-import type { Mark, Node as ProseMirrorNode } from "prosemirror-model";
+import type { Mark, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import { buildDispatchReference, nodeRouteFromHref } from "../features/refs/routes";
 import { readTextReferences } from "../features/refs/text-references";

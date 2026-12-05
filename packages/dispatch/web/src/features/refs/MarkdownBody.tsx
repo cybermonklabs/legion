@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";

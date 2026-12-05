@@ -39,6 +39,7 @@ import {
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
+  textNodesUnder,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -310,7 +311,6 @@ function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
   const first = useRef(true);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
   useLayoutEffect(() => {
     if (first.current) {
       first.current = false;
@@ -345,17 +345,10 @@ export function withoutDirectiveLines(text: string): string {
  *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
  *  twice. */
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodesUnder(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;

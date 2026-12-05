@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
+import { DOMSerializer, type ProseMirrorNode } from "@legion/proof-editor/testing";
 import { render } from "@testing-library/react";
-import { DOMSerializer, type Node as ProseMirrorNode } from "prosemirror-model";
 import { createElement } from "react";
 
 import {

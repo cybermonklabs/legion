@@ -1,5 +1,5 @@
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import {
   absoluteAddresses,

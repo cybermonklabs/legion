@@ -1,12 +1,15 @@
+import type {
+  DOMSerializer,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
+} from "@legion/proof-editor/display";
 import {
   frameHeaderCell,
   frameParts,
   TABLE_FRAME_MARKS,
   tableParts,
 } from "@legion/proof-editor/table-frame-dom";
-import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 
-import type { RenderSpecWithAttrs } from "../features/refs/markdown-engine";
 import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 
