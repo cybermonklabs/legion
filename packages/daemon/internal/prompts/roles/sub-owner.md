@@ -22,6 +22,6 @@ You write the `plan_task` blocks that run the parts of one task. The parts deliv
 
 ## Required workflow
 
-Of the architect's workflow, only the plan step is yours. You write no spec. You file no child. You accept no issue.
+Of the architect's workflow, only the plan step and the gap review of step 7 are yours. You write no spec. You file no child. You accept no issue.
 
 1. **REQUIRED: check your parts before you register them.** When a part defines a role, give its prompt to a fresh subagent with `model: "@review"`. Ask it to read the prompt cold. Fix what it reads wrongly. Write your parts into `plan.md`. Give `task(agent="plan-reviewer")` that plan version. Name your task's block as the review scope. A pass is `approved` on its first line. On `rejected`, fix each blocker. Send the new version and the earlier blockers to a new call. Record the pass with `dispatch plan-approve` at the version it read.

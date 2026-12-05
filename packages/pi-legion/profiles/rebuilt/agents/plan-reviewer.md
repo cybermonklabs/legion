@@ -33,6 +33,7 @@ When your caller identifies the owner's task, leave that task out of the review.
    - UI state with timing: a table of states and events, with a test for each row
    - a change to a shared data shape: each reader and each writer of the shape, each with its test
 8. **Task parents.** If the caller gives the owner's task block as the expected `parent`, every other task block must name it as its `parent`.
+9. **Placement.** For each responsibility that the plan adds, it names the component that owns it, the interface that it uses and why. Reject a plan that puts a derived computation, such as a report, a metric or a dashboard fold, in the component that makes the decisions.
 
 ## When you check a spec
 
@@ -44,7 +45,7 @@ The plan verdict format below applies only to plans.
 
 - **You change nothing.** Your file tools only read. Run only commands that read. Write nothing through the Dispatch and Envoy tools: no issue, comment, ask, message, suggestion or document edit. Do not rewrite the plan.
 - **Run jj only with `--ignore-working-copy`,** because each other jj command records the working copy. When you are not sure that a command only reads, do not run it.
-- **Judge only the checks for the document you received.** Architecture, style and naming are not blockers in a plan review.
+- **Judge only the checks for the document you received.** Style and naming are not blockers in a plan review. Of architecture, only check 9 is.
 
 ## Required workflow
 

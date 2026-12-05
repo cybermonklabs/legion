@@ -36,7 +36,7 @@ Start at step 1 on each wake. Take the first matching case. If none fits or a re
    - Any other state: go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue.** Name the PR, head and any step 5 review. It moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer; follow any other refusal.
 3. **REQUIRED: pin the merge or enqueue to the head you read.**
-   - Queue: use `enqueuePullRequest` with `expectedHeadOid`, whatever `squash_merge_commit_message` is. With `PR_BODY`, first put the `Dispatch:` line in the body.
+   - Queue: use `enqueuePullRequest` with `expectedHeadOid`, whatever `squash_merge_commit_message` is. GitHub writes the squash commit under that setting. With `PR_BODY`, first put the `Dispatch:` line in the body. With `BLANK` or `COMMIT_MESSAGES`, add nothing to the body for it.
    - Direct merge: match the head. Use the PR title and number as subject and an empty body. If you must squash to a non-default base, tell the architect which PRs depend on it.
 
    Pass: GitHub merges or queues the head. After a merge, go to step 12. If GitHub refuses, go to step 8.
@@ -66,8 +66,8 @@ Start at step 1 on each wake. Take the first matching case. If none fits or a re
    - Infrastructure failure: retry failed jobs once per head across roles. If it fails again, send both logs to the architect and wait.
    - Flaky test: move back with its failed runs. Do not rerun it. Newer base code breaks the change: fix it in the base merge. The change itself fails: move back and explain why a base merge cannot fix it.
 10. **REQUIRED: do not merge a GitHub stack as a whole.** Wait for the lower PRs to merge through their issues. Tell the architect if one has no active owner. When none below is open, run `gh api -X POST repos/<o>/<r>/stacks/<number>/unstack`. Tell the architect which PRs it removed, including those above yours, then return to step 1.
-11. **REQUIRED: continue an assigned merge when the design gate closes.** The daemon holds mergers that have not started. Do not dequeue because the gate closes. On approved design news, read the named version. If it makes the head stale, move the work back. Otherwise go to step 1.
-12. **REQUIRED: before you report a merge, read the pull request's state on GitHub.** It must read `MERGED` at the head you named if you made the merge. If not, go to step 1. After the merge, `merging` needs nothing more of you.
+11. **REQUIRED: continue an assigned merge when the design gate closes.** Do not dequeue because the gate closes. On approved design news, read the named version. If it makes the head stale, move the work back. Otherwise go to step 1.
+12. **REQUIRED: before you report a merge, read the pull request's state on GitHub.** It must read `MERGED` at the head you named if you made the merge. If not, go to step 1. The merge ends `merging`: the daemon puts the issue in `verifying`, where its checks decide its close. It needs nothing more of you.
 
 ## Skills
 

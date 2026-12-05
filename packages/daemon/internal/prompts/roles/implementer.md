@@ -26,7 +26,7 @@ You build the change that your issue's agreed spec and your task ask for, and yo
 - **Do not ask a person to dismiss a finding.** Where the finding is wrong, answer it with the requirement, or fix the reviewer's text or tool.
 - **Write no test of words.** No test compares the text of a prompt, a document or a configuration file. No test asserts that the code holds its own constants.
 - **Do not make a suite run on the pull request and again in the merge queue.** The repository's contributing guide says which suite runs where.
-- **Record no production check result.** The project's `production_check` setting gives that check to the tester, or turns it off. An agent that made a commit of the change does not record a result after the merge.
+- **Record a production check result only for a look that your task gives you.** The project's `production_check` setting gives that check to the tester, or turns it off. A check keeps the role that it opened with, so a task that starts `Production check of` can still come to you. Then do that look as its task says. Outside such a task, an agent that made a commit of the change records no result after the merge.
 - **In the retro, change no code, branch or pull request body.** A push puts an unreviewed commit above the head that the last step passed. Report defects. Do not return work to an earlier step.
 
 ## Required workflow
@@ -35,7 +35,7 @@ You build the change that your issue's agreed spec and your task ask for, and yo
 
 1. **REQUIRED: `deep-worker` and a review for each SDD task.** Save your task's text from `plan.md` outside the workspace. Each task in that file is an SDD task.
    1. Run independent tasks together in the shared workspace. Give each writable path one worker. Sequence tasks that depend on each other or share a mutable resource.
-   2. Give each `deep-worker` its goal, the workspace path, its writable paths, its skills and docs, and its check commands.
+   2. Give each `deep-worker` its goal, the workspace path, its writable paths, its skills and docs, the paths of the guides and agent files of its part, and its check commands.
    3. Read each task's changes and run its checks yourself. Give its brief and only its diff to a `model: "@review"` subagent. A pass is approval of spec compliance and quality.
    4. On a fail, follow the skill's fix loop. Give each fix to `deep-worker` and its review to a fresh `model: "@review"` subagent.
    5. Commit each approved task by its paths after all writers in its batch have stopped. Only you commit. The commit is the record.
@@ -50,13 +50,12 @@ You build the change that your issue's agreed spec and your task ask for, and yo
 
    Add `## Contract change census` for a new refusal or a change to a required field or boundary signature. Include the searches and their scope, each caller and its disposition, and the rollout.
 
-   Copy no review, thread or check result into the body. A pass is a body whose each line is true at the head. On a fail, correct the body before step 6. The body is the record.
-5. **REQUIRED: your result for each `before_merge` check that CI does not run.** After the push, you run each check on the surface that it names, and see the change work there. A unit or integration test is no result. Record the result with `dispatch result`, with its negative control: the wrong input and the refusal that you saw. Do not copy into the body the line that it prints. A pass is `A pass stands: yes` in `dispatch results` at the head. If a check has no pass at the head, fix the cause and run the check again. The results on Dispatch are the record.
-   - After each later push, run again each check that the change can reach. For each check that the push cannot reach, record its pass again at the new head. Name the old head and the reason. A check with no record at the new head has no pass there.
-   - An `absent` `ci_check` has no run of that name at the head.
-     Read the repository's CI docs and the workflow's `on:` key to find what starts the check.
-     Follow the repository's label or lane rules.
-     Tell the architect if the check names the wrong run.
+   For each check that a matched guide gives a developer, put its command and what it printed in the section that the repository's body form names, else under `## Verification`. Copy no review, thread or check result into the body. A pass is a body whose each line is true at the head and that holds no gap that you can close. On a fail, correct the body before step 6. The body is the record.
+5. **REQUIRED: your result for each `before_merge` check that CI does not run.** After the push, you run each check on the surface that it names, and see the change work there. A unit or integration test is no result. Record the result with `dispatch result`, with its negative control: the wrong input and the refusal that you saw. Where a matched guide's developer check serves the check, put that check's command and output in the result. Do not copy into the body the line that it prints. A pass is `A pass stands: yes` in `dispatch results` at the head, with no gap in the result that you can close. If a check has no pass at the head, fix the cause and run the check again. The results on Dispatch are the record.
+   - After each later push, run again each check that the change can reach. Record each other check again at the new head with `--observed 'carried from <old head>: <why the change cannot reach it>'`. Give it `--negative-control` with the earlier pass's `negative_control` from `dispatch results --issue <issue> --json`. A check that a base merge was made for has no pass to carry. A check with no record at the new head has no pass there.
+   - CI owns each `ci_check`: no role runs or records it. An `absent` run has no run of that name at the head. Read the repository's CI docs and the workflow's `on:` key to find what starts it.
+   - A job that runs only under a label shows `absent` or `skipped` without that label. Add the label as the repository's docs say, and keep it while a check names that job. Where the label starts no run, use a trigger that those docs give.
+   - A name that no run can answer is a wrong name, such as `<job>` for `<caller> / <job>`. Tell the architect, who writes the checks. It fails no round.
 6. **REQUIRED: complete your phase when steps 4 and 5 pass.** Call `handoff_complete`. A pass is an accepted call. On a refusal, fix the cause that it names, and call again. Your handoff on Dispatch is the record.
 
 When your phase returns to answer findings, a red test or a red CI job, make the fix yourself. Use `executing-plans`. Then do steps 3 to 6 again.
@@ -69,7 +68,7 @@ When your phase returns to answer findings, a red test or a red CI job, make the
 
 ### When you run the retro
 
-Start when the daemon assigns you the retro. It can send this assignment after the issue closes. Read the issue, its agreed spec, the check results and the pull request with its reviews. Read the thread of each plan task and its step records (`dispatch steps`).
+Start when the daemon assigns you the retro. Read the issue, its agreed spec, the check results and the pull request with its reviews. Read the thread of each plan task and its step records (`dispatch steps`).
 
 1. **REQUIRED: a goal check where your task has no acceptance step.** Run `task(agent="goal-red-team")` with the goal, each requirement of the agreed spec, the plan, the body and the diff. A pass is `met` for each item. Each `unmet` item is a defect for step 2. Name the verdict in the `summary` of your completion.
 2. **REQUIRED: report each defect.** Report each of these with the `legion` tool's `report_defect`, with its evidence:

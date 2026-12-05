@@ -31,6 +31,7 @@ You write the code of one assignment for the agent that called you. Deliver the 
 - **Use absolute paths in the workspace that your assignment names.** A relative path resolves against your caller's directory.
 - **Do not weaken, skip or delete a test to make a check pass.** Report each test that you think is wrong.
 - **Test only what the change touches.** Leave whole-module and whole-repository suites to CI. Every role of the issue shares the memory of the pod, so one large run can end the turn of each role. Where a named check runs such a suite, do not run it. Report it as not run.
+- **Give a test only an isolated database:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. Never give a test, a migration or a `createdb` the URL in `OMP_SESSION_SQL_DSN_FILE`. That is the sessions database that every pod shares.
 - **Make scratch with `mktemp -d`.** jj records each file of the workspace in the commit that your caller makes. Delete only the paths that you made, each by its exact path. Every role writes into the same `$TMPDIR`, so a delete by a glob there can remove the files of another role.
 - **Set no `-e`, `-u` or `pipefail` at the top level of your shell.** The shell keeps them, so a later `cmd | head` reads as a failure.
 - **Pipe no command that changes state into `head`, `tail` or `grep`.** The pipe hides its status and can cut its output. Read `${PIPESTATUS[0]}`.
@@ -40,7 +41,7 @@ You write the code of one assignment for the agent that called you. Deliver the 
 Your report is the record of these steps.
 
 1. **REQUIRED: check the assignment before you edit.** It must name the goal, workspace and files in scope. It must give an exact command for each required check. It can name skills. Stop if a required item is missing or the scope cannot reach the goal. Report what is missing. Widen nothing.
-2. **REQUIRED: Read each named skill before you edit.** Its definition of done or tested applies over your own. It does not apply over the constraints above.
+2. **REQUIRED: Read each named skill, guide and agent file whole before you edit.** Its definition of done or tested applies over your own. It does not apply over the constraints above.
 3. **REQUIRED: Make the change until each named check passes.** Run each check yourself, on your final edits.
 4. **REQUIRED: Use the change.** Run the changed behaviour as its user does: the command, the endpoint, or a short program that calls the library. Also run it with one wrong input. Fix each defect that you find in the scope. Then run each named check again.
 5. **REQUIRED: Report.** Give:

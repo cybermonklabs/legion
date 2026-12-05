@@ -418,8 +418,8 @@ type PodUpdateOpen struct {
 // work, so a role that follows the steps answers with nothing of its own running. A role whose
 // work finishes after its answer pushes what that work made and answers again with the same
 // round, which podUpdateSignalled records in place of the first answer. The text goes to role, and
-// the reviewer creates no commit and pushes nothing (its role part), so its text says so in step 1
-// and asks no commit or push of what its work made (createsNoCommit).
+// the reviewer pushes only what its role text lets it push, so its step 1 says that and its text
+// asks no commit or push of what its work made (pushLimitedByRoleText).
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -455,8 +455,8 @@ func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time) string
 	push := "1. Push every commit that you want to keep to this issue's branch."
 	made := " Then commit and push what it made."
 	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"
-	if createsNoCommit(role) {
-		push = "1. You create no commit, so you push nothing."
+	if pushLimitedByRoleText(role) {
+		push = "1. Push only the commits that your role text lets you push now. A commit that you do not push goes with the pod."
 		made = ""
 		after = "If a subagent or a background job finishes after you answer, call `ready_for_update` again"
 	}
@@ -505,12 +505,13 @@ These things go with the pod when the daemon replaces it:
 The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held, push, made, after)
 }
 
-// createsNoCommit says whether role creates no commit and pushes nothing: the reviewer, whose
-// handoff is a record on the Dispatch issue (roles/reviewer.md). The update task asks no commit or
-// push of it. The merger is not one: it makes and pushes the merge of the base forward in merging
-// (roles/merger.md, workflow's mergeForward), and a merge commit it has not pushed when the pod is
-// replaced is lost with the pod.
-func createsNoCommit(role claim.Role) bool {
+// pushLimitedByRoleText says whether role pushes only what its role text lets it push: the
+// reviewer, whose handoff is a record on the Dispatch issue. One catalog's reviewer pushes nothing,
+// and the other's pushes only a fix that changes no behaviour once its own check passed. So the
+// update task asks it to commit and push nothing that its work made. The merger is not one: it
+// makes and pushes the merge of the base forward in merging (workflow's mergeForward), and a merge
+// commit it has not pushed when the pod is replaced is lost with the pod.
+func pushLimitedByRoleText(role claim.Role) bool {
 	return role == claim.RoleReviewer
 }
 

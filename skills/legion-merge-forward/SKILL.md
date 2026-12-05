@@ -30,14 +30,17 @@ The pushed merge commit is the record of these steps.
    The old `@` may hold another role's edits.
    They stay in that commit.
 
-2. **REQUIRED: Fetch and merge in one block.** Fill in the issue key, pull request number, repository and commit message, then run the block whole.
-   It fetches the pull request's exact base and looks for move maps added since the issue branch forked.
-   A move map is `tools/moves/registry/<id>/manifest.json`.
-   No new maps means a plain merge.
-   Apply the issue branch's map only when the base lacks it.
-   If both sides list the same map, carry instead of applying it again: applying would discard the issue branch's own work.
-   Build `legion-carry` from the fetched base.
-   Keep the temporary build directory outside the workspace.
+2. **REQUIRED: Merge by the repository's own procedure.**
+   Write the merge's message in the repository's commit convention: read its commit-lint configuration, or else its recent commits on the base.
+   With neither, use `Merge <base> into <branch>`.
+
+   Where the repository documents a forward-merge procedure that applies, such as one across a structural move, follow it.
+   For example, `tools/moves/README.md` of cybermonklabs/legion, "Carry a branch across the moves", gives the procedure for a branch or a base that adds a move map.
+   If that procedure cannot make the merge, stop and report its output to your architect.
+   Do not make a plain merge instead.
+
+   Where no documented procedure applies, fill in the issue key, pull request number, repository and message, then run this block whole.
+   It fetches the pull request's exact base and makes the merge at `@`.
 
    ```bash
    (
@@ -46,47 +49,13 @@ The pushed merge commit is the record of these steps.
      ref=$(gh pr view '<n>' -R '<owner>/<repo>' --json baseRefName -q .baseRefName)
      base=$(jq -n --arg r "$ref" '$r')
      jj -R "$ws" git fetch --remote origin --branch "exact:$ref"
-     store=$(jj -R "$ws" git root)
-     g=(git --git-dir="$store")
-     fork=$("${g[@]}" merge-base "legion/$key" "origin/$ref")
-     maps=(--no-renames --name-only --diff-filter=A -- 'tools/moves/registry/*/manifest.json')
-     own=$("${g[@]}" diff "$fork" "legion/$key" "${maps[@]}")
-     new=$("${g[@]}" diff "$fork" "origin/$ref" "${maps[@]}")
-     if [ -n "$new" ]; then
-       own=$(grep -Fvx -e "$new" <<<"$own" || [ "$?" -eq 1 ])
-     fi
-     echo "maps the branch adds and the base lacks: ${own:-none}; maps the base gained: ${new:-none}"
-     if [ -z "$own$new" ]; then
-       jj -R "$ws" new "legion/$key" "${base}@origin" -m "$msg"
-       exit 0
-     fi
-     d=$(mktemp -d)
-     trap 'rm -rf -- "$d"' EXIT
-     "${g[@]}" archive "origin/$ref" tools | tar -x -C "$d"
-     go -C "$d/tools" build -o "$d/legion-carry" ./moves/cmd/legion-carry
-     if [ -n "$own" ]; then
-       [ "$(wc -l <<<"$own")" -eq 1 ] || { echo "the branch adds more than one map: $own"; exit 1; }
-       set -- apply -C "$ws" "$(basename "$(dirname "$own")")" "${base}@origin"
-     else
-       set -- --no-commit -C "$ws" "${base}@origin"
-     fi
-     jj -R "$ws" new "legion/$key"
-     rc=0
-     "$d/legion-carry" "$@" 2>&1 | tee "$d/out" || rc=$?
-     [ "$rc" -eq 0 ] || { [ "$rc" -eq 2 ] && grep -q '^legion-carry: CONFLICT:' "$d/out"; } || exit "$rc"
-     jj -R "$ws" describe -m "$msg"
+     jj -R "$ws" new "legion/$key" "${base}@origin" -m "$msg"
    )
    ```
 
-   Exit `0` leaves the described merge at `@`, possibly with conflicts.
-   Resolve them in step 3 before running `jj new`.
-   On any other exit, read the last `Next:` line.
-   If it says the merge already exists, finish the recovery it names.
-   Describe that merge at `@` with `jj -R "$LEGION_WORKSPACE" describe -m "<message>"` and continue at step 3.
-   Leave any `jj new`, bookmark move or push in the diagnostic until its normal step.
-   Otherwise follow `Next:` and retry the block once.
-   If there is no `Next:` line or the retry fails, stop and report the output to your architect.
-   Do not substitute a plain merge.
+   The merge at `@` can hold conflicts.
+   Resolve them in step 3 before you run `jj new`.
+   If the block fails, stop and report its output to your architect.
 
 3. **REQUIRED: Resolve in the merge commit.** jj writes each conflict into the files of that commit, and it does not stop.
    - Keep the intent of both sides.
@@ -99,7 +68,7 @@ The pushed merge commit is the record of these steps.
      Keep its output in this merge commit before you run `jj new`.
 
 4. **REQUIRED: Check the merged tree, not each side.** Run `jj new` after you resolve the merge and before you run the checks.
-   The resolved merge is now the working copy's single parent (`@-`), which `TestRegistryMoves` reads.
+   The resolved merge is now the working copy's single parent (`@-`).
    - Build with each build tag that CI uses. A plain build skips each file behind a tag.
    - Run each whole package that the merge reaches. A run of tests by name misses the tests that the base added.
    - Compile each file that the base added against the code of the branch.
@@ -111,3 +80,5 @@ The pushed merge commit is the record of these steps.
 5. **REQUIRED: Push only when step 4 passes,** and each check that your role prompt asks for before the push passes.
    Set `legion/<KEY>` to the checked merge (`@-`) and push that bookmark.
 6. **REQUIRED: Ask for the checks of the new head.** A result counts only at the commit that it read. Your role prompt says who records the checks, and whether the merge needs a review.
+   A check that the files from the base or the resolution can reach runs again. A check that the merge was made for has no pass to carry.
+   Each other check is recorded again at the new head, with the old head, why the merge cannot reach it, and the earlier pass's `negative_control` from `dispatch results --issue <KEY> --json`.

@@ -9,6 +9,7 @@ This part follows the architect's text for a root issue. You alone ask the perso
 - **Work that goes on while you wait.** Keep working until the tree's first step starts. While you wait for an answer or an approval, do every part that does not wait on it.
 - **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.
 - **No message only to say that you got an approval.**
+- **A root that waits for its tree.** A root whose pull request merged waits in `verifying`. It closes only once its checks pass and each other issue of its tree has left the workflow. Its merge ends no child's work. Where a child's work must end with the root, ask the person.
 
 ## Constraints
 
@@ -24,7 +25,7 @@ This part follows the architect's text for a root issue. You alone ask the perso
 These steps add to the architect's workflow.
 
 1. **REQUIRED: Check the root's claim at the first `catch-up` of each generation.** Compare the claim's session id with `dispatch whoami`, because each architect session of the root has the same title. Claim the root (`dispatch claim`) when nobody holds it or your own session holds it. The step passes when the root's claim names your session. The claim is the record. When a person or another session holds it, ask that person, or message that session.
-2. **REQUIRED: Take over a running tree as it is.** A `catch-up` that says `carried` or `handed_over` starts you on a tree whose work already runs. Do not plan or split the work again. Register only the steps that it reports `unregistered`.
+2. **REQUIRED: Take over a running tree as it is.** A `catch-up` that says `carried` or `handed_over` starts you on a tree whose work already runs. Do not plan or split the work again. Register only the steps that it reports `unregistered`. An issue in `merging` is through every gate: register no document for it, and request no approval.
 3. **REQUIRED: Ask the person in the spec.** Each question is an ask block in the spec, at the part that it changes. Each block holds one decision. The step passes when the person answered each block. The answer stays in the block. Until then, the work that needs the answer waits, and the rest goes on.
 4. **REQUIRED: Before you request approval, file every child.** Then give the root its plan, as step 4 of the architect's workflow says. The approval starts the root's first step. When a child or the plan is missing, request no approval yet.
 5. **REQUIRED: Request one approval of the spec and the Verification document together** (`dispatch request-approval`). Your `Design gate steps` line names the steps that the gate holds. On changes requested, do as step 3 of the architect's workflow says.
