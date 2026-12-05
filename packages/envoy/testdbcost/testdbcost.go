@@ -14,7 +14,8 @@
 // The lines go to the directory DATABASE_COST_DIR names, else to go-test-events/database-cost
 // under RUNNER_TEMP, else nowhere: with neither set, Start returns a nil span, End does nothing,
 // and the package writes no file. It reads the two variables at each Start, ServerReading and
-// reported migration, so a test's t.Setenv moves its lines. Each binary's lines go to
+// reported migration, so a test's t.Setenv moves its lines, and Divert moves them while a test runs
+// and copies them back into the record at its end. Each binary's lines go to
 // <dir>/<exec row>-<pid>.jsonl, where the exec row is GO_CPU_PARENT, the id of the wrapper's row
 // that go-cpu-exec.py gives a test binary, or "none".
 // Each line is appended with one write(2) of the whole line, so lines that processes append to one
@@ -146,6 +147,37 @@ func Migration(t testing.TB, database string, version int64, name string, fn fun
 	return err
 }
 
+// Divert has the lines this process writes from now to t's end go to a directory of t's own, which
+// it returns, and at t's end appends every line written there to the file of its name in the
+// directory the lines went to before, so the record keeps them. A test that checks the spans its
+// helpers record reads them there apart from the binary's other lines; a t.Setenv of
+// DATABASE_COST_DIR alone would take out of the record every line the binary wrote while the test
+// ran: the create and migrate of a shared template the test was the first of its binary to need, a
+// template a helper built inside it, a background drop that ended meanwhile. storetest's
+// TestTheHarnessRecordsASpanForEachDatabaseItMakes, the daemon store's
+// TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork and testdb's
+// TestTheHelpersRecordASpanForEachDatabaseTheyMakeAndDrop divert so.
+//
+// The copy runs once t's DATABASE_COST_DIR is restored, holding the lock this process's appends
+// take, so no line of the process falls inside it, and appends each file whole, in its order. With
+// no directory set before the divert, the lines were going nowhere, and it copies nothing. A span
+// that started before the divert ends in the directory it started under; one that starts within it
+// and ends after t's cleanups is lost with t's directory. Like t.Setenv, it is not for a parallel
+// test.
+func Divert(t testing.TB) (dir string) {
+	before := directory()
+	dir = t.TempDir()
+	// Registered before t.Setenv's restore, so it runs after it, and before the removal of dir,
+	// which t.TempDir registered: a span started from then on writes under before, not into dir.
+	t.Cleanup(func() {
+		if before != "" {
+			copyLines(dir, before)
+		}
+	})
+	t.Setenv("DATABASE_COST_DIR", dir)
+	return dir
+}
+
 // directory is where the lines go: DATABASE_COST_DIR, else go-test-events/database-cost under
 // RUNNER_TEMP, else "", which records nothing.
 func directory() string {
@@ -213,7 +245,14 @@ func record(dir string, toParent bool, e entry) {
 	if toParent {
 		file = e.PPID
 	}
-	if err := appendLine(dir, e.ExecRow+"-"+strconv.Itoa(file)+".jsonl", e); err != nil && dropped.CompareAndSwap(false, true) {
+	if err := appendLine(dir, e.ExecRow+"-"+strconv.Itoa(file)+".jsonl", e); err != nil {
+		drop(err)
+	}
+}
+
+// drop says on standard error that a line was not written, and why, the first time of the process.
+func drop(err error) {
+	if dropped.CompareAndSwap(false, true) {
 		fmt.Fprintf(os.Stderr, "testdbcost: a span line was not written, and this process writes no more of these notes: %v\n", err)
 	}
 }
@@ -227,6 +266,37 @@ func appendLine(dir, name string, e entry) error {
 	line = append(line, '\n')
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	return appendFile(dir, name, line)
+}
+
+// copyLines appends each file of from to the file of its name in to, whole and in its order, with
+// one write(2) each, holding writeMu. A file it cannot read or append is not copied, and is said
+// as record says a line it cannot write.
+func copyLines(from, to string) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		drop(err)
+		return
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(from, entry.Name()))
+		if err == nil && len(data) > 0 {
+			err = appendFile(to, entry.Name(), data)
+		}
+		if err != nil {
+			drop(err)
+		}
+	}
+}
+
+// appendFile appends data to the file name in dir, which it makes, with one write(2). The caller
+// holds writeMu.
+func appendFile(dir, name string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -234,7 +304,7 @@ func appendLine(dir, name string, e entry) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(line)
+	_, err = f.Write(data)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

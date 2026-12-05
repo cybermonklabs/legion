@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // spanLines is every line the recorder of a test binary wrote under dir (testdbcost's files,
@@ -57,9 +59,9 @@ func spanOf(lines []map[string]any, kind, key, db string) (line, attrs map[strin
 // names no test, since the database's create names it; and migrateThrough's run of the migrations
 // up to a version as one migrate span of its test on that database.
 func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
-	// Not parallel: t.Setenv moves the process's span lines into this test's directory.
-	dir := t.TempDir()
-	t.Setenv("DATABASE_COST_DIR", dir)
+	// Not parallel: testdbcost.Divert moves the process's span lines into this test's directory with
+	// t.Setenv, and copies them into the binary's record at the test's end.
+	dir := testdbcost.Divert(t)
 	var database string
 	t.Run("emptyStore", func(t *testing.T) {
 		store := emptyStore(t)

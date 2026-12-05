@@ -1368,7 +1368,11 @@ through `packages/envoy/migrationtime`, whose package-level observer is nil in p
 atomic load and nil check, zero allocations, no statement sent); when `DATABASE_COST_DIR` (or
 `RUNNER_TEMP`, writing to `$RUNNER_TEMP/go-test-events/database-cost`) is set, `testdbcost`'s
 `init` installs the observer and writes one `<GO_CPU_PARENT or none>-<pid>.jsonl` file per test
-binary. With neither variable set, `testdbcost` writes nothing and records no observer. Each
+binary. With neither variable set, `testdbcost` writes nothing and records no observer. A test
+that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of
+`DATABASE_COST_DIR` alone: Divert gives the test a directory of its own and, when the test ends,
+appends what was written there to the binary's file, so a shared template the test happened to make
+first stays in the record. Each
 module's `internal/textcheck` inventories (`TestEveryCreatedDatabaseIsRecorded`,
 `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`,
 `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and in Envoy

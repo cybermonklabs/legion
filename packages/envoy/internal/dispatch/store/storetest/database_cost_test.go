@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // spanLines is every line the recorder of a test binary wrote under dir (testdbcost's files,
@@ -83,9 +84,9 @@ const spansTemplateKey = "the spans' template (TestTheHarnessRecordsASpanForEach
 // The spans of a test's own database name the test; those of a template, which no test owns, name
 // none.
 func TestTheHarnessRecordsASpanForEachDatabaseItMakes(t *testing.T) {
-	// Not parallel: t.Setenv moves the process's span lines into this test's directory.
-	dir := t.TempDir()
-	t.Setenv("DATABASE_COST_DIR", dir)
+	// Not parallel: testdbcost.Divert moves the process's span lines into this test's directory with
+	// t.Setenv, and copies them into the binary's record at the test's end.
+	dir := testdbcost.Divert(t)
 	empty := databaseOf(t, Empty(t))
 	clone := Open(t).Pool.Config().ConnConfig.Database
 	const waited = 200 * time.Millisecond

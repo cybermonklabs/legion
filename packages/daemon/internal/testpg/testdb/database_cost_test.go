@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // spanLines is every line the recorder of a test binary wrote under dir (testdbcost's files,
@@ -74,12 +76,12 @@ func databaseOf(t testing.TB, databaseURL string) string {
 // background drop of a clone, which no test waits for, name none. Each drop names how many forced
 // drops it sent.
 func TestTheHelpersRecordASpanForEachDatabaseTheyMakeAndDrop(t *testing.T) {
-	// Not parallel: t.Setenv moves the process's span lines into this test's directory.
+	// Not parallel: testdbcost.Divert moves the process's span lines into this test's directory with
+	// t.Setenv, and copies them into the binary's record at the test's end.
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		t.Skip(SkipMessage)
 	}
-	dir := t.TempDir()
-	t.Setenv("DATABASE_COST_DIR", dir)
+	dir := testdbcost.Divert(t)
 	var own string
 	t.Run("Database", func(t *testing.T) {
 		own = databaseOf(t, Database(t, "legion_testdb_spans"))

@@ -265,6 +265,77 @@ func TestTheLinesGoUnderRunnerTempWhenNoDirectoryIsNamed(t *testing.T) {
 	}
 }
 
+// Divert has a test's lines go to a directory of its own, where the test reads them, and at the
+// test's end appends them to the file they would have gone to, whole and in their order, after the
+// line written there before the divert and before the one written once DATABASE_COST_DIR is back.
+// With no directory set before the divert, its end writes nothing, in the working directory or
+// anywhere, and the lines go nowhere again.
+func TestADivertedTestsLinesJoinTheRecordAtItsEnd(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir.
+	const payload = 32 << 10
+	t.Run("into a directory", func(t *testing.T) {
+		recorded, file := recordIn(t)
+		Start(t, "create", "before").End(nil)
+		var diverting string
+		t.Run("diverting", func(t *testing.T) {
+			diverting = t.Name()
+			dir := Divert(t)
+			for n := range 3 {
+				Start(t, "seed", "diverted", Int("n", n), String("payload", strings.Repeat(string(rune('a'+n)), payload))).End(nil)
+			}
+			if lines := readLines(t, filepath.Join(dir, filepath.Base(file))); len(lines) != 3 {
+				t.Errorf("the diverted directory's file holds %d lines, want the 3 the test wrote", len(lines))
+			}
+			if lines := readLines(t, file); len(lines) != 1 {
+				t.Errorf("%s holds %d lines while the test diverts, want only the one written before", file, len(lines))
+			}
+		})
+		Start(t, "drop", "after").End(nil)
+
+		if names := filesIn(t, recorded); !slices.Equal(names, []string{filepath.Base(file)}) {
+			t.Fatalf("the directory holds %v, want the one file %s", names, filepath.Base(file))
+		}
+		lines := readLines(t, file)
+		if len(lines) != 5 {
+			t.Fatalf("%s holds %d lines, want the one written before the divert, the 3 written in it and the one after", file, len(lines))
+		}
+		expectHeader(t, lines[0], t.Name(), "create", "before")
+		for n, line := range lines[1:4] {
+			expectHeader(t, line, diverting, "seed", "diverted")
+			attrs, _ := line["attrs"].(map[string]any)
+			if got := integer(t, "attrs.n", attrs["n"]); got != int64(n) {
+				t.Errorf("line %d of the divert is the line of span %d: the lines are out of their order", n, got)
+			}
+			if want := strings.Repeat(string(rune('a'+n)), payload); attrs["payload"] != want {
+				t.Errorf("line %d of the divert holds a payload of %d bytes that is not its own", n, len(fmt.Sprint(attrs["payload"])))
+			}
+		}
+		expectHeader(t, lines[4], t.Name(), "drop", "after")
+	})
+
+	t.Run("with no directory", func(t *testing.T) {
+		t.Setenv("DATABASE_COST_DIR", "")
+		t.Setenv("RUNNER_TEMP", "")
+		t.Setenv("GO_CPU_PARENT", row(os.Getppid()))
+		working := t.TempDir()
+		t.Chdir(working)
+		t.Run("diverting", func(t *testing.T) {
+			dir := Divert(t)
+			Start(t, "seed", "diverted").End(nil)
+			own := row(os.Getppid()) + "-" + strconv.Itoa(os.Getpid()) + ".jsonl"
+			if lines := readLines(t, filepath.Join(dir, own)); len(lines) != 1 {
+				t.Errorf("the diverted directory's file holds %d lines, want the one the test wrote", len(lines))
+			}
+		})
+		if dir := directory(); dir != "" {
+			t.Errorf("after the divert the lines go to %s, want nowhere again", dir)
+		}
+		if names := filesIn(t, working); len(names) != 0 {
+			t.Errorf("the end of a divert with no directory before it wrote %v in the working directory, want nothing", names)
+		}
+	})
+}
+
 // M1c: eight goroutines that end their spans at once leave eight whole lines, each with its own
 // payload of 32 KiB intact.
 func TestEightGoroutinesWriteEightWholeLines(t *testing.T) {
