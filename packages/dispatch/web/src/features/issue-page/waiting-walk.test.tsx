@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { inboxEntryThread } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -25,7 +26,7 @@ import type {
   IssueDecisions,
   IssueDetails,
   IssueReferences,
-  MyRepliesResponse,
+  MeInboxResponse,
 } from "../../api/types";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
@@ -33,11 +34,10 @@ import coverageBody from "../dashboard/fixtures/coverage.json";
 import decisionsBody from "../dashboard/fixtures/decisions.json";
 import handoffsBody from "../dashboard/fixtures/handoffs.json";
 import issueBody from "../dashboard/fixtures/issue.json";
-import myRepliesBody from "../dashboard/fixtures/my-replies.json";
+import meInboxUnreadBody from "../dashboard/fixtures/me-inbox-unread.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
-import { oneReadAnswer } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { presetPath } from "./issue-address";
@@ -69,7 +69,7 @@ interface Store {
   decisions: IssueDecisions;
   changes: Comment[];
   coverage: IssueCoverage;
-  replies: MyRepliesResponse;
+  replies: MeInboxResponse;
 }
 
 function fixtures(): Store {
@@ -79,7 +79,7 @@ function fixtures(): Store {
     coverage: coverageBody as unknown as IssueCoverage,
     decisions: decisionsBody as unknown as IssueDecisions,
     issue: issueBody as unknown as IssueDetails,
-    replies: myRepliesBody as unknown as MyRepliesResponse,
+    replies: meInboxUnreadBody as unknown as MeInboxResponse,
   });
 }
 
@@ -134,7 +134,7 @@ function nothing(): Store {
   const store = fixtures();
   store.asks = [];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, entries: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -172,9 +172,7 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "getMeInboxPage").mockImplementation(async () =>
-      oneReadAnswer(store.replies.rows ?? [])
-    ),
+    spyOn(api, "getMeInboxPage").mockImplementation(async () => store.replies),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -371,7 +369,9 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "thread":
       store.replies = {
         ...store.replies,
-        rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== item.id),
+        entries: (store.replies.entries ?? []).filter(
+          (entry) => inboxEntryThread(entry)?.thread_id !== item.id
+        ),
       };
       return refresh(client, meInboxKey);
     case "stale":

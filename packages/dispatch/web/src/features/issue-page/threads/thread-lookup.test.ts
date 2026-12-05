@@ -19,10 +19,10 @@ import message404Body from "./fixtures/message-404.json";
 import messageRootBody from "./fixtures/message-root.json";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
-// The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
+// The answers the server gave at the head the fixtures' README names (fixtures/README.md), and the ids it read them
 // by.
-const KEY = "PDFD720CB-1";
-const SECOND_KEY = "PDFD720CB-2";
+const KEY = "PC361E948-1";
+const SECOND_KEY = "PC361E948-2";
 const ASK = askBody as unknown as AskRead;
 const HEAD = commentHeadBody as unknown as CommentRead;
 const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentRead;
@@ -250,7 +250,7 @@ test("a comment reply with a quote is read once more by its reply_to, whose thre
   expect(recordOf(lookup)).toBe(QUOTE_REPLY_ID);
   expect(
     lookup.kind === "found" ? lookup.record.replies.map((reply) => reply.id.slice(0, 8)) : []
-  ).toEqual(["fa70efe5"]);
+  ).toEqual(["60c658ae"]);
   expect(reads.asked.comment).toEqual([QUOTE_REPLY_ID, REPLY_TO_ID]);
 });
 
@@ -263,7 +263,7 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
     ...QUOTE_REPLY.comment,
     answers: null,
     ask_id: ASK_ID,
-    created_at: "2026-11-26T11:38:07.000000Z",
+    created_at: "2026-12-05T04:45:51.000000Z",
     id: askQuoteId,
     reply_to: null,
   };
@@ -271,7 +271,7 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
     ...(ASK.replies?.[0] ?? QUOTE_REPLY.comment),
     answers: askQuoteId,
     ask_id: ASK_ID,
-    created_at: "2026-11-26T11:38:08.000000Z",
+    created_at: "2026-12-05T04:45:52.000000Z",
     id: followUpId,
     reply_to: null,
   };

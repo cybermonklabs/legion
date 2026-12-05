@@ -13,7 +13,6 @@ import type {
   IssueDecisions,
   IssueDetails,
   MeInboxResponse,
-  MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
@@ -88,7 +87,7 @@ export interface WaitingReads {
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
   /** The reader's unread threads of the issue (`GET /api/v1/me/inbox?issue=<KEY>&state=unread`). */
-  readonly replies: Pick<MeInboxResponse, "entries"> | Pick<MyRepliesResponse, "rows"> | undefined;
+  readonly replies: Pick<MeInboxResponse, "entries"> | undefined;
   /** The node states a read gives (R9), where one does. */
   readonly nodes?: readonly NodeStateRead[];
 }
@@ -258,12 +257,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const threads: WaitingItem[] =
     issue === undefined
       ? []
-      : (reads.replies === undefined
-          ? []
-          : "entries" in reads.replies
-            ? meInboxThreads(reads.replies)
-            : (reads.replies.rows ?? [])
-        )
+      : meInboxThreads(reads.replies)
           .filter((row) => !isDaemon(row.root_author, issue.project) && !asked.has(row.thread_id))
           .map((row) => ({ at: row.reply.created_at, id: row.thread_id, kind: "thread", row }));
 

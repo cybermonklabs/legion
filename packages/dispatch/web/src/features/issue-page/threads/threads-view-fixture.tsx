@@ -18,8 +18,6 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { MyReplyRow } from "../../../api/types";
-import { oneReadAnswer } from "../../inbox/inbox-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -31,16 +29,16 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
+import meInboxUnreadLimitBody from "./fixtures/me-inbox-unread-limit-200.json";
 import meStateBody from "./fixtures/me-state.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesLimitBody from "./fixtures/replies-limit-200.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 
 /** The seeded issue the fixtures were read from, and its project. */
-export const KEY = "PDFD720CB-1";
-export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
+export const KEY = "PC361E948-1";
+export const ISSUE = { ...issueDetails(), key: KEY, project: "PC361E948" };
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -89,10 +87,10 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     http.get("/api/v1/me/inbox", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {
         sent.limited += 1;
-        return Response.json(oneReadAnswer((repliesLimitBody.rows ?? []) as MyReplyRow[]));
+        return Response.json(meInboxUnreadLimitBody);
       }
       sent.unread += 1;
-      return Response.json(oneReadAnswer((repliesUnreadBody.rows ?? []) as MyReplyRow[]));
+      return Response.json(meInboxUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
     // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the

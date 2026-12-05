@@ -11,12 +11,7 @@
 import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 
 import type { EventPages } from "../../../api/event-feed";
-import type {
-  DispatchEvent,
-  MeInboxResponse,
-  MyRepliesResponse,
-  UserState,
-} from "../../../api/types";
+import type { DispatchEvent, MeInboxResponse, UserState } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { stateForIssue } from "../../issue/pins";
 import { isViewer } from "../../refs/actor";
@@ -35,7 +30,7 @@ export interface MarkReads {
   /** The reader's login. */
   readonly reader: string;
   /** The reader's unread threads of the issue, every one (`dashboardRepliesQuery`, R6). */
-  readonly replies: MeInboxResponse | MyRepliesResponse;
+  readonly replies: MeInboxResponse;
   /** The reader's state of each issue (`userStateQuery`). */
   readonly state: UserState;
   /** The events read (`threadEventsQuery`). */
@@ -81,9 +76,7 @@ export function recordMark(record: MarkedRecord, reads: MarkReads): string | und
   const { reader } = reads;
   const waitsOnReader = reads.issueOpen && record.waitsOn?.toLowerCase() === reader.toLowerCase();
   if (!waitsOnReader && record.threadWriters.some((writer) => isViewer(writer, reader))) {
-    const replyRows =
-      "entries" in reads.replies ? meInboxThreads(reads.replies) : (reads.replies.rows ?? []);
-    const row = replyRows.find((one) => one.thread_id === record.thread);
+    const row = meInboxThreads(reads.replies).find((one) => one.thread_id === record.thread);
     const through = row?.read_through;
     if (row === undefined || !row.unread || through === undefined) return undefined;
     const count = record.writes.filter(
