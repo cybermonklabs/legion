@@ -186,10 +186,12 @@ func (r *intakeRig) start() {
 }
 
 // startOn is start with now as the intake's clock rather than the rig's, and returns once the
-// take-over's callback has queued the settings read, which may not have run yet. The intake's
-// deferred calls (Intake.after) run on the rig's clock either way, and it retries a failed database
-// step after the rig's waits where a test set them (firstRetry, lastRetry), and NewIntake's
-// otherwise.
+// take-over's callback has run, after its Queue of the settings read, without waiting for that
+// read: TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinutes locks
+// legion_settings before it calls startOn and then waits for that read to block, so a startOn
+// that waited for the read would hang it. The intake's deferred calls (Intake.after) run on the
+// rig's clock either way, and it retries a failed database step after the rig's waits where a
+// test set them (firstRetry, lastRetry), and NewIntake's otherwise.
 func (r *intakeRig) startOn(now func() time.Time) {
 	r.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})

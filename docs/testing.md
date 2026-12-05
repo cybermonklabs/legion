@@ -1063,8 +1063,6 @@ are the rig's. The intake writes its lines to `Intake.log` and calls its daemons
 logger nor `http.DefaultTransport`, which every test of the process shares. That is what lets the
 seeds run beside each other.
 
-Write a setting after `start`, not `startOn`, when the take-over's settings read must not see it.
-
 The package's other tests are the package's serial ones, and **none of them runs while a seed
 does**: a top-level test that calls no `t.Parallel` holds the binary to itself, and the seeds'
 parent holds it while they run. The 86 tests of the files declared before

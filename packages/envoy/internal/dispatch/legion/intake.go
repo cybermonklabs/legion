@@ -228,8 +228,8 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
-	// afterTakeOver, when set, runs at the end of each take-over's callback (takenOver), once the
-	// settings read is queued. Nil in a program; a test learns from it that the read is queued.
+	// afterTakeOver, when set, runs at the end of each take-over's callback (takenOver), after its
+	// Queue of the settings read. Nil in a program; a test learns from it that the callback ran.
 	afterTakeOver func()
 
 	mu sync.Mutex
