@@ -2994,15 +2994,24 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 // the issue's phase for the move's target. two is, where the move names step and more than one
 // earlier place of w's task runs as step, the two of them nearest where the task stands, the lower
 // first (Walk.backwardPlace): the move does not say which, and the refusal names those two and who
-// names one, with request_backward_move and returnTo: the role running the issue's phase, the one
-// its own role check takes (record.Issue.RolesAt), whether the task stands at a step, its retro or
-// its merge.
+// names one, with request_backward_move and returnTo: the role of the running step of w's task in
+// the phase issue stands in, the one its own role check takes, whether the task stands at a step,
+// its retro or its merge. issue is the copy read for w's task (backwardScope), which stands in that
+// task's own phase, and its running steps are every task's (record.Issue.Running), so a step of
+// another task in that phase is passed over: at step, where every role the deployment defines
+// runs, its role can be another one. A task stands at one place, so this is one role at most. A
+// run with no plan rows has the one step of the task default, w's task (record.RunningOf).
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
 // transaction, reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
-	roles := issue.RolesAt(issue.Phase)
+	var roles []claim.Role
+	for _, step := range issue.Running {
+		if step.Task == w.Task && step.Phase == issue.Phase {
+			roles = append(roles, step.Role)
+		}
+	}
 	switch {
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
@@ -3103,9 +3112,9 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// The table is the guard, and it reads three things: the move names a target, a backward row
 	// of the issue's phase serves that target - anything but an earlier step of the task, at an
-	// earlier phase or at step, has none - and the
-	// caller is the role running that phase. An empty target is read first, since the row lookup
-	// takes it to match any row.
+	// earlier phase or at step, has none - and the caller is the role of the task's running step in
+	// that phase (backwardRefusal), not another task's. An empty target is read first, since the row
+	// lookup takes it to match any row.
 	//
 	// The refusal says which of the three failed, because the three are different mistakes and a
 	// sentence naming only the last had two readers of this file guess wrong on one day: a target

@@ -87,9 +87,9 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 	return issue
 }
 
-// The admission reads the role that works an issue with the issue (record.Issue.Running:
-// workflow.OpenStepsOf, workflow.PromotedOwners, record.Issue.RolesAt), so at step it is the role
-// of the running step, which no phase of Legion's names (phase.RoleFor answers none for step):
+// The admission reads the role that works an issue with the issue (record.Issue.Running, through
+// workflow.OpenStepsOf and workflow.PromotedOwners or step by step), so at step it is the role of
+// the running step, which no phase of Legion's names (phase.RoleFor answers none for step):
 //   - a re-admission's promotion (startMidPhaseMembers) starts the checker of a member at step
 //     with its phase's work;
 //   - the roles a promotion brings back (promotedRoles) take the checker of a member at step and
@@ -214,4 +214,46 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The stalled-tree notice gives the turn to the role of each running step of a member, of every
+// task of it and not only of the task at the phase it stands in, each role once, in task id order:
+// LEGION-733, in implementing with task a at the implementer's step 1 and task b at the checker's
+// step 2, names the implementer and then the checker. The role of the step a stop ended comes after
+// them: LEGION-734, held from implementing for its stopped task b while task a is held at the
+// tester's step 2, names the tester and then the implementer, the role of b's step. A member with
+// no running step names the role of the step a stop ended, or no role, as before: LEGION-735, held
+// from testing for its stopped task, names the tester, and LEGION-736, at admitted, names none.
+//
+// The fault it catches is a notice that reads the roles at the phase a member stands in alone (its
+// control: stalledTreeReason reading member.RolesAt(record.StandsAt(member))), under which
+// LEGION-733 names the implementer alone, and so does LEGION-734.
+func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
+	t.Parallel()
+	ofTasks := func(issue record.Issue, rows ...pods.RunningRow) record.Issue {
+		issue.Running = record.RunningOf(issue, true, rows)
+		return issue
+	}
+	stoppedFrom := func(p phase.Phase) *record.Hold { return &record.Hold{From: p, Reason: record.HoldTaskStopped} }
+	members := []record.Issue{
+		ofTasks(record.Issue{Key: "LEGION-733", Phase: phase.Implementing},
+			pods.RunningRow{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(claim.RoleImplementer), At: 1},
+			pods.RunningRow{Task: "b", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-734", Phase: phase.Held, Hold: stoppedFrom(phase.Implementing)},
+			pods.RunningRow{Task: "a", Held: true, Kind: record.PlaceStep, Position: 2, Role: string(claim.RoleTester), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-735", Phase: phase.Held, Hold: stoppedFrom(phase.Testing)}),
+		ofTasks(record.Issue{Key: "LEGION-736", Phase: phase.Admitted}),
+	}
+	stopped := map[string]claim.Role{"LEGION-734": claim.RoleImplementer, "LEGION-735": claim.RoleTester}
+	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, stopped)
+	for _, want := range []string{
+		"\nLEGION-733 is in implementing. The implementer has the turn. The checker has the turn. The record holds no pull request.",
+		"\nLEGION-734 is in held. The tester has the turn. The implementer has the turn. The record holds no pull request.",
+		"\nLEGION-735 is in held. The tester has the turn. The record holds no pull request.",
+		"\nLEGION-736 is in admitted. No role works this phase. The record holds no pull request.",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
+		}
+	}
 }

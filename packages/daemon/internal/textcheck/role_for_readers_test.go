@@ -51,9 +51,8 @@ type roleForReader struct {
 // and noticeFor, which names it, writes the notice of the move out of admitted with no role (R2),
 // and Engine.leftItsPhase records no worker's completion while the issue stands at admitted. The
 // completion's entry fence (intake.EntryFence, which the completion route and the workflow's
-// handoff both ask) answers a completion at admitted as one of a phase its role does not work, and
-// the stalled-tree notice's reason tells an issue at admitted as standing in a phase no role
-// works, since each reads the running steps there and no step runs at admitted
+// handoff both ask) answers a completion at admitted as one of a phase its role does not work,
+// since it reads the running steps there and no step runs at admitted
 // (record.RunningOf). Every other site reaches its answer through a guard that
 // starts, resumes or reports no architect as a phase worker, or names the role an admitted root's
 // entry numbers are of, or answers the issue's own phase for the architect's completion there, as
@@ -92,7 +91,6 @@ type roleForReader struct {
 // whatever RoleFor answers at admitted.
 var roleForReaders = map[readerSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                       {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:            {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:           {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine", "TestTheOperatorRetriesADeploymentRolesClaim"}},
 	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:        {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}:                            {calls: 1, tests: []string{"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed", "TestClaimOwedAtAStepIsTheRunningStepsRoles"}},
@@ -114,7 +112,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:    {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                   {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:            {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
 	// The role of the retro and of the merge of a task's line, which admitted never is, beside the
 	// role the plan names for each step of the task, read on the step (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts",

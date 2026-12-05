@@ -1235,6 +1235,78 @@ func TestADeploymentRoleMovesItsTaskBack(t *testing.T) {
 	}
 }
 
+// A move back of one task of several reads the role of that task's own step. Tasks a and b run at
+// steps of roles the deployment defines, and c, which needs both, waits: a at its critic's step 2,
+// and b, `implementer checker linter audit`, at its audit's step 4, so the copy of the issue read
+// for b stands at step, where a's critic runs too. The audit's move of b back to step, which two
+// earlier steps of b run as, is refused naming the audit alone as the role that names one with
+// returnTo, and the critic's move of b back to implementing is refused, b's step being the
+// audit's. The copy read for b stands in b's own phase and not in the one the issue derives: with a
+// at its implementer's step, so that the issue stands in implementing, the checker's move of b
+// back from its step 2 is taken, and b stands at its implementer's step 1.
+//
+// The fault it catches is a refusal that reads the role of each running step in the phase of b's
+// copy, a's among them (its control: backwardRefusal reading issue.RolesAt(issue.Phase)), under
+// which the refusal names the critic and the audit, and the critic's move of b is taken.
+func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
+	t.Parallel()
+	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
+		return planTask{id: id, steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(at)}
+	}
+	aCritic := running("a", []string{"implementer", "critic"}, []claim.Agent{"implementer", "critic"}, 2)
+	aImplementing := running("a", []string{"implementer", "critic"}, []claim.Agent{"implementer", "critic"}, 1)
+	bAudit := running("b", []string{"implementer", "checker", "linter", "audit"}, []claim.Agent{"implementer-2", "checker", "linter", "audit"}, 4)
+	bChecker := running("b", []string{"implementer", "checker"}, []claim.Agent{"implementer-2", "checker"}, 2)
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		a, b    planTask
+		by      claim.Role
+		to      phase.Phase
+		refused string
+		place   record.TaskPlace
+	}{
+		{name: "the two-step refusal names b's role", at: phase.Step, a: aCritic, b: bAudit, by: "audit", to: phase.Step, place: stepPlace(4),
+			refused: "task b of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
+				"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from step names " +
+				"the place with request_backward_move and returnTo, sent by the audit."},
+		{name: "a's role does not move b", at: phase.Step, a: aCritic, b: bAudit, by: "critic", to: phase.Implementing, place: stepPlace(4),
+			refused: "a backward move is the role running the issue's phase: step of LEGION-208 is the audit's, so the critic's move to implementing changed nothing"},
+		{name: "b's checker moves b while a stands in implementing", at: phase.Implementing, a: aImplementing, b: bChecker, by: "checker",
+			to: phase.Implementing, place: stepPlace(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, tc.at)
+			seedTasks(t, pool, root.Key, root.Generation, tc.a, tc.b,
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			for _, task := range []struct {
+				id, head string
+				number   int
+			}{{"a", "head-a", 44}, {"b", "head-b", 45}} {
+				own := "legion/LEGION-208." + task.id
+				seedTaskBranch(t, pool, root.Key, task.id, own)
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: task.number,
+					Branch: own, HeadSHA: task.head, Failing: []string{}})
+			}
+
+			result := applyFacts(t, pool, engine)("move-back-of-b", intake.BackwardMove{Issue: root.Key, Requester: tc.by, To: tc.to,
+				Reason: "the check missed a case", Task: "b"})
+			switch {
+			case tc.refused == "" && result.Refusal != nil:
+				t.Fatalf("the %s's move of b to %s was refused: %+v", tc.by, tc.to, result.Refusal)
+			case tc.refused != "" && (result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || result.Refusal.Message != tc.refused):
+				t.Fatalf("the %s's move of b to %s = %+v, want BACKWARD_REFUSED %q", tc.by, tc.to, result.Refusal, tc.refused)
+			}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskRunning, tc.a.place)
+			assertTask(t, tasks, "b", record.TaskRunning, tc.place)
+		})
+	}
+}
+
 // A close reaches every claim its issue may hold, the claim of a role the deployment defines
 // among them, read from the roles the issue's phases rows name: a merged child's close retires the
 // checker's claim with the six (and leaves out the tester that works a production check); a child
