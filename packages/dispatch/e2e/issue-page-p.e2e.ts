@@ -44,6 +44,7 @@ import {
   issueHeader,
   lineOrder,
   MEASURED_TITLE,
+  makeThePageScroll,
   priorityTrigger,
   propertiesLine,
   seedHeader,
@@ -671,14 +672,21 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await expect(
       approvalEntry(page, "spec").getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(0);
-    // The entry's own rule governs here, not the chip's: a gated step carries the two actions
-    // while that document's request waits on the reader (`ApprovalSteps.tsx`), and the spec's
-    // request is answered now, so its entry carries neither. Row 34's rule is the issue's own
-    // chip, which a gate that names a step for the primary document does not draw.
+    // The entry's own rule governs which document carries the two actions: a gated step carries
+    // them while that document's request waits on the reader (`ApprovalSteps.tsx`'s `actionsOn`).
+    // With no request waiting the list is left out and the primary document's entry carries what
+    // the chip draws for it, as today's page draws it through its gate and its chip (c-fixes row
+    // 34; `slots/sidebar.tsx`'s `requestedOfTheReader`): Request changes alone for an approved
+    // document, and Approve with Request changes while a request waits. So the spec's answered
+    // request offers no Approve, and its one action is the way to ask for changes to it.
+    await expect(
+      approvalEntry(page, "spec").getByRole("button", { name: /^Approve\b/ }),
+      "the spec's entry carries Approve though its request is answered"
+    ).toHaveCount(0);
     await expect(
       reviewActions(approvalEntry(page, "spec")),
-      "the spec's entry carries an action though its request is answered"
-    ).toHaveCount(0);
+      "the spec's answered entry carries other than its one Request changes"
+    ).toHaveCount(1);
 
     // A request of the Verification document waits on the reader: its own entry carries Approve
     // and Request changes, and the spec's, whose request was answered, carries neither. The
@@ -703,7 +711,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     }
     await expect(
       reviewActions(approvalEntry(page, "spec")),
-      "the spec's entry carries actions though no request of it waits"
+      "the spec's entry carries an action while another document's request waits"
     ).toHaveCount(0);
     await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await waitingCount(page).click();
@@ -719,7 +727,14 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await expect
       .poll(async () => (await getArtifact(verification.artifact.id)).approval?.state)
       .toBe("approved");
-    await expect(reviewActions(reviewGroup(page))).toHaveCount(0);
+    // Nothing waits again, so the list is left out and the primary document's entry carries its
+    // Request changes alone; the Verification document's entry, which is no primary document of
+    // the issue, carries none.
+    await expect(reviewActions(reviewGroup(page))).toHaveCount(1);
+    await expect(
+      reviewActions(approvalEntry(page, "criteria")),
+      "the Verification document's answered entry carries an action"
+    ).toHaveCount(0);
 
     // The page has read the projects, since it draws the gated root's steps from them, and the
     // issues it opens next it opens within the app, as a link does: so each draws what its gate
@@ -1559,11 +1574,7 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
   // growth below would scroll back to it: the focus lands, then leaves the tree.
   await expectOpeningLanded(page);
   await focusThePage(page);
-  await page.evaluate(() => {
-    const page = document.querySelector("[data-issue-page]");
-    if (page instanceof HTMLElement) page.style.minHeight = "2000px";
-    window.scrollTo(0, 0);
-  });
+  await makeThePageScroll(page);
   await nextFrames(page);
 }
 

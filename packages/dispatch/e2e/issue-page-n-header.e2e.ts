@@ -20,6 +20,7 @@ import {
   issueHeader,
   lineOrder,
   MEASURED_TITLE,
+  makeThePageScroll,
   PULL_REQUEST_AT_390,
   propertiesLine,
   seedHeader,
@@ -496,11 +497,7 @@ test("the title block draws its lower line from the first pixel scrolled", async
       await expectHeaderDrawn(page);
       await expectOpeningLanded(page);
       await focusThePage(page);
-      await page.evaluate(() => {
-        const issue = document.querySelector("[data-issue-page]");
-        if (issue instanceof HTMLElement) issue.style.minHeight = "2000px";
-        window.scrollTo(0, 0);
-      });
+      await makeThePageScroll(page);
       // The page's line colour as the browser writes a computed colour, read off an element that
       // takes it, so it compares with a layer of a computed `box-shadow`.
       const lineColour = await page.evaluate(() => {

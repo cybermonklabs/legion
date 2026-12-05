@@ -985,6 +985,25 @@ export function holdLabelsAtTheirChips(page: Page): Promise<void> {
   });
 }
 
+/** Makes the page tall enough to scroll 320 px at a 420 px viewport, and puts it back at its
+ *  top. The band reads the window's own scroll (`features/issue-page/identity-block.ts`'s
+ *  `whereTheReaderIs(null)`), and a minimum height on the page's own box left the document only
+ *  294 px to scroll once this part drew the issue in its frame's column, so the room is made in
+ *  the document itself. The spacer is named, and a second call takes the first one away, so a
+ *  row that opens the page again at another width makes the same room rather than twice it. */
+export async function makeThePageScroll(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const issue = document.querySelector("[data-issue-page]");
+    if (issue instanceof HTMLElement) issue.style.minHeight = "2000px";
+    document.querySelector("[data-page-room]")?.remove();
+    const room = document.createElement("div");
+    room.setAttribute("data-page-room", "");
+    room.style.height = "2000px";
+    document.body.append(room);
+    window.scrollTo(0, 0);
+  });
+}
+
 /** A title of `lines` lines at the header's width: words added until the heading, drawn whole,
  *  takes that many lines of its own line height. */
 export async function titleOfLines(page: Page, lines: number): Promise<string> {

@@ -10,6 +10,8 @@
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
+import { ASK_RECORD_WORDS } from "../web/src/features/ask-body/ask-body-words";
+
 import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -289,13 +291,25 @@ function bold(page: Page, word: string): Locator {
     .first();
 }
 
-/** The first answer of the ask answered twice, as its card on the Conversation tab draws it in
- *  its list of earlier answers, in the commit that draws the option it chose beside it. The
- *  answer's words are what is waited for, since they draw as markup whether the page reads
- *  their tree or parses them, and so does the option it chose. The list is a closed disclosure,
- *  so the answer is on the page and hidden: attached, never visible. */
-function earlierAnswer(page: Page): Locator {
-  return page.locator("details strong").filter({ hasText: /^nearest$/ });
+/** The first answer of the ask answered twice, as its card on the Conversation tab draws it:
+ *  this part draws a control and the panel it opens there, not a `details`/`summary`, so that a
+ *  reader names it as a button (`ask-body/AskCompletionCard.tsx`; the design's 9.5), and the
+ *  panel's words are drawn by the press. The press is made here and the answer's words are
+ *  waited for, since they draw as markup whether the page reads their tree or parses them, and
+ *  so does the option the answer chose. */
+async function earlierAnswerShown(page: Page): Promise<void> {
+  const open = page
+    .getByRole("button", { name: ASK_RECORD_WORDS.earlier_answer, exact: true })
+    .first();
+  await expect(open, "the card draws no control for its earlier answer").toBeVisible();
+  if ((await open.getAttribute("aria-expanded")) !== "true") await open.click();
+  await expect(
+    page
+      .locator("strong")
+      .filter({ hasText: /^nearest$/ })
+      .first(),
+    "the earlier answer's words are not drawn"
+  ).toBeVisible();
 }
 
 function surfaces(seeded: Seeded): Surface[] {
@@ -401,7 +415,7 @@ function surfaces(seeded: Seeded): Surface[] {
         // The ask cards are a read of their own, which can land after the comment hovered
         // below: the walk waits for the earlier answer one of them keeps, so the count is read
         // once it is drawn.
-        await expect(earlierAnswer(page)).toBeAttached();
+        await earlierAnswerShown(page);
         await page.getByRole("link", { name: "Reference target" }).first().hover();
         await expect(page.getByRole("tooltip")).toContainText(seeded.targetKey);
       },
@@ -411,7 +425,7 @@ function surfaces(seeded: Seeded): Surface[] {
       show: async (page) => {
         await page.goto(`/issues/${seeded.issueKey}/conversation`);
         // The ask cards' read, as the row above waits for it.
-        await expect(earlierAnswer(page)).toBeAttached();
+        await earlierAnswerShown(page);
         // A reference to a block of a comment is the surface `GET /api/v1/references` draws: the
         // card under the link is the text that read's node carries. The link reads as the
         // comment's citation, not the block's words, so it is found by the address it carries.
