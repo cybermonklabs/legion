@@ -109,11 +109,13 @@ func (p *catchUpPacing) again(what string, id int64, issue string, err error, wr
 // read, because a reader of the daemon's state holds a connection while it asks for an estimate
 // (estimate), and the read needs one.
 //
-// The estimate the place is given as it joins goes with its release, as a machine's paced launch
+// The estimate the place was given as it joined goes with its release, as a machine's paced launch
 // keeps the one its join was given (supervise's wake.dueAtJoin): the let-out writes it on the row
 // beside what moved the place meanwhile, for the line the catch-up's wake writes
-// (record.ReleaseHeldCatchUp, the outbox's wakeRan). A place let out at its join was given no due
-// time.
+// (record.ReleaseHeldCatchUp, the outbox's wakeRan). It is the pacer's own record of the join,
+// taken inside Join (wakepace.Place.Joined), because the pending turn's timer may let the place out
+// before Join returns: a place already let out when its release is bound may have waited a turn,
+// and its estimate then is its let-out moment. A place let out at its join was given no due time.
 //
 // A daemon that paces nothing has no queue to join, and makes the row due at once.
 func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error {
@@ -147,14 +149,14 @@ func (p *catchUpPacing) join(ctx context.Context, id int64, issue string) error 
 	p.places[id] = place
 	p.mu.Unlock()
 
-	if let, out := place.Let(); out {
-		p.letOut(id, issue, record.CatchUpLetOut{At: let.At, Turns: let.Turns, Late: let.Late})
-		return nil
-	}
-	due := place.Estimate()
+	joined := place.Joined()
 	letOut := func(let wakepace.Let) {
-		passed, left := place.Waited()
-		p.letOut(id, issue, record.CatchUpLetOut{At: let.At, Turns: let.Turns, Due: due, PassedBy: passed, LeftAhead: left, Late: let.Late})
+		out := record.CatchUpLetOut{At: let.At, Turns: let.Turns, Late: let.Late}
+		if joined.Waited {
+			out.Due = joined.Due
+			out.PassedBy, out.LeftAhead = place.Waited()
+		}
+		p.letOut(id, issue, out)
 	}
 	if let, out := place.Bind(letOut); out {
 		letOut(let)

@@ -368,7 +368,9 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 // both queues' lengths and the due time those three make, so a reader of two lines of one wake —
 // this one and the one its let-out writes (wakeRan) — has the whole of the wait: what it was told
 // at the join, what it got, and how much of the difference was the wakes that joined ahead of it
-// meanwhile. why names what parked it.
+// meanwhile. why names what parked it. The turns ahead and the due time are the pacer's own record
+// of the place's join, taken inside its Join (wakepace.Place.Joined), the one the daemon's catch-up
+// lane writes for its rows too, so both lanes measure a run against the same due time.
 //
 // The join is recorded on the machine until the wake runs or its drop line is written
 // (Machine.parkedWake), so a join that never runs writes that line once. A record that still names
@@ -380,8 +382,9 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	if logged := m.parkedWake.wake; logged != nil && logged != w {
 		m.dropLoggedWake(logged, fmt.Sprintf("%T", m.Deciding()))
 	}
-	w.dueAtJoin = w.place.Estimate()
-	turns, _ := w.place.TurnsAhead()
+	joined := w.place.Joined()
+	w.dueAtJoin = joined.Due
+	turns := joined.Ahead
 	first, second := m.deps.WakePace.Pacer.Lengths()
 	m.parkedWake = parkedWake{wake: w, kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,

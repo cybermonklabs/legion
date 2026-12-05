@@ -101,6 +101,8 @@ type Place struct {
 	left   int
 	// joinPassed is how many waiting places this one went ahead of as it took its place (Passes).
 	joinPassed int
+	// join is how the place stood as it joined (Joined), taken under mu in the Join itself.
+	join Joined
 	// wasAhead is Mark's note, inside one call and false outside it, that the share rule let this
 	// place out before the place being marked, as the queues stood before the move.
 	wasAhead bool
@@ -167,12 +169,15 @@ func (p *Pacer) Join(q Queue) *Place {
 	return pl
 }
 
-// wait puts pl at the back of its queue, counting the waiting places it goes ahead of (pass). The
-// caller holds mu.
+// wait puts pl at the back of its queue, counting the waiting places it goes ahead of (pass), and
+// takes how it stands there as its join (Joined): the turns ahead of it and the estimate they make
+// from the pending turn, which the caller has reserved or found reserved. The caller holds mu.
 func (p *Pacer) wait(pl *Place) {
 	pl.joined = p.turns
 	p.queues[pl.queue] = append(p.queues[pl.queue], pl)
 	pl.joinPassed = p.pass(pl)
+	ahead, _ := p.ahead(pl)
+	pl.join = Joined{Waited: true, Ahead: ahead, Due: p.pending.Add(time.Duration(ahead) * p.limiter.Pace())}
 }
 
 // letOut lets pl out at now, turns turns after its Join and late after the moment the limiter
@@ -448,6 +453,31 @@ func (pl *Place) Waited() (passed, left int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return pl.passed, pl.left
+}
+
+// Joined is how a place stood as it joined its queue, taken under the pacer's lock inside Join,
+// before anything can let the place out: whether it waited, and for a place that did, the turns
+// the share rule gave ahead of it and the moment those turns made its estimate. It is the due time
+// a caller logs for the join and against which its run is later measured (supervise's wakeQueued
+// and wakeRan, the daemon's catch-up let-out). A read after Join cannot stand in for it: the
+// pending turn's timer may run before Join returns, on the joining goroutine or on another, and a
+// place let out then estimates its let-out moment, which is not the moment its join was given,
+// and reads as one the burst let out at once though it waited a turn.
+//
+// A place let out at its Join — a fresh limiter, a burst still open, a bucket that refilled, the
+// pacing off — did not wait, and is the zero Joined.
+type Joined struct {
+	Waited bool
+	Ahead  int
+	Due    time.Time
+}
+
+// Joined is how this place stood as it joined its queue (Joined, the type).
+func (pl *Place) Joined() Joined {
+	p := pl.pacer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return pl.join
 }
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,

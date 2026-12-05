@@ -539,8 +539,9 @@ type Notice struct {
 	// each other: created_at is the database's now() at the start of the fact's transaction
 	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
 	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn, and its let-out writes PacedAt as PacedFrom (ReleaseHeldCatchUp), so the commit
-	// that came between the write and the join is not read as a wait.
+	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
+	// that came between the write and the join is not read as a wait; its PacedAt is still the
+	// real let-out moment (ReleaseHeldCatchUp).
 	PacedFrom time.Time `json:"paced_from,omitzero"`
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The

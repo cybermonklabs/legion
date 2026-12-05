@@ -794,3 +794,52 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 		}
 	}
 }
+
+// Joined is how a place stood as it joined, taken inside Join: a place the burst lets out at once
+// did not wait; a waiting place names the turns ahead of it and the due time they make; and a
+// place whose turn runs before Join returns — here the timer the Join arms runs on the joining
+// goroutine, late by half an interval, as a timer whose goroutine was held up runs — still
+// names the due time its join was given, where its estimate, read once it is let out, is the
+// let-out moment (dispatch://INFRA-8048 R2). A caller that read the estimate, or took a place let
+// out before it could bind it for one the burst let out at once, logged no due time for a wake
+// that waited a turn.
+func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
+	const late = interval / 2
+	var now time.Time
+	inline := false
+	at := func(moment time.Time, f func()) {
+		if inline {
+			now = moment.Add(late)
+			f()
+		}
+	}
+	clock := func() time.Time { return now }
+	wantJoined := func(what string, got Joined, ahead int, due time.Time) {
+		t.Helper()
+		if !got.Waited || got.Ahead != ahead || !got.Due.Equal(due) {
+			t.Fatalf("%s joined as %+v, want it waiting %d turns ahead and due at %s", what, got, ahead, due)
+		}
+	}
+
+	now = origin
+	p := NewPacer(New(rate, 1, nil), clock, at)
+	if burst := p.Join(Second).Joined(); burst != (Joined{}) {
+		t.Fatalf("the place the burst let out at once joined as %+v, want it not waiting", burst)
+	}
+	head, behind := p.Join(Second), p.Join(Second)
+	wantJoined("the head of the queue", head.Joined(), 0, origin.Add(interval))
+	wantJoined("the place behind it", behind.Joined(), 1, origin.Add(2*interval))
+
+	now, inline = origin, true
+	p = NewPacer(New(rate, 1, nil), clock, at)
+	p.Join(Second)
+	early := p.Join(Second)
+	let, out := early.Let()
+	if !out || !let.At.Equal(origin.Add(interval+late)) || let.Turns != 1 {
+		t.Fatalf("the place whose turn ran inside its Join is let out %t at %+v, want it let out a turn after its join, at +%s", out, let, interval+late)
+	}
+	wantJoined("the place let out before its Join returned", early.Joined(), 0, origin.Add(interval))
+	if est := early.Estimate(); est.Equal(early.Joined().Due) {
+		t.Fatalf("the let-out place estimates %s, its join's due time: the case reads nothing a later Estimate would not", est)
+	}
+}
