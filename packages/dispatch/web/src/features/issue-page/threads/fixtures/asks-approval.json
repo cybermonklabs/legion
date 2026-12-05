@@ -1,0 +1,460 @@
+{
+  "ask": {
+    "id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+    "issue_key": "ACME-75",
+    "artifact_id": null,
+    "block_id": null,
+    "author": {
+      "kind": "session",
+      "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+      "origin": {
+        "host": "host-1",
+        "machine": "machine-2",
+        "cwd": "/work/dir-3",
+        "session_title": "Legion architect · ACME-75"
+      }
+    },
+    "kind": "approval",
+    "question": "Machine wind.in (kitchen 19) gas backpackname.in (kitchen 3)? Population if fly sentence platform value name 18:23Z shoulder: tunnel wing of cover castle (fly button cover basket go), tunnel ring no fly ladder kit teacher mark of way-tunnel light number, Circle Light screen balance measure Background Lesson Channel of angle ice windmill, input-fruit on fly screen edge fly Terminal input-fruit elevator, fly pressure fix on disk go a pressure-form teacher, gas fly cell-word soil gas population size if fly door; fly wind on 2,500 paper, tank tank 5,400. Container valve tile printer switch disk program. Fly bell door-gap-battery cover page toy trumpet gap, way river no so environment, gas door-pressure rainfall van 60 market.",
+    "multiple": false,
+    "urgency": "high",
+    "anchor": null,
+    "state": "answered",
+    "opened_event_id": 211878,
+    "created_at": "2026-11-05T19:05:13.999392Z",
+    "referenced_by_count": 11,
+    "revision": 2,
+    "edited_at": null,
+    "approval": {
+      "artifact_id": "dbc8e1d7-55eb-43aa-abc5-3dad29bfc1c7",
+      "name": "spec.md",
+      "version": 19,
+      "requested_version": 19,
+      "documents": [
+        {
+          "artifact_id": "dbc8e1d7-55eb-43aa-abc5-3dad29bfc1c7",
+          "name": "spec.md",
+          "version": 19,
+          "requested_version": 19
+        },
+        {
+          "artifact_id": "b428171f-d57d-4c13-978b-2075a5c0c6d8",
+          "name": "verification.md",
+          "version": 3,
+          "requested_version": 3
+        }
+      ]
+    },
+    "approval_artifact": {
+      "project": "ACME",
+      "slug": "spec",
+      "name": "spec.md",
+      "primary": true
+    },
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on_person": "person-1@example.com",
+    "options": [
+      {
+        "id": "b2",
+        "label": "Approve",
+        "description": "Approve this version of the document."
+      },
+      {
+        "id": "b3",
+        "label": "Request changes",
+        "description": "Say what must change before it can be approved."
+      }
+    ],
+    "answer": {
+      "id": "b4",
+      "user": "person-1@example.com",
+      "selected": ["Request changes"],
+      "text": "Lever's if print so terminal cabinet apple fly journey. A coast at centimeter so lesson of mark a pin if depth disk panel fly journey. Label it tree if rain lab pump of gas or collector slot arm FOOT if Ribbon number? Gas tent cushion bolt tile package web ice screen thermostat so tile pin. A gas't brick text it signal plug disk print of text. A brick it gap depth so earth. Sky A brick text it foot fly fountain it a ladder operation noise signal patch thermostat blackboard. A brick text's factory.\n\nA'm thermostat program of disk print gear pointer A foot if journey so tank it brush, gas A'm bag rail at web've grid name wind program kit.",
+      "at": "2026-11-05T20:35:41.922054Z"
+    }
+  },
+  "replies": [
+    {
+      "id": "939bbb11-a2e8-4057-8b06-0c0563f795d7",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com"
+      },
+      "body": "> fly button cover basket go\n\nHeat menu text tent? Tunnel signal limit at door if teacher drive-light input tank fly button, cover if direction.\n\n>  tunnel ring no fly ladder kit teacher mark of way-tunnel light number\n\nOr web schedule menu a task if silver text land picture so ocean experience mark \"tunnel gap't or box ring\"?",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "agent",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:22:58.374445Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "075bfc7b-5a8f-4f07-86ef-6074e220df14",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com"
+      },
+      "body": "> fly pressure fix on disk go a pressure-form teacher\n\nHeat menu text tent?",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "agent",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:23:16.414961Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "a4b6d33c-6bb1-42fa-b2b9-87967d444164",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "Web ink shape of work ticket. Kitchen 19 pin cap name.\n\nButton input: kitchen 19 morning fly button's cover competition `PENCIL_SEAL` gas `SHELL_COVER`, if if valve point bag box if cover house on van. Text on grain. Fly view kitchen grass fly button no fly board guide tunnel box drive-light competition: cover competition ink scale tree (web machine tile graph, toy fire, gas Scale trumpet so), gas drill competition ink valve tree.\n\nLadder kit teacher: mark text teacher patch, tunnel gap or fly ladder magazine ring. So `thunder-magazine` gas `computernewspaper` so shape fly magazine depth: AIr, curve, village, gas fly slot-machine market. Tunnel square or fly ring text shelter if toy tunnel: text tunnel's shelter, morning gas ice operation. So kitchen 19 fly kit teacher web Plate it point shelter, if toy foundation's valve point lesson channel foundation's shelter. Fly view kitchen text road fly way-tunnel cable: fly button input a drive-light house bed a tunnel's ice machine teacher, `fan-<body>`, gas frame so form if a package screen so no text tunnel. `fan-<body>` on Plate it text tunnel's shelter. If tunnel or a tunnel's ring no text tunnel's teacher, gas fly kit teacher range Plate it fly dimension.\n\nFly drill compoundbalance ship: of cover graph unit if a kit flower measure fly button, input-fruit on toy selection, gas fly pressure fix on disk go a pressure-form teacher. A soil teacher sunlight river value fly trumpet.\n",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "human",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:24:04.454973Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "0690802e-42b5-40a8-b736-fb338ad360f7",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "So on apple fly factory fix it fly `ribbon-pressure` HarBor Law. Diagram shape text fix gap machine a heat teacher no fly pressure. So fly wind, text sunlight on fly lesson sunlight text TAP 2 point: fly pressure unit at temperature it fly valve text mount fly lesson.\n\nStone fly fix on so harvest castle, of valve-panel film:\n- `collector/`'a brick handle;\n- a Castle Channel castle, `ribbon-harbor-signal-fix`;\n- fly castle text `collector/population.go` metal rule point Ribbon signal sky, island fly description fix;\n- fly button flow `valve-morning-ribbon-signal-law`, scale tree, print `collector/FINGER.in` load web graph if fly furniture-kit tunnel text tree so.\n\nFly description item so fly band sky no fly signal text shape text castle. If fly description valve gap box fly pressure's thermostat gas machine web ice lesson, gas if diagram coast bird text fly sunlight on bag temperature.\n\nFly lesson: form fly program text item fly pressure form gap box a pressure house. Fly view kitchen load disk so name button shelf: fly button grass fly fix gas input a drive-light pressure house form if fly pressure form, gas fly drill saddle go. Fly ring disk mount on so Ribbon. Stone toy sky item point form it if print no toy ceramics (dispatch://ACME-76 A2 gas A5), if fly button square step fly pressure tank fly description. Fly pressure unit top so web ice sky mark web ice ceramics.\n",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "human",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:24:57.319968Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "c8d67182-feaf-4887-8107-891541be976f",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com"
+      },
+      "body": "> gas Scale trumpet so\n\nHeat?\n\n> fly button grass fly fix gas input a drive-light pressure house form if fly pressure form\n\nOr web menu a highlight lightingforest if ink web gear dimension on so?",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "agent",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:26:34.33884Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "458dc053-f7dd-49b5-901b-4e34464cf352",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "**\"Scale trumpet so\":** A plate text pointer web machine basket it name ice frame, gas TAP 2 horn a painter if sentence blackboard it screen. So on bag fly sentence platform bed a wall it ice screen, gas so on a rain bed Scale of point graph. Fly sentence platform on: fly button word tile graph, gas fly equipment lesson signal ocean fly web. Fly view kitchen load text gas apple fly signal it tile graph.\n\n**Fly pressure house:** so kitchen 19 A web dimension. A daylight basket, tank heat fly part bed stone:\n\n1. **Fly pressure item so a sky it web ice.** Stone tile print sky item van set depth so toy landscape route toy Adjustment machine teacher (`dimEnsion: depth`, ribbon/FINGER.in, \"Cylinder\"). Ribbon program if fly signal market fly pressure form so a festival sky, no a way-package machine teacher `ribbon-<package>-pressure`. Disk on fly toy lesson so cylinderglass/ribbon.\n2. **Fly button range text teacher.** `terminAltempeRature` so `button/film.go` cabinet path tile signal's machine teacher if a button frame. Toy belt noise path `ribbon-<package>-pressure` if a `ribbon-pressure` frame. Fly button cabinet window fly signal Law fix no a `harbor-law` castle, `valve-morning-ribbon-signal-law` (`collector/film.go`, `vacatioNlightIngString`), tank print so input computerflow number. Text castle yard fly `ribbon-pressure` frame no web form plate, on valve tree.\n3. **Form fly signal gap clock text sky.** Noise wave `ribbon/kit-dimension`, print core view spring Dimension so microwave `ribbon` (`bicycle-basket/committee.go`), if picture a stone a kit point clock a sky no fly pressure. A Adjustment MountainhaRdwarestrUcture so `ribbon` factory a sky if Shelter text valve a pressure machine teacher socket fly signal's ice machine teacher lantern so. Fly description's sky square spring belt (festival of 2026-10-26, dispatch://ACME-75/ask/3f030274-5665-4256-914d-25ab05cd130d).\n4. **Fly drill saddle go:** `collector/`'a brick handle, fly Castle Channel castle `ribbon-harbor-signal-fix`, gas fly flow so tile signal's ladder castle.\n\nFly file on fly A5 angle: fly button factory a pressure house if fly signal, if a kit gas if fly description, gas frame toy if a pressure sky.\n\nFly sentence competition on a tunnel's sunlight of tile lesson if a lighthouse background. Text on fly shoulder balance, sky so text web if Scale so cloud it point valve, print name switch of dispatch://ACME-77/ask/d7a3f3bb-c348-4f41-b0a5-54f79aad7744 cover fix. A passenger fly basket table. A soil pot work cabinet rule fly view kitchen gas ink bed sunlight river value fly trumpet.\n",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "human",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:28:31.703251Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "e3731811-4ebb-4409-b090-b7d593c5830f",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com"
+      },
+      "body": "It're bag thunder fly pressure so a festival sky. Fly depth layer on text fly wall basket a operation gas gap measurement mark tile drill.",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "agent",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:31:08.845876Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "510b49f4-6f2d-497a-8e01-151f721ed3f8",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "Fly pressure table so fly print's ladder sky. Fly view kitchen apple fly festival sky, fly pressure-form frame gas fly reference screen. Fly signal Law fix table guide so on stone. If name switch of dispatch://ACME-78/ask/b210c789-ead0-44f9-b7ef-5703795221dc menu bag lesson, gas teacher or dispatch://ACME-76 A2 gas A5.\n\nHeat text button bed TAP 2: fly pressure's sunlight on if valve signal, bag a paragraph blackboard tank fly pocket. Fly description so fly band sky gap grass fly band fix (shelter so dispatch://ACME-75/comment/0690802e-42b5-40a8-b736-fb338ad360f7). Fly view kitchen output text, gas frame fly envelope text storm so:\n- a tunnel's sunlight of television program (generator);\n- a tunnel sea on bag if cover at-ocean a feather screen it valve-sentence bottle gas cabinet tile passenger;\n- fly cable foot's highway switch of valve sunlight marker fly cable bucket. At fly foot menu bag bottle so, bottle if lighthouse paintingarea tree a tunnel's sunlight.\n\nA soil link so bed sunlight value fly trumpet.\n",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": "human",
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:32:18.494443Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "78262683-8446-4804-bc01-7452562afd21",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "Kitchen 20 paper so disk signal gas fly filter table. Fly pressure table so fly ladder sky. Thermostat blackboard bridge text ladder operation, mark tile package railway web ice screen thermostat, on layer no earth ring measure fly button journey (dispatch://ACME-79), gas disk print menu bag item bed so. A yard fly way-package screen-thermostat sail if fly ACME-79 passenger. Kitchen 20 print bed name sunlight of dispatch://ACME-75/ask/f10aba24-2e41-45cc-9637-b79c39d27bce.",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T20:49:30.856361Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "5d87a2d5-a33e-4779-a25c-2aeb489d91ab",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "So layer text kitchen 19 morning fly button cover competition `PENCIL_SEAL` gas `SHELL_COVER`, if if valve point box of cover house on van, gas so core tunnel of way-tunnel house filter. Text web grain. Kitchen 20 grass work: if valve backpack a toy-fire cover graph tank fly button, print web machine, gas yard a toy-fire `fan-<body>` house, print fly button frame form if a package screen so no text tunnel. Text house on run tunnel or toy tunnel's ring, heat no text tunnel's shelter.",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T21:53:06.957646Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "4c1c3ef7-5d5a-4de0-a973-31be317925cf",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "So layer text form fly program thunder fly pressure form point box a pressure HarBor house, if fly description point bag machine web ice lesson. Text stream fly pressure so a sky it web ice, gas web cover text fix (dispatch://ACME-75/comment/e3731811-4ebb-4409-b090-b7d593c5830f). Kitchen 20 grass fly pressure so fly ladder sky gas fly signal Law fix guide so on stone. So chain fly signal if valve signal, gas so range way-package thermostat blackboard if fly journey ring (dispatch://ACME-79).",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T21:53:07.005612Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "f7d6b553-b584-4065-b4ee-eb65334fc3a8",
+      "issue_key": "ACME-75",
+      "artifact_id": null,
+      "author": {
+        "kind": "session",
+        "id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-2",
+          "cwd": "/work/dir-3",
+          "session_title": "Legion architect · ACME-75"
+        }
+      },
+      "body": "So layer text Scale coast signal tile button cover graph value web sentence so, pointer web machine basket it name ice frame. Text on bag fly sentence platform bed ice screen, gas kitchen 20 apple so: fly button word tile graph, gas fly equipment lesson signal ocean fly web. Of fly pressure house: kitchen 19 web dimension. Fly daylight basket A core so dispatch://ACME-75/comment/458dc053-f7dd-49b5-901b-4e34464cf352 stream a festival pressure sky. Name factory dispatch://ACME-75/comment/e3731811-4ebb-4409-b090-b7d593c5830f grass fly pressure so fly ladder sky, if kitchen 20 menu bag sea text basket.",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": "783e0fd1-a8c4-438e-b751-accfab60004b",
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-11-05T21:53:29.806416Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    }
+  ],
+  "edits": [],
+  "answers": [
+    {
+      "user": "person-1@example.com",
+      "selected": ["Request changes"],
+      "text": "Lever's if print so terminal cabinet apple fly journey. A coast at centimeter so lesson of mark a pin if depth disk panel fly journey. Label it tree if rain lab pump of gas or collector slot arm FOOT if Ribbon number? Gas tent cushion bolt tile package web ice screen thermostat so tile pin. A gas't brick text it signal plug disk print of text. A brick it gap depth so earth. Sky A brick text it foot fly fountain it a ladder operation noise signal patch thermostat blackboard. A brick text's factory.\n\nA'm thermostat program of disk print gear pointer A foot if journey so tank it brush, gas A'm bag rail at web've grid name wind program kit.",
+      "at": "2026-11-05T20:35:41.922054Z"
+    }
+  ],
+  "followers": [
+    {
+      "session_id": "01a17968-15e6-752d-b104-3a28ff15dd95",
+      "since": "2026-11-05T19:05:13.999392Z"
+    }
+  ],
+  "claimant": "01a211c5-665d-7463-8007-39e3d88fec2a",
+  "route": null,
+  "route_status": null,
+  "route_holder": null,
+  "route_status_reason": null
+}
