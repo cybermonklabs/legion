@@ -1009,7 +1009,7 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[l
                 entry["ran"] = True
             elif action == "pause":
                 entry["paused"] = True
-            elif action == "cont":
+            elif action == "cont" and "/" not in test:
                 if execution.first_cont is None and moment is not None:
                     execution.first_cont = moment
             elif action in ("pass", "fail", "skip"):
@@ -1496,7 +1496,7 @@ def span_figures(execution: Execution) -> None:
     execution.migrated_tests = migrated
     execution.binary_db = binary_db
     phase, parallel_elapsed = parallel_phase(execution)
-    factor = phase / parallel_elapsed if parallel_elapsed > 0 else 0.0
+    factor = min(1.0, phase / parallel_elapsed) if parallel_elapsed > 0 else 0.0
     serial = binary_db + sum(seconds for test, seconds in test_db.items() if test not in paused)
     parallel = sum(seconds for test, seconds in test_db.items() if test in paused)
     figures["database wall s"] = serial + parallel * factor
