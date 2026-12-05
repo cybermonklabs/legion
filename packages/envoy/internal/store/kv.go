@@ -106,9 +106,8 @@ func onlyKnownKeys(data []byte, known []string) bool {
 }
 
 // keyScanner reads one object's keys for onlyKnownKeys. The decoder and the reader under it are
-// kept between reads (keyScanners), as internal/dispatch/api's eventBodyText keeps its payload
-// scanner, since every record a cache decodes is read so and each would otherwise allocate a
-// buffer its size.
+// kept between reads (keyScanners), since every record a cache decodes is read so and each would
+// otherwise allocate a buffer its size.
 type keyScanner struct {
 	reader  bytes.Reader
 	decoder *jsontext.Decoder

@@ -173,7 +173,7 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 }
 
 // A listener started before its NATS answers waits for it, however long that takes: the process
-// stays up past the ten connect tries that once ended the start, /healthz answers 503 "starting"
+// stays up past the ten connect tries, /healthz answers 503 "starting"
 // and /v1 503 "service starting" meanwhile, and once NATS answers the listener is ready, 200 as
 // the machine's active pod, within 10 s. A second pod of the machine started then is ready too,
 // 200 as the standby naming the first.
@@ -183,7 +183,7 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	server.Stop(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listener := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
-	// The first retry comes after the connect's own ten tries, where the start used to exit.
+	// The first retry comes after the connect's own ten tries.
 	listener.WaitForOutput(t, "NATS connect failed; retrying")
 	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(250 * time.Millisecond) {
 		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {

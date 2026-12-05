@@ -83,12 +83,10 @@ type RoleClaim struct {
 	// it only while no other claim has landed.
 	Revision uint64 `json:"-"`
 
-	// Created is when the claim's record was stored, on the server's clock, which every read of
-	// the bucket stamps on the claim it decodes and nothing stores: it belongs to the entry, not
-	// to the record, so it is never marshalled back into the bucket. Zero means no claim record
-	// was read, as a zero Revision does. It is what a role claim's grace is weighed by: a claim
-	// stored before the machine's service start keeps its grace, one stored since gets none
-	// (releaseReadExpiredRoleClaim).
+	// Created is when the claim's record was stored, on the server's clock, and nothing stores it:
+	// it belongs to the entry, not to the record, so it is never marshalled back into the bucket.
+	// It is what a role claim's grace is weighed by: a claim stored before the machine's service
+	// start keeps its grace, one stored since gets none (releaseReadExpiredRoleClaim).
 	Created time.Time `json:"-"`
 
 	// unknown holds the JSON of every key a stored claim carries that RoleClaim does not name: a

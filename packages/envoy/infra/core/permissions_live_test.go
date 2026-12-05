@@ -142,7 +142,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
 				// The lease holder stays up and tries the create again, naming the grant's refusal
 				// at ERROR at each try with the refused subject and the server's text, so a grant
-				// that lacks the create is still loud; it no longer exits on it.
+				// that lacks the create is still loud.
 				require.Contains(t, process.Output.String(), `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`)
 				require.Contains(t, process.Output.String(), `bus: NATS denied the publish to \"`+removed)
 				require.NotContains(t, process.Output.String(), "subscribe refused, shutting down")
@@ -228,14 +228,13 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	}
 }
 
-// A user holding ListenerPermissions alone opens the listener state bucket as the listener does,
-// creating it on first use with one value per key and a 10 minute age, finds it on a second open,
-// and takes, renews and releases its machine's delivery lease there as the listener's lease does:
-// each write read back by key, a direct get on the key's subject, at the revision it wrote. It also
-// opens the last-seen bucket and writes and reads back a session's last-seen record there. A
-// write to another machine's lease key is refused, on the plain image and on the hub's. Every
-// allowed operation comes first, so the refused publish after them is the only violation the
-// server logs.
+// A user holding ListenerPermissions alone opens the listener state bucket, creating it on first
+// use with one value per key and a 10 minute age, finds it on a second open, and takes, renews
+// and releases its machine's delivery lease there: each write read back by key, a direct get on
+// the key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
+// reads back a session's last-seen record there. A write to another machine's lease key is
+// refused, on the plain image and on the hub's. Every allowed operation comes first, so the
+// refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {

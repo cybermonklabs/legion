@@ -21,8 +21,7 @@ import (
 // A listener pod's grace answers to its stop alone: the preStop wait plus
 // ClusteredHubListenerShutdownSeconds, which is cmd/listener's stopBudget
 // (packages/envoy/cmd/listener/main.go) and which that package's
-// TestListenerPodGracesCoverTheStopBudget holds. It used to stay under the 135 s bind deadline at
-// which a starting listener gave up its start; no deadline of the listener's own bounds it now,
+// TestListenerPodGracesCoverTheStopBudget holds. No deadline of the listener's own bounds it,
 // since a replacement stands by for the machine's delivery lease for as long as it runs
 // (cmd/listener/lease.go). The listener's durableTakeoverAlarmAfter (135 s,
 // cmd/listener/receive.go) bounds no stop either: it times how long a listener has waited on a

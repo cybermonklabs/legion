@@ -2307,8 +2307,8 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 //
 // A hard claim of a role no claim has held, by a claimant whose registration this listener's
 // cache does not hold yet, makes eight NATS round trips up to and including its claim write: the
-// read of the claimant's session (liveSessionEntry); the refresh of its registration, which is the
-// stream leader's read of the record and the write (session.SessionRegistry.PutClearingGap), and
+// read of the claimant's session; the refresh of its registration, which is the stream leader's
+// read of the record and the write (session.SessionRegistry.PutClearingGap), and
 // whose leader read is also the read of the claimant's record the predecessor rule's fallback
 // takes its client instance id from where that record is the session's own; the claim read and
 // the read of the delete marker a role with no claim record may hold

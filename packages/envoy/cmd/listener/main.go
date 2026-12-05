@@ -1418,10 +1418,8 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 			waitOutAccountState(logger, &stateWait, streamAccountStateLine, code, err, slog.String("stream", bus.Stream))
 			continue
 		}
-		// The line keeps the words it had before it named the credential, which a reader matches
-		// (the natslive edge test reads "connect to NATS and reconcile the ... stream: "), and
-		// names the credential the hub refused, an nkey user by its public key, which is what an
-		// operator looks for in the hub's authorization; err names the step.
+		// The line names the credential the hub refused, an nkey user by its public key, which is
+		// what an operator looks for in the hub's authorization; err names the step.
 		endStartOnNATS(err, start)
 	}
 }
@@ -2690,8 +2688,7 @@ func main() {
 		roleKeepDrains: newRoleKeepGuards(),
 		followedWakes:  &followedWakeMemo{},
 		handoff:        handoff,
-		// One agent-subject hand-off's bound, well inside the durable's ack wait
-		// (legionHandoffGiveUpWindow).
+		// One agent-subject hand-off's bound (legionHandoffGiveUpWindow).
 		handoffGiveUpWindow: legionHandoffGiveUpWindow,
 		// The listener's one clock for a kept copy's hour: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start

@@ -322,7 +322,7 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 		})
 		register("example-host-b")
 		// The standby's cache must still hold example-host-a as the role set begins, the entry the
-		// claim reads its claimant from (liveSessionEntry): with the cache caught up, the role set
+		// claim reads its claimant from: with the cache caught up, the role set
 		// would keep the newer host with nothing trailing, and the row would show nothing. The check
 		// reads the cache at the role set's start, not at its write: the write follows the refresh's
 		// leader read, by when the cache can hold example-host-b, and the role set keeps the newer

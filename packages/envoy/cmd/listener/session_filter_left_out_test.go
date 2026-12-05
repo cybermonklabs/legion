@@ -247,8 +247,8 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 // A pair of the fifth kind reaches a registration of this build when a newer build's deployed
 // subjects capture it: the deployed stream carries notifications.envoy.exceptions.*.*, which
 // captures notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar read
-// literally, so the registration's split keeps both (splitUncapturedTopics, ReachesNoSession is
-// false) and its plan is what leaves them out (planWithoutLeftOut). The answer names each with the
+// literally, so the registration names neither as uncaptured (uncapturedTopics: ReachesNoSession
+// is false) and its plan is what leaves them out (planWithoutLeftOut). The answer names each with the
 // merge that made it go, and not as uncaptured; the listener logs one WARN line for each, of the
 // fifth kind with the merged filter; the row holds neither; and a real publish on a subject the pair
 // matches, which the deployed stream stores, counts the session as no recipient.

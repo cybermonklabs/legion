@@ -693,11 +693,10 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 }
 
 // Every session's last-seen record is in a bucket of its own, and every set built on
-// listenerGrant holds the same rights on it that each machine held on the `seen.` records in the
-// listener state bucket: its stream's info, create and update, and a direct get and a write of
-// `seen.*`, every session's whichever machine registered it (LastSeen). It holds no other call of
-// that bucket, and no `seen.` key of the listener state bucket, whose calls (ListenerState) are
-// the machine's own lease, hand-back marks and ledger alone.
+// listenerGrant holds these rights on it: its stream's info, create and update, and a direct get
+// and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It holds no
+// other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
+// (ListenerState) are the machine's own lease, hand-back marks and ledger alone.
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {

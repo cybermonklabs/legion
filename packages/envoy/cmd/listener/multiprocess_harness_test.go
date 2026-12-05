@@ -594,10 +594,11 @@ func mpNATSRegistration(t *testing.T, _ *mpNATSSession, sessionID string, topics
 }
 
 // mpOnConsumer is body, a registration naming session_id, asking for consumer delivery as
-// mpNATSRegistration does, with the same epoch, and otherwise unchanged. Since #2603 (2af83d53fc)
-// the listener refuses 409 not_requested every registration that asks for no session consumer
-// (sessionDelivery.consumerFor), so a row whose subject is not how a session receives, and that
-// only needs the session registered, registers it through this.
+// mpNATSRegistration does, with the same epoch, and otherwise unchanged. The listener refuses 409
+// not_requested every registration of this harness that asks for no session consumer
+// (sessionDelivery.consumerFor; the harness names no plugin, so it is no client readsUnaskedRelay
+// gives a consumer unasked), so a row whose subject is not how a session receives, and that only
+// needs the session registered, registers it through this.
 func mpOnConsumer(t *testing.T, body string) string {
 	t.Helper()
 	var registration map[string]any

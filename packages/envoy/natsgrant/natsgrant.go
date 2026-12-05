@@ -505,18 +505,18 @@ func KVWrite(bucket string) []string {
 //     keeper's raise (kv_ensure.go, raiseReplicas, from internal/bus/keeper.go,
 //     bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and jetstream's
 //     (*jetStream).Stream in jetstream/jetstream.go.
-//   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (ensureKeyValue's
-//     js.CreateKeyValue, from openListenerState's bus.EnsureKeyValue): nats.go's AddStream in
-//     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
+//   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
+//     kv_create.go, createBucketStream, from ensureKeyValue's createBucket, from
+//     openListenerState's bus.EnsureKeyValue): nats.go's AddStream in jsm.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
 //     updateStream), the age raise (openListenerState to bus.RaiseMaxAge to updateStream), the
-//     keeper's raise (raiseReplicas to raiseStream) and nats.go's update of a bucket another pod
-//     created first (nats.go's CreateKeyValue): UpdateStream in nats.go's jsm.go.
+//     keeper's raise (raiseReplicas to raiseStream) and the create's update of a bucket another
+//     pod created first (createBucketStream): UpdateStream in nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
 //     below: every Get, a direct get of the key's last message with no body, since every bucket
-//     nats.go creates allows direct gets (nats.go's CreateKeyValue sets AllowDirect, (*kvs).get
-//     reads by it, and (*js).getMsg in jsm.go sends the get), and the read nats.go's (*kvs).Create
-//     makes of its key after a write that failed.
+//     bus.EnsureKeyValue creates allows direct gets (kv_create.go's bucketStreamConfig sets
+//     AllowDirect, (*kvs).get reads by it, and (*js).getMsg in jsm.go sends the get), and the read
+//     nats.go's (*kvs).Create makes of its key after a write that failed.
 //   - $KV.envoy_listener.<key>, one subject for each key family below: every write, a publish to
 //     the key's subject - nats.go's (*kvs).Put, Create and Update (both through (*kvs).update) and
 //     Delete, in nats.go's kv.go.
@@ -540,17 +540,17 @@ func KVWrite(bucket string) []string {
 // stream message get, consumer create and delete or flow-control replies KVWrite grants for every
 // bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
 // read it allows is of a key this machine's user may write. The two other calls the open needs
-// are listenerGrant's own: JetStream's account info, which a create sends first (nats.go's
-// CreateKeyValue), and the reply inboxes every answer arrives on.
+// are listenerGrant's own: JetStream's account info, which a create sends first
+// (createBucketStream), and the reply inboxes every answer arrives on.
 //
 // What this set holds is a subject's reach, and a NATS grant acts on subjects alone, not on a
 // message's headers or on what a stream update changes. So a machine's user cannot write another
 // machine's keys by a key write, nor request a read of one by a direct get, and the bucket is
 // still no machine's own: every listener user of the fleet can purge it, change its configuration
 // and read every answer it sends another machine. A write to the user's own key may carry the
-// header Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket
-// with AllowRollup set and DenyPurge unset (nats.go's CreateKeyValue), and answers by purging
-// every key of every machine (nats-server v2.15.1 server/stream.go,
+// header Nats-Rollup: all, which the bucket's stream takes, since bus.EnsureKeyValue creates
+// every bucket with AllowRollup set and DenyPurge unset (bucketStreamConfig), and answers by
+// purging every key of every machine (nats-server v2.15.1 server/stream.go,
 // processJetStreamMsgWithRollup). The STREAM.UPDATE the raises need carries a whole
 // configuration, and no subject narrows it to the field a raise changes, so it can change the
 // bucket's limits or any other setting. And the _INBOX.> subscription of listenerGrant receives

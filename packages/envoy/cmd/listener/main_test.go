@@ -3572,10 +3572,9 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 
 	body := metricsBody(t, harness)
-	// This branch's row counted the two skipped as taken on the sessions' own subscriptions;
-	// 2af83d53fc (#2603) removed that outcome, session.Resolve's
-	// `if entry.SelfSubscribed { ... return DeliveryResult{Skipped: true}, nil }`, so the skips
-	// counted here are the two consumers' relays.
+	// The two skips counted here are the two consumers' relays: the fan-out counts a session
+	// skipped when session.Resolve answers nil, which it does only for a message the session's own
+	// consumer holds (session.SessionEntry.ConsumerRelaysStored).
 	if got := counterValue(t, body, deliveredSeries("skipped")); got != 2 {
 		t.Fatalf("%s = %d, want 2 - the untagged message is both subscribers' own consumers' to relay:\n%s", deliveredSeries("skipped"), got, body)
 	}

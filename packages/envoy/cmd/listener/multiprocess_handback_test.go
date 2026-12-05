@@ -219,10 +219,10 @@ const mpParkedQuiet = 5 * time.Second
 // resolution of that live session fails, which the durable path NAKs for durableRetryDelay (30 s;
 // fanoutDelivery). Those messages are in no pod's hands over a hand-over and come back only after
 // those 30 s, so the pod taking delivery over never finds every outstanding message in hand,
-// however long the hand-over takes. The old mechanism, a registration that asked for no consumer
-// at all, is one the listener refuses since #2603 (2af83d53fc: sessionDelivery.consumerFor
-// answers it 409 not_requested), and this is the other state session.Resolve still parks a retry
-// for.
+// however long the hand-over takes. A registration that asks for no consumer at all is refused
+// (sessionDelivery.consumerFor answers it 409 not_requested, unless its client is one the
+// listener gives a consumer unasked, readsUnaskedRelay), and this is the other state
+// session.Resolve parks a retry for.
 //
 // The outage is a's link frozen (listenerRelay.freeze) while the parked messages are published
 // and the durable pushes them to a, then dropped: what the durable pushed goes with that
@@ -238,11 +238,6 @@ const mpParkedQuiet = 5 * time.Second
 // delivery to the parked session for every parked message, the fan-out's failure that it NAKs for
 // durableRetryDelay, and counted at least that many NAKs (envoy_messages_naked_total); and the
 // durable, read directly, still holds every parked message and delivers nothing for mpParkedQuiet.
-//
-// A session with no record at all, which the unplaceable branch defers too
-// (unplaceable_delivery.go), is no use here: its NAK comes back after unplaceableRetryDelay
-// (5 s), inside the holds these rows measure, and a redelivery that lands during a hold is in
-// that pod's hands and ends the hold early.
 //
 // It returns the row's sessions, the publisher and the healthy session ids.
 func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving *mpNATSSession, publisher *mpPublisher, healthy []string) {
