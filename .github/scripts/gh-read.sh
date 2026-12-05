@@ -140,29 +140,30 @@
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
 #
-# gh_read_conditional [--max-time <seconds>] <state dir> <route>: one GET of the REST route (as gh
-# api names it: repos/<owner>/<repo>/..., its query included), for a poll that must send no more
-# requests than it is given. It is one curl request, `curl -sS --max-redirs 0 [--max-time
-# <seconds>] -D <headers> -H @<auth file> [-H "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`,
-# never gh api, which follows a redirect with a second request. <state dir> keeps the last 200
-# answer of each route in one file named by the route's sha256, its ETag on the first line and its
-# body after it, so polling two routes keeps two; the request carries If-None-Match where the
-# route's ETag is kept. A 200 replaces the route's file and prints its body; a 304 prints the kept
-# body, after keeping the ETag the 304 carried, if any; both return 0. GitHub spends no rate-limit
-# budget on a 304 (REST API, "Best practices for using the REST API", "Use conditional requests if
-# appropriate"). Any other answer (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and
-# a request that got no answer (a refused or dropped connection, or one --max-time ended) leave the
-# kept file as it was, write one line naming it to stderr and return non-zero: curl's own status
-# where curl got no answer, 1 otherwise, and 2 where no request was made (other arguments, or no
-# GH_TOKEN). It reads no rate_limit route, waits for no rate limit and sleeps nothing, so polling
-# two routes sends two requests a poll, refusals included. The token, GH_TOKEN, reaches curl
-# through a header file written with mode 0600, as dispatch-browser-fetch-artifact.sh passes it,
-# never on the command line, which every process of the runner can read in /proc; GITHUB_API_URL,
-# which the runner sets for every step, is the API's base (https://api.github.com where it is not
-# set). --max-time bounds the request, in seconds, a fraction allowed; a caller can instead run it
-# under `timeout`, as wait-in-place.sh runs each poll, in a process group of its own, with the
-# lesser of 5 s and the time left to the end of its wait. A route's file is replaced with one
-# rename, so a call a signal ends never leaves an ETag beside another answer's body.
+# gh_read_conditional <state dir> <route>: one GET of the REST route (as gh api names it:
+# repos/<owner>/<repo>/..., its query included), for a poll that must send no more requests than
+# it is given. It is one curl request, `curl -sS --max-redirs 0 -D <headers> -H @- [-H
+# "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`, never gh api, which follows a redirect with a
+# second request. <state dir> keeps the last 200 answer of each route in one file named by the
+# route's sha256, its ETag on the first line and its body after it, so polling two routes keeps
+# two; the request carries If-None-Match where the route's ETag is kept. A 200 replaces the
+# route's file and prints its body; a 304 prints the kept body, after keeping the ETag the 304
+# carried, if any; both return 0. GitHub spends no rate-limit budget on a 304 (REST API, "Best
+# practices for using the REST API", "Use conditional requests if appropriate"). Any other answer
+# (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and a request that got no answer
+# (a refused or dropped connection) leave the kept file as it was, write one line naming it to
+# stderr and return non-zero: curl's own status where curl got no answer, 1 otherwise, and 2
+# where no request was made (other arguments, or no GH_TOKEN). It reads no rate_limit route,
+# waits for no rate limit and sleeps nothing, so polling two routes sends two requests a poll,
+# refusals included. The token, GH_TOKEN, reaches curl on its standard input (-H @-), written by
+# printf, a shell builtin: never on the command line, which every process of the runner can read
+# in /proc, and in no file, which a call killed with SIGKILL, whose traps cannot run, would leave
+# behind; GITHUB_API_URL, which the runner sets for every step, is the API's base
+# (https://api.github.com where it is not set). A caller bounds the request by running it under
+# `timeout`, as wait-in-place.sh runs each poll, in a process group of its own, with the lesser of
+# 5 s and the time left to the end of its wait. A route's file is replaced with one rename of a
+# file the call made for itself, so a call a signal ends never leaves an ETag beside another
+# answer's body, and two calls of one route at once never write into one file.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -289,39 +290,37 @@ gh_read() {
 }
 
 gh_read_conditional() {
-  local -a bound=()
-  if [ "${1:-}" = --max-time ] && [ "$#" -ge 2 ]; then
-    bound=(--max-time "$2")
-    shift 2
-  fi
   if [ "$#" -ne 2 ]; then
-    echo "gh-read.sh: gh_read_conditional takes [--max-time <seconds>] <state dir> <route>, and was given $# argument(s) after its option" >&2
+    echo "gh-read.sh: gh_read_conditional takes <state dir> <route>, and was given $# argument(s)" >&2
     return 2
   fi
   if [ -z "${GH_TOKEN:-}" ]; then
     echo "gh-read.sh: gh_read_conditional reads GitHub with GH_TOKEN, which is not set, so it makes no request" >&2
     return 2
   fi
-  # A subshell, so the traps that remove the token's file, on a signal too, are its own.
+  # A subshell, so the traps that remove its scratch files, on a signal too, are its own.
   (
-    state=$1 route=${2#/} status=0 etag='' api=${GITHUB_API_URL:-https://api.github.com}
+    state=$1 route=${2#/} status=0 etag='' new='' api=${GITHUB_API_URL:-https://api.github.com}
     key=$(printf '%s' "$route" | sha256sum) || exit 2
     kept=$state/${key%% *}
     mkdir -p "$state" || exit 2
     work=$(mktemp -d) || exit 2
-    trap 'rm -rf "$work" "$kept.new"' EXIT
+    # new: the file this call writes the route's next kept answer to, made only where it keeps
+    # one, so no other call of the route writes into it or removes it.
+    trap 'rm -rf "$work" "$new"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$work/auth") || exit 2
     [ ! -f "$kept" ] || etag=$(head -n 1 "$kept")
     if_none_match=()
     [ -z "$etag" ] || if_none_match=(-H "If-None-Match: $etag")
     # curl writes no file for an answer with no body (a 304).
     : > "$work/body"
-    code=$(curl -sS --max-redirs 0 "${bound[@]}" -D "$work/headers" -o "$work/body" -w '%{http_code}' \
-      -H @"$work/auth" -H 'Accept: application/vnd.github+json' "${if_none_match[@]}" \
-      "${api%/}/$route" 2> "$work/curl") || status=$?
+    # The token goes to curl on its stdin, which nothing else of this request reads.
+    code=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+      curl -sS --max-redirs 0 -D "$work/headers" -o "$work/body" -w '%{http_code}' \
+        -H @- -H 'Accept: application/vnd.github+json' "${if_none_match[@]}" \
+        "${api%/}/$route" 2> "$work/curl") || status=$?
     if [ "$status" -ne 0 ]; then
       echo "gh-read.sh: the conditional read of $route got no answer: curl exited $status ($(head -n 1 "$work/curl")); the kept answer stays as it was, and the read is not retried" >&2
       exit "$status"
@@ -329,7 +328,8 @@ gh_read_conditional() {
     case $code in
       200)
         etag=$(_gh_read_curl_header etag "$work/headers")
-        if ! { printf '%s\n' "$etag" && cat "$work/body"; } > "$kept.new" || ! mv "$kept.new" "$kept"; then
+        if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$etag" && cat "$work/body"; } > "$new" ||
+          ! mv "$new" "$kept"; then
           echo "gh-read.sh: the conditional read of $route was answered 200, and its answer could not be kept in $state" >&2
           exit 1
         fi
@@ -342,7 +342,8 @@ gh_read_conditional() {
         fi
         fresh=$(_gh_read_curl_header etag "$work/headers")
         if [ -n "$fresh" ] && [ "$fresh" != "$etag" ]; then
-          if ! { printf '%s\n' "$fresh" && tail -n +2 "$kept"; } > "$kept.new" || ! mv "$kept.new" "$kept"; then
+          if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$fresh" && tail -n +2 "$kept"; } > "$new" ||
+            ! mv "$new" "$kept"; then
             echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified with a new ETag, which could not be kept in $state" >&2
             exit 1
           fi

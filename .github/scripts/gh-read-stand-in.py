@@ -46,8 +46,11 @@ the files a case writes to <state dir>, read at each request:
   route-delay  seconds every other route holds its answer, read when it was asked.
   hang         a path (`/rate_limit`, say): a request for it is answered nothing. The stand-in
                holds its connection open, with no status line and no header, until the client
-               closes it (60 s at most), and then appends `<epoch> <path>` to hang-ended, so a
-               case reads whether the process that held the request has gone.
+               closes it, and then appends `<epoch> <path>` to hang-ended, so a case reads whether
+               the process that held the request has gone. A connection the client has not
+               closed after 60 s it closes itself, and appends nothing.
+  bearer       a token: a request whose Authorization header is not `Bearer <token>` is answered
+               401 Bad credentials, as GitHub answers a token it does not take.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
@@ -209,6 +212,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             EVENTS.notify_all()
         if read("hang") == path:
             self.hang(path)
+            return
+        bearer = read("bearer")
+        if bearer and self.headers.get("Authorization") != f"Bearer {bearer}":
+            self.answer(401, {"message": "Bad credentials", "documentation_url": "https://docs.github.com/rest",
+                              "status": "401"})
             return
         with STATE_LOCK:
             if path != "/rate_limit" and read("spend-for") and not read("spent-until"):

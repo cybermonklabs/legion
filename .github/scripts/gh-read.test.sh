@@ -108,7 +108,7 @@ drive() {
   err=$(<"$work/err")
 }
 
-# calls <path>: how many requests the stand-in GitHub answered for that path.
+# calls <path>: how many requests the stand-in GitHub read for that path.
 calls() { awk -v path="$1" '$3 == path' "$work/state/log" | wc -l | tr -d ' '; }
 # nth_at <path> <n>: the epoch (whole seconds) of the n-th request for that path.
 nth_at() { awk -v path="$1" -v n="$2" '$3 == path && ++seen == n { split($1, t, "."); print t[1] }' "$work/state/log"; }
@@ -936,9 +936,9 @@ queued='repos/o/r/commits/abc/check-runs?status=queued&filter=all&per_page=100'
 running='repos/o/r/commits/abc/check-runs?status=in_progress&filter=all&per_page=100'
 runs=/repos/o/r/commits/abc/check-runs
 tag() { printf '"%s@/%s"' "$1" "$2"; }
-# conditional <route>: one gh_read_conditional of the route, its ETags and bodies kept in
-# $work/etags.
-conditional() { drive ROUTE="$1" -- 'gh_read_conditional "$PWD/etags" "$ROUTE"'; }
+# conditional <route> [<assignment>...]: one gh_read_conditional of the route, its ETags and bodies
+# kept in $work/etags, each assignment passed to drive.
+conditional() { drive ROUTE="$1" "${@:2}" -- 'gh_read_conditional "$PWD/etags" "$ROUTE"'; }
 
 echo "case G1-G3: gh_read_conditional keeps a route's ETag and body, and a 304 prints the kept body"
 github never
@@ -1050,6 +1050,120 @@ check "R14e: once the route answers 301, one request to it, which carried the ke
 check "R14e: it fails, printing nothing, and the kept ETag and body stay as they were" \
   "$(is "$status|$out|$(diff -r "$work/etags.before" "$work/etags" > /dev/null && echo true || echo false)" '1||true')"
 rm -rf "$work/etags.before"
+
+echo "case: a conditional read sends its token as the stand-in expects, and one killed with SIGKILL leaves the token in no file"
+# wait-in-place.sh ends a poll still in flight by sending KILL to the poll's process group, which no
+# trap outlives, so every file the read made stays. The token reaches curl on its stdin
+# (gh-read.sh's header), in no file. The stand-in answers a request whose Authorization header is
+# not `Bearer <token>` 401 (gh-read-stand-in.py's bearer). killed.sh runs the read in a process
+# group of its own, as the wait runs each poll, with TMPDIR a fresh directory, and once the
+# stand-in holds its request (gh-read-stand-in.py's hang) sends KILL to that group.
+token=gh-read-test-token-$RANDOM$RANDOM
+github never
+echo "$token" > "$work/state/bearer"
+rm -rf "$work/etags"
+conditional "$queued" GH_TOKEN="$token"
+check "a read with the token is answered: it sent the Authorization header the stand-in expects" \
+  "$(is "$status|$out|$err" '0|{"title":"t"}|')"
+rm -rf "$work/etags"
+conditional "$queued" GH_TOKEN="$token-other"
+check "and one with another token is answered 401: the stand-in reads that header" \
+  "$(is "$status|$(contains "$err" 'was answered HTTP 401')" '1|true')"
+github never
+echo "$runs" > "$work/state/hang"
+rm -rf "$work/etags" "$work/killtmp"
+mkdir "$work/killtmp"
+cat > "$work/killed.sh" <<'SH'
+# A background job of this script is no group leader, so setsid runs the read in its own pid,
+# which is the group's id.
+setsid bash -c 'source "$GH_READ" && gh_read_conditional "$PWD/etags" "$ROUTE"' &
+call=$!
+for _ in $(seq 600); do
+  [ ! -s state/log ] || break
+  sleep 0.05
+done
+kill -KILL -- "-$call"
+wait "$call"
+echo "killed $?"
+# The stand-in's record of the connection's end, so no later case meets the held request.
+for _ in $(seq 50); do
+  [ ! -s state/hang-ended ] || break
+  sleep 0.1
+done
+SH
+drive --no-worker GH_TOKEN="$token" ROUTE="$queued" TMPDIR="$work/killtmp" -- 'bash killed.sh'
+check "the read was killed with KILL once the stand-in held its request" \
+  "$(is "$(contains "$out" '^killed 137$')|$(calls "$runs")" 'true|1')"
+check "it left its scratch under the TMPDIR it was given, as no trap of its ran" \
+  "$([ -n "$(find "$work/killtmp" -mindepth 1 -print -quit)" ] && echo true || echo false)"
+check "and no file under that TMPDIR holds the token" "$(is "$(grep -rlF -- "$token" "$work/killtmp" || true)" '')"
+rm -rf "$work/killed.sh" "$work/killtmp"
+
+echo "case: two conditional reads of one route at once each keep their answer through a file of their own"
+# wait-in-place.sh can start a read of a route while an earlier read of it is still out. race.sh
+# starts a read the stand-in holds (gh-read-stand-in.py's hang), in a process group of its own, then
+# a second read of the route, which the stand-in answers 200 with the route's next ETag and body. A
+# mv first on PATH holds the second read's rename of its kept answer until race.sh has ended the
+# first read with TERM to its group and that read's EXIT trap has run: its bash -c traps TERM, so it
+# waits for the read before it ends. The second read still keeps its own ETag with its own body.
+mkdir -p "$work/mvbin"
+{
+  printf '#!/usr/bin/env bash\ndir=%q\nreal=%q\n' "$work/mvbin" "$(command -v mv)"
+  cat <<'SH'
+touch "$dir/holding"
+for _ in $(seq 200); do
+  [ ! -e "$dir/go" ] || break
+  sleep 0.05
+done
+exec "$real" "$@"
+SH
+} > "$work/mvbin/mv"
+chmod +x "$work/mvbin/mv"
+cat > "$work/race.sh" <<'SH'
+setsid bash -c 'trap : TERM; source "$GH_READ" && gh_read_conditional "$PWD/etags" "$ROUTE"' \
+  > first.out 2> first.err &
+first=$!
+for _ in $(seq 600); do
+  [ ! -s state/log ] || break
+  sleep 0.05
+done
+rm state/hang
+bash -c 'source "$GH_READ" && gh_read_conditional "$PWD/etags" "$ROUTE"' > second.out 2> second.err &
+second=$!
+for _ in $(seq 600); do
+  [ ! -e mvbin/holding ] || break
+  sleep 0.05
+done
+kill -TERM -- "-$first"
+wait "$first"
+echo "first $?"
+touch mvbin/go
+wait "$second"
+echo "second $?"
+for _ in $(seq 50); do
+  [ ! -s state/hang-ended ] || break
+  sleep 0.1
+done
+SH
+github never
+echo v1 > "$work/state/etag"
+rm -rf "$work/etags"
+conditional "$queued"
+echo v2 > "$work/state/etag"
+echo '{"title": "u"}' > "$work/state/body"
+echo "$runs" > "$work/state/hang"
+: > "$work/state/log"
+drive --no-worker PATH="$work/mvbin:$PATH" ROUTE="$queued" -- 'bash race.sh'
+check "the stand-in took both reads, each carrying the kept ETag" \
+  "$(is "$(calls "$runs")|$(inm_of "$runs" 1)|$(inm_of "$runs" 2)" "2|$(tag v1 "$queued")|$(tag v1 "$queued")")"
+check "the second read's rename was held while the first ended with TERM" \
+  "$(is "$(contains "$out" '^first 143$')|$([ -e "$work/mvbin/holding" ] && echo true || echo false)" 'true|true')"
+check "the second read exits 0 and prints its own body" \
+  "$(is "$(contains "$out" '^second 0$')|$(<"$work/second.out")" 'true|{"title":"u"}')"
+check "and keeps its own ETag with its own body, the one file of the state directory" \
+  "$(is "$(find "$work/etags" -type f | wc -l | tr -d ' ')|$(head -n 1 "$work/etags"/*)|$(tail -n +2 "$work/etags"/*)" \
+    "1|$(tag v2 "$queued")|{\"title\":\"u\"}")"
+rm -rf "$work/mvbin" "$work/race.sh" "$work/first.out" "$work/first.err" "$work/second.out" "$work/second.err"
 
 echo "case G7: a GH_READ_DEADLINE earlier than the job's and the step's limits refuses a wait past it at once"
 # The budget is spent for 2 minutes, the job's limit is an hour and the step's 30 minutes, which
@@ -1219,8 +1333,8 @@ echo "case S41 (b): a caller's own timeout ends the rate_limit read its gh_read 
 # deadline 20 s off and runs gh_read under a timeout of 3 s. The route answers 403 with
 # x-ratelimit-remaining: 0 and no reset after 0.4 s, so the helper reads the rate_limit route, which
 # the stand-in takes and holds open with no answer (gh-read-stand-in.py's hang); that read's own
-# bound is near 20 s. The real gh and curl, resolved from PATH, run behind wrappers first on PATH
-# that log each process's pid and arguments before they exec it. At the moment the waiter returns,
+# bound is near 20 s. The real gh, resolved from PATH, runs behind a wrapper first on PATH that
+# logs each process's pid and arguments before it execs it. At the moment the waiter returns,
 # each logged process is gone or a zombie (Z in /proc/<pid>/stat) and holds no socket. gVisor
 # exposed Z and a socket descriptor together in two earlier runs, so cleanup checks both facts;
 # whether that was a snapshot inconsistency or a still-reachable descriptor was not determined.
@@ -1231,18 +1345,16 @@ echo "case S41 (b): a caller's own timeout ends the rate_limit read its gh_read 
 # its socket open. The second half holds the route's own request open instead, which the run's cut
 # at the deadline (_gh_read_run) bounds, with a copy of its own.
 mkdir -p "$work/pidbin"
-for tool in gh curl; do
-  # The real program, resolved from PATH before the wrapper goes first on it.
-  real=$(command -v "$tool")
-  {
-    printf '#!/usr/bin/env bash\npids=%q\nreal=%q\n' "$work/pidbin/pids" "$real"
-    cat <<'SH'
+# The real gh, resolved from PATH before the wrapper goes first on it.
+real=$(command -v gh)
+{
+  printf '#!/usr/bin/env bash\npids=%q\nreal=%q\n' "$work/pidbin/pids" "$real"
+  cat <<'SH'
 printf '%s %s\n' "$$" "$*" >> "$pids"
 exec "$real" "$@"
 SH
-  } > "$work/pidbin/$tool"
-  chmod +x "$work/pidbin/$tool"
-done
+} > "$work/pidbin/gh"
+chmod +x "$work/pidbin/gh"
 # The waiter, then at once `pid <pid> <state> <sockets> <arguments>` for each logged process: its
 # state the field of /proc/<pid>/stat after the comm, which ends at the line's last `)` (gone where
 # there is no such file), and how many of its descriptors are sockets. Then `ended` or `open` for
@@ -1369,7 +1481,7 @@ check "S41 (b): the caller's timeout ended it, after the stand-in took the call 
 check "S41 (b): the pid log holds the gh of that rate_limit read, and each logged process was read" \
   "$(is "$(logged rate_limit)|$(read_count)" "1|$(wc -l < "$work/pidbin/pids" | tr -d ' ')")"
 check "S41 (b): cleanup completes in the reserved 1 s, within the caller's 4 s bound" "$(cleanup_fits)"
-check "S41 (b): when the waiter returned, each logged gh and curl was gone or a zombie, holding no socket" \
+check "S41 (b): when the waiter returned, each logged gh was gone or a zombie, holding no socket" \
   "$(is "$(breaking)" '')"
 check "S41 (b): and the stand-in saw the rate_limit read's connection end" \
   "$(is "$(contains "$out" '^ended$')|$(awk '{ print $2 }' "$work/state/hang-ended")" 'true|/rate_limit')"
@@ -1387,7 +1499,7 @@ check "S41 (b), the run's cut: the caller's timeout ended it, after the stand-in
 check "S41 (b), the run's cut: the pid log holds the gh of that call, and each logged process was read" \
   "$(is "$(logged repos/o/r/pulls/1)|$(read_count)" "1|$(wc -l < "$work/pidbin/pids" | tr -d ' ')")"
 check "S41 (b), the run's cut: cleanup completes in the reserved 1 s, within the caller's 4 s bound" "$(cleanup_fits)"
-check "S41 (b), the run's cut: when the waiter returned, each logged gh and curl was gone or a zombie, holding no socket" \
+check "S41 (b), the run's cut: when the waiter returned, each logged gh was gone or a zombie, holding no socket" \
   "$(is "$(breaking)" '')"
 check "S41 (b), the run's cut: and the stand-in saw the call's connection end" \
   "$(is "$(contains "$out" '^ended$')|$(awk '{ print $2 }' "$work/state/hang-ended")" 'true|/repos/o/r/pulls/1')"
