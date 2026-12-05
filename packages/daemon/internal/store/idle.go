@@ -64,7 +64,8 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits because the pod was built before its role (pods.StartWaitsForPodSQL, which
+// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start; the view's
 // StartsWaitingForPod lists the roles of such starts (readIdleView). The pod

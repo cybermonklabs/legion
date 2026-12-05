@@ -122,7 +122,11 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, *issue, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	})
 	const want = "return the work of LEGION-208 from testing, where task a stands at {Kind: Position:0}: its line [implementing reviewing retro merging] holds no such return"
 	if err == nil || err.Error() != want {

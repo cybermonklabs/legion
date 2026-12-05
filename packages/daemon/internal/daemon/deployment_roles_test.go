@@ -86,7 +86,7 @@ func deploymentRoles(t *testing.T) []config.Role {
 //
 // The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
 // Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
-// control drops plan_tasks.position in readWalk (Place: record.TaskPlace{Kind: task.Place.Kind}),
+// control drops plan_tasks.position in walkOfTask (Place: record.TaskPlace{Kind: task.Place.Kind}),
 // leaving placeIn unable to match the task's place; the tester's pass then moves nothing and the
 // walk fails waiting for reviewing.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
