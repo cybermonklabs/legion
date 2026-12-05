@@ -304,8 +304,12 @@ func TestScanSpecifiersLineStart(t *testing.T) {
 // (TestScanSpecifiersNullableTypeArguments holds the types). So in a < b ? 1 : 2 > c, in
 // a < b ? c > d and in { k: a < b, c: d > e } the "<" and ">" compare and the "/" after ">"
 // starts a regular expression, while f<A extends B ? C : D>(1) holds type arguments, after whose
-// call a "/" divides. After a "." or "?." extends is a member's name, which starts no conditional
-// type, so a < b.extends ? c : d > e compares too. Each import is a call.
+// call a "/" divides. After a "." extends is a member's name, which starts no conditional type,
+// so a < b.extends ? c : d > e compares too; after a "?." the list ends (typeList.isForeign:
+// TypeScript's type grammar holds no "?."), so a < b?.extends ? c : d > e compares as well. An is
+// on the line after this, after asserts whose name is on the next line, after asserts and a "|",
+// or after a "=>" and a prefix "!" is a name, no type predicate's, so no type starts after it and
+// the "?" after it is a ternary's. Each import is a call.
 func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 	rows := []struct {
 		name string
@@ -318,6 +322,10 @@ func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 		{"member_extends_with_comparison", `const v = a < b.extends ? c > /'/.test(s) ? import("./real") : 0 : 1 // '` + "\n"},
 		{"object_literal_comparison", `const o = { k: a < b, c: d > /'/.test(s) ? import("./real") : 0 } // '` + "\n"},
 		{"conditional_type_argument", `const v = f<A extends B ? C : D>(1) / 2 + import("./real") / '/'` + "\n"},
+		{"this_then_is_on_next_line", `const v = a < this` + "\n" + `is ? import("./real").T > (c) : d` + "\n"},
+		{"asserts_then_name_on_next_line", `const v = a < asserts` + "\n" + `x` + "\n" + `is ? import("./real").T > (c) : d` + "\n"},
+		{"asserts_union_is", `const v = a < asserts | is ? import("./real").T > (c) : d` + "\n"},
+		{"arrow_prefix_bang_is", `const v = a < (() => !is ? import("./real").T : c) > (d)` + "\n"},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
@@ -394,8 +402,11 @@ func TestScanSpecifiersNullableTypeArguments(t *testing.T) {
 // a tuple, a "=" other than a type parameter's default, a "=>" after no ")", a ">" in a bracket
 // that no "<" in it opened, and after a type: as or satisfies, a "(", a literal or a template
 // (after a line break too), a name other than extends after a ">", a "." after a bracket, and a
-// "[" on a new line; a list with no "?" ends there too (a < g<T>(x) > e). The tokens after a "{"
-// in a template literal type's substitution are read as before ({} | c(d) is no substitution).
+// "[" or a "<" on a new line (no type reference takes type arguments across a line break:
+// Map\n<K>); a list with no "?" ends there too (a < g<T>(x) > e). A function after a "." is a
+// member's name, whose "(" opens a parenthesized type, not a JSDoc function type's parameters
+// (b.function(c / d)). The tokens after a "{" in a template literal type's substitution are read
+// as before ({} | c(d) is no substitution).
 // No type starts at a "?" after a "-" (b - unique ?), after a postfix "!" (b! ?), or after a keyof
 // that a prefix "!" or typeof makes a name (!keyof ?, typeof keyof ?), and in an indexed access a
 // "?" that is neither postfix nor a conditional type's ends the list too (c[d ? e : f]). In each
@@ -450,6 +461,9 @@ func TestScanSpecifiersTypeListEnds(t *testing.T) {
 		{"index_on_new_line", "const v = a < keyof ? c\n[0]" + tail},
 		{"ternary_in_index", "const v = a < keyof ? c[d ? e : f]" + tail},
 		{"member_extends_in_index", "const v = a < keyof ? c[d.extends ? e : f]" + tail},
+		{"type_arguments_on_new_line", "const v = a < Map\n<K>[]" + regex},
+		{"type_arguments_on_new_line_with_comparison", "const v = a < (Map\n<K, (x = a > b) => V>)" + regex},
+		{"member_named_function", "const v = a < b.function(c / d)" + regex},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
@@ -458,11 +472,13 @@ func TestScanSpecifiersTypeListEnds(t *testing.T) {
 
 // TestScanSpecifiersQuestionTypeLists reads type argument lists that hold a "?" type (?A) next to
 // type grammar TypeScript 5.9.3 holds, at none of which the list ends: as as a name after asserts
-// and after a type parameter's const, in or out; a "(" in function(…), in import(…), whose "."
-// goes on, and after a function type's type parameters (<T>(x: T) => T, new <T>() => T); function
-// types, also with a parameter's default, which no parenthesized type holds, where TypeScript
-// tells their "(" from a parenthesized type's by the parameter it holds first (a name, after a
-// modifier or a modifier alone, before a ":", ",", "?" or "="; a binding pattern; a "...")
+// and after a type parameter's const, in or out; a "(" in function(…), whose parameters hold what
+// no parenthesized type holds (A | B=), in import(…), whose "." goes on, and after a function
+// type's type parameters (<T>(x: T) => T, new <T>() => T); function types, also with a
+// parameter's default, which no parenthesized type holds, and with a "<" or ">" in that default,
+// which opens and closes no type's list, where TypeScript tells their "(" from a parenthesized
+// type's by the parameter it holds first (a name, after a modifier or a modifier alone, before a
+// ":", ",", "?" or "="; a binding pattern, there or before a ")" that a "=>" follows; a "...")
 // (isUnambiguouslyStartOfFunctionType); extends after a bracket; a "-" before a number and a "*"
 // where a type starts; a nested list, a "-", a "?" type, postfix "?"s and a conditional type in a
 // tuple; a parenthesized union, also with a postfix "?" before its ")", and a postfix "?" before
@@ -481,6 +497,7 @@ func TestScanSpecifiersQuestionTypeLists(t *testing.T) {
 		{"in_as", "const v = f<?A, <in as>() => void>"},
 		{"out_as", "const v = f<?A, <out as>() => void>"},
 		{"jsdoc_function", "const v = f<?A, function(string)>"},
+		{"jsdoc_function_optional_union", "const v = f<?A, function(A | B=)>"},
 		{"type_parameters", "const v = f<?A, <T>(x: T) => T>"},
 		{"constructor_type_parameters", "const v = f<?A, new <T>() => T>"},
 		{"parameter_name", "const v = f<?A, (x) => B>"},
@@ -490,10 +507,14 @@ func TestScanSpecifiersQuestionTypeLists(t *testing.T) {
 		{"parameter_initializer", "const v = f<?A, (x = 1) => C>"},
 		{"no_parameters", "const v = f<?A, () => C>"},
 		{"rest_parameter", "const v = f<?A, (...x) => C>"},
+		{"rest_parameter_initializer", "const v = f<?A, (...x = 1) => C>"},
 		{"parameter_modifier", "const v = f<?A, (public x = 1) => C>"},
 		{"modifier_name", "const v = f<?A, (readonly = 1) => C>"},
 		{"parameter_pattern", "const v = f<?A, ({ a } = {}) => C>"},
 		{"array_parameter_pattern", "const v = f<?A, ([a] = []) => C>"},
+		{"array_pattern_element_default", "const v = f<?A, ([a = 1]) => C>"},
+		{"less_than_in_parameter_default", "const v = f<?A, [G<(x = a < b) => V>]>"},
+		{"greater_than_in_parameter_default", "const v = f<?A, [Map<K, (x = a > b) => V>]>"},
 		{"nested_parameter_pattern", "const v = f<?A, ({ a: [b] } = {}) => C>"},
 		{"modifier_object_pattern", "const v = f<?A, (public { a } = {}) => C>"},
 		{"modifier_array_pattern", "const v = f<?A, (public [a] = []) => C>"},

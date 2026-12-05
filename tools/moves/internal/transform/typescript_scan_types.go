@@ -97,8 +97,9 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 				return tsToken{}, false
 			}
 		case tokIdent:
-			// After a "." or "?." extends is a member's name (A.extends), as typeStartsAfter reads it.
-			if outside && tok.isWord(s.src, "extends") && l.prev.kind != tokDot && l.prev.kind != tokQuestionDot {
+			// After a "." extends is a member's name (A.extends), as typeStartsAfter reads it; at a
+			// "?." the list has ended already (typeList.isForeign).
+			if outside && tok.isWord(s.src, "extends") && l.prev.kind != tokDot {
 				condPending++
 			}
 		case tokQuestion:
@@ -171,8 +172,10 @@ func (s *tsScanner) typeStartsAfter(tok, prev, prevPrev tsToken, starts bool) bo
 		case "keyof", "readonly", "unique":
 			return starts && prev.kind != tokBang
 		case "is":
-			// asserts x is T, this is T, and x is T where a function type's return type starts.
-			return prevPrev.isIdentText(s.src, "asserts") || prev.isIdentText(s.src, "this") || prevPrev.kind == tokArrow
+			// asserts takes its name on its line, and is after it on any; this is and x is,
+			// where a function type's return type starts, take is on the name's line.
+			return (prevPrev.isIdentText(s.src, "asserts") && prev.kind == tokIdent && !prev.newLine) ||
+				(!tok.newLine && (prev.isIdentText(s.src, "this") || (prevPrev.kind == tokArrow && prev.kind == tokIdent)))
 		}
 	}
 	return false
@@ -204,7 +207,7 @@ func (s *tsScanner) isPostfixQuestion() bool {
 type typeList struct {
 	s   *tsScanner
 	tmp *tsScanner // the scanner that reads the list, for a lookahead
-	// The brackets open in the list, innermost last, and the "<"s open in it.
+	// The brackets open in the list, innermost last, and the "<"s open where a type stands.
 	brackets []typeBracket
 	angles   []typeAngle
 	// Whether a type starts at the next token where a type stands, and the two tokens read last.
@@ -241,9 +244,9 @@ type typeBracket struct {
 	condPending int
 }
 
-// typeAngle is a "<" open in a type argument list: its bracket depth, and whether it opens a
-// function type's type parameters (<T>() => T, new <T>() => T) rather than a type's type
-// arguments (Map<K, V>).
+// typeAngle is a "<" open where a type stands in a type argument list: its bracket depth, and
+// whether it opens a function type's type parameters (<T>() => T, new <T>() => T) rather than a
+// type's type arguments (Map<K, V>).
 type typeAngle struct {
 	depth  int
 	params bool
@@ -290,9 +293,11 @@ func (l *typeList) read(tok tsToken) {
 			l.brackets = l.brackets[:depth-1]
 		}
 	case tokLT:
-		l.angles = append(l.angles, typeAngle{depth: depth, params: l.typeStarts || l.prev.isIdentText(l.s.src, "new")})
+		if inType {
+			l.angles = append(l.angles, typeAngle{depth: depth, params: l.typeStarts || l.prev.isIdentText(l.s.src, "new")})
+		}
 	case tokGT:
-		if n := len(l.angles); n > 0 {
+		if n := len(l.angles); inType && n > 0 {
 			l.paramsClosed = l.angles[n-1].params
 			l.angles = l.angles[:n-1]
 		}
@@ -313,7 +318,7 @@ func (l *typeList) readInBracket(tok tsToken) {
 	b := &l.brackets[len(l.brackets)-1]
 	switch tok.kind {
 	case tokIdent:
-		if tok.isWord(l.s.src, "extends") && l.prev.kind != tokDot && l.prev.kind != tokQuestionDot {
+		if tok.isWord(l.s.src, "extends") && l.prev.kind != tokDot {
 			b.condPending++
 		}
 	case tokQuestion:
@@ -329,10 +334,12 @@ func (l *typeList) readInBracket(tok tsToken) {
 }
 
 // opens reports what the bracket that tok opens where a type stands holds: after import, an
-// import type's argument; a "[", a tuple, an indexed access or an array type; a "(", a
-// parenthesized type, or parameters where isFunctionTypeParen tells so (of a function type, a
-// constructor type or function(…)), which hold no type at their level; a "{", an object type,
-// which holds none either.
+// import type's argument; a "[", a tuple, an indexed access or an array type; after function, but
+// a member's name after a "." (b.function), a JSDoc function type's parameters, as TypeScript
+// 5.9.3 reads function( where a type stands (parseNonArrayType's FunctionKeyword case:
+// parseJSDocFunctionType, whose parameters parseParameters reads); any other "(", a parenthesized
+// type, or parameters where isFunctionTypeParen tells so (of a function type or a constructor
+// type). Parameters hold no type at their level, and neither does a "{", an object type.
 func (l *typeList) opens(tok tsToken) typeBracketKind {
 	switch tok.kind {
 	case tokLBracket:
@@ -341,7 +348,7 @@ func (l *typeList) opens(tok tsToken) typeBracketKind {
 		switch {
 		case l.prev.isIdentText(l.s.src, "import"):
 			return importBracket
-		case l.isFunctionTypeParen():
+		case (l.prev.isIdentText(l.s.src, "function") && l.prevPrev.kind != tokDot) || l.isFunctionTypeParen():
 			return otherBracket
 		}
 		return parenTypeBracket
@@ -352,8 +359,8 @@ func (l *typeList) opens(tok tsToken) typeBracketKind {
 // isFunctionTypeParen reports whether the "(" just read opens parameters, as TypeScript 5.9.3
 // decides for a function type (isUnambiguouslyStartOfFunctionType): a "..." comes after it, or a
 // parameter's start (a name, after any modifiers, or a binding pattern in brackets) before a
-// ":", ",", "?" or "=". The parameters of () => T and (x) => T, which TypeScript tells by the
-// "=>" after their ")", hold nothing that a parenthesized type does not, so they read as one.
+// ":", ",", "?" or "=", or before a ")" that a "=>" follows. The empty parameters of () => T hold
+// nothing that a parenthesized type does not, so they read as one.
 func (l *typeList) isFunctionTypeParen() bool {
 	tmp := l.tmp
 	src := l.s.src
@@ -394,7 +401,17 @@ func (l *typeList) isFunctionTypeParen() bool {
 		return false
 	}
 	tok, err = tmp.nextToken()
-	return err == nil && (tok.kind == tokColon || tok.kind == tokComma || tok.kind == tokQuestion || tok.kind == tokEq)
+	if err != nil {
+		return false
+	}
+	switch tok.kind {
+	case tokColon, tokComma, tokQuestion, tokEq:
+		return true
+	case tokRParen:
+		tok, err = tmp.nextToken()
+		return err == nil && tok.kind == tokArrow
+	}
+	return false
 }
 
 // isForeign reports whether tok, read where a type stands, is a token that TypeScript 5.9.3's
@@ -406,8 +423,10 @@ func (l *typeList) isFunctionTypeParen() bool {
 //     opened;
 //   - after a type (completesType): as or satisfies, but as a name after asserts or a type
 //     parameter's const, in or out; a "(", but in import(…) and function(…) and after a function
-//     type's type parameters; a literal; and a "[" on a new line, which TypeScript reads as no
-//     indexed access (parsePostfixTypeOrHigher);
+//     type's type parameters; a literal; a "[" on a new line, which TypeScript reads as no
+//     indexed access (parsePostfixTypeOrHigher); and a "<" on a new line, which it reads as no
+//     type arguments (parseTypeArgumentsOfTypeReference and parseTypeQuery read them only where
+//     !scanner.hasPrecedingLineBreak());
 //   - after a type that ends with a bracket, a literal or a ">": a name other than extends, and a
 //     ".", but after import(…).
 func (l *typeList) isForeign(tok tsToken) bool {
@@ -455,7 +474,7 @@ func (l *typeList) isForeign(tok tsToken) bool {
 		return afterType
 	case tokDot:
 		return afterBracket && (prev.kind != tokRParen || l.closed != importBracket)
-	case tokLBracket:
+	case tokLBracket, tokLT:
 		return afterType && tok.newLine
 	}
 	return false
