@@ -365,6 +365,13 @@ export interface AgentStreamReplay {
 /** Keeps up to `limit` UTF-16 code units without splitting a pair, then marks any cut. */
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
+  // A cut can retain one fewer unit when a surrogate pair straddles the limit.
+  if (
+    text.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length &&
+    text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)
+  ) {
+    return text;
+  }
   const code = text.codePointAt(limit - 1);
   const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
   return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
