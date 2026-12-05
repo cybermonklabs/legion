@@ -152,8 +152,9 @@ module issueReadRefused {
 }
 
 /// A refused read of #2's checks, then the evaluator runs: from the model's start, #2 is approved at its
-/// head, so its readiness needs its checks, and it becomes a holder whose state was not read. #4, which
-/// conflicts with #2 through the pair (4, 2), is Not judged on #2's state.
+/// head, so its readiness needs its checks, and it becomes a holder whose state was not read. Head 2 is
+/// Not judged on #2's own checks (R8: a request's own unread readiness fact joins its verdict's unread
+/// facts), and #4, which conflicts with #2 through the pair (4, 2), is Not judged on #2's state.
 module checksReadRefused {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
