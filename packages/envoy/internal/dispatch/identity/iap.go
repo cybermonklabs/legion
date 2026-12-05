@@ -27,11 +27,13 @@ func HasIAPAssertion(r *http.Request) bool {
 // caller's. Rule decides who may use Dispatch, as it decides for a sign-in (DomainRule: an account
 // of the Workspace domain, by the assertion's hd). IAP signs a fresh assertion for every request,
 // so each request is decided on its own, and no session or refresh token is kept. Every person it
-// admits is recorded as having signed in.
+// admits is recorded as having signed in, once for each entry Cache keeps of them; a nil Cache
+// records them on every request. The assertion is verified on every request, cached or not.
 type IAPIdentity struct {
 	Verifier *oidc.IAPVerifier
 	Rule     SignInRule
 	People   auth.PeopleStore
+	Cache    *Cache
 }
 
 // Login returns the lowercased email of the person a valid assertion names, when Rule admits
@@ -44,10 +46,11 @@ type IAPIdentity struct {
 // that, at WARN, as a fresh one would be.
 //
 // An expired assertion is logged at DEBUG, not WARN: IAP signs a fresh one for every request it
-// passes, so the one request that carries an old assertion is a websocket's heartbeat, which
-// re-checks the upgrade's assertion every few seconds and finds it expired once its ten minutes
-// are up (api.whileCallerResolves), at every socket of every person. Its error is logged whole,
-// since it is built only from a verified assertion and names only the exp IAP signed.
+// passes, so the one request that carries an old assertion is a websocket's credential check,
+// which re-checks the upgrade's assertion every api.Deps.CredentialCheck (1 second) and finds it
+// expired once its ten minutes are up (api.whileCallerResolves), at every socket of every person.
+// Its error is logged whole, since it is built only from a verified assertion and names only the
+// exp IAP signed.
 //
 // A refused assertion is logged by its class alone (oidc.Reason), never its error: for an
 // assertion whose signature failed, the error quotes the token's own unverified iss or aud
@@ -79,8 +82,5 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
 		return "", ErrCredentialExpired
 	}
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", err
-	}
-	return email, nil
+	return recordPerson(r.Context(), i.People, i.Cache, email)
 }

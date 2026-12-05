@@ -54,8 +54,12 @@ interface TableRecipe {
  *    rather than drawing one;
  *  - `tight` is the compact table's look with half its cell padding, in a box with a rounded
  *    border of its own. It is for many one-line rows of figures in a short scrolling box (the
- *    Delivery page's measures per day). */
-export type TableDensity = "comfortable" | "compact" | "dense" | "tight";
+ *    Delivery page's measures per day);
+ *  - `snug` is the comfortable table's look with one line to a row: each row a control's 44 px
+ *    and the head 36 px, 8 px of padding at each side of a cell and 12 px at the row's outer
+ *    edges, and a head that does not wrap. It is for a list whose every row is one line, its
+ *    controls at its end, in a page's column (Settings' agent tokens). */
+export type TableDensity = "comfortable" | "compact" | "dense" | "snug" | "tight";
 
 const RECIPE: Record<TableDensity, TableRecipe> = {
   comfortable: {
@@ -90,6 +94,19 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
     stickyHead: "sticky top-0",
     table: "w-full text-left text-xs",
     wrapper: "relative overflow-x-auto",
+  },
+  // The rows' height is the line's, so a cell takes no padding above or below: a 44 px control
+  // in it fills the row, and a line of text is set in its middle.
+  snug: {
+    body: "",
+    cell: "px-2 first:pl-3 last:pr-3",
+    empty: `h-11 px-3 ${textMutedOnSurface}`,
+    head: `border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`,
+    headCell: "h-9 px-2 font-semibold whitespace-nowrap first:pl-3 last:pr-3",
+    row: `h-11 border-b last:border-0 ${borderDefault}`,
+    stickyHead: "sticky top-0",
+    table: "w-full text-left text-sm",
+    wrapper: `relative overflow-x-auto rounded-xl border ${card}`,
   },
   tight: {
     body: "",

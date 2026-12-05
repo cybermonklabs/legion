@@ -234,10 +234,12 @@ export async function jobResultCommand(
  * Why a call of `jobResultCommand` was turned away before anything was stored, so it may be sent
  * again, and how long to wait first; undefined for every other failure. One answer says so:
  * Dispatch's check of the run's token, which answered before any handler ran (`tokenNotChecked`:
- * its 429 of a spent bucket, its 503 for a broker that answered nothing). The airlock proxy puts
- * that token into the write, and every CI write reaches Dispatch from a broker pod's address, so
- * the jobs that write at one time share one bucket. An answer of the write itself is never one: a
- * refusal is final, and a write that may have stored is `writeOutcomeUnknown`'s.
+ * its 429 of a spent bucket, its `503 BROKER_UNAVAILABLE` for a broker that answered nothing, and
+ * its `503 PROOF_STORE_UNAVAILABLE` for its own DPoP proof store that did not record the proof).
+ * The airlock proxy puts that token into the write, and every CI write reaches Dispatch from a
+ * broker pod's address, so the jobs that write at one time share one bucket. An answer of the
+ * write itself is never one: a refusal is final, and a write that may have stored is
+ * `writeOutcomeUnknown`'s.
  */
 function notNow(error: unknown): { readonly why: string; readonly waitMs: number } | undefined {
   if (tokenNotChecked(error)) {
@@ -260,17 +262,23 @@ const RESERVE_MARGIN_MS = 2_000;
  *  `503 BROKER_UNAVAILABLE`, with no handler run: `introspectTimeout`,
  *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
+/** How long Dispatch's spend of a broker token's proof waits for its proof store, after the
+ *  broker has answered, before it answers `503 PROOF_STORE_UNAVAILABLE`, with no handler run:
+ *  `proofSpendTimeout`, packages/envoy/internal/dispatch/store/dpop_proofs.go, which a test holds
+ *  this copy to. */
+export const DISPATCH_PROOF_SPEND_WAIT_MS = 2_000;
 /**
  * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
- * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its
- * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at
- * the edge of a reserve no longer than that wait can be answered "not checked" only after the
+ * The reserve must be greater than the slowest answer Dispatch gives before any handler runs: its
+ * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`), then the spend of
+ * the proof waiting on its proof store (`DISPATCH_PROOF_SPEND_WAIT_MS`). A last ask sent at the
+ * edge of a reserve no longer than those two waits can be answered "not checked" only after the
  * bound, which then ends it as an attempt that may have reached a handler, though none ran. So it
- * is that wait and a margin, 7 s.
+ * is those two waits and a margin, 9 s.
  */
 const RESULT_BOUND: ResultBound = {
   totalMs: SPEC_CHECK_RESULT_BOUND_MS,
-  reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + RESERVE_MARGIN_MS,
+  reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + DISPATCH_PROOF_SPEND_WAIT_MS + RESERVE_MARGIN_MS,
 };
 
 /**

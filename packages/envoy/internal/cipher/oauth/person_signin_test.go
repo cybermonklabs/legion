@@ -960,7 +960,7 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 	}
 	caller = liveCaller(t, verifier, token)
 	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
-		t.Errorf("Verifier.Live = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+		t.Errorf("Verifier.LiveUntil = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
 	}
 }
 

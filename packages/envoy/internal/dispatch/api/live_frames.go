@@ -235,7 +235,7 @@ type LiveError struct {
 	Message string `json:"message"`
 }
 
-// LiveHeartbeat goes out every StreamHeartbeat beside the socket's control ping and carries
+// LiveHeartbeat goes out every defaultStreamHeartbeat beside the socket's control ping and carries
 // nothing: a browser never shows a ping to the page's script, so this frame is how an open page
 // tells a quiet socket from a dead one.
 type LiveHeartbeat struct {

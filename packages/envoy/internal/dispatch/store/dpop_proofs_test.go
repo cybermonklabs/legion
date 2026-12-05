@@ -2,9 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // proofFixture is a migrated database of the test's own and the replay store on it.
@@ -91,6 +96,55 @@ func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-expired", "jkt", "", "GET", "https://dispatch.test/a", time.Now().Add(time.Minute))
 	if err != nil || used {
 		t.Fatalf("a fresh proof of an expired record's key: used = %v, err = %v; want not used", used, err)
+	}
+}
+
+// A spend that queues on a row lock another transaction holds on its key gives up at
+// proofSpendTimeout with the deadline's error, rather than holding its request for as long as the
+// lock is held: the transaction below holds an uncommitted insert of the same (jti, htu), which
+// the spend's insert waits behind, and lets it go only once the spend has answered. So the spend
+// answers inside the bound whatever the lock's holder does, and never before the bound, since the
+// lock is still held when it answers.
+func TestTheSpendGivesUpAtItsTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := migratedEmptyStore(t)
+	proofs := NewDPoPProofs(database.Pool)
+	const jti, htu = "jti-held", "https://dispatch.test/a"
+	exp := time.Now().Add(time.Minute)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the key: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)`, jti, htu, exp); err != nil {
+		t.Fatalf("hold the key with an uncommitted insert: %v", err)
+	}
+
+	type spend struct {
+		used bool
+		err  error
+		took time.Duration
+	}
+	answered := make(chan spend, 1)
+	go func() {
+		started := time.Now()
+		used, err := proofs.CheckAndSetDPoPProofUsed(ctx, jti, "jkt", "", "GET", htu, exp)
+		answered <- spend{used: used, err: err, took: time.Since(started)}
+	}()
+	got := testwait.Receive(t, "the spend of a key another transaction holds to give up", answered)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the held key: %v", err)
+	}
+
+	if got.err == nil {
+		t.Fatalf("the spend of a held key answered used = %v and no error, want the deadline's error", got.used)
+	}
+	if !errors.Is(got.err, context.DeadlineExceeded) && !pgconn.Timeout(got.err) {
+		t.Fatalf("the spend of a held key failed with %v, want the deadline of proofSpendTimeout", got.err)
+	}
+	if got.took < proofSpendTimeout {
+		t.Fatalf("the spend of a held key gave up after %s, before its bound of %s", got.took, proofSpendTimeout)
 	}
 }
 

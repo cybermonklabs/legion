@@ -15,6 +15,16 @@ import (
 // the same record (internal/cipher/oauthstore).
 const jtiRetentionMargin = time.Minute
 
+// proofSpendTimeout bounds the spend's one statement (CheckAndSetDPoPProofUsed). A primary that
+// does not answer, or a row lock the statement queues on, then refuses the request within it
+// rather than holding it for as long as the request's own context lives, and the caller is told
+// 503 PROOF_STORE_UNAVAILABLE (the api package's brokerTokenActor), which asks it to come back.
+// A spend is one single-row insert on the primary, so two seconds is far above its round trip.
+// The dispatch command's CI result call reserves this bound beside the broker's wait
+// (DISPATCH_PROOF_SPEND_WAIT_MS in packages/envoy-client's job-result.ts), and a test there holds
+// its copy to this line.
+const proofSpendTimeout = 2 * time.Second
+
 // DPoPProofs is Dispatch's rfc9449.DPoPReplayStorage: the record of every RFC 9449 proof a
 // request has already spent, so a captured proof replayed inside its acceptance window is refused
 // (migration 0150). internal/ciphertoken hands it to the library's resource check, and nothing
@@ -33,7 +43,12 @@ func NewDPoPProofs(pool *Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
 // widening it only ever admits presentations that are no replay, and this store serves one
 // resource server whose proofs all carry an 'ath' the library has already checked, so the narrow
 // key the interface requires is the key. Sweep deletes expired records.
+//
+// The statement runs under proofSpendTimeout on the primary pool, so a store that does not answer
+// is an error within that bound, never a request held open behind it.
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, proofSpendTimeout)
+	defer cancel()
 	var recorded bool
 	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 		on conflict (jti, htu) do update set expires_at = excluded.expires_at
