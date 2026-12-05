@@ -119,7 +119,8 @@ func ReviewRootOf(dir string) (string, error) {
 // role-init is the one provision of its pod's review clone, and a git clone or fetch reads a shared
 // clone that another role's git writes at that moment as git reads any repository it shares. Log,
 // when set, is told each stale lock a refresh removes, and each review clone made again because it
-// named another object store or because its head is only at origin.
+// named another object store, because its head is only at origin, or because its exclude file
+// could not be written.
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -227,7 +228,7 @@ const oldReviewStagingPrefix = ".review-"
 // upload-pack; origin's branches are fetched again from the shared clone, with no network; the
 // blobs of the head's tree that the clone lacks are fetched in one transfer, since jj reads no
 // object a partial clone lacks and fetches none; and `jj new <head>` puts the working copy on the
-// head, leaving what the reviewer wrote there before in a change of its own. Two such clones are
+// head, leaving what the reviewer wrote there before in a change of its own. Three such clones are
 // made again instead, each with a line to request.Log. One whose object store names another
 // (objects/info/alternates, which on the tmux runtime any pane can write, every pane running as
 // one user; remakeNamingAnotherStore) is removed first, so it neither reaches the reviewer nor
@@ -235,8 +236,11 @@ const oldReviewStagingPrefix = ".review-"
 // request.Origin is to fetch it (errHeadOnlyAtOrigin), is made again beside it and replaces it once
 // whole (makeReviewClone), so that fetch, which carries a credential, reads only a configuration
 // this provision has just made, and a head that still cannot be had leaves the clone there as it
-// was. Either way the clone's HEAD is then read, and a clone that stands anywhere but the head is
-// refused, naming both commits (requireReviewHead).
+// was. One whose .git/info/exclude the refresh cannot write `.codegraph/` into
+// (errExcludeUnwritable), such as a symlink or a fifo the reviewer left there, is made again beside
+// it the same way rather than refused at every start of the reviewer after, since a new clone's
+// exclude file is git's own. Refreshed or made again, the clone's HEAD is then read, and a clone
+// that stands anywhere but the head is refused, naming both commits (requireReviewHead).
 //
 // The review clone's own .git/info/exclude holds `.codegraph/`, as the shared clone's does
 // (excludeCodegraphDirectory), written into a new clone before its `jj git init` and into one
@@ -307,11 +311,17 @@ func ProvisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 	}
 	if complete {
 		err := refreshReviewClone(ctx, run, request)
-		if !errors.Is(err, errHeadOnlyAtOrigin) {
+		var remade string
+		switch {
+		case errors.Is(err, errHeadOnlyAtOrigin):
+			remade = fmt.Sprintf("a clone is made again beside it, whose fetch from %s reads only a configuration made now, and replaces it once whole", request.Origin.URL)
+		case errors.Is(err, errExcludeUnwritable):
+			remade = "a clone is made again beside it, whose exclude file is git's own, and replaces it once whole"
+		default:
 			return err
 		}
 		if request.Log != nil {
-			request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, whose fetch from %s reads only a configuration made now, and replaces it once whole", request.Dir, err, request.Origin.URL))
+			request.Log(fmt.Sprintf("review clone %s: %v; %s", request.Dir, err, remade))
 		}
 		return makeReviewClone(ctx, run, request, true)
 	}
@@ -428,10 +438,10 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory removed, `.codegraph/` written into its
-// .git/info/exclude where no line holds it (excludeCodegraphDirectory), origin set again to the
-// shared clone and its upload-pack (restoreSharedOrigin), origin's branches and the head fetched
-// again from the shared clone, under its store lock, then the head's blobs the clone lacks fetched
-// in one transfer and `jj new <head>` in the clone, in a checkout place.
+// .git/info/exclude (excludeCodegraphDirectory), origin set again to the shared clone and its
+// upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
+// clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer and
+// `jj new <head>` in the clone, in a checkout place.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
 	if log == nil {
@@ -442,7 +452,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 		return err
 	}
 	if err := excludeCodegraphDirectory(request.Dir); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errExcludeUnwritable, err)
 	}
 	head, err := func() (string, error) {
 		store := &storeLock{locker: request.StoreLock}
@@ -476,6 +486,12 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 	}
 	return requireReviewHead(ctx, run, request.Dir, head)
 }
+
+// errExcludeUnwritable is a refresh's answer where it cannot write `.codegraph/` into the review
+// clone's .git/info/exclude (excludeCodegraphDirectory), wrapping that refusal, which names the
+// file: the clone already there is made again (ProvisionReviewClone), and the new one's exclude
+// file is git's own.
+var errExcludeUnwritable = errors.New("its .git/info/exclude cannot be written")
 
 // restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL and
 // its upload-pack to reviewUploadPack, each as the one value of its key, as the clone made them:

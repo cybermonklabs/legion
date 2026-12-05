@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // reviewFixture is a shared clone standing on an issue's branch at origin, made as the issue's
@@ -732,11 +733,12 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 
 // A `codegraph init` in a reviewer's clone leaves the reviewer's working copy clean, as one in an
 // issue's workspace does: the review clone is a git repository of its own, and its own
-// .git/info/exclude holds `.codegraph/` once, written when the clone is made, kept as it is when a
-// provision brings the clone to a new head, and written again where the clone's exclude file lacks
-// it, as one an older build made does. CodeGraph's own generated `.codegraph/.gitignore` (`*` then
-// `!.gitignore`) would otherwise be snapshotted into the reviewer's working-copy change by its next
-// jj command, which the fixture's `jj status` stands for.
+// .git/info/exclude holds `.codegraph/` once when the clone is made, is left byte for byte as it
+// was when a provision brings the clone to a new head, and holds the line once again after a
+// provision of a clone whose exclude file lacks it, as one an older build made does. CodeGraph's
+// own generated `.codegraph/.gitignore` (`*` then `!.gitignore`) would otherwise be snapshotted
+// into the reviewer's working-copy change by its next jj command, which the fixture's `jj status`
+// stands for.
 func TestACodegraphInitLeavesAReviewClonesWorkingCopyClean(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -757,46 +759,120 @@ func TestACodegraphInitLeavesAReviewClonesWorkingCopyClean(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// excluded is the review clone's exclude file and how many of its lines are `.codegraph/`.
-	excluded := func() (string, int) {
-		t.Helper()
-		body, err := os.ReadFile(exclude)
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		lines := 0
-		for _, line := range strings.Split(string(body), "\n") {
-			if line == ".codegraph/" {
-				lines++
-			}
-		}
-		return string(body), lines
-	}
 
 	f.provision(t, request)
 	codegraphInit("the provision that made the clone")
+	made, lines := codegraphLines(t, exclude)
+	if lines != 1 {
+		t.Errorf("after the provision that made the clone, %s = %q holds %d lines .codegraph/, want 1", exclude, made, lines)
+	}
 
 	f.commit(t, "base\nfirst\nsecond\n")
 	f.setup.Run(request.Clone, f.git, "fetch", "--quiet", "origin")
 	f.provision(t, request)
 	codegraphInit("a provision that brought the clone to a new head")
-	if body, lines := excluded(); lines != 1 {
-		t.Errorf("after a second provision, %s = %q holds %d lines .codegraph/, want 1", exclude, body, lines)
+	if after, _ := codegraphLines(t, exclude); after != made {
+		t.Errorf("%s changed on a provision that brought the clone to a new head: %q -> %q", exclude, made, after)
 	}
 
 	// The clone's exclude file loses the line, as one a build before the line was written holds.
-	body, _ := excluded()
-	if err := os.WriteFile(exclude, []byte(strings.ReplaceAll(body, ".codegraph/\n", "")), 0o600); err != nil {
+	if err := os.WriteFile(exclude, []byte(strings.ReplaceAll(made, ".codegraph/\n", "")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if body, lines := excluded(); lines != 0 {
+	if body, lines := codegraphLines(t, exclude); lines != 0 {
 		t.Fatalf("%s = %q still holds %d lines .codegraph/ once they were taken out", exclude, body, lines)
 	}
 	f.provision(t, request)
 	codegraphInit("a provision of a clone whose exclude file lacked the line")
-	if body, lines := excluded(); lines != 1 {
+	if body, lines := codegraphLines(t, exclude); lines != 1 {
 		t.Errorf("after a provision of a clone whose exclude file lacked it, %s = %q holds %d lines .codegraph/, want 1", exclude, body, lines)
 	}
+}
+
+// A review clone whose .git/info/exclude a refresh cannot write `.codegraph/` into is made again
+// beside it and replaces it once whole, rather than refused at every later provision until someone
+// removes it: here the reviewer left there a symlink to a file outside the clone, or a fifo, and
+// the write refuses each, the fifo rather than waiting on it, so the provision is waited for with
+// no span of its own (testwait.Receive). The new clone stands on the head and its exclude file is
+// a regular file holding `.codegraph/` once; the file outside the clone is left as it was; and
+// the log holds one line, naming the exclude file and why it was refused.
+func TestAReviewCloneWhoseExcludeFileCannotBeWrittenIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		plant func(t *testing.T, exclude, outside string)
+		why   string
+	}{
+		{name: "a symlink to a file outside the clone", plant: func(t *testing.T, exclude, outside string) {
+			if err := os.Symlink(outside, exclude); err != nil {
+				t.Fatal(err)
+			}
+		}, why: "is a symlink"},
+		{name: "a fifo", plant: func(t *testing.T, exclude, _ string) {
+			if err := syscall.Mkfifo(exclude, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, why: "is a fifo"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			request := f.request
+			review := request.Dir
+			exclude := filepath.Join(review, ".git", "info", "exclude")
+			f.provision(t, request)
+
+			outside := filepath.Join(t.TempDir(), "exclude")
+			const before = "# a file outside the clone\n"
+			if err := os.WriteFile(outside, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(exclude); err != nil {
+				t.Fatal(err)
+			}
+			row.plant(t, exclude, outside)
+			var logged []string
+			request.Log = func(line string) { logged = append(logged, line) }
+			done := make(chan error, 1)
+			go func() { done <- ProvisionReviewClone(context.Background(), f.run, request) }()
+			if err := testwait.Receive(t, "ProvisionReviewClone of a review clone whose exclude file "+row.why, done); err != nil {
+				t.Fatalf("a provision of a review clone whose %s %s = %v, want the clone made again", exclude, row.why, err)
+			}
+
+			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != request.Head {
+				t.Errorf("the review clone made again stands on %s, want the head given %s", at, request.Head)
+			}
+			if info, err := os.Lstat(exclude); err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("%s after the provision is %v (%v), want a regular file", exclude, info, err)
+			}
+			if body, lines := codegraphLines(t, exclude); lines != 1 {
+				t.Errorf("%s = %q holds %d lines .codegraph/, want 1", exclude, body, lines)
+			}
+			if body, err := os.ReadFile(outside); err != nil || string(body) != before {
+				t.Errorf("%s, outside the clone, now holds %q (%v), want %q", outside, body, err, before)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], exclude+" "+row.why) {
+				t.Errorf("the provision logged %q, want one line naming the clone's %s, which %s", logged, exclude, row.why)
+			}
+		})
+	}
+}
+
+// codegraphLines is the exclude file at path and how many of its lines are `.codegraph/`: "" and
+// 0 where there is no file.
+func codegraphLines(t *testing.T, path string) (string, int) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	lines := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if line == ".codegraph/" {
+			lines++
+		}
+	}
+	return string(body), lines
 }
 
 // A review provision removes the temporary sibling a killed attempt left beside the clone, its
