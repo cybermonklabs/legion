@@ -2719,6 +2719,10 @@ On a `304`, the caller gets the stored `200` and body, with the headers updated 
 Thus a revalidated call records `status=200` and `upstream_status=304`.
 A caller's own conditional headers pass through unchanged and bypass cache reads and writes.
 
+A `Cache-Control: no-store` request still revalidates a matching entry.
+On a `304`, it receives the updated headers, but the stored entry stays unchanged.
+If that request gets another status, the proxy removes the old entry and stores no replacement.
+
 POSTs and calls to other hosts have no `cache` field.
 To count charged GitHub GETs, count calls whose `upstream_status` is not `304`, excluding `/rate_limit`.
 
@@ -2738,7 +2742,7 @@ Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at m
 Answers with `Set-Cookie`, `Vary: *`, or a credential in their headers or body are not stored.
 Requests and answers with `Cache-Control: no-store`, and requests to `/rate_limit`, bypass storage.
 Larger answers stream without being retained whole.
-An uncacheable answer to the proxy's validator removes the old entry.
+A changed answer that cannot be stored removes the old entry.
 
 Each credential the broker mints for a grant writes `broker: a token was minted for a call` at
 INFO: each token a minter makes on a release, one for each slot of its value (so one for each

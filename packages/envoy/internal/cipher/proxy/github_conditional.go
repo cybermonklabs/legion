@@ -20,9 +20,12 @@ const (
 	githubBodyLimit  = 2 << 20
 	githubCacheLimit = 64 << 20
 	githubCacheTTL   = time.Hour
-	// Covers the entry, list links and per-key/map bookkeeping. Variable metadata
-	// and body capacities are charged separately against the same cache limit.
-	githubEntryOverhead = 512
+	// 512 bytes cover the entry (at most 256), list node (64), body owner (16),
+	// candidate/replay readers (128) and per-variant pointer backing (32).
+	// Another 1024 cover the per-key hash index, including growth/compaction
+	// allocations. remove keeps both index levels dense. Pointer-free metadata
+	// and body allocations are charged separately.
+	githubEntryOverhead = 512 + 1024
 )
 
 // boundResult belongs to one forwarded call. The transport records the service's status
@@ -81,9 +84,8 @@ func githubHeaders(header http.Header) githubRequestHeaders {
 
 type githubEntry struct {
 	key          githubDigest
-	request      githubRequestHeaders
-	vary         []githubDigest
-	header       http.Header
+	request      []githubHeaderDigest
+	header       githubStoredHeaders
 	body         []byte
 	stored       time.Time
 	uncompressed bool
@@ -93,8 +95,8 @@ type githubEntry struct {
 }
 
 func (e *githubEntry) matches(request githubRequestHeaders) bool {
-	for _, name := range e.vary {
-		if e.request[name] != request[name] {
+	for _, field := range e.request {
+		if field.value != request[field.name] {
 			return false
 		}
 	}
@@ -104,19 +106,8 @@ func (e *githubEntry) matches(request githubRequestHeaders) bool {
 // Revalidated entries share a body without charging it twice. All reference counts,
 // including snapshots removed from the LRU, belong to the cache mutex.
 type githubBodyBuffer struct {
-	capacity int
-	refs     int
-}
-
-func githubEntryCharge(request githubRequestHeaders, vary []githubDigest, header http.Header) int {
-	size := githubEntryOverhead + len(request)*(2*sha256.Size+32) + cap(vary)*sha256.Size
-	for name, values := range header {
-		size += len(name) + 64 + cap(values)*16
-		for _, value := range values {
-			size += len(value)
-		}
-	}
-	return size
+	charge int
+	refs   int
 }
 
 // githubConditionalCache owns immutable entries and reserves candidates before allocation.
@@ -124,6 +115,7 @@ func githubEntryCharge(request githubRequestHeaders, vary []githubDigest, header
 type githubConditionalCache struct {
 	mu         sync.Mutex
 	entries    map[githubDigest][]*list.Element
+	indexKeys  int
 	lru        list.List
 	bytes      int
 	nextExpiry time.Time
@@ -141,7 +133,22 @@ func (c *githubConditionalCache) remove(element *list.Element) {
 	if len(bucket) == 0 {
 		delete(c.entries, entry.key)
 	} else {
+		// Deleted variants must not leave a large, mostly empty backing array.
+		if len(bucket) < cap(bucket)/2 {
+			bucket = append([]*list.Element(nil), bucket...)
+		}
 		c.entries[entry.key] = bucket
+	}
+	// Go maps do not shrink on deletion. Keep their high-water allocation tied
+	// to live keys so a fixed per-entry index allowance remains a bound.
+	if len(c.entries) == 0 {
+		c.entries, c.indexKeys = nil, 0
+	} else if len(c.entries) < c.indexKeys/2 {
+		entries := make(map[githubDigest][]*list.Element, len(c.entries))
+		for key, bucket := range c.entries {
+			entries[key] = bucket
+		}
+		c.entries, c.indexKeys = entries, len(entries)
 	}
 	c.lru.Remove(element)
 	c.releaseLocked(entry)
@@ -153,7 +160,7 @@ func (c *githubConditionalCache) releaseLocked(entry *githubEntry) {
 		c.bytes -= entry.charge
 		entry.buffer.refs--
 		if entry.buffer.refs == 0 {
-			c.bytes -= entry.buffer.capacity
+			c.bytes -= entry.buffer.charge
 		}
 	}
 }
@@ -234,15 +241,9 @@ func (c *githubConditionalCache) drop(entry *githubEntry) {
 func (c *githubConditionalCache) put(entry *githubEntry, validated *githubEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[githubDigest][]*list.Element)
-	}
 	if validated != nil {
-		// Reserve only the new metadata: the immutable body remains shared. A
-		// reservation can evict the validated entry, so check its identity afterward.
-		if c.find(validated) == nil || !c.reserveLocked(entry.charge) {
-			return
-		}
+		// The caller reserved and allocated only the new metadata. Its reservation
+		// may have evicted the validated entry; never resurrect that snapshot.
 		if element := c.find(validated); element != nil {
 			c.remove(element)
 		} else {
@@ -254,14 +255,18 @@ func (c *githubConditionalCache) put(entry *githubEntry, validated *githubEntry)
 	} else {
 		for i := 0; i < len(c.entries[entry.key]); {
 			element := c.entries[entry.key][i]
-			if element.Value.(*githubEntry).matches(entry.request) {
+			if element.Value.(*githubEntry).overlaps(entry) {
 				c.remove(element)
 			} else {
 				i++
 			}
 		}
 	}
+	if c.entries == nil {
+		c.entries = make(map[githubDigest][]*list.Element)
+	}
 	c.entries[entry.key] = append(c.entries[entry.key], c.lru.PushFront(entry))
+	c.indexKeys = max(c.indexKeys, len(c.entries))
 	if expires := entry.stored.Add(githubCacheTTL); c.nextExpiry.IsZero() || expires.Before(c.nextExpiry) {
 		c.nextExpiry = expires
 	}
@@ -288,7 +293,10 @@ func githubVary(header http.Header) ([]githubDigest, bool) {
 				return nil, false
 			}
 			if name != "" {
-				vary = append(vary, githubHeaderName(name))
+				digest := githubHeaderName(name)
+				if !slices.Contains(vary, digest) {
+					vary = append(vary, digest)
+				}
 			}
 		}
 	}
@@ -412,12 +420,15 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 			// answer's metadata may change the stored entry.
 			if !noStore {
 				if vary, ok := githubStorable(header, credentials); ok {
-					updated := &githubEntry{
-						key: key, request: request, vary: vary, header: header.Clone(), body: entry.body,
-						buffer: entry.buffer, stored: entry.stored, uncompressed: entry.uncompressed,
-						charge: githubEntryCharge(request, vary, header),
+					charge := githubEntryCharge(vary, header)
+					if t.cache.reserve(charge) {
+						updated := &githubEntry{
+							key: key, request: githubMatchingHeaders(request, vary), header: githubPackHeaders(header), body: entry.body,
+							buffer: entry.buffer, stored: entry.stored, uncompressed: entry.uncompressed,
+							charge: charge,
+						}
+						t.cache.put(updated, entry)
 					}
-					t.cache.put(updated, entry)
 				} else {
 					t.cache.drop(entry)
 				}
@@ -449,13 +460,14 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 		capacity = int(answer.ContentLength)
 	}
 	header := githubResponseHeaders(answer.Header)
-	charge := githubEntryCharge(request, vary, header)
-	if !t.cache.reserve(charge + capacity) {
+	charge := githubEntryCharge(vary, header)
+	bodyCharge := githubAllocationCharge(capacity)
+	if !t.cache.reserve(charge + bodyCharge) {
 		return answer, nil
 	}
 	held := &githubEntry{
-		key: key, request: request, vary: vary, header: header, uncompressed: answer.Uncompressed,
-		charge: charge, refs: 1, buffer: &githubBodyBuffer{capacity: capacity, refs: 1},
+		key: key, request: githubMatchingHeaders(request, vary), header: githubPackHeaders(header), uncompressed: answer.Uncompressed,
+		charge: charge, refs: 1, buffer: &githubBodyBuffer{charge: bodyCharge, refs: 1},
 	}
 	answer.Body = &githubStoreBody{ReadCloser: answer.Body, cache: t.cache, clock: t.clock, result: t.result, entry: held, credentials: credentials, buffer: make([]byte, 0, capacity)}
 	return answer, nil
@@ -511,7 +523,8 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 		capacity := max(needed, min(2*cap(b.buffer), githubBodyLimit))
 		// The old and new allocations coexist during the copy, so reserve the
 		// entire new capacity, not just its increase.
-		if !b.cache.reserve(capacity) {
+		charge := githubAllocationCharge(capacity)
+		if !b.cache.reserve(charge) {
 			b.discard()
 			return n, err
 		}
@@ -519,8 +532,8 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 		copy(grown, b.buffer)
 		b.buffer = grown
 		b.cache.mu.Lock()
-		b.cache.bytes -= b.entry.buffer.capacity
-		b.entry.buffer.capacity = capacity
+		b.cache.bytes -= b.entry.buffer.charge
+		b.entry.buffer.charge = charge
 		b.cache.mu.Unlock()
 	}
 	b.buffer = append(b.buffer, p[:n]...)

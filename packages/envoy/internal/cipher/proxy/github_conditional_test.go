@@ -1128,8 +1128,11 @@ func TestGitHubConditionalStoreEmptyBodyMetadataLRU(t *testing.T) {
 	r.proxy.githubCache.mu.Lock()
 	charge := r.proxy.githubCache.bytes
 	entry := r.proxy.githubCache.lru.Front().Value.(*githubEntry)
-	minimum := len(metadata) + len(entry.request)*2*32 + len(entry.vary)*32 + githubEntryOverhead
+	minimum := len(metadata) + len(entry.request)*2*32 + githubEntryOverhead
 	r.proxy.githubCache.mu.Unlock()
+	if len(entry.request) != 3 {
+		t.Fatalf("empty representation retained %d request fields, want only three mandatory fields", len(entry.request))
+	}
 	if charge <= minimum {
 		t.Fatalf("empty body metadata charge = %d, want more than payload and fixed overhead %d", charge, minimum)
 	}
