@@ -46,6 +46,7 @@ Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, s
 Its language table accepts known languages before creating a worker.
 The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
 The first draw does not wait for the worker.
+Highlighting waits through slow engine, palette and grammar chunk loads rather than expiring.
 Matching language and text share one job and successful result across surfaces.
 One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
 An abandoned running job finishes, but queued snapshots with no readers are removed.

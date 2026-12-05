@@ -1,8 +1,8 @@
 /**
  * One Web Worker, one job at a time, for Markdown parsing (`markdown-engine.ts`), Mermaid
  * drawing (`mermaid-diagrams.ts`) and syntax colours (`code-highlighting.ts`).
- * The queue owns the ready handshake, one job in flight, the deadline after ready, worker
- * replacement and cancellation. It drops abandoned queued work on a microtask and ignores
+ * The queue owns the ready handshake, one job in flight, policy-selected deadlines after ready,
+ * worker replacement and cancellation. It drops abandoned queued work on a microtask and ignores
  * answers from replaced workers. Every owner speaks `WorkerReply`, so none repeats that lifecycle.
  *
  * What differs is the policy, which `WorkerQueuePolicy` carries: what the worker is, what a job
@@ -27,7 +27,7 @@ export interface WorkerJob {
 }
 
 /**
- * What every worker of this folder posts: the ready handshake, once its imports have loaded
+ * What every worker of this folder posts: the ready handshake, once its module has loaded
  * and before it answers anything, and then one answer
  * per job, naming the job by the id it was posted under. `Answered` is what the worker has to
  * say about a job, which its owner's policy turns into the answer the page keeps
@@ -88,8 +88,9 @@ export interface WorkerQueuePolicy<Job extends WorkerJob, Answered, Answer> {
   /** Told once, when the queue gives up on having a worker at all, so the owner can report it
    *  and arrange whatever brings one back (`recover`). */
   noWorkerFrom(error: unknown): void;
-  /** How long the worker may hold one job, read per job so a test can shorten it. */
-  limitMs(): number;
+  /** How long the worker may hold one job, or undefined for no deadline.
+   *  Read per job so a test can shorten a policy-selected deadline. */
+  limitMs(): number | undefined;
   /** Told after every change that can have emptied the queue, for an owner that answers whether
    *  its work has settled. */
   settled?(): void;
@@ -100,12 +101,12 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
   /** The jobs waiting to be posted, oldest first; the one in flight is not among them. */
   private queued: Queued<Job, Answer>[] = [];
   /** The job the worker is holding: posted and not answered. Nothing else is posted until it is
-   *  answered, its deadline runs out, or the worker is replaced. */
+   *  answered, its policy-selected deadline runs out, or the worker is replaced. */
   private inFlight: Queued<Job, Answer> | undefined;
   private worker: Worker | undefined;
   /** The worker has posted its ready handshake: it starts on a job as soon as it has one. */
   private ready = false;
-  /** The deadline of the job in flight. */
+  /** The policy-selected deadline of the job in flight, if any. */
   private timer: number | undefined;
   /** No worker will run for this page until `recover`. */
   private noWorker = false;
@@ -243,9 +244,12 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     }
     this.queued.shift();
     this.inFlight = next;
-    this.timer = window.setTimeout(() => {
-      this.expire(next);
-    }, this.policy.limitMs());
+    const limitMs = this.policy.limitMs();
+    if (typeof limitMs === "number") {
+      this.timer = window.setTimeout(() => {
+        this.expire(next);
+      }, limitMs);
+    }
     this.policy.post(this.worker, next.id, next.job);
   }
 

@@ -5,7 +5,6 @@ import { drawnSources } from "./drawn-sources";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
-const HIGHLIGHT_TIME_LIMIT_MS = 5000;
 const tokensBySource = new Map<string, readonly CodeToken[]>();
 
 interface HighlightJob extends WorkerJob {
@@ -32,7 +31,7 @@ const highlighting = new WorkerQueue<
       type: "module",
     });
   },
-  limitMs: () => HIGHLIGHT_TIME_LIMIT_MS,
+  limitMs: () => undefined,
   noWorkerFrom(error) {
     console.error("Showing code without syntax colours, the highlighter is unavailable", error);
   },
@@ -40,12 +39,7 @@ const highlighting = new WorkerQueue<
     worker.postMessage({ id, language: job.language, text: job.text } satisfies HighlightRequest);
   },
   withoutAWorker: () => undefined,
-  withoutTheWorker() {
-    console.error(
-      `Showing code without syntax colours, highlighting did not finish within ${HIGHLIGHT_TIME_LIMIT_MS / 1000} seconds`
-    );
-    return undefined;
-  },
+  withoutTheWorker: () => undefined,
 });
 
 /** Known languages share pending jobs and successful tokens across editor and reader surfaces. */
