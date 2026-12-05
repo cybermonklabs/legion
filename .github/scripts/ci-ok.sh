@@ -35,8 +35,9 @@
 # neither a line nor an error, since any row of it would point the author at a cause the job does
 # not have. A job that ended anything else started where the dispatch term holds every job back,
 # so it gets its row and fails the verdict, naming the job. Neither the request's list nor
-# ALWAYS_RUN and SELECTED_BY judge a job there, but a job either of them names that is absent
-# from NEEDS still fails, as the defect of whatever built NEEDS.
+# ALWAYS_RUN and SELECTED_BY judge a job there that has a result; a job absent from NEEDS is
+# judged as on a run whose `changes` succeeded, which turns on whether `changes` published
+# `requested_jobs` (below).
 #
 # A selected job must succeed: skipped, cancelled or absent fails, and the error says which of
 # the three it was, because they are not one fault. A skip means the job's `if:` did not admit
@@ -113,11 +114,17 @@
 #                      ci-ok-report action both already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
-# A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
-# make of its result), and so does a job either of them names that is absent from NEEDS. It
-# prints every job's result and whether it was selected, but for a job that a dispatch whose
-# `changes` did not succeed skipped (above), and an `::error::` for each failure naming the job,
-# its result and why.
+# Where `changes` published no `requested_jobs`, the classes judge the run: a job of NEEDS that
+# neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to make of its
+# result), and so does a job either of them names that is absent from NEEDS, as the defect of
+# whatever built NEEDS. Where it published `requested_jobs`, the request's list judges the run
+# and the classes judge nothing: each job NEEDS holds but `changes` is judged as requested or
+# not, whatever its class, and only the jobs NEEDS holds get a row, so a job either class names
+# that NEEDS lacks gets none and fails nothing. On a dispatch whose `changes` did not succeed,
+# each job that has a result is judged as above first, in either mode. Each job's line gives its
+# result and, on a request, whether the request named it, or, outside a request, for a
+# SELECTED_BY job, whether `changes` selected it and why; a job skipped on such a dispatch gets
+# no line. Each failure gets an `::error::` naming the job, its result and why.
 #
 # A job its paths selected and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this
 # head, and the verdict accepts its skip as it accepts any job changes did not select. Its own
@@ -189,17 +196,16 @@ fi
 
 # One row per line, tab-separated: `info` and the line to print, `error` and the ::error:: text,
 # `passed` and a job that ended `success`, `not_run` and the line naming a job a pull request
-# held back, or `pass` and a request's pass line. Every job is printed in NEEDS order, after each
-# ALWAYS_RUN job NEEDS lacks and before each SELECTED_BY job it lacks, but on a request (the
-# header says how it is judged), where the classes judge nothing and only NEEDS is printed. A job
-# $shutdown names ended `failure` only because its runner was shut down, so `result` reads it as
-# cancelled. `cut_off` is why a selected or requested job that did not succeed failed: the causes
-# those results carry are not one fault, and only the skip is the filter's. On a dispatch whose
-# `changes` did not succeed ($starts_nothing, over `changes`' result as `result` reads it), every
-# work job's `if:` needs `changes` to succeed, so a skip is the dispatch term's, not the filter's:
-# such a job gets no row, the `changes` row is followed by one line that says so for the whole
-# run, and a job that ended anything else gets its row and an error, ahead of the request's
-# judgement and the classes'. An absent job is judged as on every other run.
+# held back, or `pass` and a request's pass line. The header says how each mode is judged: where
+# `changes` published no `requested_jobs`, the rows follow NEEDS order, after each ALWAYS_RUN job
+# NEEDS lacks and before each SELECTED_BY job it lacks, and on a request only NEEDS gets rows. A
+# job $shutdown names ended `failure` only because its runner was shut down, so `result` reads it
+# as cancelled. `cut_off` is why a selected or requested job that did not succeed failed: the
+# causes those results carry are not one fault, and only the skip is the filter's.
+# $starts_nothing, over `changes`' result as `result` reads it, marks the dispatch whose `changes`
+# did not succeed that the header judges apart: `rows` tests it after the `changes` row and ahead
+# of the request's judgement and the classes', which there judge only a job whose result is
+# `absent`.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out

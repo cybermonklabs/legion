@@ -674,8 +674,6 @@ run_request "$(dispatch_needs failure '{}')"
 check "fails" "$(is "$status" 1)"
 check "names changes and why" "$(contains "$out" '^::error::changes ended failure; it selects the jobs from this head')"
 check "printing no row of lint, which the failed changes skipped" "$(is "$(contains "$out" '^lint:')" false)"
-check "but one line for the whole run that says why" \
-  "$(contains "$out" '^changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it$')"
 
 echo "case: control, a copy of ci-ok.sh that reads a request off the event fails the dispatch of main and the release comparison"
 control event-mode ci-ok.sh "$request_mode" '| ($event == "workflow_dispatch") as $request'
@@ -710,10 +708,8 @@ for shape in request no-outputs release; do
     "$(is "$(contains "$out" 'a disagreement between the two the author must fix')" false)"
 done
 
-echo "case: a dispatch whose changes failed prints one line for the whole run after the changes row, and no row of a job it skipped"
-# A row of a skipped job, a line as much as an error, would point the author at the job; the one
-# line says why every work job skipped, and names none of them.
-no_work_line='changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it'
+echo "case: a dispatch whose changes failed names no job it skipped"
+# Skipped jobs have no fault of their own on this dispatch, in any request mode.
 needs_jobs_re=$(jq -r 'map(select(. != "changes")) | join("\\|")' <<<"$ci_ok_needs")
 for shape in request no-outputs release; do
   case $shape in
@@ -721,9 +717,6 @@ for shape in request no-outputs release; do
     no-outputs) run_request "$(dispatch_needs failure '{}')" ;;
     release) run_request "$(dispatch_needs failure "$two_builds_outputs")" ;;
   esac
-  check "$shape: prints the line right after the changes row" \
-    "$(is "$(sed -n '/^changes: failure$/{n;p;}' <<<"$out")" "$no_work_line")"
-  check "$shape: and once" "$(is "$(grep -c -x -F -- "$no_work_line" <<<"$out")" 1)"
   check "$shape: prints no row of any job ci-ok needs but changes" \
     "$(is "$(contains "$out" "^\\($needs_jobs_re\\):")" false)"
 done
@@ -742,7 +735,6 @@ for shape in request no-outputs release; do
   esac
   check "$shape: names the skip of $faulted as a fault" "$(contains "$out" "^::error::$faulted ended skipped")"
   check "$shape: prints a row of $faulted" "$(contains "$out" "^$faulted: skipped")"
-  check "$shape: and no line for the whole run" "$(is "$(contains "$out" "^$no_work_line\$")" false)"
 done
 ci_ok=$script_dir/ci-ok.sh
 
