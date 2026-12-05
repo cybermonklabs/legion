@@ -365,9 +365,6 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
 	migrateThrough(t, seeding, claimsReadsVersion)
-	if _, err := seeding.pool.Exec(ctx, "analyze claims"); err != nil {
-		t.Fatal(err)
-	}
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -455,9 +452,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	began := time.Now()
 	migrateThrough(t, migrating, claimsReadsVersion)
 	took := time.Since(began)
-	if _, err := migrating.pool.Exec(ctx, "analyze claims"); err != nil {
-		t.Fatal(err)
-	}
 	migrating.Close()
 	t.Logf("the migration took %s on %d claims, %d of them live", took.Round(time.Millisecond), counts[0], counts[1])
 	if took >= 30*time.Second {

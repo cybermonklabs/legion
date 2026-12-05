@@ -40,6 +40,13 @@
 -- index concurrently cannot run in a transaction. At 14,052 rows this takes seconds, inside the
 -- boot's 30 s budget.
 --
+-- The migration ends by analyzing claims. A deployed table keeps the statistics of its older
+-- columns and has none of retired, and autovacuum analyzes it again only after about a tenth of
+-- its rows change. Without statistics the planner guesses half the claims live, so the read of the
+-- project's live claims (store.LiveClaims) scans every claim through claims_pkey in place of
+-- claims_live (TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration). analyze can run in a
+-- transaction, and it reads a sample of the table, so it adds little to the boot.
+--
 -- It carries no way back: claimSelect and upsertClaim name their columns, and no production code
 -- inserts into claims another way, so a release before this one reads and writes claims the same
 -- with the column and the indexes in place, and a rollback leaves them standing.
@@ -48,3 +55,4 @@ create index claims_issue on claims (issue, project);
 create index claims_live on claims (project, tree) where not retired;
 create index claims_session on claims (md5(session)) where session <> '';
 create index claims_project on claims (project, token collate "C");
+analyze claims;
