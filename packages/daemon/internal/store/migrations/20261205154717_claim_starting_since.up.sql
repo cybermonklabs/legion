@@ -7,10 +7,10 @@
 -- move between two of them, and clears it on a write in any other state (the claim store's
 -- upsertClaim). The slots reading dates a claim in such a state by it where the claim holds no
 -- pending task and no handshake time and the outbox holds no start of its role and no wake of it
--- is open (record.Store.HolderClaims): an architect retried or woken with no task, which read as
--- working with no time before. It is null on every claim the upgrade finds, so a claim starting at
--- the upgrade reads with no time until its next move into a start. It changes no outbox kind and
--- no queued row.
+-- is open (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with
+-- no task, which read as working with no time before. It is null on every claim the upgrade finds,
+-- so a claim starting at the upgrade reads with no time until its next move into a start. It
+-- changes no outbox kind and no queued row.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

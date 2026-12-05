@@ -164,8 +164,8 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
 // no turn took are dated by that task, and a claim not yet ready holding no task, with no start row
 // and no wake of its role, by the moment its start began (record.HolderClaimFacts,
-// record.HolderClaim.QueuedAt). A released pod's wake is on its way until the woken role's first
-// turn (record.HolderClaim.WakeAt). The last three rows are where
+// record.HolderClaim.StartingSince). A released pod's wake is on its way until the woken role's
+// first turn (record.HolderClaim.WakeAt). The last three rows are where
 // a start or a wake stands in the record and nothing will wake the role, or the wake is over: a
 // released claim whose wake ran out and a claim the operator's suspension holds, whose starts wait
 // on that suspension, are stopped since their stop (workflow.Stranded), and a role whose wake a

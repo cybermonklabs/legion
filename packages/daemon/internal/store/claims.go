@@ -479,8 +479,8 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // one start it is; and every write of a claim in any other state clears it. It is taken from SQL
 // on the transition, as stopped_at is, and supervise.Claim holds none: its one reader is the slots
 // reading, which dates a starting claim by it where nothing else of its start holds a time
-// (record.Store.HolderClaims). A claim the upgrade found starting holds none until its next move
-// into a start.
+// (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting holds
+// none until its next move into a start.
 //
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
@@ -626,9 +626,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
 			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
-		-- agent's ready (record.HolderClaim.QueuedAt): this write's own time on the move into one of
-		-- them from a state that is none of them, the moment already held on a move between two of
-		-- them, and nothing once it is ready, in a turn or stopped (this function's doc).
+		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
+		-- one of them from a state that is none of them, the moment already held on a move between
+		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
 		starting_since = case when excluded.state <> all($76::text[]) then null
 			when claims.state = any($76::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
