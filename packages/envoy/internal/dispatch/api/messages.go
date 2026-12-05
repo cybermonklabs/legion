@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -13,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -40,6 +43,7 @@ type createMessageInput struct {
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
+	liveView       bool
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -135,6 +139,10 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	s.sendAgentMessage(w, r, actor, input)
 }
 
+func hasLiveViewMessageSource(r *http.Request) bool {
+	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
+}
+
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
@@ -144,6 +152,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
 		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+		liveView: hasLiveViewMessageSource(r),
 	}
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
@@ -155,15 +164,17 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
 
 // messageRecovery is the recovery point a keyed message write commits with its message
-// (bindRequestKeyRecovery): the message, and the mode it was sent in, empty for a message that
-// targets nobody.
+// (bindRequestKeyRecovery): the message, its delivery mode and whether the original send
+// carried the live-view marker.
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
 	Delivery  string `json:"delivery"`
+	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 // recoveredMessage is the message a keyed write committed, read once sendHeldMessageOn has put a
@@ -205,6 +216,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
 
@@ -540,7 +552,9 @@ func (s *server) createStoredMessage(
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
 		// The recovery point right after its message and before the event append: a repeat that
 		// took the key over meanwhile refuses it, and this transaction rolls back.
-		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{MessageID: messageID, Delivery: delivery}); err != nil {
+		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
+			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+		}); err != nil {
 			return err
 		}
 		if err := indexWrite(b); err != nil {

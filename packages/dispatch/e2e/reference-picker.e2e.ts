@@ -18,6 +18,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -479,7 +480,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     // Ctrl+K reference dialog is imported nowhere" holds that the dialog's module is gone.
     await field.fill("");
     await openRefPicker(field, "@ca");
-    await field.press("Control+k");
+    await field.press(`${await modKey(page)}+k`);
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
     await expect(page.getByRole("dialog")).toHaveCount(1);

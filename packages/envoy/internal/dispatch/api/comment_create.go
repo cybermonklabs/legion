@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -229,8 +230,8 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, [
 		}
 		return "", nil, nil
 	}
-	if len(parties.targets) > 10 {
-		return "", nil, errorf(apicode.MentionInput, "mentions allow at most 10 targets")
+	if len(parties.targets) > contracts.MaxCommentMentions {
+		return "", nil, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
@@ -697,9 +698,9 @@ type commentWrite struct {
 // finishes it, the delivery sweep and a Retry included (deliverResolvedCommentMention). A comment
 // with no such route commits at once, and its mentions' senders wait out the take-over under the
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
-// comment waits about one take-over window however many mentions it carries
-// (validateCommentMentions allows ten). Each lookup is made for writer, the comment's author and
-// where the comment is (resolveDeliveryTarget, postWriter).
+// comment waits about one take-over window however many mentions it carries, up to
+// contracts.MaxCommentMentions. Each lookup is made for writer, the comment's author and where the
+// comment is (resolveDeliveryTarget, postWriter).
 // The lookups share the request's tracking mark: they call the listener, and a lookup of a role no
 // live session holds reads the database only in single statements (projectOfRole,
 // writerSeesProject, roleClaimHold), which hold no connection past their own statement and so mark

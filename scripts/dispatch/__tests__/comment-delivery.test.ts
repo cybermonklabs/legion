@@ -41,7 +41,6 @@ function judged(report: { readonly comments: readonly Judged[] }, commentId: str
   return found;
 }
 
-/** The problems judge refuses `changed` with; fails when it does not refuse. */
 function refusal(changed: ReportInput): string[] {
   try {
     judge(changed);
@@ -52,7 +51,6 @@ function refusal(changed: ReportInput): string[] {
   throw new Error("judge did not refuse");
 }
 
-/** One row of comments.csv or receipts.tsv, every column given or empty. */
 function row(text: string, separator: string, fields: Partial<Record<string, string>>): string {
   const columns = (text.split("\n")[0] ?? "").split(separator);
   return columns.map((column) => fields[column] ?? "").join(separator);
@@ -91,16 +89,12 @@ interface Printed {
 }
 
 interface Run extends Printed {
-  /** The pairs file, or undefined when the run wrote none. */
   readonly pairs: string | undefined;
-  /** The names that the run left in the pairs file's directory. */
   readonly left: readonly string[];
 }
 
-/** The base name of the pairs file of each run. */
 const PAIRS = "human-comment-delivery-pairs.tsv";
 
-/** Runs report.ts with `args`. */
 async function spawn(args: readonly string[]): Promise<Printed> {
   const child = Bun.spawn(["bun", SCRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
@@ -112,8 +106,6 @@ async function spawn(args: readonly string[]): Promise<Printed> {
 }
 
 let written = 0;
-/** Runs report.ts on the fixtures, `files` put in their place, with `extra` arguments after. The
- *  pairs file of each run is PAIRS in a new, empty directory. */
 async function cli(files: Partial<ReportInput> = {}, extra: readonly string[] = []): Promise<Run> {
   const paths: Record<string, string> = {};
   for (const name of ["comments", "receipts", "counts"] as const) {
@@ -486,7 +478,6 @@ describe("the document", () => {
     );
     expect(lines).toHaveLength(16);
     for (const line of lines) expect(line.split("\t")).toHaveLength(9);
-    // Each listed receipts.tsv row is a pair, and so is the comments.csv row with no target.
     const listed = input.receipts
       .split("\n")
       .map((line) => line.split("\t"))
@@ -494,7 +485,6 @@ describe("the document", () => {
       .map((fields) => `${fields[0]}\t${fields[2]}`);
     const pairs = lines.slice(1).map((line) => line.split("\t").slice(0, 2).join("\t"));
     expect([...pairs].sort()).toEqual([...listed, `${id(4)}\t`].sort());
-    // The comments come in the order of the document's "Each comment" table.
     const commentOrder = Array.from(
       run.stdout.matchAll(/^\| ([0-9a-f-]{36}) \| /gm),
       (match) => match[1]
@@ -731,7 +721,6 @@ describe("refusals", () => {
     expect(refusal({ ...input, comments: input.comments.replace("owner,", "") })[0]).toStartWith(
       'comments.csv: the header is "comment_id,event_id,created_at'
     );
-    // The header before `tq receipts`' contract, with target_kind and one mention attempt.
     const old = input.comments.replace("target,owed_reasons", "target,target_kind,owed_reasons");
     expect(refusal({ ...input, comments: old })[0]).toStartWith(
       'comments.csv: the header is "comment_id,event_id,owner,created_at,published_at,author,' +

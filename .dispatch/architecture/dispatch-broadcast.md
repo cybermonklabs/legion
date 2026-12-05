@@ -9,3 +9,7 @@ One person's message to several live sessions at once, sent from the Agents page
 The dashboard's broadcast writes state their method to the write store: the broadcast itself (`broadcast-queue.ts`, `enqueueBroadcast`) and each recipient's delivery again in another mode (`BroadcastPage.tsx`, and the Agents page's two retries in `AgentsPage.tsx`) are `POST`s, so the store records each as a write under its key, and a stopped one's Retry is said and sent as the `POST` it is, asked again under that key (`retryNote`, `keyed-write.ts`); the Agents page's Clear is a `PUT`, which sends no key and is the same change however often it is sent.
 
 A recipient's attempt that is queued for a role and names no session reads as deferred for the role's next holder (`deliveryAttempts` in `features/agents/attempts.ts`, `deferredForRole`), as on every other page that shows a delivery.
+
+The Agents conversation card and the broadcast recipient list read each attempt's `withdrawn_at`
+from the stored delivery record. Where a stop withdrew an attempt, its line says so instead of
+saying the session took the message as a turn.

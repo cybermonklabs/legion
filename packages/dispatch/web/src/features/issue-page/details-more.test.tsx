@@ -52,6 +52,7 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
+import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
   deferredForRoleWait,
@@ -1759,17 +1760,14 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
 /** One attempt to deliver `message-1` to the session it reached, `""` where it reached none. */
 function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
   return {
-    accepted_as: null,
-    accepted_at: null,
+    ...messageDeliveryFields(),
     attempt: 1,
     created_at: new Date().toISOString(),
     delivery: "btw",
-    duplicate: false,
     envelope_id: null,
     error: null,
     message_id: "message-1",
     reply_id: null,
-    requested_by: null,
     session_id: "",
     state: "sent",
     ...over,

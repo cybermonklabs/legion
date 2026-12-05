@@ -76,6 +76,7 @@ export interface TargetedMessageAttempt {
   /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
    *  address it was aimed at; a role address is text. */
   readonly targetName?: AgentPart;
+  readonly withdrawnAt?: string | null;
 }
 
 /** Whether the session took a targeted message as its user's own turn: its latest attempt says
@@ -95,12 +96,14 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
 
-/** The headline one targeted message gets: who answered it, that it reached the session's own
- *  conversation, that the post's delete ended it or why it failed, that it is queued for a
- *  session whose agent is not running or deferred for a role's next holder, that it is still
- *  going out, that it is a BTW waiting on an answer, or that it was delivered, naming the mode as
- *  the composer does (`MODE_LABELS`). It is `AgentPart`s, so the agents it names keep their
- *  identity until `AgentParts` draws them.
+const WITHDRAWN = "A stop withdrew this message before it ran.";
+
+/** The headline one targeted message gets: who answered it, that a stop withdrew it before it
+ *  ran, that it reached the session's own conversation, that the post's delete ended it or why
+ *  it failed, that it is queued for a session whose agent is not running or deferred for a
+ *  role's next holder, that it is still going out, that it is a BTW waiting on an answer, or that
+ *  it was delivered, naming the mode as the composer does (`MODE_LABELS`). It is `AgentPart`s,
+ *  so the agents it names keep their identity until `AgentParts` draws them.
  *  `asking` is that BTW branch, whose line ends in a separator because it carries a timestamp:
  *  the two belong to one decision, so the caller reads it here rather than restating the
  *  condition.
@@ -116,6 +119,7 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
+  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
   if (delivery?.acceptedAs === "user_turn") {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
@@ -154,6 +158,7 @@ function deliveryHeadline(
  *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
+  if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued")
@@ -163,12 +168,12 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
 }
 
-/** What became of a targeted message: answered, taken into the session's conversation as the
- *  person's own turn, ended by the post's delete, failed, queued for a session whose agent is
- *  not running or deferred for a role's next holder, asking (BTW), or sent - then the earlier
- *  attempts, oldest first. Shared by the card and by a delivered reply in its thread. `retryRow`
- *  is whether the surface shows `DeliveryRetry` beneath it, whose buttons the failure's guidance
- *  names. */
+/** What became of a targeted message: answered, withdrawn by a stop, taken into the session's
+ *  conversation as the person's own turn, ended by the post's delete, failed, queued for a
+ *  session whose agent is not running or deferred for a role's next holder, asking (BTW), or
+ *  sent - then the earlier attempts, oldest first. Shared by the card and by a delivered reply in
+ *  its thread. `retryRow` is whether the surface shows `DeliveryRetry` beneath it, whose buttons
+ *  the failure's guidance names. */
 export function DeliveryStatus({
   answeredBy,
   deliveries,
