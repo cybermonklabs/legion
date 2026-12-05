@@ -1363,6 +1363,33 @@ async function keys(home: Home, target: string, ...key: string[]) {
   await checked(["tmux", "-S", home.tmux, "send-keys", "-t", target, ...key], home)
 }
 
+async function composer(home: Home, target: string) {
+  const [cursor, paste, row] = (
+    await checked(
+      [
+        "tmux",
+        "-S",
+        home.tmux,
+        "display-message",
+        "-p",
+        "-t",
+        target,
+        "#{cursor_flag} #{bracket_paste_flag} #{cursor_y}",
+      ],
+      home,
+    )
+  )
+    .trim()
+    .split(" ")
+  if (cursor !== "1" || paste !== "1" || row === undefined) return undefined
+  const line = await checked(
+    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
+    home,
+  )
+  const match = /^[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd())
+  return match === null ? undefined : (match[1] ?? "")
+}
+
 async function choose(
   home: Home,
   target: string,
@@ -1419,6 +1446,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
   const deadline = Date.now() + 40_000
   let screenText = ""
   let newAgentAt = 0
+  let pasted = false
   let typedAt: number | undefined
   const row = await until(`first model request of ${label}`, deadline, async () => {
     const observed = requests.find(
@@ -1433,7 +1461,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     ].find(([caption]) => caption !== undefined && screenText.includes(caption))
     if (menu?.[0] && menu[1]) {
       await choose(home, target, menu[0], menu[1], deadline)
-    } else if (agents && /\bn\s+new\b/i.test(screenText)) {
+    } else if (agents && !pasted && /\bn\s+new\b/i.test(screenText)) {
       if (Date.now() - newAgentAt > 750) {
         await keys(home, target, "n")
         newAgentAt = Date.now()
@@ -1442,14 +1470,37 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       agents &&
       typedAt === undefined &&
       !/model:\s+loading/.test(screenText) &&
-      /Ask Codex|›[ \t]*$/m.test(screenText)
+      screenText.includes("standin-model")
     ) {
-      // Embedded agents can open the composer without showing the overview.
-      await keys(home, target, "-l", prompt)
-      // Codex's paste detection consumes a newline sent in the same input frame.
-      await Bun.sleep(300)
-      typedAt = Date.now()
-      await keys(home, target, "Enter")
+      const text = await composer(home, target)
+      if (!pasted && (text === "" || text?.startsWith("Ask Codex"))) {
+        // Paste one input event only after the conversation composer owns the visible cursor.
+        await checked(
+          [
+            "tmux",
+            "-S",
+            home.tmux,
+            "set-buffer",
+            "-b",
+            target,
+            prompt,
+            ";",
+            "paste-buffer",
+            "-d",
+            "-p",
+            "-b",
+            target,
+            "-t",
+            target,
+          ],
+          home,
+        )
+        pasted = true
+      } else if (pasted && text === prompt) {
+        // A complete composer echo, not a delay, proves that Enter can submit the whole prompt.
+        typedAt = Date.now()
+        await keys(home, target, "Enter")
+      }
     }
     return undefined
   }).catch((cause: unknown) => {
