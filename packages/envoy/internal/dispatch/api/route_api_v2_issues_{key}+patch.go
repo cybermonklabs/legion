@@ -43,8 +43,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. The server checks "+
-			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
-			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
+			"the plan, then changes each affected issue in a separate transaction. A step stops with 409 ISSUE_CHANGED "+
+			"if another writer changed its issue after the plan read it, even without expected_sequence. "+
+			"The refusal gives the affected issue's key in issue_key. A keyed attempt resumes from its stored "+
+			"plan and progress. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Closing with include_children "+
 			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+

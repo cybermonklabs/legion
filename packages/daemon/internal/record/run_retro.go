@@ -39,23 +39,27 @@ const (
 // moment that retro opened, its bound, the claim of its agent, its end and how it ended. It is
 // the one source of the rule that an issue whose last run had its retro gets none after its
 // close and of every fence that rule's retro stands behind: the outbox start, the completion
-// route, the linger and the pod gate. Migration 20261126164240_run_retros adds the table and
-// fills each recorded issue's current run from what the database held then; from then on the
-// methods below are its one writer and its one reader.
+// route, the issue's own cleanup and the pod gate. Migration 20261126164240_run_retros adds the
+// table and fills each recorded issue's current run from what the database held then; from then
+// on the methods below are its one writer and its one reader.
 //
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
-// beneath it. RetroStartedAt is when a retro step of the run first started, whatever its result
-// and whether before the close or after, and nil while none has. OpenedAt, BoundAt, Agent and
-// Entry belong to the retro after a close: OpenedAt is when the close opened it, BoundAt is
-// RetroAfterCloseBound after the retro step's start, Agent is the claim token of the agent that
-// does it, and Entry is the phase entry of a retro that was already running at the close (its
-// completion is taken on that entry), 0 for every other row. EndedAt, Outcome and EndedBy are set
-// together when it ends. The table's checks hold each of these pairings, so a row that breaks one
-// is refused at its write rather than read back.
+// beneath it on its Dispatch chain. RetroStartedAt is when a retro step of the run first started,
+// whatever its result and whether before the close or after, and nil while none has. OpenedAt,
+// BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the close opened
+// it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the claim token of
+// the agent that does it, and Entry is the phase entry of a retro that was already running at the
+// close (its completion is taken on that entry), 0 for every other row. EndedAt, Outcome and
+// EndedBy are set together when it ends. The table's checks hold each of these pairings, so a row
+// that breaks one is refused at its write rather than read back.
+//
+// The table's tree column is written for the release before, which reads it, from the tree the
+// issue's record stores (Issue.Tree), and this release reads it for nothing (R15 and R22 of
+// dispatch://INFRA-3320), so the row carries no tree: which gate root an issue's retro answers to
+// is read on the Dispatch chain (RetroWakes).
 type RunRetro struct {
 	Issue          string
 	Generation     uint64
-	Tree           string
 	StartedAt      time.Time
 	RetroStartedAt *time.Time
 	OpenedAt       *time.Time
@@ -75,7 +79,7 @@ func (r RunRetro) RetroHad() bool { return r.RetroStartedAt != nil }
 func (r RunRetro) AfterClose() bool { return r.OpenedAt != nil }
 
 // Open is whether the retro after the close is open: opened and not ended. The pod gate, the
-// linger and the completion route all ask it.
+// issue's own cleanup and the completion route all ask it.
 func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
 // EndedHow is how the retro after a close of an ended row ended, as a refusal of a report that
@@ -91,14 +95,16 @@ func (r RunRetro) EndedHow() string {
 	return "by its report"
 }
 
-// runRetroColumns is every column of run_retros in the order scanRunRetro reads them.
-const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry,
+// runRetroColumns is every column of run_retros this release reads, in the order scanRunRetro
+// reads them: all but tree, which is the release before's.
+const runRetroColumns = `issue, generation, started_at, retro_started_at, opened_at, bound_at, agent, entry,
 	ended_at, outcome, ended_by`
 
-// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
-// earliest start the row already holds; a row that already holds that tree and a start no later
-// is left unwritten. Its callers are the workflow's transition out of `admitted` and each
-// ancestor of the issue that moved.
+// MarkRunStarted records that the run (issue, generation) started at at, keeping the earliest
+// start the row already holds; a row that already holds that tree and a start no later is left
+// unwritten. tree is the tree the issue's record stores, written for the release before alone. Its
+// callers are the workflow's transition out of `admitted` and each issue above the issue that
+// moved on its Dispatch chain.
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at) values ($1, $2, $3, $4)
 		on conflict (issue, generation) do update set tree = excluded.tree,
@@ -114,7 +120,7 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 // the row already holds, which it leaves unwritten. It is written in the transaction that writes
 // the retro's step start. A run with no row yet is one whose start no write recorded, and the
 // retro's start is the earliest moment the record knows it ran, so the row it writes starts the
-// run there too.
+// run there too. tree is written for the release before, as MarkRunStarted writes it.
 func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at) values ($1, $2, $3, $4, $4)
 		on conflict (issue, generation) do update set retro_started_at = excluded.retro_started_at
@@ -130,7 +136,7 @@ func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string
 // close (0 otherwise). A run opens one retro after a close at most, and only once its row holds
 // the retro's start (MarkRetroStarted, which the bound counts from): a run with no row, and one
 // whose retro after a close was opened already, are refused, and the table refuses a row with no
-// retro start.
+// retro start. tree is written for the release before, as MarkRunStarted writes it.
 func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
 	openedAt, boundAt time.Time, agent claim.Token, entry int64) error {
 	tag, err := tx.Exec(ctx, `update run_retros set tree = $3, opened_at = $4, bound_at = $5, agent = $6, entry = $7
@@ -218,66 +224,37 @@ func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string
 	return &row, nil
 }
 
-// OpenRetrosOfTree is every open retro after a close of the tree's issues, by bound, then by
-// issue, so the first is the one due first.
-func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {
-	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros after a close of tree %s", tree),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at is null
-		order by bound_at, issue, generation`, tree)
+// RetroWake is one retro after a close that holds the architect of its issue's gate root to the
+// wake of a retro's finding (RetroWakes): the issue it is of, and the moment that hold ends,
+// pods.RetroWakeWindow after the retro's end, or after its bound while it is open.
+type RetroWake struct {
+	Issue string
+	Until time.Time
 }
 
-// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's finding at
-// now, the caller's clock: a retro after the close of an issue of the tree is open, or one ended no
-// earlier than pods.RetroWakeWindow before now, whatever the tree's linger (pods.RetroWakeHoldsSQL,
-// which the pod gate embeds too). A retro's agent publishes its finding and reports a moment later,
-// so the wake of the finding can come after the report ended the tree's last open retro, for as
-// long as Envoy keeps the message.
-func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
-	var takes bool
-	if err := tx.QueryRow(ctx, `select `+pods.RetroWakeHoldsSQL("$1", "$2::timestamptz"), tree, now).Scan(&takes); err != nil {
-		return false, fmt.Errorf("read whether the root architect of tree %s takes a retro's wake: %w", tree, err)
-	}
-	return takes, nil
-}
-
-// RetrosOfTreeEndedSince is every retro after a close of the tree's issues that ended at since or
-// later, by its end, then by issue: the retros whose claims and workspaces a tree past its linger
-// still owes the close of once they have ended (the workflow's closeAfterRetros), with since the
-// linger's deadline.
-func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error) {
-	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros after a close of tree %s ended since %s", tree, since.UTC().Format(time.RFC3339)),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at >= $2
-		order by ended_at, issue, generation`, tree, since)
-}
-
-// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen of
-// the same issue, in toTree: a carried orphan's run is its new tree's from then on, and the bump
-// of its generation must not lose the facts the close reads of the run. A run with no row
-// carries nothing, since it never started, and a row toGen already holds keeps the earlier start
-// and the first retro start of the two.
-func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at)
-		select issue, $3, $4, started_at, retro_started_at from run_retros where issue = $1 and generation = $2
-		on conflict (issue, generation) do update set tree = excluded.tree,
-		started_at = least(run_retros.started_at, excluded.started_at),
-		retro_started_at = coalesce(run_retros.retro_started_at, excluded.retro_started_at)`,
-		issue, int64(fromGen), int64(toGen), toTree); err != nil {
-		return fmt.Errorf("carry run %d of %s to run %d in %s: %w", fromGen, issue, toGen, toTree, err)
-	}
-	return nil
-}
-
-// queryRunRetros is every row query answers, in its order; describe names the read in an error.
-func queryRunRetros(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]RunRetro, error) {
-	rows, err := tx.Query(ctx, query, args...)
+// RetroWakes is every retro after a close of an issue of project that holds the architect of its
+// issue's gate root to the wake of a retro's finding at now, the caller's clock: one open, or one
+// that ended no earlier than pods.RetroWakeWindow before now (pods.RetroWakeSQL, which the pod
+// gate reads too), by issue. A retro's agent publishes its finding and reports a moment later, so
+// the wake of the finding can come after the report ended the retro, for as long as Envoy keeps
+// the message. Which gate root each issue answers to is read on the Dispatch chain by the caller
+// (the workflow's TakesRetroWake), never from a stored tree.
+func (s *Postgres) RetroWakes(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]RetroWake, error) {
+	rows, err := tx.Query(ctx, `select w.issue, max(w.wake_until) from (`+pods.RetroWakeSQL("$2::timestamptz")+`) w
+		join issues i on i.key = w.issue where i.project = $1 group by w.issue order by w.issue`, project, now)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return nil, fmt.Errorf("read the retros after a close of %s that hold a wake: %w", project, err)
 	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RunRetro, error) { return scanRunRetro(row) })
+	wakes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RetroWake, error) {
+		var wake RetroWake
+		err := row.Scan(&wake.Issue, &wake.Until)
+		wake.Until = wake.Until.UTC()
+		return wake, err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return nil, fmt.Errorf("read the retros after a close of %s that hold a wake: %w", project, err)
 	}
-	return out, nil
+	return wakes, nil
 }
 
 // scanRunRetro reads one row of runRetroColumns, each moment in UTC as the rest of the record
@@ -286,7 +263,7 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	var r RunRetro
 	var generation int64
 	var agent, outcome, endedBy string
-	if err := row.Scan(&r.Issue, &generation, &r.Tree, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
+	if err := row.Scan(&r.Issue, &generation, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
 		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy); err != nil {
 		return RunRetro{}, err
 	}

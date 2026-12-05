@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -40,12 +39,12 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	client := &tickDispatch{}
 	w := tickRuntime(t, pool, client)
 
-	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
-	seedWaitingRoot(t, pool, "LEGION-FREE", "B")
-	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
-	seedHeldChild(t, pool, "LEGION-CHILD", "LEGION-BLOCKED")
-	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
+	seedWaitingRoot(t, pool, "CAPTURE-BLOCKED", "A")
+	seedTickMirror(t, pool, "CAPTURE-BLOCKED", "todo", 1, "EXT-1")
+	seedWaitingRoot(t, pool, "CAPTURE-FREE", "B")
+	seedTickMirror(t, pool, "CAPTURE-FREE", "todo", 1)
+	seedHeldChild(t, pool, "CAPTURE-CHILD", "CAPTURE-BLOCKED")
+	seedTickMirror(t, pool, "CAPTURE-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
 	seedTickMirror(t, pool, "EXT-DONE", "done", 1)
 
 	w.applyControllerTick(context.Background(), time.Now())
@@ -69,15 +68,15 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	client := &tickDispatch{}
 	w := tickRuntime(t, pool, client)
 
-	seedWaitingRoot(t, pool, "LEGION-FREE", "A")
-	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
+	seedWaitingRoot(t, pool, "CAPTURE-FREE", "A")
+	seedTickMirror(t, pool, "CAPTURE-FREE", "todo", 1)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
 	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
 		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither", asked, listings)
 	}
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-FREE"}) {
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-FREE"}) {
 		t.Fatalf("slots = %v, want the unblocked root admitted as ever", slotted)
 	}
 }
@@ -94,8 +93,8 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}}
 	w := tickRuntime(t, pool, client)
 
-	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
+	seedWaitingRoot(t, pool, "CAPTURE-BLOCKED", "A")
+	seedTickMirror(t, pool, "CAPTURE-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
@@ -103,7 +102,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted once the turn saw its blocker is done", slotted)
 	}
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
@@ -121,8 +120,8 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	client := &tickDispatch{err: errors.New("dispatch is unreachable")}
 	w := tickRuntime(t, pool, client)
 
-	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
+	seedWaitingRoot(t, pool, "CAPTURE-BLOCKED", "A")
+	seedTickMirror(t, pool, "CAPTURE-BLOCKED", "todo", 1, "EXT-1")
 
 	w.applyControllerTick(context.Background(), time.Now())
 
@@ -185,8 +184,8 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 			"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "in_progress", LastSeq: 7, Claim: &dispatch.Claim{Kind: "user", ID: "alice"}},
 		}}
 		w := tickRuntime(t, pool, client)
-		seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-		seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
+		seedWaitingRoot(t, pool, "CAPTURE-BLOCKED", "A")
+		seedTickMirror(t, pool, "CAPTURE-BLOCKED", "todo", 1, "CAPTURE-B1")
 		seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
 
 		w.applyControllerTick(context.Background(), time.Now())
@@ -301,6 +300,9 @@ func (d *tickDispatch) serve(issue dispatch.Issue) {
 func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *tickDispatch) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
+	return dispatch.StatusChangeResult{}, errors.New("tickDispatch takes no status change")
+}
 func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
@@ -347,9 +349,7 @@ func tickRecords() record.Store {
 	return projectRecords{Store: record.NewStore(), project: "CAPTURE"}
 }
 
-// tickRuntime is a runtime of project CAPTURE whose turn reads client, with the production
-// handler chain — the mirror first, then the two handlers that judge from its rows — and one
-// admission slot.
+// tickRuntime defaults to CAPTURE and uses the production handler order.
 func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workflowRuntime {
 	t.Helper()
 	return tickRuntimeIn(t, pool, client, "CAPTURE")
@@ -358,12 +358,15 @@ func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workfl
 // tickRuntimeIn is tickRuntime for the daemon of project.
 func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.NewTextHandler(t.Output(), nil))
 	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 1, project, log)
+	unknownChains := newWakeSet[string]()
+	admission.UseChainReread(unknownChains.add)
 	return &workflowRuntime{
 		pool: pool, records: records, admission: admission,
+		unknownChains: unknownChains, gatedSteps: config.DesignGateRootIssues.Steps(),
 		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
 		dispatchProject: project, bootID: "test-boot", log: log,
@@ -391,6 +394,14 @@ func seedHeldChild(t *testing.T, pool *store.Pool, key, tree string) {
 		Title: key, Tree: tree, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo",
 		Rank: "A", LastDispatchSeq: 1,
 	})
+	// The copy of Dispatch's issues holds the child under its parent, which is what makes it an
+	// issue under a parent its blockers can hold (blockers.Holdable over the chain).
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: "CAPTURE", Seq: 1,
+			Parent: record.Carry(parent)})
+	}); err != nil {
+		t.Fatalf("seed the copy's parent of %s: %v", key, err)
+	}
 }
 
 // seedBlockedRoots records count roots, each waiting on a distinct blocker of this daemon's own
@@ -399,7 +410,7 @@ func seedHeldChild(t *testing.T, pool *store.Pool, key, tree string) {
 func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
 	t.Helper()
 	for i := 1; i <= count; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
+		key := fmt.Sprintf("CAPTURE-%d", i)
 		seedWaitingRoot(t, pool, key, fmt.Sprintf("A%03d", i))
 		seedTickMirror(t, pool, key, "todo", 1, ownBlocker(i))
 	}

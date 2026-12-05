@@ -267,7 +267,7 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 		var rows []record.DesignTold
 		r.inTx(func(tx pgx.Tx) error {
 			var err error
-			rows, err = r.records.TreeTold(r.ctx, tx, pathRoot)
+			rows, err = r.records.TreeTold(r.ctx, tx, pathRoot, []string{pathRoot})
 			return err
 		})
 		if told := record.ToldRow(rows, pathRoot, record.AudienceHolder, reviewer); told.Agent != reviewer || told.Versions[record.DesignStepSpec] != 5 {
@@ -398,7 +398,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	}
 	ran := *machines["q"].Claim().Pending
 	ran.Carried, ran.ConfirmedAt, ran.Ran = ran.News, time.Now().UTC(), true
-	if err := outboxTreeStore(t, r.pool).PutDelivery(r.ctx, tokens["q"], ran); err != nil {
+	if err := r.claimStore().PutDelivery(r.ctx, tokens["q"], ran); err != nil {
 		t.Fatalf("confirm q's task and record that its turn ran: %v", err)
 	}
 
@@ -455,7 +455,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	}
 	ran := *machine.Claim().Pending
 	ran.Carried, ran.ConfirmedAt, ran.Ran = ran.News, time.Now().UTC(), true
-	if err := outboxTreeStore(t, r.pool).PutDelivery(r.ctx, token, ran); err != nil {
+	if err := r.claimStore().PutDelivery(r.ctx, token, ran); err != nil {
 		t.Fatalf("confirm the root architect's task and record that its turn ran: %v", err)
 	}
 	r.wantRecord("after the root architect's turn", reconcileChild, accepting, 5)

@@ -148,7 +148,7 @@ type DeliveryWake struct {
 // machine from a row (supervisor.restore). Every later write of the claim, the release's
 // suspension of it as `released` among them, is an upsert of that row (upsertClaim), and no path
 // deletes a claim's row. The row is read `for update`, so the take and a write of the claim that
-// takes it over (an operator's suspension or resume, a close's or a linger's suspension, each one
+// takes it over (an operator's suspension or resume, a close's or a stop's suspension, each one
 // write of the claim's row) run one after the other: a write that commits first is what this read
 // finds, and one that comes later waits until the take commits.
 //
@@ -414,7 +414,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // words of a pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's
 // pause lock (LockIssueForPause) before it writes the hold's row, and no wake that locks the row
 // holds that lock. Of the other locks a writer holds by then, a wake asks only for the fact
-// serializer a tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
+// serializer an issue's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
 // the row, so a wait for the row closes no cycle.
 //
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the

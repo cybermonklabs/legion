@@ -181,7 +181,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // An issue reads each of its running steps with the issue, from its plan rows: of five tasks, a at
 // the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
+// LiveIssues, SlottedIssues and IssuesOf alike. An issue held from implementing reads the same
 // two steps, which its hold holds, as it holds each step the issue runs. RunningAt(implementing)
 // holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
 // with no plan rows holds one step of the task default, at the place of its phase on today's line,
@@ -236,16 +236,12 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 				}
 				return issues, nil
 			},
-			"TreeIssues": func() ([]Issue, error) {
-				var issues []Issue
+			"IssuesOf": func() ([]Issue, error) {
+				keys := make([]string, 0, len(want))
 				for key := range want {
-					tree, err := records.TreeIssues(ctx, tx, key)
-					if err != nil {
-						return nil, err
-					}
-					issues = append(issues, tree...)
+					keys = append(keys, key)
 				}
-				return issues, nil
+				return records.IssuesOf(ctx, tx, planned.Project, keys)
 			},
 		}
 		for name, read := range reads {

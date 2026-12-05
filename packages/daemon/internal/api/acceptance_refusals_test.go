@@ -184,9 +184,9 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: issue is closed",
 			step:  dispatchRefusedStep},
 		{name: "Dispatch's parent status rule refuses the close naming no child", only: "close_root", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "PARENT_STATUS_CONFLICT",
 				Message: "this change would leave a parent's status out of line with its children's."}
-		}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict,
+		}, status: http.StatusBadGateway, code: "PARENT_STATUS_CONFLICT",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: this change would leave a parent's status out of line with its children's",
 			step:  dispatchRefusedStep},
 
@@ -201,9 +201,9 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
 			step:  "{again} once each open child of another project is done or in icebox"},
 		{name: "Dispatch's parent status rule names a child", only: "close_root", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
-				Message: "this change would leave a parent's status out of line with its children's.",
-				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "PARENT_STATUS_CONFLICT",
+				Message:         "this change would leave a parent's status out of line with its children's.",
+				ForeignChildren: []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "these Dispatch children of it are not done: LEGION-209 (LEGION, in_progress). Dispatch's parent status rule refused the {writes} write",
 			step:  "{again} once each one is done"},

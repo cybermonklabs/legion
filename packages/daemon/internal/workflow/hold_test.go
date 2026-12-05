@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/fencetest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -52,20 +53,50 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	}
 }
 
+// The architect of a root out of Legion's work — closed as done, or moved out by Dispatch — that
+// fails is told to that architect's own role alone: the controller's skill does nothing for a
+// failed architect whose root is out of work, which is closed or waits on a person, so no
+// controller copy is written (#4065). Nothing is held either way.
+func TestAFailedArchitectOfARootOutOfLegionsWorkIsToldToTheArchitectAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		phase        phase.Phase
+	}{
+		{name: "closed as done", status: "done", phase: phase.Done},
+		{name: "moved to backlog", status: "backlog", phase: phase.Planning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			ctx := context.Background()
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: tc.status, Rank: "U",
+				HoldsGate: true})
+
+			if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+			}
+			died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: tc.phase}
+			if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("notice rows = %+v, want %+v, to the issue alone and none to the controller", got, want)
+			}
+		})
+	}
+}
+
 // A role that finished its phase stays live until its issue closes, so its claim can fail while
 // another role works the phase, or while the phase is held for another role's failure. The
 // architect is told in a worker-died naming the role and saying the phase is not its, and the
 // issue's phase stands: nothing is held for a role that holds no phase, and the controller is not
-// told of a phase that is not stalled. A lingering tree and a child that left the workflow tell
-// nobody, since their claims were suspended or closed. A child's own architect's failure holds
-// nothing either, even at accepting, its own phase, since claimFailed answers an architect before
-// it reads the phase: it is told in a worker-died of the architect on the child, which reaches the
-// architect above it, and that architect takes the child's notices until the daemon starts the
-// child's architect again (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
+// told of a phase that is not stalled. A child that left the workflow tells nobody, since its
+// claims were suspended or closed. A child's own architect's failure holds nothing either, even at
+// accepting, its own phase, since claimFailed answers an architect before it reads the phase: it is
+// told in a worker-died of the architect on the child, which reaches the architect above it, and
+// that architect takes the child's notices until the daemon starts the child's architect again
+// (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
 		root      record.Issue
@@ -98,12 +129,6 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			role: claim.RoleTester, wantPhase: phase.Held,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held,
 				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
-		},
-		{
-			name:  "the planner of a lingering tree",
-			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until},
-			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
-			role:  claim.RolePlanner, wantPhase: phase.Implementing,
 		},
 		{
 			name:  "the tester of a child that left the workflow",
@@ -211,7 +236,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		// Decoded from the stored rows, so each field above crossed the wire; the hold's `reason`
 		// is read off the row's own keys, since a notice that carried one as "" decodes the same.
 		for _, payload := range got {
-			if _, err := record.NewOutboxRow(root.Key, payload, time.Now()); err != nil {
+			if _, err := record.NewOutboxRow(root.Key, record.Fenced(payload, record.FirstFence), time.Now()); err != nil {
 				t.Fatalf("the %T the failure wrote is no valid outbox payload: %v", payload, err)
 			}
 		}
@@ -351,9 +376,11 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	}
 }
 
-// A held root moved out of the workflow ends its hold, and an escalation with it: its tree lingers
-// with the root's phase done and no hold reason, so the state never shows a closed root escalated.
-func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
+// A held root a person moves out of Legion's work keeps its run (R20 of dispatch://INFRA-3320): its
+// phase, its hold and the escalation on it stay, which the state shows as facts of the root's own
+// record, and nothing lingers. A todo on it later releases the hold as on any held issue
+// (releaseHeldRoot).
+func TestAStoppedRootKeepsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -364,21 +391,22 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
-	var held bool
-	if err := pool.QueryRow(ctx, "select held_from is not null from issues where key = $1", "LEGION-208").Scan(&held); err != nil {
+	var heldFrom, holdReason, status string
+	if err := pool.QueryRow(ctx, "select held_from, hold_reason, status from issues where key = $1", "LEGION-208").Scan(&heldFrom, &holdReason, &status); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
-	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Done || reason != "" || held {
-		t.Fatalf("after the backlog move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
+	if heldFrom != string(phase.Planning) || holdReason != "escalated" || status != "backlog" {
+		t.Fatalf("the root's record after the backlog move holds it from %q for %q at %s, want from planning for escalated at backlog", heldFrom, holdReason, status)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Held || reason != "escalated" {
+		t.Fatalf("after the backlog move the state reads phase %s hold reason %q, want held and escalated", got, reason)
+	}
 }
 
-// A held child keeps its hold when its tree closes, escalation included, since the tree's
-// re-admission leaves it held and the escalation still unanswered. While the tree lingers or is
-// closed, the escalation waits on nobody, so the state the controller reads at every start shows
-// the child held with no hold reason.
-func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
+// A held child keeps its hold when its root stops, escalation included: a stop of the issue above
+// it changes nothing of it (R20 of dispatch://INFRA-3320), so the state the controller reads at
+// every start shows it held and escalated, as its record holds it.
+func TestAnEscalatedChildKeepsItsHoldWhenItsRootStops(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -389,13 +417,13 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 		t.Fatalf("escalate the child: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
-		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
+		t.Fatalf("under a running root the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
-	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
-		t.Fatalf("with its tree closed the state reads the child's phase %s hold reason %q, want held and none", got, reason)
+	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
+		t.Fatalf("with its root stopped the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	var heldFrom, holdReason string
 	if err := pool.QueryRow(ctx, "select held_from, hold_reason from issues where key = $1", "LEGION-209").Scan(&heldFrom, &holdReason); err != nil {
@@ -406,58 +434,35 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
-// phase worker's failed claim there holds nothing and tells neither the architect nor the
-// controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
-func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
+// A held issue a person moves to the backlog keeps its hold, escalation included (R20 of
+// dispatch://INFRA-3320), and its architect's retry of it is refused (retryOrEscalate): no role
+// works an issue out of Legion's work, so the retry would start the held phase's worker on an
+// issue that has left the workflow. The refusal names the status the issue stands at, as
+// backward's refusal of the same issue does, and nothing changes: the issue stays held from the
+// same phase for the same reason, for its return to work, and no worker is started. Negative
+// control, run when this was written and then reverted: without the guard, the retry answered no
+// refusal.
+func TestARetryOfAnIssueMovedToTheBacklogKeepsTheHoldAndItsReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"})
-
-	if _, err := intake.ApplyFact(ctx, pool, "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
-	}
-	var gotPhase phase.Phase
-	var held bool
-	if err := pool.QueryRow(ctx, "select phase, held_from is not null from issues where key = $1", "LEGION-209").Scan(&gotPhase, &held); err != nil {
-		t.Fatalf("read the child: %v", err)
-	}
-	if gotPhase != phase.Testing || held {
-		t.Fatalf("the lingering tree's child is in %s, held %t; want testing and not held", gotPhase, held)
-	}
-	if got := noticeRows(t, pool); len(got) != 0 {
-		t.Fatalf("notice rows after the child's failed claim = %+v, want none", got)
+	root := "LEGION-208"
+	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION",
+		Title: "child", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	if result := apply("backlog", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "child", Parent: root, Rank: "V"}); result.Refusal != nil {
+		t.Fatalf("the person's backlog was refused: %+v", result.Refusal)
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Done}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue alone and none to the controller", got, want)
-	}
-}
+	result := apply("retry", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.RetryDecision})
 
-// A held member of a lingering tree keeps its hold, escalation included, when its architect retries
-// it: the retry would start the held phase's worker inside a tree that has left the workflow, so it
-// changes nothing, and re-admission finds the member held from the same phase for the same reason.
-func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
-		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress", Rank: "V"})
-
-	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("retry: %v", err)
+	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "PHASE_NOT_RESTARTED" ||
+		result.Refusal.Message != "LEGION-209 is out of Legion's work (backlog), so the architect's retry changed nothing" {
+		t.Fatalf("the retry of the child on the backlog = %+v, want 409 PHASE_NOT_RESTARTED naming its status", result.Refusal)
 	}
 	var gotPhase phase.Phase
 	var heldFrom, holdReason *string
@@ -514,7 +519,7 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 		if err != nil {
 			t.Fatalf("decode notice row %d: %v", row.ID, err)
 		}
-		payloads = append(payloads, payload)
+		payloads = append(payloads, fencetest.Unfenced(payload))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the notice rows: %v", err)
@@ -539,9 +544,9 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
-// effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
-// the hold came from, the hold is cleared, and that phase's role is started with its task,
+// A todo written on a held root in Legion's work releases the hold, which is the effect of its
+// architect's retry_or_escalate with retry (R7): the issue returns to the phase the hold came
+// from, the hold is cleared, and that phase's role is started with its task,
 // carrying the daemon's own reason, which names the status write that made the release — no
 // caller of the status route names one. The release writes the Dispatch status of the phase the
 // issue ends in, as a phase transition writes it, so the board shows the phase the issue works
@@ -776,6 +781,89 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
+// heldForCyberPolicy records role's claim of key failed on OpenAI's cyber-policy refusal, as the
+// store writes it: `provider_error` beside held_for `cyber_policy`, which record.RoleClaim reads
+// back as the machine holds it (supervise.CauseCyberPolicy).
+func heldForCyberPolicy(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update claims set state = 'failed', suspended_by = '', failure_cause = 'provider_error',
+		failure = 'a provider error that cannot clear ended this claim''s turn', held_for = 'cyber_policy' where token = $1`,
+		treeRoleToken(t, key, role)); err != nil {
+		t.Fatalf("fail the %s of %s for cyber policy: %v", role, key, err)
+	}
+}
+
+// R26 of dispatch://INFRA-3320 takes any session's status write on a chain no issue of which
+// carries the legion label (sessionStatusWrite), so the workflow takes a todo that an agent of the
+// tree writes on a root whose label a person took off: it releases a held phase and restarts that
+// phase's worker (releaseHeldRoot, restart), and on a root whose architect failed it starts that
+// architect again (retryFailedArchitect). No person or architect decided either start, so neither
+// is marked decided (decides), and the outbox's start launches no agent held for OpenAI's
+// cyber-policy refusal again: the agent stays held (supervise.ErrHeldForCyberPolicy), and so does
+// the issue (the daemon outbox's heldStartRefused). A person's todo on the same root is a decision,
+// and its start is marked decided, which launches the held agent again in a new session. This test
+// reads the decided mark; internal/daemon's
+// TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt holds the outbox's launch
+// on it. Negative control, run when this was written and then reverted: with every such start
+// marked decided, the session's todo queued a decided start in both cases.
+func TestASessionsTodoOnAnUnlabelledRootMarksItsStartUndecided(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-208"
+	for _, tc := range []struct {
+		name string
+		// held is whether the root is held from implementing; role is the role whose claim is
+		// held for the refusal: the held phase's worker, or the architect of a root in work.
+		held bool
+		role claim.Role
+	}{
+		{name: "a held phase's worker", held: true, role: claim.RoleImplementer},
+		{name: "a failed root architect", role: claim.RoleArchitect},
+	} {
+		for _, writer := range []struct {
+			name    string
+			session string
+			decided bool
+		}{
+			{name: "a session of its tree", session: "ses"},
+			{name: "a person", decided: true},
+		} {
+			t.Run(tc.name+", written by "+writer.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				issue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
+					Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 4}
+				if tc.held {
+					issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+				}
+				seedIssue(t, pool, issue)
+				seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
+				seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer})
+				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
+				if tc.role != claim.RoleArchitect {
+					seedPhaseWorker(t, pool, root, tc.role, "")
+				}
+				heldForCyberPolicy(t, pool, root, tc.role)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: root, Project: "LEGION", Seq: 9,
+						Labels: record.Carry([]string{})})
+				})
+
+				applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+					Seq: 5, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U", ActorSession: writer.session})
+
+				starts := roleStartsOf(t, pool, root, tc.role)
+				if len(starts) != 1 || starts[0].Decided != writer.decided {
+					t.Fatalf("the %s starts after the todo = %+v, want one, marked decided %t", tc.role, starts, writer.decided)
+				}
+				if tc.held {
+					if released := storedIssue(t, pool, root); released.Phase != phase.Implementing || released.Hold != nil {
+						t.Fatalf("the root after the todo = %#v, want the write taken: the hold released into implementing", released)
+					}
+				}
+			})
+		}
+	}
+}
+
 // A person's todo on a root held from reviewing, by its reviewer's failed claim, ends a hold no plan
 // made (releaseHeldRoot, retryPhase). It opens no new generation: the root keeps its generation and
 // its one slot. The counts of its returns, which a root with no plan rows keeps on its implementer's
@@ -894,7 +982,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		if got := taskCounts(t, pool, engine, root, held.Generation); !reflect.DeepEqual(got, raised) {
 			t.Fatalf("the counts after the todo settled the round = %+v, want %+v", got, raised)
 		}
-		want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
+		want := []record.StatusWrite{countedStatusWrite("in_progress", "needs_review"), record.OrdinaryStatusWrite("in_progress", "todo", "")}
 		if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
 			t.Fatalf("status writes = %+v, want the move's %+v and the release's %+v, the status of the phase the root ends in over the todo", got, want[0], want[1])
 		}
@@ -1019,5 +1107,142 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 				t.Fatalf("notice rows = %+v, want %+v: no held notice is written for an architect", got, tc.want)
 			}
 		})
+	}
+}
+
+// A root a hand-over of the release before carried in held, from the phase whose worker's claim
+// failed, starts no worker at its promotion (StartCarriedRun): the hold's own retry is what starts
+// that worker again. Its own architect is told of the hold as a root's (HeldNotice), naming the
+// phase the hold came from and the role that works it (phase.RoleFor of a held phase, which is
+// never admitted), since the hold's first notice was routed in the tree it left.
+func TestACarriedRootHeldFromItsPhaseStartsNoWorkerAndTellsItsArchitectTheHold(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated},
+		Generation: 2, CarriedGeneration: 2, Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.StartCarriedRun(ctx, tx, root)
+	})
+
+	want := []record.OutboxPayload{record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}}
+	if got := noticeRows(t, pool); !sameNotices(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v: the root's architect is told the hold, naming the tester's phase", got, want)
+	}
+	for _, start := range outboxOf(t, pool, string(record.OutboxKindSupervise)) {
+		if start.payload["op"] == "start" && start.payload["task"] != nil && start.payload["task"] != "" {
+			t.Fatalf("supervise row %+v hands out work, want none: a held root's worker is started by its hold's retry", start)
+		}
+	}
+	if got := storedIssue(t, pool, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Testing {
+		t.Fatalf("the carried root = phase %s, hold %+v; want it held from testing still", got.Phase, got.Hold)
+	}
+}
+
+// A root a hand-over of the release before carried in mid-phase, with an open Dispatch child,
+// starts no worker at its promotion (StartCarriedRun): the start of the phase it carries is a
+// phase start like any other (dispatch://INFRA-3320 R9), so the root waits in awaiting_children
+// holding that start, and no claim of it starts, since no role of a parent that waits on its
+// children works (R11). Once the child is done, the return starts the phase's worker
+// (ReturnFromChildren), as the admission pass's return does.
+func TestACarriedRootWithAnOpenChildWaitsOnItAtItsPromotionAndStartsOnceItIsDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := record.Issue{Key: cwParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: cwParent,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, CarriedGeneration: 2, Status: "in_progress",
+		DispatchStatus: "todo", Rank: "U", HandedOver: true, HoldsGate: true, TakenBack: true, LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	mirrorChild(t, pool, cwChild, cwParent, "todo", 1)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	// The promotion reads the root as admission does, from the store, whose read derives the
+	// running steps (record.Issue.Running) the start of its phase walks.
+	stored := storedIssue(t, pool, cwParent)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.StartCarriedRun(ctx, tx, stored)
+	})
+
+	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !slices.Equal(got.ChildrenWait.Children, []string{cwChild}) {
+		t.Fatalf("the carried root = phase %s, held start %+v; want awaiting_children holding the start of implementing for %s",
+			got.Phase, got.ChildrenWait, cwChild)
+	}
+	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
+		t.Fatalf("starts of %s = %+v, want none: no role of a parent that waits on its children works", cwParent, starts)
+	}
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	if got := storedIssue(t, pool, cwParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+		t.Fatalf("the carried root once its child is done = phase %s, held start %+v; want implementing", got.Phase, got.ChildrenWait)
+	}
+	if starts := roleStartsOf(t, pool, cwParent, claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+		t.Fatalf("the implementer's starts = %+v, want the return's one of implementing", starts)
+	}
+}
+
+// A root a hand-over of the release before carried in whose phase's role stands on an entry a
+// move out of retro raised (record.PhaseRow.EntryFrom), with an open Dispatch child, waits in
+// awaiting_children at its promotion as any carried root does, and starts no worker
+// (carriedStartHeld). The release of a hold restarts such a phase on that entry whatever its
+// children are (acceptedEntry, through childrenHoldingSamePhaseStart), but the promotion would
+// raise an entry of no move (StartPromotedWorker), which the admission pass after it stops as any
+// started parent's (StopForChildren): so the promotion holds the start that pass would hold, and
+// no worker starts only to be stopped.
+func TestACarriedRootOnAnEntryOutOfRetroWithAnOpenChildWaitsAtItsPromotion(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := record.Issue{Key: cwParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: cwParent,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, CarriedGeneration: 2, Status: "in_progress",
+		DispatchStatus: "todo", Rank: "U", HandedOver: true, HoldsGate: true, TakenBack: true, LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleImplementer, Entry: 3, EntryMovedBack: true, EntryFrom: phase.Retro})
+	mirrorChild(t, pool, cwChild, cwParent, "todo", 1)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	stored := storedIssue(t, pool, cwParent)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.StartCarriedRun(ctx, tx, stored)
+	})
+
+	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !slices.Equal(got.ChildrenWait.Children, []string{cwChild}) {
+		t.Fatalf("the carried root = phase %s, held start %+v; want awaiting_children holding the start of implementing for %s",
+			got.Phase, got.ChildrenWait, cwChild)
+	}
+	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
+		t.Fatalf("starts of %s = %+v, want none: the promotion holds the start rather than launch a worker the next pass stops", cwParent, starts)
+	}
+	if row := phaseRowOf(t, pool, claim.RoleImplementer); row.Entry != 3 || row.EntryFrom != phase.Retro {
+		t.Fatalf("the implementer's row = entry %d from %q, want entry 3 from retro: the hold raises no entry", row.Entry, row.EntryFrom)
+	}
+}
+
+// A held issue that a stop left and Dispatch shows back in work at a status other than todo comes
+// back held (ReturnToWork): the hold's retry is what starts the worker of the phase the hold came
+// from (phase.RoleFor of that phase, which is never admitted), so nothing hands that role work,
+// and the hold stays as it was.
+func TestAHeldIssueBackInWorkStaysHeldAndStartsNoWorkerOfItsHeldPhase(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	hold := &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Held, Hold: hold, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
+		Rank: "U", HandedOver: true, LastDispatchSeq: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester"})
+
+	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion",
+		Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", HandedOver: true})
+
+	if got := storedIssue(t, pool, "LEGION-208"); got.Phase != phase.Held || got.Hold == nil || *got.Hold != *hold || got.Status != "in_progress" {
+		t.Fatalf("the returned issue = phase %s, status %s, hold %+v; want it held from testing, in_progress", got.Phase, got.Status, got.Hold)
+	}
+	for _, start := range outboxOf(t, pool, string(record.OutboxKindSupervise)) {
+		if start.payload["op"] == "start" && start.payload["role"] == string(claim.RoleTester) {
+			t.Fatalf("supervise row %+v starts the tester, want none: the hold's retry starts it", start)
+		}
 	}
 }

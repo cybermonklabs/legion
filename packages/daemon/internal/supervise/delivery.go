@@ -64,14 +64,12 @@ func (l CheckLook) newerThan(other CheckLook) bool {
 // (Claim.ServingRetroRun), as it leaves the look.
 type RetroRun uint64
 
-// retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a tree root's
+// retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a gate root's
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
 // that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
 // the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and
-// every take-back keeps it (rotateTaskID). Two readers ask it: the send, which drops the task once
-// its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end of
-// a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
+// every take-back keeps it (rotateTaskID). The send asks it, and drops the task once its issue
+// takes such a wake no more (sendPending, Deps.RetroWakeHolds).
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
@@ -81,7 +79,7 @@ func RetroWakeTaskID(id string) string { return retroWakeTaskPrefix + id }
 // retroWakeTask is whether delivery id is the task of a retro's wake (RetroWakeTaskID).
 func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskPrefix) }
 
-// RetroWake is whether d is the task of a retro's wake of a tree root's architect
+// RetroWake is whether d is the task of a retro's wake of a gate root's architect
 // (RetroWakeTaskID).
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 
@@ -245,7 +243,7 @@ type Delivery struct {
 	News []byte
 	// Carried is the copy of News that the prompt whose turn this delivery's confirmation takes
 	// carried, and, while the delivery is confirmed, its credit: what its audiences are read as
-	// having taken from it (the claim store's design_news_told_in), held by this delivery's row and
+	// having taken from it (record.Postgres.TreeTold), held by this delivery's row and
 	// by nothing else, so the write that takes the confirmation back, or the retirement, ends exactly
 	// that credit, whatever has been credited since. News is rendered again at each send, so a later
 	// prompt can carry more than the earlier one whose turn starts — the late turn of a prompt whose
@@ -664,7 +662,7 @@ func pendingID(p *Delivery) string {
 // outstanding, its turn is the session's next, and the newer task waits for that turn to end as
 // behind any untaken task.
 //
-// The third is a tree's root architect's task of a run that a task of a newer entry supersedes
+// The third is a task for a gate root's architect from a run that a task of a newer entry supersedes
 // (supersedes): the pending task carries a run and an entry and is of an earlier run, or of the
 // same run at a lower entry, and the request carries a run and an entry of its own. Each task the
 // architect is given says what is true of its root (dispatch://INFRA-2614 R3), and the transition
@@ -709,7 +707,7 @@ func pendingID(p *Delivery) string {
 // them (the claim store's releaseKeptDecisions), so they are the tree's again, and the catch-up of
 // the architect's next ready names them, as does the one the root's start writes for an architect
 // it finds running (the daemon's outbox, workflow's claimReady). The daemon's
-// TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect follows one such decision to the
+// TestADecisionASupersededTaskNamedIsToldToTheReturnedArchitect follows one such decision to the
 // catch-up that tells it.
 //
 // The replaced task's row ends as any other retirement ends it, and the question a restart armed
@@ -890,7 +888,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 // (Delivery.NewsOnly). It holds no work, only the news, and the start of an entry carries that
 // same news itself: the start executor reads what the record owes the claim when the start runs
 // (the daemon's newsForStart), and p's news is still owed then, since a task no turn confirmed
-// holds no credit (the claim store counts only a confirmed row's copy, design_news_told_in), and
+// holds no credit (record.Postgres.TreeTold counts only a confirmed row's copy), and
 // the send renders it again from the record (currentNews). So the entry's task goes first and
 // alone, and the work the role is owed never waits a turn and a backoff behind news. Kept in front
 // of it, p would also hold a root architect's entry out of the first stall arm, which reads only a
@@ -918,7 +916,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 //
 // A superseded p ends no credit, since it holds none: its retirement removes a row no turn
 // confirmed, and the claim store counts only a confirmed row's copy as a credit
-// (design_news_told_in). So what p carried of the approved design stays owed on the told rows,
+// (record.Postgres.TreeTold). So what p carried of the approved design stays owed on the told rows,
 // whatever became of p before — never sent, sent and acknowledged by a daemon before a restart, or
 // confirmed by a turn whose confirmation was then taken back — and the task that takes its place,
 // or the reconcile, tells it.
@@ -932,7 +930,7 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 	if p.NewsOnly {
 		return true
 	}
-	if !m.claim.treeRoot() || request.ResendEntry || request.Generation == 0 {
+	if !m.claim.TreeRoot() || request.ResendEntry || request.Generation == 0 {
 		return false
 	}
 	return p.SupersededBy(request.Generation, request.Entry)
@@ -1044,13 +1042,14 @@ func (c Claim) openRoundHoldsTask() bool {
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
 // say once its news is read again from the record (currentNews). And a fifth: the task of a
-// retro's wake of a tree root's architect (Delivery.RetroWake) once its tree takes that wake no
+// retro's wake of a gate root's architect (Delivery.RetroWake) once its issue takes that wake no
 // more (Deps.RetroWakeHolds): it names no phase, so no phase drops it, and its text says a retro
-// ran in the tree within the last hour, which the tree's readmission, or that hour passing with no
-// retro open, makes false. And a sixth: the task of the retro Legion runs after an issue's close
+// whose gate root is the issue ran within the last hour, which the issue's return to work, or that
+// hour passing with no such retro open, makes false. And a sixth: the task of the retro Legion
+// runs after an issue's close
 // (Delivery.RetroRun) once that retro is no longer open (Deps.RetroAfterCloseHolds): it names no
 // phase either, and its text says the issue is closed and the retro moves it nowhere, which a
-// `todo` that takes the issue into a new run makes false. That todo ends the retro and stops no
+// `todo` that takes the issue back into work makes false. That todo ends the retro and stops no
 // claim, so the task still waiting on the claim — behind a turn of another task, or for the ready
 // of a process a resume started — would otherwise reach the agent in the new run, ahead of that
 // run's first task, and the report it asks for would be refused.
@@ -1174,10 +1173,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
 		case dropRetroWakeTaken:
-			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
+			m.log.Info("supervise: this task is a retro's wake of a gate root's architect, and its issue takes that wake no more (it is back in work, or the hour after the last retro it is gate root of ended has passed); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
 		case dropRetroClosed:
-			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
+			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue back into work, or its report or its bound ended it); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 		case dropPhaseLeft:
 			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
@@ -1354,7 +1353,7 @@ const (
 	dropPhaseLeft
 	// dropLookEnded is the task of a production check look that no longer holds (lookHolds).
 	dropLookEnded
-	// dropRetroWakeTaken is the task of a retro's wake its tree takes no more (retroWakeHolds).
+	// dropRetroWakeTaken is the task of a retro's wake its issue takes no more (retroWakeHolds).
 	dropRetroWakeTaken
 	// dropRetroClosed is the task of a retro after a close that is no longer open
 	// (retroAfterCloseHolds).
@@ -1414,13 +1413,13 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 // one of the two deliveries the question a restart left cannot confirm by itself
 // (askFirstNeverTakes, table.go's turnStarted): a task nobody has sent is no task in flight.
 func (m *Machine) asksRoot(d Delivery) bool {
-	return m.deps.RootHears != nil && d.Phase == "" && d.Generation != 0 && m.claim.treeRoot()
+	return m.deps.RootHears != nil && d.Phase == "" && d.Generation != 0 && m.claim.TreeRoot()
 }
 
 // unsentNews says whether d carries news of the approved design (Delivery.News) that no
 // acknowledged prompt carried (Delivery.Carried). The write that records its confirmation makes
 // what the prompt its turn answers carried the delivery's credit, its items and the opening it
-// carried (the claim store reads the copy a confirmed row holds, design_news_told_in, and folds it
+// carried (record.Postgres.TreeTold reads the copy a confirmed row holds, and the claim store folds it
 // once the turn's result says it ran, settleDesignNews), so its confirmation must come from a turn
 // that such a prompt started. The mark is the copy, not Delivery.Prompted: Prompted is set as the
 // send goes out, before the send adopts the working copy and mints its identity, so a send whose
@@ -1468,7 +1467,7 @@ func (m *Machine) askFirstNeverTakes(d Delivery) bool {
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
 // (Deps.RootHears). Only a root architect's task of a run is put to the answer (asksRoot): it names
 // no phase, so the phase check never drops it, and the decisions it names are told at its own
-// confirmation, so a prompt while the tree is parked, lingering or waiting for its slot would tell
+// confirmation, so a prompt while the root is out of Legion's work or waiting for its slot would tell
 // them to an architect no run of the root owns. Every other delivery — a phase worker's, an
 // operator's, a production check's look, the controller's start message — is sent as it always was,
 // and a daemon with no workflow configured supplies no answer, where every delivery is sent.
@@ -1492,16 +1491,13 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // the kept approval stands while the step's gate does not stand open, but the step was told open
 // and a newer version of its document owes its digest: nothing is owed for it while the step is
 // told open, so the answer drops it from the task as well, and since nothing ended it, releases
-// this delivery's hold on it, which leaves it kept for the tree's next start or ready to name once
-// that digest has the step told closed. Or an issue one of the decisions was decided on can have
-// left this claim's tree: the tree it stands in now owes the person that answer, so the answer
-// drops it from the task, releases this delivery's hold on it and writes that tree's architect a
-// catch-up naming it. This is where the task stops naming it, because it is the machine that owns
-// the pending delivery: the hand-over commits in a transaction of the admission's own, with no
-// lock on this claim, and a task rewritten there would be overwritten by the machine's next write
-// of what memory still held. An item that stays can be told otherwise now as well, such as the
-// kept approval at a later version of its document, so a rewrite can drop nothing, and the one
-// line a rewrite logs is true of both.
+// this delivery's hold on it, which leaves it kept for the gate root's next start or ready to name
+// once that digest has the step told closed. If a decision's issue now has a different gate root
+// on the Dispatch chain, the answer drops that decision, releases this delivery's hold on it and
+// writes the new gate root's architect a catch-up. This is where the task stops naming it: the
+// machine owns the pending delivery, and a rewrite elsewhere could be overwritten by the
+// machine's next write of what memory still held. An item that stays can change too, such as a
+// kept approval at a later version of its document, so a rewrite need not drop anything.
 //
 // A task left naming nothing is retired rather than sent: there is nothing to tell this architect,
 // and the start row that queued it is recorded on the claim (Claim.DeliveredRows), so no retry
@@ -1724,7 +1720,7 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // (askFirst), and every drop of a delivery runs it in the same step as the drop: sendPending's
 // six — the task its issue's phase has left behind, an older daemon's ask of an update round,
 // the daemon's own delivery of a relaunch's record that no longer tells, the task queued for news
-// of which nothing stands now (currentNews), the task of a retro's wake its tree takes no more
+// of which nothing stands now (currentNews), the task of a retro's wake its issue takes no more
 // and the task of a retro after a close that is no longer open — the retirement's (machine.go's
 // retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
 // dropUpdateTask, which makes it of its own for the three drops a round that is over makes
@@ -2003,8 +1999,8 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	return holds, nil
 }
 
-// retroWakeHolds asks whether the tree root the claim works still takes the wake of a retro's
-// finding whose task the claim holds (Deps.RetroWakeHolds). It is asked only about such a task
+// retroWakeHolds asks whether the issue the claim works still takes the wake of a retro's finding
+// whose task the claim holds (Deps.RetroWakeHolds). It is asked only about such a task
 // (Delivery.RetroWake). A daemon with no workflow configured supplies no answer, and the task holds.
 func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
 	if m.deps.RetroWakeHolds == nil {
@@ -2012,7 +2008,7 @@ func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
 	}
 	holds, err := m.deps.RetroWakeHolds(ctx, m.claim.Issue)
 	if err != nil {
-		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", m.claim.Token, err)
+		return false, fmt.Errorf("read whether %s takes a retro's wake: %w", m.claim.Token, err)
 	}
 	return holds, nil
 }
@@ -2036,7 +2032,7 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // it for a delivery whose life is over, sendPending for a task the issue's phase has left
 // behind, for an older daemon's ask of an update round, for the daemon's own delivery of a
 // relaunch's record that no longer tells, for a task queued for news of which nothing stands
-// now, for the task of a retro's wake its tree takes no more and for the task of a retro after a
+// now, for the task of a retro's wake its issue takes no more and for the task of a retro after a
 // close that is no longer open, dropUpdateTask for the ask of a round that is over, retire for the
 // ask the claim ends with, and queue for the task a newer one replaces. The claim keeps its state
 // — the task is stale, not the agent.
@@ -3386,7 +3382,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // alone, sendUnproven), so no turn of a prompt that carried news of the approved design can start
 // any more, and the copy of that news goes with the confirmation (Delivery.Carried, copyTurnNews,
 // which writes none with no prompt outstanding): the write that records the take-back ends the
-// credit the copy held, and no other (the claim store's design_news_told_in).
+// credit the copy held, and no other (record.Postgres.TreeTold).
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)

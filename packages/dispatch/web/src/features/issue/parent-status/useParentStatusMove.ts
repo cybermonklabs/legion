@@ -191,13 +191,22 @@ interface Asking {
   readonly refusal: string | undefined;
 }
 
-/** Reads again each issue `changed` names: what a status change wrote, or a refused one wrote
- *  before its refusal. */
-function readChangedAgain(client: QueryClient, changed: readonly StatusChangeEntry[]): void {
+/** Reads again the issues whose writes committed and, on a stale read, the issue that stopped the
+ *  call. Each can differ from what the page has cached. */
+function readChangedAgain(
+  client: QueryClient,
+  changed: readonly StatusChangeEntry[],
+  stoppedAt: string | undefined
+): void {
   for (const entry of changed) {
     void client.invalidateQueries({ queryKey: ["issue", entry.key] });
   }
-  if (changed.length > 0) void client.invalidateQueries({ queryKey: ["issues"] });
+  if (stoppedAt !== undefined && !changed.some((entry) => entry.key === stoppedAt)) {
+    void client.invalidateQueries({ queryKey: ["issue", stoppedAt] });
+  }
+  if (changed.length > 0 || stoppedAt !== undefined) {
+    void client.invalidateQueries({ queryKey: ["issues"] });
+  }
 }
 
 /** What a status change Dispatch made leaves in the page's reads: the named issue as Dispatch
@@ -434,7 +443,9 @@ export function useParentStatusMove(): ParentStatusMove {
       },
       (error: unknown) => {
         const changed = error instanceof ApiError ? (error.changed ?? []) : [];
-        readChangedAgain(client, changed);
+        const stoppedAt =
+          error instanceof ApiError && error.code === "ISSUE_CHANGED" ? error.issueKey : undefined;
+        readChangedAgain(client, changed, stoppedAt);
         if (isParentStatusConflict(error)) {
           // A step of the call was refused after the steps before it committed: the question
           // names what changed and the new conflict, and checks each choice again.
@@ -453,7 +464,10 @@ export function useParentStatusMove(): ParentStatusMove {
           );
           return;
         }
-        const reason = writeRefusal(client, error);
+        const reason =
+          stoppedAt === undefined
+            ? writeRefusal(client, error)
+            : `${stoppedAt} changed while Dispatch was making this status change. Review the issue and try again.`;
         setAsking((current) =>
           current === undefined
             ? current

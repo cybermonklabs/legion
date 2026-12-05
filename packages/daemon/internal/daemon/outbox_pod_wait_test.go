@@ -164,14 +164,14 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
 // (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
 // names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
-// the try ended. A later try that ends in another error clears the wait: here the issue's record
-// has moved to another tree while the start backed off, so the start's tree check refuses it
-// with a plain error before its fence runs. The control is retryAt handing no moment for any
-// cause, which leaves the first try recording no wait.
+// the try ended. A later try that ends in another error clears the wait: once the pod has the
+// checker's slot, the same start reaches workspace provisioning, which fails with an unrelated
+// error. The first attempt would record no wait if retryAt handed the store no timestamp.
 func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	lacks := map[claim.Role]string{"checker": "pod-1"}
+	runner, _, _, issue := podWaitRunner(t, lacks)
 	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	runner.now = func() time.Time { return clock }
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.",
@@ -217,20 +217,67 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("the row's last error = %q, want the wait's text", lastError)
 	}
 
-	moved := issue
-	moved.Tree = "LEGION-200"
-	putOutboxIssue(t, runner.pool, runner.records, moved)
+	delete(lacks, "checker")
+	const provisionError = "workspace provision failed after the pod update"
+	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		return workspace.Workspace{}, errors.New(provisionError)
+	}
 	clock = clock.Add(time.Hour)
 	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
 		t.Fatalf("run the checker's start again: %v", err)
 	}
 	waiting, since, lastError = read(t)
-	if !strings.Contains(lastError, "does not match issue LEGION-208 tree LEGION-200") {
-		t.Fatalf("the row's last error after its second try = %q, want the start's tree check: this test proves nothing", lastError)
+	if !strings.Contains(lastError, provisionError) {
+		t.Fatalf("the row's last error after its second try = %q, want %q", lastError, provisionError)
 	}
 	if len(waiting[issue.Key]) != 0 || since != nil {
 		t.Fatalf("after a try that ended in another error the starts of %s that wait for their pod = %v and the row's wait is from %v, want none",
 			issue.Key, waiting[issue.Key], since)
+	}
+}
+
+// A start of a named agent waits for its own slot even when the pod has its role's slot.
+// The pod sweep reads the same slot from the queued row, while state still exposes the role.
+func TestANamedAgentsStartWaitsForItsOwnPodSlot(t *testing.T) {
+	t.Parallel()
+	const agent, pod = "implementer-2", "pod-1"
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{agent: pod})
+	runner.idleReleases = true
+	ctx := t.Context()
+	token, err := claim.AgentToken(runner.project, issue.Key, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := runner.now().UTC().Truncate(time.Microsecond)
+	runner.now = func() time.Time { return now }
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: token, Task: "Implement it.", Generation: issue.Generation,
+	}, now)
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row.ID, err = runner.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the agent's start: %v", err)
+	}
+	if err := runner.runRow(ctx, row); err != nil {
+		t.Fatalf("run the agent's start: %v", err)
+	}
+	if _, found := sup.Machine(token); found {
+		t.Fatal("the start made a claim before its slot was available")
+	}
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		waiting, err := runner.records.StartsWaitingForPodSince(ctx, tx, runner.dispatchProject)
+		if err != nil {
+			return err
+		}
+		starts := waiting[issue.Key]
+		if len(starts) != 1 || starts[0].Slot != agent || starts[0].Role != claim.RoleImplementer || !starts[0].Since.Equal(now) {
+			t.Errorf("waiting starts = %+v, want an implementer wait for slot %s from %s", starts, agent, now)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the waiting start: %v", err)
 	}
 }
 

@@ -36,7 +36,7 @@ func (r *personHandoverRig) toldRow(tree, issue string, audience record.DesignAu
 	r.t.Helper()
 	var row record.DesignTold
 	if err := store.TransactWith(r.t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := record.NewStore().TreeTold(ctx, tx, tree)
+		told, err := record.NewStore().TreeTold(ctx, tx, tree, []string{issue})
 		row = record.ToldRow(told, issue, audience, agent)
 		return err
 	}); err != nil {

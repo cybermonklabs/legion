@@ -662,21 +662,23 @@ func (s *memStore) history() []Claim {
 }
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
-// names the repository it was told every launch works (none, until names), gives a reviewer the
-// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
-// each launch was built for.
+// names the repository it was told every launch works (none, until names) and the architect it
+// was told owns the claim's issue (none, until addresses), gives a reviewer the head it was told
+// (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim each launch was
+// built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
+	owner      claim.Token
 	reviewHead string
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, head := s.repository, s.reviewHead
+	repository, owner, head := s.repository, s.owner, s.reviewHead
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -684,6 +686,7 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 	return runtime.SpawnSpec{
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
+		Owner:      owner,
 		ReviewHead: head,
 	}, nil
 }
@@ -695,6 +698,15 @@ func (s *testSpecs) names(repository ghrepo.Repository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.repository = repository
+}
+
+// addresses is the owner walk's answer moving: every launch built from here on is addressed to
+// owner as the architect that owns the claim's issue, as the daemon's own spec builder addresses
+// the launch to the end of the owner walk at that launch.
+func (s *testSpecs) addresses(owner claim.Token) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owner = owner
 }
 
 // setReviewHead is the head every launch built from here on gives a reviewer, as the daemon's own
@@ -882,15 +894,17 @@ func queuedClaim() Claim {
 	}
 }
 
-// rootClaim is the tree's root claim: the architect of the issue the tree is named for.
+// rootClaim is a root's claim: the architect of an issue that holds its own design gate, which the
+// daemon's outbox marks on the claim at its start (Claim.HoldsGate).
 func rootClaim() Claim {
 	return Claim{
-		Token:   rootToken,
-		Project: "legion",
-		Tree:    "LEGION-208",
-		Issue:   "LEGION-208",
-		Role:    claim.RoleArchitect,
-		State:   StateQueued,
+		Token:     rootToken,
+		Project:   "legion",
+		Tree:      "LEGION-208",
+		Issue:     "LEGION-208",
+		Role:      claim.RoleArchitect,
+		State:     StateQueued,
+		HoldsGate: true,
 	}
 }
 

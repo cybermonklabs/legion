@@ -268,7 +268,7 @@ func slotRuleReaders() []slotRuleReader {
 		rule := flippingSlotIn(stands)
 		const key = "ACME-10"
 		keeps := func(rule record.SlotRule) string {
-			if slices.Contains(rule.KeepsSlotIn, stands) && record.InWorkflow(record.Issue{Phase: stands, Status: statusIn(stands)}) {
+			if slices.Contains(rule.KeepsSlotIn, stands) && record.InLegionsWork(record.Issue{Phase: stands, Status: statusIn(stands)}) {
 				return key + " holds a slot"
 			}
 			return key + " holds no slot"
@@ -382,18 +382,18 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's slotFor",
 			changes: []string{"KeepsSlotIn"},
-			rule:    keepingSlotIn(phase.Accepting),
+			rule:    keepingNoSlotIn(phase.Admitted),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
 				const holder, carried = "ACME-50", "ACME-51"
 				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
-				carriedRootForProject(t, pool, acmeProject, carried, phase.Accepting, "b")
+				acmeQueuedRoot(t, pool, carried, "b")
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
 				return slotWord(t, pool, carried) + "; " + treeWord(t, pool, carried)
 			},
-			main:    "ACME-51 holds no slot; the tree of ACME-51 is open",
-			changed: "ACME-51 holds a slot; the tree of ACME-51 is open",
+			main:    "ACME-51 holds a slot; the tree of ACME-51 is open",
+			changed: "ACME-51 holds no slot; the tree of ACME-51 is open",
 			why:     "a promotion takes a slot for a candidate whose phase keeps one, and none for one whose phase keeps none",
 		},
 		slotRuleReader{
@@ -460,7 +460,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in lineCanMove",
 			changes: []string{"KeepsSlotIn"},
-			rule:    keepingSlotIn(phase.Accepting),
+			rule:    keepingNoSlotIn(phase.Admitted),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -469,7 +469,7 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, awaiting, phase.AwaitingPerson, "in_progress", "a", nil, nil)
 				takeSlot(t, pool, awaiting)
 				seedClaimForProject(t, claimStore(t, pool), acmeProject, awaiting, awaiting, claim.RoleArchitect, supervise.StateIdle)
-				carriedRootForProject(t, pool, acmeProject, carried, phase.Accepting, "b")
+				acmeQueuedRoot(t, pool, carried, "b")
 				settled := settleMovements(t, pool, awaiting)
 				admission := ruledAdmission(t, 1, rule, silent())
 				admission.UseStalledTreeNotice(deploymentBound(t, ""))
@@ -477,10 +477,10 @@ func slotRuleReaders() []slotRuleReader {
 				tickThrough(t, pool, admission, "the measure")
 				return stalledWord(stalledRoots(t, pool))
 			},
-			main:    "the controller is told of no stopped tree",
-			changed: "the controller is told that [ACME-140] stopped",
-			why: "the stall measure's free-slot term asks the cap what the promotion asks it: a carried root whose phase keeps no slot " +
-				"opens under a full cap and the line moves, and one whose phase keeps a slot is held by the cap and the line is stopped",
+			main:    "the controller is told that [ACME-140] stopped",
+			changed: "the controller is told of no stopped tree",
+			why: "the full cap holds a queued root if admitted keeps a slot; if admitted keeps none, " +
+				"the waiting root can start and the line can move",
 		},
 		slotRuleReader{
 			reader:  "record.LineFacts.InSlotlessPhase in readSlotHolders",
@@ -490,7 +490,7 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				const root, member = "ACME-170", "ACME-171"
-				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1, false)
+				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1)
 				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateSuspended,
 					supervise.SuspendedByDaemon)
 				inTx(t, pool, func(tx pgx.Tx) {
@@ -896,7 +896,7 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, acmeProject, issues, config.DesignGate("").Steps(), rule); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil, fixedNow); err != nil {
+		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil); err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
 	})
@@ -925,6 +925,14 @@ func markWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 func phaseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	return key + " stands in " + string(issue(t, pool, key).Phase)
+}
+
+// treeOpenForProject witnesses promotion by the root issue's own counted status, not a
+// compatibility tree lifecycle.
+func treeOpenForProject(t *testing.T, pool *pgxpool.Pool, project, key string) bool {
+	t.Helper()
+	got := issue(t, pool, key)
+	return got.Project == project && got.Status == "in_progress"
 }
 
 // treeWord says whether key's tree stands open.

@@ -69,7 +69,7 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	}
 	ran := *machines["p"].Claim().Pending
 	ran.Carried, ran.ConfirmedAt, ran.Ran = ran.News, time.Now().UTC(), true
-	if err := outboxTreeStore(t, r.pool).PutDelivery(r.ctx, tokens["p"], ran); err != nil {
+	if err := r.claimStore().PutDelivery(r.ctx, tokens["p"], ran); err != nil {
 		t.Fatalf("confirm p's task and record that its turn ran: %v", err)
 	}
 	for agent, want := range map[claim.Agent]int{"p": 5, "q": 4} {

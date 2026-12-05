@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -97,25 +96,45 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes the reviewer's own clone of
-// the issue with it, so no reviewed issue leaves a whole checkout on the daemon's host; and a
-// removal whose issue has no review clone removes nothing else.
+// The removal of an issue's workspace at the end of its retention (removeRetainedWorkspace)
+// removes the reviewer's own clone of the issue with it, so no reviewed issue leaves a whole
+// checkout on the daemon's host; and a removal whose issue has no review clone removes nothing
+// else.
 func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
-	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	ctx := context.Background()
+	rig := newOneStartRig(t)
+	retained := time.Now().Add(-time.Minute)
+	issue := readIssue(t, rig.pool, rig.issue.Key)
+	issue.Status, issue.DispatchStatus, issue.RetainedUntil = "backlog", "backlog", &retained
+	putOutboxIssue(t, rig.pool, record.NewStore(), *issue)
 	removals := 0
-	runner := &outbox{
-		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
-		stateDir: t.TempDir(),
-		remove:   func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+	rig.runner.now = time.Now
+	want, err := workspace.Location(rig.runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	review, err := workspace.ReviewLocation(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
+	removeErr := errors.New("remove failed")
+	first := true
+	rig.runner.remove = func(_ context.Context, got workspace.Workspace, lock sync.Locker) error {
+		if got != want {
+			t.Errorf("removed workspace = %+v, want %+v", got, want)
+		}
+		shared, release := rig.runner.provisions.stores.take(got.Clone)
+		if lock != sync.Locker(shared) {
+			release()
+			t.Error("the removal was not given its repository's store lock")
+		} else if !takenFree(lockBeside(shared, release)) {
+			t.Error("the removal was given its repository's store lock held")
+		}
+		if first {
+			first = false
+			return removeErr
+		}
+		removals++
+		return nil
+	}
+	review, err := workspace.ReviewLocation(rig.runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +144,13 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(review, "notes.txt"), []byte("head\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute workspace removal: %v", err)
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, issue.Key, record.RetentionEnd{}, time.Now()))
+	row := claimDueOutboxRowOf(t, rig.pool, record.OutboxKindRetentionEnd)
+	if err := rig.runner.execute(ctx, row); !errors.Is(err, removeErr) {
+		t.Fatalf("run the retention end with a failing removal: %v, want %v", err, removeErr)
+	}
+	if err := rig.runner.execute(ctx, row); err != nil {
+		t.Fatalf("run the retention end: %v", err)
 	}
 	if removals != 1 {
 		t.Fatalf("the issue's workspace was removed %d times, want once", removals)
@@ -137,7 +160,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 			t.Errorf("%s is still there after the workspace's removal: %v", gone, err)
 		}
 	}
-	if err := runner.execute(context.Background(), row); err != nil {
+	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("a removal with no review clone left: %v", err)
 	}
 }

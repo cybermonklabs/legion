@@ -958,7 +958,7 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 // A pane has no legion.yaml; it has the daemon's URL (LEGION_DAEMON_URL) and its issue
 // (LEGION_ISSUE), which the daemon names on every pane. From there `legion state` reads the state
 // the daemon serves and prints the pane's issue record. The state carries no admission block: the
-// record is all this reads, and an issue at testing holds a slot (record.PhaseKeepsSlot), which an
+// record is all this reads, and an issue at testing holds a slot (record.SlotRule.PhaseKeepsSlot), which an
 // empty `active` would deny.
 func TestStateInAPaneReadsTheDaemonItNamesAndPrintsTheIssueRecord(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
@@ -1292,11 +1292,11 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 
 // A file given as an argument is refused rather than ignored, by every command that reads only
 // --config: `legion config check broken.yaml` would otherwise check ./legion.yaml and answer
-// Config OK for a file it never read, and start, stop, state and probe-boot would act on the team
-// ./legion.yaml names.
+// Config OK for a file it never read, and start, stop, state, probe-boot and members-back would act
+// on the team or read the store ./legion.yaml names.
 func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it changes the whole process's working directory.
-	for _, command := range []string{"config check", "start", "stop", "state", "probe-boot"} {
+	for _, command := range []string{"config check", "start", "stop", "state", "probe-boot", "members-back"} {
 		t.Run(command, func(t *testing.T) {
 			legionState(t)
 			config, _ := workflowConfig(t, 13370, "")
@@ -2302,7 +2302,7 @@ func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) 
 // The daemon serves a pending write only beside its issue's record (projection's Project), so the
 // state carries both records, each in the phase whose status its write carries
 // (workflow.PhaseStatus). It carries no admission block: the line reads none, and LEGION-208, at
-// testing, holds a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+// testing, holds a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2353,9 +2353,10 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 // The daemon lists held rows by next_at and then id (record.Store.HeldRows) and measures each
 // one's wait from its next_at (projection's Project), so no row has waited longer than the one
 // before it. LEGION-208's start waits behind a lifecycle row of its own that is running.
-// LEGION-209's rows are its tree's close (workflow's lingerExpired), which writes each role's
-// tree_close before the issue's workspace_remove, at one moment. The state carries both records
-// and no admission block: the line reads none, and LEGION-208, at implementing, holds a slot.
+// LEGION-209's rows are its tree's close that the release before's linger expiry queued
+// (lingerExpired on main), each role's tree_close before the issue's workspace_remove, at one
+// moment. The state carries both records and no admission block: the line reads none, and
+// LEGION-208, at implementing, holds a slot.
 func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2411,7 +2412,7 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the claims alone, and an issue at implementing holds a
-	// slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// The architect's call ended; the implementer's has a start and no end, which is the shape a
@@ -2552,7 +2553,7 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
-	// implementing holds a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// implementing holds a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// Two waits holding a merge state and a read time: LEGION-208's `headUpdatedAt` is the day
@@ -2659,7 +2660,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 
 // An operator reading plain `legion state` is told which roots wait on a person, how many of them
 // a person answered and the daemon's own published waiting line still names, and each by key with
-// what it waits on: such a root keeps its slot while it waits (record.PhaseKeepsSlot), so `active`
+// what it waits on: such a root keeps its slot while it waits (record.SlotRule.PhaseKeepsSlot), so `active`
 // alone does not say what it waits for. The state carries no admission block, since the line
 // reads the issues alone and each root here would stand in `active`.
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
@@ -2852,15 +2853,16 @@ func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 // holds. It counts issues rather than trees because the state shows every draw on the issues it
 // applies to: each issue's `assignments` holds its tree's tree-unit rows and its own issue-unit
 // rows (internal/projection's assignmentViews), so one count serves an experiment of either unit.
-// A count of trees would fit a tree experiment alone, and even there it would not count draws: a
-// child handed over as a tree of its own becomes the root of its own tree and carries its old
-// tree's tree-unit rows verbatim (record.Postgres.CarryAssignments), so two trees hold one draw.
+// A count of trees would fit a tree experiment alone, and even there it would not count draws: an
+// issue carries the tree-unit rows of the issues above it verbatim at its first start
+// (record.Postgres.CarryAssignments) and keeps them as a root of its own once a person unlinks it,
+// so two trees hold one draw.
 // The lines name no issue: the keys stay in `--json`, where a line per issue would print hundreds
 // on a live deployment.
 func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the lines read none, and an issue at implementing holds a slot
-	// (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// The settings as the daemon serves them: the project's own experiments, in the file's
@@ -2888,9 +2890,10 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	// the issue experiment drawn for itself.
 	root := issue("LEGION-208", "implementing", drawn("memory", "memory"), drawn("plan-length", "short"))
 	child := issue("LEGION-209", "admitted", drawn("memory", "memory"), drawn("plan-length", "long"))
-	// A tree of its own, handed over from that one: its memory draw is the old tree's verbatim,
-	// so it counts as one more issue under the same arm, and its hand-over settled it at no arm
-	// of the issue experiment, a row that records no draw and is counted in nothing.
+	// A tree of its own, which a hand-over of the release before made out of that one: its memory
+	// draw is the old tree's verbatim, so it counts as one more issue under the same arm, and that
+	// hand-over settled it at no arm of the issue experiment, a row that records no draw and is
+	// counted in nothing.
 	handedOver := issue("LEGION-210", "planning", drawn("memory", "memory"),
 		`{"experiment":"plan-length","variant":"","mode":""}`)
 	// A second tree the same mode drew the other way, and a tree first opened before any
@@ -3328,7 +3331,7 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's
 // Project). It carries no admission block: the line reads none, and every issue here holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
+// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3505,7 +3508,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 // on its issue's record: LEGION-208's new implementer waits for its first launch
 // (supervise.WakeLaunch), and LEGION-210's idle reviewer for the relaunch the stale-plugin lane
 // raises (supervise.WakePluginRefresh). The state carries no admission block: the line reads
-// none, and both issues hold a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+// none, and both issues hold a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3695,7 +3698,7 @@ func plainStateOf(t *testing.T, served string) string {
 // in its repositories block only where a live record of the same read names it (internal/daemon's
 // source.State and repositoriesOf), so a state that lists one carries a record naming it. It
 // carries no admission block beside them, since each of these records holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
+// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func recordsOn(repos ...string) string {
 	records := make([]string, len(repos))
 	for i, repo := range repos {
@@ -3918,11 +3921,16 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 }
 
 // `legion state` prints what the project holds beside what it waits on: how many issues the
-// admission list holds and how many of each word for why, in the ladder's own order
-// (record.HeldReasons) whatever order the state lists them in, and `none` where it holds
-// nothing, as the blocked line reads. The prefix names the admission list, which is what tells
-// a reader the line from the held lifecycle rows the same output prints below it. A grep of the
-// source would pass on a comment, so this reads what the command prints.
+// admission list holds and how many of each word for why, the words this build knows in the
+// ladder's own order (record.HeldReasons) whatever order the state lists them in, then each word
+// it does not know, sorted, so the counts add up to the total a later daemon's state names, and
+// `none` where it holds nothing, as the blocked line reads. The prefix names the admission list,
+// which is what tells a reader the line from the held lifecycle rows the same output prints below
+// it. A grep of the source would pass on a comment, so this reads what the command prints.
+//
+// Negative control, run when this was written: with heldAdmissionSummary walking
+// record.HeldReasons alone, as it did before, the words it does not know are left out of the
+// counts and both cases that carry them fail.
 func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// Each case serves a state the daemon serves: every issue its admission block names, and every
@@ -3958,18 +3966,21 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 	}{
 		{
 			// LEGION-208's architect writes its design from a slot while its gate stands shut, so
-			// its members LEGION-209 and LEGION-213 read design_gate. LEGION-212 is parked in
-			// backlog, so its member LEGION-210 reads tree_parked, and its tree is no live one.
-			name:   "two words, counted in the ladder's order",
+			// its members LEGION-209 and LEGION-213 read design_gate. LEGION-210's chain runs to a
+			// parent the daemon's copy holds no row of, so it reads chain_unknown and stands in no
+			// tree, and LEGION-214, a root a person moved to in_progress before its first
+			// promotion, reads awaiting_todo.
+			name:   "three words, counted in the ladder's order",
 			active: `["LEGION-208"]`,
-			trees:  `["LEGION-208"]`,
+			trees:  `["LEGION-208","LEGION-214"]`,
 			held: `[{"issue":"LEGION-209","reason":"design_gate","heldBy":["LEGION-208"]},` +
-				`{"issue":"LEGION-210","reason":"tree_parked","heldBy":["LEGION-212"]},` +
-				`{"issue":"LEGION-213","reason":"design_gate","heldBy":["LEGION-208"]}]`,
+				`{"issue":"LEGION-210","reason":"chain_unknown"},` +
+				`{"issue":"LEGION-213","reason":"design_gate","heldBy":["LEGION-208"]},` +
+				`{"issue":"LEGION-214","reason":"awaiting_todo"}]`,
 			issues: records(slotted("LEGION-208", "LEGION-208", "admitted", "in_progress"), issue("LEGION-209", "LEGION-208", "admitted", "todo"),
-				issue("LEGION-210", "LEGION-212", "admitted", "todo"), issue("LEGION-212", "LEGION-212", "admitted", "backlog"),
-				issue("LEGION-213", "LEGION-208", "admitted", "todo")),
-			want: "admission.held: 3 issues — tree_parked 1, design_gate 2\n",
+				issue("LEGION-210", "LEGION-210", "admitted", "todo"), issue("LEGION-213", "LEGION-208", "admitted", "todo"),
+				issue("LEGION-214", "LEGION-214", "admitted", "in_progress")),
+			want: "admission.held: 4 issues — chain_unknown 1, awaiting_todo 1, design_gate 2\n",
 		},
 		{
 			// A root at implementing that holds no slot row and that the line does not place: a gap,
@@ -3980,6 +3991,30 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			held:   `[{"issue":"LEGION-209","reason":"unclassified"}]`,
 			issues: records(issue("LEGION-209", "LEGION-209", "implementing", "in_progress")),
 			want:   "admission.held: 1 issue — unclassified 1\n",
+		},
+		{
+			// Words of a later daemon: each issue the list names, and LEGION-208, which holds
+			// LEGION-212, has its record, each a todo root at admitted but LEGION-212, under
+			// LEGION-208.
+			name:   "words this build does not know, counted after the known ones in sorted order",
+			active: `[]`,
+			trees:  `["LEGION-208","LEGION-209","LEGION-210","LEGION-213"]`,
+			held: `[{"issue":"LEGION-209","reason":"waits_on_a_moon"},` +
+				`{"issue":"LEGION-210","reason":"label_off"},` +
+				`{"issue":"LEGION-212","reason":"awaits_a_vote","heldBy":["LEGION-208"]},` +
+				`{"issue":"LEGION-213","reason":"waits_on_a_moon"}]`,
+			issues: records(issue("LEGION-208", "LEGION-208", "admitted", "todo"), issue("LEGION-209", "LEGION-209", "admitted", "todo"),
+				issue("LEGION-210", "LEGION-210", "admitted", "todo"), issue("LEGION-212", "LEGION-208", "admitted", "todo"),
+				issue("LEGION-213", "LEGION-213", "admitted", "todo")),
+			want: "admission.held: 4 issues — label_off 1, awaits_a_vote 1, waits_on_a_moon 2\n",
+		},
+		{
+			name:   "only a word this build does not know",
+			active: `[]`,
+			trees:  `["LEGION-209"]`,
+			held:   `[{"issue":"LEGION-209","reason":"awaits_a_vote"}]`,
+			issues: records(issue("LEGION-209", "LEGION-209", "admitted", "todo")),
+			want:   "admission.held: 1 issue — awaits_a_vote 1\n",
 		},
 		{
 			// The two holds of an owner's plan stand after accepted_ancestor and before at_work and

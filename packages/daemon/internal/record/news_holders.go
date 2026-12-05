@@ -8,7 +8,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -81,77 +80,32 @@ func PhaseHolder(project string, member Issue, agent claim.Agent) (NewsHolder, b
 	return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true
 }
 
-// NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
-// token, read from its root's record as the daemon's notice routing reads it, "" where that
-// project names none. members is the tree's issues by key, none of them or every one: a caller
-// hands over the facts it read of the tree in its own transaction, whole (NewsFacts:
-// NewNewsClaims, Seed), and Member reads the tree whole on a miss. So the owner walk, which climbs
-// through a member's parents, reads every issue of the tree (owningIssue). Every reader takes a
-// member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
-// which skips a key the record holds no issue of. So none mistakes such a key for an issue in no
-// phase. runs is the daemon's outbox's live view of whether an architect's claim holds its role,
-// which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
-// the claims the store records. owner is that walk, built the first time an owner is asked
-// (owningIssue), and nil until then.
+// NewsClaims finds the holder of a member's approved-design news on the caller's Dispatch
+// chain snapshot. A live view, when supplied, replaces the recorded architect claim states.
 type NewsClaims struct {
 	project string
 	root    Issue
-	members map[string]Issue
+	chains  *Chains
 	runs    func(claim.Token) bool
-	owner   func(Issue) string
+	walk    *OwnerWalk
 }
 
-// NewNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
-// transaction (TreeNewsFacts), every issue of the tree among it, or nil for a caller that read
-// none: Member then reads the tree's issues the first time it is asked, or a later reader of the
-// facts hands them over (Seed). It takes the facts, never a list of issues, so c holds every issue
-// of the tree or none.
-func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
-	claims := &NewsClaims{root: root}
-	claims.project, _ = claim.ProjectToken(root.Project)
-	if facts == nil {
-		claims.members = map[string]Issue{}
-		return claims
-	}
-	claims.members = make(map[string]Issue, len(facts.Members))
-	claims.Seed(facts)
-	return claims
+// NewNewsClaims reads news holders under the gate root from the caller's chains.
+func NewNewsClaims(root Issue, chains *Chains) *NewsClaims {
+	project, _ := claim.ProjectToken(root.Project)
+	return &NewsClaims{root: root, chains: chains, project: project}
 }
 
-// Root is the tree root whose tree c names the holders of.
-func (c *NewsClaims) Root() Issue { return c.root }
-
-// Seed holds each issue of the tree, as facts its caller read in its transaction name it, under
-// its key where c holds no issue of that key yet, so Member reads the tree's issues again only for
-// a key of no issue of the tree. An issue c already holds was read in the same transaction, and is
-// kept.
-func (c *NewsClaims) Seed(facts *NewsFacts) {
-	for _, member := range facts.Members {
-		if _, held := c.members[member.Key]; !held {
-			c.members[member.Key] = member
-		}
-	}
+// Facts reads what the gate owes from the same chains that identify its claim holders.
+func (c *NewsClaims) Facts(ctx context.Context, tx pgx.Tx, records Store, steps []DesignStep) (NewsFacts, error) {
+	return TreeNewsFacts(ctx, records, tx, steps, c.chains, c.root.Key)
 }
 
-// Member is the issue of c's tree whose key is key. Where c holds no issue of key, it holds none
-// of the tree's (NewsClaims) or key is of no issue of the tree, and the tree's issues are read
-// again, whole (Store.TreeIssues), in the caller's transaction, so a member no caller handed over
-// is still named by its real phase. A key the record holds no issue of in the tree is an error: the
-// zero issue stands in no phase, names no holder, and would read as told at its next start.
-func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key string) (Issue, error) {
-	if issue, held := c.members[key]; held {
-		return issue, nil
-	}
-	issues, err := records.TreeIssues(ctx, tx, c.root.Tree)
-	if err != nil {
-		return Issue{}, err
-	}
-	for _, issue := range issues {
-		c.members[issue.Key] = issue
-	}
-	issue, held := c.members[key]
-	if !held {
-		return Issue{}, fmt.Errorf("the record holds no issue %s in the tree of %s", key, c.root.Key)
+// Member reads the issue or the architect's ancestor issue from the same snapshot.
+func (c *NewsClaims) Member(key string) (Issue, error) {
+	issue, recorded := c.chains.Record(key)
+	if !recorded {
+		return Issue{}, fmt.Errorf("the record holds no issue %s on the Dispatch chains of %s", key, c.root.Key)
 	}
 	return issue, nil
 }
@@ -180,10 +134,10 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 		return holder, held, nil
 	}
 	key, err := c.owningIssue(ctx, tx, records, member)
-	if err != nil {
+	if err != nil || key == "" {
 		return NewsHolder{}, false, err
 	}
-	owner, err := c.Member(ctx, tx, records, key)
+	owner, err := c.Member(key)
 	if err != nil {
 		return NewsHolder{}, false, err
 	}
@@ -217,30 +171,21 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return false, nil
 }
 
-// owningIssue is the key of the issue whose architect owns member now: the owner walk from the
-// member itself (OwningIssue), built once for c's tree in the caller's transaction. The walk climbs
-// through the member's parents, so it reads every issue of the tree: c holds every one or none
-// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. A reader in
-// a transaction weighs the architect claims the store records (ArchitectRuns); the daemon's
-// outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox routes a
-// notice.
+// owningIssue reads the claims of the issues on the Dispatch chains once, then walks the
+// member's chain. It makes no owner up where that chain is unknown.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
-	if c.owner != nil {
-		return c.owner(member), nil
-	}
-	if _, err := c.Member(ctx, tx, records, c.root.Key); err != nil {
-		return "", err
-	}
-	tree := TreeByKey(slices.Collect(maps.Values(c.members)))
-	runs := c.runs
-	if runs == nil {
-		var err error
-		if runs, err = ArchitectRuns(ctx, records, tx, c.project, tree); err != nil {
-			return "", err
+	if c.walk == nil {
+		if c.runs != nil {
+			c.walk = &OwnerWalk{project: c.project, chains: c.chains, runs: c.runs}
+		} else {
+			walk, err := OwnerWalkOver(ctx, records, tx, c.root.Project, c.chains, append(c.chains.GateTree(c.root.Key), member.Key))
+			if err != nil {
+				return "", err
+			}
+			c.walk = &walk
 		}
 	}
-	c.owner = func(issue Issue) string { return OwningIssue(c.project, tree, issue, false, runs) }
-	return c.owner(member), nil
+	return c.walk.Owner(member.Key, false), nil
 }
 
 // WithLiveView makes c weigh the owner walk by runs, the daemon's outbox's live view of whether an
@@ -295,7 +240,7 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 			}
 			continue
 		}
-		member, err := claims.Member(ctx, tx, records, key.Issue)
+		member, err := claims.Member(key.Issue)
 		if err != nil {
 			return nil, err
 		}

@@ -30,6 +30,11 @@ import (
 // from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
+	// findingsTopic is the role topic of the architect of the issue's gate root on its Dispatch
+	// chain (gateRootTopic), which a retro's task names as where a requirement it finds unmet goes
+	// once the issue's pull request merged (task, findingsClause); standingPart reads it for such a
+	// task alone (namesFindings), and "" is a standing that names none.
+	findingsTopic string
 }
 
 // String is the standing as one text, its working copy line, its lines, then its owners part: a
@@ -429,6 +434,11 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 	return closed[:line+label], text, task[last+1:], true
 }
 
+type standingInputs struct {
+	pullRequest *record.PullRequest
+	workers     *stepWorkers
+}
+
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the
 // working copy line its task opens with and the part of its task after the continue line. Every
 // start names its working copy: the issue's (WorkingCopy), and for a step, the retro or the merge
@@ -449,15 +459,15 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
-// with no plan rows. workers is the issue's phases rows where the caller read them in this fact
-// (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
-// read here only where none were passed.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
-	issue, w := s.issue, s.walk
+// with no plan rows. workers is the issue's phase rows where the caller already read them.
+//
+// When pr is merged and the retro task names findings, the topic is that of the architect of
+// the gate root on the issue's Dispatch chain. A test key that cannot name a claim has no topic.
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, in standingInputs) (Standing, error) {
 	var rows []record.PhaseRow
 	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
-		if workers != nil {
-			rows = workers.rows
+		if in.workers != nil {
+			rows = in.workers.rows
 		} else {
 			var err error
 			if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
@@ -465,7 +475,26 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 			}
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	if err != nil || !namesFindings(issue, in.pullRequest) {
+		return at, err
+	}
+	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
+	if err != nil {
+		return Standing{}, err
+	}
+	if topic, err := gateRootTopic(issue, chains); err == nil {
+		at.findingsTopic = topic
+	}
+	return at, nil
+}
+
+// namesFindings says whether the task of issue, whose pull request is pr (nil for none), names
+// where a requirement its retro finds unmet goes (findingsClause): a retro's task once the issue's
+// own pull request merged (record.IssueMerged). A merge into another issue's branch is no merge of
+// the issue and names nothing.
+func namesFindings(issue record.Issue, pr *record.PullRequest) bool {
+	return issue.Phase == phase.Retro && record.IssueMerged(pr)
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its

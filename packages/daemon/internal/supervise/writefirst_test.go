@@ -333,13 +333,6 @@ func daemonDecisions() []daemonDecision {
 			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
-			name: "a close: the workflow's close of the tree", claim: queuedClaim,
-			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
-			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
-		},
-		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateRetired),

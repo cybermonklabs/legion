@@ -23,11 +23,14 @@ Two readers outside them read `record.MainRule`, the daemon's own rule: `blocker
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
 It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+The priority fallback and rank comparison read the highest issue in Legion's work on the holder's Dispatch chain, never a stored tree.
+The holder's own counted status and phase decide whether it keeps its slot; an ancestor's live counted stop still defers a return beneath it.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
 The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
 The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
 The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
+Approved-design news resolves workers and accepting architects on the same Dispatch chain snapshot for reconcile, start, send and summary (`record.NewsClaims`).
 The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
 `internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.

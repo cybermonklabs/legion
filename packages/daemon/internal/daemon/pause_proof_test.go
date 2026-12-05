@@ -72,7 +72,7 @@ func TestAPostPauseDeclineNamesThePodActuallyReadWithoutWakingIt(t *testing.T) {
 	for _, pod := range []string{"", "read-pod"} {
 		payload := record.IssueWorkspaceCheck{Launcher: true, AllHeads: true, PodUID: "queued-pod"}
 		work := runtime.WorkspaceWork{PodUID: pod, Count: 1}
-		decline, _, _, err := (&outbox{}).declineFor(context.Background(), "LEGION-208", payload, time.Now(), work, nil)
+		decline, _, _, err := (&outbox{}).declineFor(context.Background(), nil, "LEGION-208", payload, time.Now(), work, nil, nil)
 		want := pod
 		if want == "" {
 			want = "queued-pod"

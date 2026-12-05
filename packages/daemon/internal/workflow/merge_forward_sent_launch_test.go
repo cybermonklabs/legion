@@ -9,7 +9,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,7 +63,7 @@ func sentAgainAtLaunch2(t *testing.T) *pgxpool.Pool {
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), implementerReady(2))
 	why := record.ConflictRequiresCurrent
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+	if got := mergeForwardMessages(t, pool); !slices.Equal(got, want) {
 		t.Fatalf("after the ready of launch 2 the merge-forward messages are %+v, want %+v", got, want)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
@@ -83,7 +83,7 @@ func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, 2)
 	why := record.ConflictRequiresCurrent
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+	if got := mergeForwardMessages(t, pool); !slices.Equal(got, want) {
 		t.Errorf("after the undelivered end the merge-forward messages are %+v, want %+v: launch 2 is told the ask", got, want)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
@@ -99,11 +99,30 @@ func TestASentAgainRowDeliveredWithNoLaunchToldIsToldItsLaunch(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
 	askRowEnds(t, pool, readsAfter(3*time.Minute), true, 0, 2)
-	if got := toldWho(mergeForwardMessages(t, pool)); !reflect.DeepEqual(got, []string{"tester hold"}) {
+	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Equal(got, []string{"tester hold"}) {
 		t.Errorf("after the delivery the merge-forward messages are %v, want [tester hold]: launch 2 was told", got)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 2 {
 		t.Errorf("after the delivery the record's ask is %+v, want it told launch 2", mf)
+	}
+}
+
+func TestAMergeForwardReplyFromBeforeTheReturnDoesNotCreditTheLaunch(t *testing.T) {
+	t.Parallel()
+	pool := sentAgainAtLaunch2(t)
+	if _, err := pool.Exec(t.Context(), `update issues set returns = returns + 1 where key = 'LEGION-208'`); err != nil {
+		t.Fatal(err)
+	}
+
+	askRowEnds(t, pool, readsAfter(3*time.Minute), true, 2, 2)
+
+	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
+		t.Errorf("the earlier reply credited launch 2: %+v; want only launch 1 credited", mf)
+	}
+	why := record.ConflictRequiresCurrent
+	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
+	if got := mergeForwardMessages(t, pool); !slices.Equal(got, want) {
+		t.Errorf("messages after the earlier reply = %v, want the new ask to launch 2: %v", got, want)
 	}
 }
 
@@ -124,7 +143,7 @@ func TestAnOlderAskRowDeliveredRecordsNothingOnANewerAsk(t *testing.T) {
 	toNewer := sentAgain(implementerAsked(phase.Testing, why), 2)
 	toNewer.Head = forwardHead
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), toNewer}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+	if got := mergeForwardMessages(t, pool); !slices.Equal(got, want) {
 		t.Errorf("after the older row's delivery the merge-forward messages are %+v, want %+v: the newer ask is sent to launch 2", got, want)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Head != forwardHead || mf.SentLaunch != 1 {
@@ -146,7 +165,7 @@ func TestAnOlderAskRowEndedUndeliveredLeavesANewerAskOfItsHeadAsItIs(t *testing.
 	pr.MergeForward = &newer
 	seedPR(t, pool, pr)
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, 2)
-	if got := toldWho(mergeForwardMessages(t, pool)); !reflect.DeepEqual(got, []string{"tester hold"}) {
+	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Equal(got, []string{"tester hold"}) {
 		t.Errorf("after the older row's end the merge-forward messages are %v, want [tester hold]: the newer ask's row told launch 2", got)
 	}
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || !mf.AskedAt.Equal(newer.AskedAt) || mf.SentLaunch != 2 {
@@ -165,7 +184,7 @@ func TestAnAskRowEndedOnAClosedPullRequestIsAskedAgainAfterTheReopen(t *testing.
 	closed := firstConflictRead.Add(4 * time.Minute)
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), closedAt(conflictHead, closed))
 	askRowEnds(t, pool, readsAfter(5*time.Minute), false, 0, 2)
-	if got := toldWho(mergeForwardMessages(t, pool)); !reflect.DeepEqual(got, []string{"tester hold"}) {
+	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Equal(got, []string{"tester hold"}) {
 		t.Errorf("after the row's end on the closed pull request the merge-forward messages are %v, want [tester hold]: the end sends nothing", got)
 	}
 	applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42,
@@ -174,12 +193,12 @@ func TestAnAskRowEndedOnAClosedPullRequestIsAskedAgainAfterTheReopen(t *testing.
 		t.Fatalf("after the reopen the record's ask is %+v, want the implementer's ask kept, still told launch 1", mf)
 	}
 	after := mergeForwardMessages(t, pool)
-	if got := toldWho(after); !reflect.DeepEqual(got, []string{"tester hold", "implementer ask", "tester hold"}) {
+	if got := toldWho(after); !slices.Equal(got, []string{"tester hold", "implementer ask", "tester hold"}) {
 		t.Errorf("after the reopen the merge-forward messages are %v, want the existing [tester hold] followed by [implementer ask tester hold]", got)
 	}
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), conflictingRead(requiresCurrent))
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute+conflictConfirmWait), conflictingRead(requiresCurrent))
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, after) {
+	if got := mergeForwardMessages(t, pool); !slices.Equal(got, after) {
 		t.Errorf("after the reopened head's conflict was confirmed the merge-forward messages are %v, want the reopen's %v with no further messages", toldWho(got), toldWho(after))
 	}
 	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead ||

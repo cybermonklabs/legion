@@ -74,6 +74,10 @@ type Store struct {
 	roleHoldersQueued atomic.Pointer[func(issue string)]
 	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
 	controllerPublish atomic.Pointer[controllerPublication]
+	// gateRoots is ReadGateRootsWith's reader of the gate root each issue stands under, which the
+	// fold of a delivery's final credit reads (settleDesignNews). It is nil until the daemon wires
+	// it, and a fold while it is nil fails.
+	gateRoots atomic.Pointer[GateRoots]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
 	// none of it.
@@ -274,17 +278,16 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 // order, say — rather than only the set the binary embeds.
 //
 // It reads every version schema_version records once, in one read-only transaction
-// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
-// database that records every migration therefore opens that one transaction and none for any
+// (recordedVersions), and calls apply only for a migration that read does not show.
+// A boot of a database that records every migration opens that one transaction and none for any
 // migration. An apply for each migration would spend a connection, a transaction, the lock and a
 // session reset on each of them, and under load that spends the boot's 30 s budget
 // (internal/daemon's bootTimeout) before the boot answers. The read is part of the boot, so a row
 // that an operator deleted by hand before the boot, as a migration's way back does to re-arm it
 // (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
-// A migration the read shows missing still goes through apply, which takes the lock and checks
-// the version inside its own transaction: when two daemons boot beside each other and both read a
-// migration as missing, the one that takes the lock second finds the version recorded, so no
-// migration is applied twice.
+// apply takes the lock and checks the version inside its own transaction: when two daemons boot
+// beside each other and both read a migration as missing, the one that takes the lock second
+// finds the version recorded, so no migration is applied twice.
 func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
 	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
 	if err != nil {
@@ -473,13 +476,11 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 	return count, *firstBootAt, nil
 }
 
-// apply runs one migration unless the database already records it, and reports
-// whether it ran. The check, the migration and the record share a transaction,
-// and the advisory lock is held to its end.
+// apply runs one migration unless the database already records it, and reports whether it ran.
+// The migration and the version record share a transaction, with the advisory lock held to its end.
 //
-// The transaction runs on a connection that apply takes for itself (Pool.acquire), not through Tx,
-// because apply resets the connection's session before the connection returns to the pool.
-// releaseMigrationConn says why, and what a failed reset changes.
+// The transaction uses a connection directly (Pool.acquire), not through Tx, because the runner
+// resets the session before returning the connection to the pool (releaseMigrationConn).
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
 	conn, unmark, err := s.pool.acquire(ctx)
 	if err != nil {

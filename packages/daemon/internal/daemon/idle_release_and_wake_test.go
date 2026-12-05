@@ -50,15 +50,16 @@ const (
 	idleRigJustReleasedRouted = "just-released-routed"
 	idleRigJustReleasedOutbox = "just-released-outbox"
 	// The three issues a person closes after the release, whose run had no retro (INFRA-5602): the
-	// retro's agent released and woken in its own retro, and the root architect of a closed tree
-	// and of a tree past its linger, each woken by a finding sent to its role topic.
+	// retro's agent released and woken in its own retro, and the architect of a closed gate root
+	// and of one a person parked before closing it, each woken by a finding sent to its role topic.
 	idleRigRetroAfterClose = "retro-after-close"
-	idleRigClosedTree      = "closed-tree"
-	idleRigExpiredTree     = "expired-tree"
-	// The tree of two pods whose linger's end comes while the retro after the close of its child
-	// is open (INFRA-5602's s27): the root, and the child in its tree (idleRigChildOf).
-	idleRigPastLinger      = "past-linger"
-	idleRigPastLingerChild = "past-linger-child"
+	idleRigClosedRoot      = "closed-root"
+	idleRigParkedRoot      = "parked-root"
+	// The parent and child of two pods whose parent closes while the retro after the close of the
+	// child is open (INFRA-5602's s27): the parent, and the child beneath it on the Dispatch chain
+	// (idleRigChildOf).
+	idleRigParentClosed      = "parent-closed"
+	idleRigParentClosedChild = "parent-closed-child"
 )
 
 // idleRigSubscribedTopic is the topic the subscribed pod's session takes with envoy_subscribe: a
@@ -108,8 +109,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop,
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
 		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
-		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger,
-		idleRigPastLingerChild, idleRigStopped)
+		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedRoot, idleRigParkedRoot, idleRigParentClosed,
+		idleRigParentClosedChild, idleRigStopped)
 
 	held := rig.issue(idleRigHeldStop)
 	rig.quiet()
@@ -413,31 +414,35 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigRetroReleasedAndWoken(t, rig)
 	})
 
-	// INFRA-5602's s27: the linger's end of a tree comes while the retro after the close of its
-	// child is open, and applies at its deadline: it closes the tree's other claims and leaves the
-	// retro its agent. Once the agent's turn has ended, the idle period releases it, and a message
-	// to its role topic brings it back in its kept session, as in s14 and s15.
-	t.Run("ARetroOpenPastTheLingersDeadlineIsReleasedAndWoken", func(t *testing.T) {
-		idleRigRetroOpenPastTheLingersDeadline(t, rig)
+	// INFRA-5602's s27: a parent closes while the retro after the close of its child is open. An
+	// open retro holds no other issue, and the parent's close stops nothing of the child: it closes
+	// the parent's own claims and leaves the child's retro its agent. Once the agent's turn has
+	// ended, the idle period releases it, and a message to its role topic brings it back in its kept
+	// session, as in s14 and s15.
+	t.Run("ARetroOpenWhenItsParentClosesIsReleasedAndWoken", func(t *testing.T) {
+		idleRigRetroOpenWhenItsParentCloses(t, rig)
 	})
 
-	// INFRA-5602's s16: the close of a tree whose root architect is live suspends that architect,
-	// and the retro its run owes runs after the close. With the retro's agent's turn over and its
-	// pod released, a finding sent to the root architect's role topic, which no live session holds,
-	// is kept and its wake reported, the daemon resumes the architect's claim in its kept session,
-	// and the woken process gets the finding once.
-	t.Run("AMessageToTheRootArchitectOfAClosedTreeResumesItAndReachesIt", func(t *testing.T) {
-		idleRigClosedTreesArchitectWoken(t, rig)
+	// INFRA-5602's s16: a person's close of a gate root whose architect is live retires that
+	// architect with its session kept, and the retro its run owes runs after the close. With the
+	// retro's agent's turn over and its pod released, a finding sent to the architect's role topic,
+	// which no live session holds, is kept and its wake reported, the daemon relaunches the
+	// architect's claim in its kept session, and the woken process gets the finding once.
+	t.Run("AMessageToTheArchitectOfAClosedGateRootRelaunchesItAndReachesIt", func(t *testing.T) {
+		idleRigClosedRootsArchitectWoken(t, rig)
 	})
 
-	// INFRA-5602's s21: a root parked in the backlog lingers, its linger's end retires every claim
-	// of the tree, and a person then closes it done, which owes its run a retro in the tree's
-	// reopened lifecycle. With the retro's agent's turn over and its pod released, a finding sent to
-	// the root architect's role topic relaunches the retired architect in its kept session there,
-	// and its process gets the finding once.
-	t.Run("AMessageToTheRetiredRootArchitectOfAnExpiredTreeRelaunchesIt", func(t *testing.T) {
-		idleRigExpiredTreesArchitectRelaunched(t, rig)
-	})
+	// INFRA-5602's s21: a gate root parked in the backlog, which starts no retro and suspends its
+	// architect, and then closed done, which owes its run a retro and retires the architect. With
+	// the retro's agent's turn over and its pod released, a finding sent to the architect's role
+	// topic relaunches the retired architect in its kept session, and its process gets the finding
+	// once.
+	if !t.Run("AMessageToTheArchitectOfAParkedThenClosedGateRootRelaunchesIt", func(t *testing.T) {
+		idleRigParkedRootsArchitectRelaunched(t, rig.forSubtest(t))
+	}) {
+		// The rig is still in the state the failed subtest left. End it and return NATS now.
+		t.FailNow()
+	}
 
 	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
 	// boot, so the launchers of the pods the earlier subtests woke are left dialling the old one.
@@ -984,11 +989,18 @@ func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	idleRigWaiting(t, what, time.Second, attempt)
 }
 
-// awaitTask waits until the issue's woken role has been given a task carrying want.
-func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
+// awaitTask waits until the issue's woken role has a task carrying want. It runs any checks
+// while the task is absent.
+func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string, whileAbsent ...func()) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the woken role of "+issue.key+" given its wake's task", func() bool {
-		return idleRigCount(r.newPrompts(issue), want) >= 1
+		if idleRigCount(r.newPrompts(issue), want) >= 1 {
+			return true
+		}
+		for _, check := range whileAbsent {
+			check()
+		}
+		return false
 	})
 }
 
@@ -1195,52 +1207,50 @@ func idleRigRetroAgentReleasedAndWoken(t *testing.T, rig *idleWakeRig, issue idl
 	idleRigDeliveredOnce(t, rig, issue, message)
 }
 
-// idleRigRetroOpenPastTheLingersDeadline is INFRA-5602's s27 on the past-linger tree: a child of
-// the root's tree is closed, whose run had no retro, so its retro after the close opens and its
-// agent takes the retro's task. A person then closes the root, which lingers, and the linger's end
-// is brought forward. It applies at its deadline although the child's retro is open (an open retro
-// holds no other issue): every claim of the root retires, and the child's claim, the retro's agent,
-// does not, since the end writes no close row for the issue whose retro is open. With the agent's
-// turn over the idle period releases it, and a message to its role topic wakes it, as in s14 and
-// s15.
-func idleRigRetroOpenPastTheLingersDeadline(t *testing.T, rig *idleWakeRig) {
+// idleRigRetroOpenWhenItsParentCloses is INFRA-5602's s27 on the parent-closed pods: the child
+// beneath the parent on the Dispatch chain is closed, whose run had no retro, so its retro after
+// the close opens and its agent takes the retro's task. A person then closes the parent, whose own
+// run the rig never started, so its close owes no retro: every claim of the parent retires, and
+// the child's claim, the retro's agent, does not, since an open retro holds no other issue and the
+// parent's close stops nothing of its child (R17 of dispatch://INFRA-3320). With the agent's turn
+// over the idle period releases it, and a message to its role topic wakes it, as in s14 and s15.
+func idleRigRetroOpenWhenItsParentCloses(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
-	root, child := rig.issue(idleRigPastLinger), rig.issue(idleRigPastLingerChild)
+	parent, child := rig.issue(idleRigParentClosed), rig.issue(idleRigParentClosedChild)
 	rig.markRunStarted(child)
 	rig.person(child, "done")
 	rig.awaitResumed(child, 2)
 	rig.awaitTask(child, idleRigRetroTask)
 
-	rig.person(root, "done")
-	endLinger(t, rig.pool, root.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
-	idleRigEventually(t, "every claim of "+root.key+" retired by its linger's end, which its child's open retro does not delay", func() bool {
-		return rig.api.claim(rig.token(root)).State == string(supervise.StateRetired)
+	rig.person(parent, "done")
+	idleRigEventually(t, "every claim of "+parent.key+" retired by its close, which its child's open retro does not delay", func() bool {
+		return rig.api.claim(rig.token(parent)).State == string(supervise.StateRetired)
 	})
 	if got := rig.api.claim(rig.token(child)); got.State == string(supervise.StateRetired) {
-		t.Fatalf("the retro's agent of %s after the linger's end = %+v, want its claim kept: the end writes no close row for the issue whose retro is open", child.key, got)
+		t.Fatalf("the retro's agent of %s after its parent's close = %+v, want its claim kept: the parent's close stops nothing of its child", child.key, got)
 	}
-	idleRigRetroAgentReleasedAndWoken(t, rig, child, "past-linger-1")
+	idleRigRetroAgentReleasedAndWoken(t, rig, child, "parent-closed-1")
 }
 
-// idleRigClosedTreesArchitectWoken is INFRA-5602's s16 on the closed-tree pod: its root architect
-// runs, and a person closes the root, whose run had no retro. The close suspends the architect,
-// as a root's close suspends every role but the ones it keeps, and keeps the implementer, whose
-// retro's task the retro's start brings it. The retro's agent publishes a finding to the root
-// architect's role topic (the publish below stands for it), which no live session holds: the
-// listener keeps it and reports the wake, the daemon resumes the claim the close suspended, in
-// the session it kept, while the retro after the close is open in its tree, and the woken
-// architect's process gets the finding once, through the real listener.
-func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
+// idleRigClosedRootsArchitectWoken is INFRA-5602's s16 on the closed-root pod, a gate root: its
+// architect runs, and a person closes the root, whose run had no retro. The close retires the
+// architect with its session kept, as a person's done retires every role but the ones it keeps,
+// and keeps the implementer, whose retro's task the retro's start brings it. The retro's agent
+// publishes a finding to the architect's role topic (the publish below stands for it), which no
+// live session holds: the listener keeps it and reports the wake, the daemon relaunches the claim
+// the close retired, in the session it kept, while the retro after the close of an issue the root
+// is gate root of is open, and the woken architect's process gets the finding once, through the
+// real listener.
+func idleRigClosedRootsArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
-	issue := rig.issue(idleRigClosedTree)
+	issue := rig.issue(idleRigClosedRoot)
 	architect := rig.startArchitect(issue)
 	token := rig.token(architect)
 	kept := rig.api.claim(token).Session
 	rig.markRunStarted(issue)
 	rig.person(issue, "done")
-	idleRigEventually(t, "the root architect of "+issue.key+" suspended by the close", func() bool {
-		c := rig.api.claim(token)
-		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon)
+	idleRigEventually(t, "the architect of "+issue.key+" retired by the close", func() bool {
+		return rig.api.claim(token).State == string(supervise.StateRetired)
 	})
 	rig.awaitTask(issue, idleRigRetroTask)
 	// The retro's agent shares the pod with the architect it woke, and the pod's start gate holds
@@ -1252,65 +1262,79 @@ func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	finding := "a requirement the retro after the close found unmet"
 	status, body := rig.listener.publish(map[string]any{
 		"topic": notify.RoleTopicPrefix + string(token), "message": finding,
-		"source": "agent", "source_session": idleRigSender, "idempotency_key": "closed-tree-finding-1",
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "closed-root-finding-1",
 	})
-	idleRigKept(t, status, body, idleRigRoleLapsed)
+	idleRigKeptForNoLiveHolder(t, status, body)
 	rig.awaitResumed(architect, 2)
 	if got := rig.api.claim(token).Session; got != kept {
-		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
+		t.Errorf("the woken architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
 	}
 	idleRigDeliveredOnce(t, rig, architect, finding)
 }
 
-// idleRigExpiredTreesArchitectRelaunched is INFRA-5602's s21 on the expired-tree pod: its root
-// architect runs, and a person parks the root in the backlog, which starts no retro. The tree
-// lingers, its linger's end is brought forward, and that end retires every claim of the tree.
-// A person then closes the root done: its run had no retro, so the close owes one, in the tree's
-// lifecycle reopened for it, and the retro's start relaunches the implementer for the retro's
-// task. A finding published to the root architect's role topic, which no live session holds, is
-// kept and its wake relaunches the retired architect in the session it kept, in that reopened
-// lifecycle, and its process gets the finding once.
-func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
+// idleRigParkedRootsArchitectRelaunched is INFRA-5602's s21 on the parked-root pod, a gate root:
+// its architect runs, and a person parks the root in the backlog, which starts no retro and
+// suspends every claim of it, keeping its phase. A person then closes the root done: its run had
+// no retro, so the close owes one, and it retires the architect with its session kept, and the
+// retro's start resumes the implementer for the retro's task. A finding published to the
+// architect's role topic, which no live session holds, is kept and its wake relaunches the retired
+// architect in the session it kept, and its process gets the finding once.
+func idleRigParkedRootsArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
-	issue := rig.issue(idleRigExpiredTree)
+	issue := rig.issue(idleRigParkedRoot)
 	architect := rig.startArchitect(issue)
 	token := rig.token(architect)
 	kept := rig.api.claim(token).Session
 	rig.markRunStarted(issue)
 	rig.person(issue, "backlog")
-	idleRigEventually(t, "the root architect of "+issue.key+" suspended by the park", func() bool {
+	idleRigEventually(t, "the architect of "+issue.key+" suspended by the park", func() bool {
 		c := rig.api.claim(token)
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})
-	endLinger(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
-	idleRigEventually(t, "every claim of "+issue.key+" retired by its linger's end", func() bool {
-		return rig.api.claim(token).State == string(supervise.StateRetired) &&
-			rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired)
-	})
 
 	rig.person(issue, "done")
-	rig.awaitTask(issue, idleRigRetroTask)
+	idleRigEventually(t, "the architect of "+issue.key+" retired by the close", func() bool {
+		return rig.api.claim(token).State == string(supervise.StateRetired)
+	})
+	rig.awaitTask(issue, idleRigRetroTask, func() {
+		// Once cleanup reserves this lifecycle the queued start cannot bind to it. Fail on
+		// that fact rather than hold the rig's NATS lease until the binary's deadline.
+		var cleaning bool
+		if err := rig.pool.QueryRow(rig.api.ctx, `select cleanup_started from issue_lifecycles
+			where project = $1 and issue = $2`, rig.project, issue.key).Scan(&cleaning); err != nil {
+			t.Fatalf("read the lifecycle of %s while waiting for its retro: %v", issue.key, err)
+		}
+		if cleaning {
+			t.Fatalf("cleanup of %s started before its open retro got its task", issue.key)
+		}
+	})
 	// As in s16, the retro's agent is released before the finding wakes the architect, so the pod
 	// starts one role.
 	rig.awaitReleased(issue)
 
-	finding := "a requirement the retro after the linger found unmet"
+	finding := "a requirement the retro after the park and the close found unmet"
 	status, body := rig.listener.publish(map[string]any{
 		"topic": notify.RoleTopicPrefix + string(token), "message": finding,
-		"source": "agent", "source_session": idleRigSender, "idempotency_key": "expired-tree-finding-1",
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "parked-root-finding-1",
 	})
-	// The linger's end retired the claim and may have freed the role's claim on the listener, so
-	// the role resolves to a lapsed holder or to no holder at all; either way the message is kept.
+	idleRigKeptForNoLiveHolder(t, status, body)
+	rig.awaitResumed(architect, 2)
+	if got := rig.api.claim(token).Session; got != kept {
+		t.Errorf("the relaunched architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
+	}
+	idleRigDeliveredOnce(t, rig, architect, finding)
+}
+
+// idleRigKeptForNoLiveHolder fails unless the listener answered a publish to the role topic of a
+// retired claim with 202 and kept the message: the close retired the claim and may have freed the
+// role's claim on the listener, so the role resolves to a lapsed holder or to no holder at all.
+func idleRigKeptForNoLiveHolder(t *testing.T, status int, body string) {
+	t.Helper()
 	if answer := idleRigRoleAnswerOf(t, body); status != http.StatusAccepted || !answer.Kept ||
 		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
 		t.Fatalf("the finding's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
 			status, body, idleRigRoleLapsed, idleRigRoleUnclaimed)
 	}
-	rig.awaitResumed(architect, 2)
-	if got := rig.api.claim(token).Session; got != kept {
-		t.Errorf("the relaunched root architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
-	}
-	idleRigDeliveredOnce(t, rig, architect, finding)
 }
 
 // markRunStarted records the run issue stands on as started, as the workflow records it when an

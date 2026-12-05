@@ -12,21 +12,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // membersOwedVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
 
+// issuePriorityVersion is the migration that adds issues.priority, and p0StartVersion the one that
+// adds issues.resolved_known, resolved_priority and priority_from (dispatch://INFRA-5636).
+const (
+	issuePriorityVersion = 20261124060500
+	p0StartVersion       = 20261125181828
+)
+
 // putIssueVersions are the migrations above this one that add a column PutIssue writes, or one it
 // reads to write it, each applied before the seed: the waiting line's issue priority
 // (issues.priority), the P0 start's resolved priority (issues.resolved_known, resolved_priority
 // and priority_from), the observed step role (issues.observed_step_role,
 // migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
-// migration_20261201223437_test.go) and the step wait (plan_tasks.step_wait, which the observed
-// step role reads to leave out a step that waits for its agent, pods.StepRoleSQL).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion}
+// migration_20261201223437_test.go), the status-count owner columns and the step wait
+// (plan_tasks.step_wait, which the observed step role reads to leave out a step that waits for
+// its agent, pods.StepRoleSQL).
+var putIssueVersions = []int{issuePriorityVersion, p0StartVersion, observedStepRoleVersion, doneByChecksVersion, statusCountOwnersVersion, stepWaitVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -94,13 +101,13 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 				return err
 			}
 		}
+		// The trees' lifecycles as the release before writes them (its tree_lifecycles rows), which
+		// this release reads only at its first boot's conversion: LEGION-4's cleanup reserved.
 		for _, key := range []string{"LEGION-2", "LEGION-3", "LEGION-31", "LEGION-4", "LEGION-6"} {
-			if _, err := treelifecycle.Open(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started)
+				values ('legion', $1, 1, 'workflow', $2)`, key, key == "LEGION-4"); err != nil {
 				return err
 			}
-		}
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", "LEGION-4", treelifecycle.AuthorityWorkflow); err != nil {
-			return err
 		}
 		for _, key := range []string{"LEGION-2", "LEGION-6"} {
 			slots, err := records.Slots(ctx, tx)

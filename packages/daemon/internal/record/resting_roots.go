@@ -20,18 +20,10 @@ type RestingRoot struct {
 	Steps []DesignStep
 }
 
-// RestingRoots is each root of every tree whose step rests on ancestor's approval in its
-// generation (Store.GatesRestingOn: a basis on ancestor opened the step, or the step's basis names
-// ancestor now, standing or pending, on the root's own row or on the row a hand-over carried to a
-// child) and that is still in the workflow, by the predicate the sign-off's hold on the issues
-// beneath it reads of each of them (InWorkflow), in key order. A root that is done, on the
-// backlog, in icebox or triage, or lingering holds nothing. Its record is read by key, whatever
-// project or tree it is in (RestingRootsOn, through Store.IssuesByKey): on the database every
-// project's daemon shares, a root of another project that rests on ancestor holds ancestor's
-// sign-off and close as a root of ancestor's own project does, also where it is no Dispatch child
-// of ancestor, which Dispatch's own refusal of an acceptance over an open child of another project
-// does not see. The one lock every fact takes orders that hold and the root's registration
-// (workflow's acceptedBasis), so one of the two is refused.
+// RestingRoots lists each issue in Legion's work with a step resting on ancestor's approval
+// (Store.GatesRestingOn), in key order. It reads each record by key regardless of project.
+// A root of another project holds the ancestor's acceptance even when it is not a direct child.
+// The same fact lock orders the root's registration and the ancestor's acceptance.
 func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) ([]RestingRoot, error) {
 	resting, err := RestingRootsOn(ctx, tx, store, []string{ancestor})
 	return resting[ancestor], err
@@ -51,7 +43,7 @@ func restingRoots(gates []DesignGate, rootOf func(key string) (*Issue, error)) (
 			if err != nil {
 				return nil, err
 			}
-			if live = root != nil && InWorkflow(*root); live {
+			if live = root != nil && InLegionsWork(*root); live {
 				roots = append(roots, RestingRoot{Key: root.Key, Phase: root.Phase})
 			}
 		}

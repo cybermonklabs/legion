@@ -375,9 +375,8 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
 // step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
 // in task id order, waits for k. The issue's running steps hold m's and not a's; the boot's resume
-// reaches the claim that works k's step, the implementer's, once, at m's phase; and a failed claim
-// of the implementer, a fact that names no claim and so reaches the first running step of its role,
-// holds m and leaves a waiting.
+// reaches k's named claim once, at m's implementing step. An implementer failure that names no
+// claim reaches the first running step of that role: it holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not.
 //
@@ -398,12 +397,12 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		implementer := agentClaim(t, root.Key, "implementer")
+		worker := agentClaim(t, root.Key, "k")
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 			values ($1, $2, $3, $3, 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
-			string(implementer), project, root.Key); err != nil {
-			t.Fatalf("seed the suspended claim of the implementer: %v", err)
+			string(worker), project, root.Key); err != nil {
+			t.Fatalf("seed the suspended claim of agent k: %v", err)
 		}
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -413,8 +412,8 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read the boot's owners: %v", err)
 		}
-		if len(owners.suspended) != 1 || owners.suspended[0].token != implementer || owners.suspended[0].scope.issue.Phase != phase.Implementing {
-			t.Fatalf("the boot's owners of %s = %+v, want the implementer's claim once, at m's implementing", root.Key, owners.suspended)
+		if len(owners.suspended) != 1 || owners.suspended[0].token != worker || owners.suspended[0].scope.issue.Phase != phase.Implementing {
+			t.Fatalf("the boot's owners of %s = %+v, want k's claim once, at m's implementing step", root.Key, owners.suspended)
 		}
 
 		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failedClaim(root.Key, claim.RoleImplementer)))
@@ -458,7 +457,7 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		for _, key := range []string{"LEGION-999", root.Key} {
-			if err := engine.store.DeleteHandover(ctx, tx, key); err != nil {
+			if err := engine.store.ClearStackedCheckWaits(ctx, tx, key); err != nil {
 				return err
 			}
 		}
@@ -752,7 +751,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		// running step on s.issue and leave c waiting, without logging a hand-on.
 		logged.Reset()
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.store.DeleteHandover(ctx, tx, root.Key)
+			return engine.store.ClearStackedCheckWaits(ctx, tx, root.Key)
 		})
 
 		tasks := tasksOf(t, pool, engine, root.Key)

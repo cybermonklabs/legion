@@ -139,7 +139,9 @@ func (rig *taskBranchRig) run(t *testing.T, id string) {
 // attempt executes the task_branch row of task id at the issue's first generation once, as a lane
 // does, and answers what the executor answered.
 func (rig *taskBranchRig) attempt(id string) error {
-	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: id}, time.Now())
+	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{
+		Generation: taskBranchIssue.Generation, Entry: record.FirstFence.Entry, Task: id,
+	}, time.Now())
 	if err != nil {
 		return err
 	}
@@ -280,8 +282,8 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	}
 }
 
-// A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref.
+// A row of a task the plan no longer holds, of an issue out of Legion's work, or of a
+// generation the issue has left finishes without acting: it makes no branch and moves no ref.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -299,12 +301,9 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 
 	execute("gone", taskBranchIssue.Generation)
 
-	until := time.Now().Add(time.Hour)
-	putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
-	child, root := taskBranchIssue, "LEGION-210"
-	child.Tree, child.Parent = root, &root
-	putOutboxIssue(t, rig.pool, rig.records, child)
+	closed := taskBranchIssue
+	closed.Status, closed.Phase = "backlog", phase.Done
+	putOutboxIssue(t, rig.pool, rig.records, closed)
 	execute("b", taskBranchIssue.Generation)
 
 	left := taskBranchIssue

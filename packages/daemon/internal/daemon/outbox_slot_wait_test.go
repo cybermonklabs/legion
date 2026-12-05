@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -83,20 +82,17 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 // daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
 // decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
 // the claim (record.SuperviseRequest.ClaimOf) checks it against the daemon's own and refuses it
-// before any path acts. The fault is one per case: a start would make a claim under the daemon's
-// project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
-// tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
-// cleanup, where supervise reads the claim before reservedTreeClose reserves it.
+// before any path acts. Without that check, a start would make a claim under the daemon's project
+// with the foreign token, and a suspend or issue_close would look for its machine.
 func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		row    record.SuperviseRequest
-		linger bool
+		name string
+		row  record.SuperviseRequest
 	}{
 		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
-		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
-		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
+		{name: "a suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Reason: "stopped"}},
+		{name: "an issue close", row: record.SuperviseRequest{Op: "issue_close", Role: claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,14 +101,12 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.linger {
-				lingered := issue
-				until := time.Now().Add(-time.Minute)
-				lingered.Phase, lingered.Status, lingered.LingerUntil = phase.Done, "done", &until
-				putOutboxIssue(t, runner.pool, runner.records, lingered)
+			if tc.row.Op == "issue_close" {
+				issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+				putOutboxIssue(t, runner.pool, runner.records, issue)
 			}
 			req := tc.row
-			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, cmp.Or(tc.row.Tree, issue.Tree)
+			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, issue.Tree
 			row := mustOutboxRow(t, issue.Key, req, time.Now())
 			row.ID = 96
 			if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "not of the daemon's project") {
@@ -124,13 +118,13 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Suspend"); len(spawns) > 0 || len(suspends) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
 			}
-			if tc.linger {
+			if req.Op == "issue_close" {
 				var started bool
-				if err := runner.pool.QueryRow(context.Background(), `select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1`, issue.Key).Scan(&started); err != nil {
-					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)
+				if err := runner.pool.QueryRow(t.Context(), `select cleanup_started from issue_lifecycles where project = 'legion' and issue = $1`, issue.Key).Scan(&started); err != nil {
+					t.Fatalf("read the issue lifecycle of %s: %v", issue.Key, err)
 				}
 				if started {
-					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: supervise reads the claim before reservedTreeClose reserves it")
+					t.Error("the refused issue_close started the issue's cleanup")
 				}
 			}
 		})

@@ -20,8 +20,7 @@ import (
 // it writes: the repository GitHub holds the one the issue's record names under now (serving), as
 // the implement App for that repository's owner, the App of the roles that write an issue's
 // branches (appauth.AppRoleFor) and the one workspace provisioning clones with. Each write is a
-// REST call, so a tree recorded before a transfer gets its branches on the repository as GitHub
-// holds it today rather than a write to an owner whose installation has lost it.
+// REST call on the repository as GitHub holds it today, even if its recorded owner has changed.
 func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubrest.Client, ghrepo.Repository, error) {
 	recorded, err := issue.Repository()
 	if err != nil {
@@ -39,7 +38,7 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // Two or more needs are joined on a separate branch so the task's own work
 // stays out of the join. An existing task branch keeps its own commits.
 // The row records the needs that conflicted and retries other GitHub errors.
-// Rows for earlier generations, removed tasks or lingering trees do nothing.
+// Rows for earlier generations, removed tasks or issues out of Legion's work do nothing.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -50,13 +49,9 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation, "current", issue.Generation)
 		return nil
 	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "tree", issue.Tree)
+	if !record.InLegionsWork(issue) {
+		r.log.Info("outbox task branch of an issue out of Legion's work; finished without acting",
+			"row", row.ID, "issue", issue.Key, "task", payload.Task)
 		return nil
 	}
 	var stored *record.StoredPlan
@@ -85,7 +80,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
-	return r.writeJoinConflicts(ctx, row, task, conflicts)
+	return r.writeJoinConflicts(ctx, row, payload, task, conflicts)
 }
 
 // writeJoinConflicts writes conflicts, what the join of the needs of joined found, onto the task as
@@ -106,7 +101,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 //     later generation holds a task that is not the one joined: a plan carried from its start,
 //     whose task's first start there joins its needs itself (workflow's startTaskCopy), or a task a
 //     later version changed there, which this join no longer describes.
-func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, joined record.PlanTask, conflicts []string) error {
+func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, payload record.TaskBranch, joined record.PlanTask, conflicts []string) error {
 	var generation uint64
 	var written bool
 	if err := serializedTx(ctx, r.pool, "serialize the write with every fact", func(ctx context.Context, tx pgx.Tx) error {
@@ -118,6 +113,20 @@ func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, j
 			return fmt.Errorf("workflow issue %s is not recorded", joined.Issue)
 		}
 		generation = issue.Generation
+		if !record.InLegionsWork(*issue) || payload.Returns < issue.Returns {
+			return nil
+		}
+		// An in-flight join of an unchanged carried task may finish in its new
+		// generation, but a move within the row's own run must keep the entry.
+		if generation == joined.Generation && payload.Entry != 0 {
+			phases, err := r.records.Phases(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if record.LateAt(record.IssueFence(*issue, phases), payload) {
+				return nil
+			}
+		}
 		stored, err := r.records.Plan(ctx, tx, joined.Issue, generation)
 		if err != nil {
 			return err

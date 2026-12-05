@@ -96,8 +96,8 @@ func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 // placeNamed is place, which the caller names for at. On a stored walk the place is taken as it is
 // given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
 // merges, that place is the merge, which runs as merging, so the step at that site is the merge's
-// (placeOnWalk); on a line that does not merge, it is the last step. The close on the checks of a
-// lingering tree's member (closeLingeringMember) names the task's own place instead (Walk.Place),
+// (placeOnWalk); on a line that does not merge, it is the last step. The landing of a merged
+// issue's close (closeLanded) names the task's own place instead (Walk.Place),
 // which may be a step where the end of a next change with no pull request left it (endChange), and
 // no step ends there: an issue in verifying runs no step, so no reader reads that end
 // (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the place
@@ -158,7 +158,7 @@ type StepResult string
 
 const (
 	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
+	// its merge landed (closeMerged).
 	ResultPassed StepResult = steprecord.ResultPassed
 	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
 	// for changes, a role's or the architect's backward move.
@@ -207,7 +207,7 @@ type StepEnd struct {
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
-// left the workflow, its tree lingered, or its run ended under it.
+// left the workflow, or its run ended under it.
 var stepStopped = StepEnd{Result: ResultStopped}
 
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: one more
@@ -357,7 +357,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, at
 // recordsSteps says whether issue's steps are recorded: its key is an issue key, which every key
 // Dispatch gives is, and so names claims (claim.NewToken) and an issue the route can hold. The
 // record has keys that are none only where a test wrote them, and those have no claims either,
-// as the promotion's own walk passes over them (admit's startMidPhaseMembers).
+// as the promotion's own walk passes over them (admit's promotion).
 func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) }
 
 // upgradedStart is the agent and the moment of the start of a step at that no start of this
@@ -491,7 +491,11 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		return before, nil
 	}
-	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, issue.Tree, e.now())
+	root, err := e.gateRootOf(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, root.Key, e.now())
 }
 
 // startNamedStep writes the start of step, the step s's copy stands in on s's walk (standingStep),
@@ -581,19 +585,19 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 
 // StartStepRecord writes the start of the step each task of issue stands in on its walk
 // (standingStep), under the agent that step names (startNamedStep): admission's promotion of a
-// member whose phase worker it does not start (admit's startMidPhaseMembers), whose step starts
-// again all the same. A step whose latest run is still open at the issue's own generation goes
-// on, and nothing is written: a role the promotion found already started for this run
-// (workflow.StartFor), or a member held from merging whose tree is admitted again, whose merge
-// step the linger left open (beginLinger) and whose retry goes on with it. A second start there
-// would open a run while the one before it has no end, and the count would leave that one none. A
-// run still open at an earlier generation is another run's: a member held from merging and then
-// handed over at the linger's close stands at the generation its readmit raised, while the settle
-// that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
-// (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
-// step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. Each task is
-// read on its own scope (scopes).
+// member whose phase worker it does not start (admit's promotion), whose step starts again all the
+// same. A step whose latest run is still open at the issue's own generation goes on, and nothing is
+// written: a role the promotion found already started for this run (workflow.StartFor), or an
+// issue held from merging that came back to work, whose merge step its stop left open and whose
+// retry goes on with it. A second start there would open a run while the one before it has no end,
+// and the count would leave that one none. A run still open at an earlier generation is another
+// run's: an issue a new run reopened (NewRun) while a step of its old run was still open stands at
+// the generation that run raised, while the settle that ends its old step runs only at the fact's
+// end, so the start goes on, and its own settle (settleStart) ends that old run before it opens the
+// new one. A member its plan holds starts no step (standingStep): its stopped task runs again only
+// when a later version of the plan starts the task at its first step, and a parent held for its
+// children has started no retro.
+// Each task is read on its own scope (scopes).
 func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {

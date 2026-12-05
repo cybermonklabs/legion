@@ -143,7 +143,13 @@ type walkIssue struct {
 // newStepRecordsRigWith themselves, through newStepRecordsLive (step_records_live_test.go).
 func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues)
+	natsURL := workflowNATS(t)
+	cfg := workflowConfig(t, natsURL)
+	// Dispatch's events reach the daemon: a status write waits for them, and a close lands on
+	// Dispatch's done. A scratch Dispatch numbers its events from one, so the daemon's database is
+	// its own (blockersDatabase), or it would take them for events another test's daemon processed.
+	cfg.PostgresDSN = blockersDatabase(t)
+	return newStepRecordsRigWith(t, liveProofOf(t, cfg), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), issues)
 }
 
 // newStepRecordsRigWith sets up dispatch, a running Dispatch, with the run's project, its
@@ -278,6 +284,7 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
+	openIssue(t, r.st, r.project, r.key, treelifecycle.AuthorityWorkflow)
 	architect := r.token(claim.RoleArchitect)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
@@ -601,6 +608,22 @@ func (r *stepRecordsRig) signOff(issue string) {
 // needs one of them waits for it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
+	r.mergeQueuesTheClose()
+	// Under the project's production check the issue waits in verifying while its check is open
+	// (TestAProductionCheckFollowsAPlan), and the caller waits for what it needs; with none, the
+	// read after the merge closes it, and the walk waits for that close to land.
+	if r.cfg.Projects[r.cfg.Project].ProductionCheck == "" {
+		r.waitPhase(phase.Done)
+	}
+}
+
+// mergeQueuesTheClose is merge up to the close it queues: the issue stands in merging with its
+// close queued (record.PendingClose) until Dispatch shows it done, since the daemon's close lands
+// only on Dispatch's done (R20 and R24 of dispatch://INFRA-3320), and is then at done with no close
+// queued. With Dispatch stopped the walk stays in merging, and reaches done once Dispatch is back
+// (waitPhase).
+func (r *stepRecordsRig) mergeQueuesTheClose() {
+	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.github.merged(r.number)
 	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
@@ -694,16 +717,6 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(header, value)
 	return r.send(request)
-}
-
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
-func (r *stepRecordsRig) personMoves(status, kind string) {
-	r.t.Helper()
-	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
 }
 
 // relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,

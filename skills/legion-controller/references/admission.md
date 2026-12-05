@@ -28,8 +28,8 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   `issues.<KEY>.priority` is the issue's own priority (0 for P0 to 3 for P3, null for none), `resolvedPriority` is what Dispatch resolves (with `priorityFrom` naming the ancestor when inherited), and `waitingLine.priority` is the one it waits at (null for one that waits after P3).
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
-- `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
-  A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
+- `admission.blocked`: an issue waits on an unfinished `blocked_by` issue, or a parent on an open Dispatch child of any project.
+  A blocker stops no running work; an open child holds its parent in `awaiting_children`.
 
 - `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
   `waitingOn.answeredAt` means the daemon has put it in `admission.waiting` as well, within its priority, among the issues whose work came back, oldest first, where it stands until the pass that resumes it.

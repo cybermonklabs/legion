@@ -269,8 +269,14 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				if err := engine.StartArchitect(ctx, tx, admitted); err != nil {
 					return fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
-			} else if err := engine.StartFirstPhase(ctx, tx, admitted, nil); err != nil {
-				return fmt.Errorf("start the first phase of %s, which starts its own architect: %w", issue.Key, err)
+			} else {
+				chains, err := record.ReadChains(ctx, tx, records, issue.Project, []string{issue.Key})
+				if err != nil {
+					return err
+				}
+				if err := engine.StartFirstPhase(ctx, tx, admitted, chains, nil); err != nil {
+					return fmt.Errorf("start the first phase of %s, which starts its own architect: %w", issue.Key, err)
+				}
 			}
 			if err := records.PutIssue(ctx, tx, issue); err != nil {
 				return err
@@ -283,7 +289,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
 			}
-			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false); err != nil {
+			if err := engine.StartPromotedWorker(ctx, tx, s, role); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -432,7 +438,7 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		if err != nil {
 			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
 		}
-		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false); err != nil {
+		if err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {

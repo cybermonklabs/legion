@@ -220,6 +220,20 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	})
 }
 
+func TestATaskBranchJoinDoesNotWriteConflictsAfterAReturn(t *testing.T) {
+	t.Parallel()
+	rig := newWindowRig(t, func(rig *taskBranchRig) {
+		asAFact(t, rig, "return to work while the join is running", func(ctx context.Context, tx pgx.Tx) error {
+			return rig.records.RaiseReturns(ctx, tx, taskBranchIssue.Key)
+		})
+	}, twoNeeds...)
+	conflictingNeeds(t, rig)
+	rig.run(t, "d")
+	if got := rig.task(t, "d").JoinConflicts; len(got) != 0 {
+		t.Fatalf("an earlier return's task branch row wrote join conflicts %v, want none", got)
+	}
+}
+
 // The row judges the task under the lock every fact applies under, not merely again: a later
 // version whose fact holds that lock when the row comes to write is the version the row judges, so
 // the row waits for the fact's commit, writes nothing, and waits for its next run. A judgement read

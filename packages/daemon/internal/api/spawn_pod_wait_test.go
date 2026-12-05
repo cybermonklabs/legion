@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,10 +35,6 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 	h.supervisor.deps.Clock = clock
 	body := spawnBody()
 	body.Role, body.Task = role, task
-	noDraw := func(context.Context, pgx.Tx) error { return nil }
-	if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
-		t.Fatalf("open the tree for the %s: %v", role, err)
-	}
 	var refused atomic.Bool
 	refused.Store(true)
 	h.runtime.OnSpawn = func(context.Context) error {

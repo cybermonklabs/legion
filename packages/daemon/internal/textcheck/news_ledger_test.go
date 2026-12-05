@@ -15,7 +15,7 @@ var newsLedgerUses = map[string][]string{
 	modulePath + "/internal/record": {"BaselineTold", "BaselineAgentTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold",
 		"OwedNews", "PhaseHolder"},
 	modulePath + "/internal/daemon": {"owedToClaim", "readNewsAtSend"},
-	modulePath + "/internal/store":  {"foldDesignNews", "foldInheritedNews"},
+	modulePath + "/internal/store":  {"settleDesignNews"},
 }
 
 // newsLedgerReaders is every non-test function of the daemon that calls one of newsLedgerUses, with
@@ -24,8 +24,6 @@ var newsLedgerUses = map[string][]string{
 // hold fails the test, so a new one is decided, and named with the test that holds it, rather than
 // reading or crediting another agent's record by chance.
 var newsLedgerReaders = map[readerSite]inventoryReader{
-	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {calls: 1, tests: []string{
-		"TestAHandedOverChildCarriesItsPhaseGateAndPullRequest"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.designChanges"}: {calls: 2, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.settleNews"}: {calls: 3, tests: []string{
@@ -49,8 +47,8 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
 	{file: "internal/record/news_holders.go", fn: "NewsClaims.HolderOf"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
-	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
-		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
+	{file: "internal/store/claims.go", fn: "putDelivery"}: {calls: 1, tests: []string{
+		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestAFinalCreditWithNoReaderOfTheGateRootsIsRefused",
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},

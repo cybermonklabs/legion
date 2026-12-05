@@ -266,38 +266,80 @@ func (r *personHandoverRig) launches(token string) int {
 	return count
 }
 
-// readmit has the person move key, a running root, to the backlog and take it back once its tree's
-// cleanup is confirmed, as A3 moves a recorded root to the backlog and takes it back: the daemon
-// admits it as a new generation and launches its architect again, whose session the rig registers
-// as admit does. The rig holds the new generation's start task at its hand-over until the proof's
-// first read of the claim after that registration (handoverHold). It answers the task the claim
-// then holds (heldStartTask), and the state the re-admission left.
-func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
+// rerunFromAbove starts a new run of run's root from the architect above it, as R20 of
+// dispatch://INFRA-3320 has it: that architect writes backlog on the root in Dispatch as its own
+// session, so the event names that session as its actor, and the daemon takes the write of the
+// architect of an issue above as a person's move (decision 24 of dispatch://INFRA-4730) and stops
+// the root where it stands; the architect then calls rerun_child, which opens a new run of a child
+// Dispatch shows in backlog, whoever wrote it (decision 8). Where the run left P with no architect
+// at work, the person hands P to Legion first and P's architect registers P's own gate on the
+// person's approval, as openRun's live P does, so that an architect stands above the root and its
+// new run waits on no gate above it (R19). The rig holds the new run's start task at its
+// hand-over until the proof's first read of the root's architect claim after the relaunch
+// registered (handoverHold). It answers the task the claim then holds (heldStartTask), and the
+// state the new run left.
+func (r *personHandoverRig) rerunFromAbove(run *basisRun) (storedTask, api.State) {
 	t := r.t
 	t.Helper()
-	before := r.record(key).Generation
-	r.handovers.hold(key, before+1)
-	r.setStatus(key, "backlog")
-	settled(t, r.d, "release the slot of "+key+" once the person moved it to the backlog", func(s api.State) bool {
-		return !slices.Contains(s.Admission.Active, key)
+	root, parent := run.root.Key, run.parent.Key
+	if run.parentGrant == nil {
+		run.parentGrant = r.admit(parent)
+		r.registerApprovedGate(parent, run.parent.PrimaryArtifactID, run.basisVersion, run.parentGrant)
+	}
+	before := r.record(root).Generation
+	r.handovers.hold(root, before+1)
+	session := r.architects[parent].session
+	if status, answer := dispatchAnswerWith(t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+root,
+		map[string]any{"status": "backlog", "actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken)); status != http.StatusOK {
+		t.Fatalf("the backlog of %s by the session %s of %s's architect = %d: %s", root, session, parent, status, answer)
+	}
+	parked := r.newestEvent(root, "issue.updated", func(e scratchEvent) bool { return e.status() == "backlog" })
+	if parked.Actor != (scratchActor{Kind: "session", ID: session}) {
+		t.Fatalf("the backlog event of %s = %+v, want it naming the session %s of %s's architect as its actor", root, parked, session, parent)
+	}
+	r.applied(parked)
+	// The stop is read where the record takes it, its slot freed and its status the backlog. The
+	// rig runs no agent for R's planner, which the stop's suspension of it waits on (the outbox's
+	// suspend is held for the agent's turn, supervise.ErrSuspendHeld), so nothing here waits for
+	// that row: the new run rerun_child opens fences the rows of the run before it.
+	settled(t, r.d, "stop "+root+" on the backlog its architect above wrote", func(s api.State) bool {
+		return !slices.Contains(s.Admission.Active, root) && s.Issues[root].Status == "backlog"
 	})
-	r.cleaned(key)
-	token := r.architectToken(key)
+	token := r.architectToken(root)
 	launched := r.launches(string(token))
-	setDispatchStatus(t, r.baseURL, key, "todo")
-	state, _ := settled(t, r.d, "re-admit "+key+" as a new generation", func(s api.State) bool {
-		return slices.Contains(s.Admission.Active, key) && s.Issues[key].Generation == before+1
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.RerunChildRequest{GrantID: run.parentGrant(), Issue: root}, false); status != http.StatusOK {
+		t.Fatalf("the rerun_child of %s by %s's architect = %d: %s", root, parent, status, body)
+	}
+	state, _ := settled(t, r.d, "start a new run of "+root, func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, root) && s.Issues[root].Generation == before+1
 	})
-	testwait.Eventually(t, "the daemon to launch the architect of "+key+" again", func() bool {
-		return r.launches(string(token)) > launched
-	})
+	// The new run starts as a re-admitted root's does (R20): its promotion starts the architect,
+	// which launches the claim the stop suspended again, in its session.
+	if !testwait.Holds(2*time.Minute, 200*time.Millisecond, func() bool { return r.launches(string(token)) > launched }) {
+		t.Fatalf("the architect claim of %s after rerun_child = %+v, launched %d times as before, want the new run's start to launch it; outbox rows of %s: %q",
+			root, r.d.claim(token), launched, root, r.outboxDump(root))
+	}
 	launch := lastLaunch(t, r.rt, token)
 	session, secret := registerLaunch(t, r.d, launch)
-	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
-	return r.heldStartTask(key), state
+	r.architects[root] = rigArchitect{launch: launch, session: session, secret: secret}
+	return r.heldStartTask(root), state
 }
 
-// restsOn fails unless root alone rests on ancestor's approval and is still in the workflow, with
+// outboxDump is each row of key the outbox holds, as its kind, its payload and its last error.
+func (r *personHandoverRig) outboxDump(key string) []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), "select kind || ' ' || payload::text || ' ' || coalesce(last_error, '') from outbox where issue = $1 order by id", key)
+	if err != nil {
+		r.t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	return held
+}
+
+// restsOn fails unless root alone rests on ancestor's approval and is still in Legion's work, with
 // its spec step resting and standing in standing, as the record holds the roots that rest on it
 // (record.RestingRoots): the record the start task of ancestor's architect names them from
 // (workflow's restingRootsTask, through ArchitectStartOf).
@@ -317,19 +359,19 @@ func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase)
 	}
 }
 
-// keepsNoApprovalFrom fails unless kept, what key's start task after a re-admission names of the
-// decisions its tree keeps, holds no approval of key's own document at version from or later: no
-// kept approval of version from or more, and no kept decision on key's spec that opened its step
-// (a design-approved or carried-gate-opened decision, which records no version the task names).
+// keepsNoApprovalFrom fails unless kept, what key's start task in a new run names of the decisions
+// its tree keeps, holds no approval of key's own document at version from or later: no kept
+// approval of version from or more, and no kept decision on key's spec that opened its step (a
+// design-approved or carried-gate-opened decision, which records no version the task names).
 func (r *personHandoverRig) keepsNoApprovalFrom(key string, kept record.KeptDecisions, from int) {
 	t := r.t
 	t.Helper()
 	if kept.Approved >= from {
-		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want no approval of its document at version %d or later", key, kept.KeptApproval, from)
+		t.Fatalf("the start task of %s in its new run keeps the approval %+v, want no approval of its document at version %d or later", key, kept.KeptApproval, from)
 	}
 	for _, decision := range kept.Decisions {
 		if decision.Ref == "dispatch://"+key+"/spec" && (decision.Decision == record.DecisionDesignApproved || decision.Decision == record.DecisionCarriedGateOpened) {
-			t.Fatalf("the start task of %s after its re-admission keeps the decision %+v, want no approval of its own document kept", key, decision)
+			t.Fatalf("the start task of %s in its new run keeps the decision %+v, want no approval of its own document kept", key, decision)
 		}
 	}
 }
@@ -412,9 +454,9 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // (noticeAnswered), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
 // failing at each attempt of its backoff (record.RetryBackoff), for the rest of the run. An attempt
-// that lands while a person's move to the backlog has the tree linger finishes it undelivered
-// and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
-// stoppedWithTree, parkDecision), and the re-admission's start then names that decision
+// that lands while a person's move to the backlog has stopped the issue finishes it undelivered
+// and keeps the approval as a decision made while nobody could hear it (the outbox's
+// parkDecision), and the next run's start then names that decision
 // (workflow.KeptDecisionsTask): whether it did would turn on where the backoff fell.
 func (r *personHandoverRig) hear(key string, version int) {
 	t := r.t
@@ -475,6 +517,11 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 		run.parentGrant = r.admit(run.parent.Key)
 		r.registerApprovedGate(run.parent.Key, run.parent.PrimaryArtifactID, approval.Version, run.parentGrant)
 	} else {
+		// The person moves P into work, and G above it first, as Dispatch's parent status rule asks
+		// of every parent of an issue in work (R24 of dispatch://INFRA-3320).
+		if opt.grandparent {
+			r.setStatus(run.grand.Key, "in_progress")
+		}
 		r.setStatus(run.parent.Key, "in_progress")
 	}
 	r.linkUnder(run.root, run.parent, opt.live, approval.Version)
@@ -517,17 +564,18 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 //     its own (applyAsTheDaemon), since the consumer answers a redelivery under the event's own id
 //     as a duplicate before any handler reads it.
 //  5. R's architect writes a new version of R's Verification document that adds a check serving a
-//     requirement of G, the issue above P.
+//     requirement of G, the issue above P, which the person moved into work before P.
 //
 // Then, in fresh runs from an open step: a new version of R's primary document closes it; the
 // person's changes request on it closes it and reaches R's architect as design-changes-requested;
 // the person's approval of it leaves it open on that approval with no basis; a registration of it
 // with no basis leaves it closed until the person approves; and a new version of it followed by a
-// re-admission leaves R with no gate and a start task, the new generation's own delivery
-// (readmit), that keeps no approval of R's document at the version the basis opened or later,
-// neither as a kept approval nor as a kept decision, once with no earlier approval of R and once
-// from the fourth run's R, whose start task keeps the person's approval of v2 beside the latest
-// version.
+// new run that the architect above R starts (rerunFromAbove: it writes backlog on R in Dispatch as
+// its own session, the event naming that session as its actor, and then calls rerun_child, R20)
+// leaves R with no gate and a start task, the new run's own delivery, that keeps no approval of
+// R's document at the version the basis opened or later, neither as a kept approval nor as a kept
+// decision, once with no earlier approval of R and once from the fourth run's R, whose start task
+// keeps the person's approval of v2 beside the latest version.
 func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
 	held := &outboxHold{}
@@ -713,35 +761,36 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	}
 	t.Logf("%s registered with no basis stayed closed until the person approved its own document", plain.root.Key)
 
-	// A new version of R's document, then a re-admission: no earlier approval of R.
-	readmitted := r.openRun(held, []string{"Windmill blade inspector", "Coastal energy cooperative"}, stayingOptions{})
-	r.editDocument(readmitted.root.PrimaryArtifactID, insertParagraph("The inspector climbs at low wind."))
-	r.quiet(readmitted.root.Key)
-	started, state := r.readmit(readmitted.root.Key)
-	if gates := r.gates(readmitted.root.Key); len(gates) != 0 || stepOf(state, readmitted.root.Key).Status != api.GatedStepUnregistered {
-		t.Fatalf("after the re-admission %s holds the gates %+v and the state serves %+v, want none: a new generation keeps no gate", readmitted.root.Key, gates,
-			stepOf(state, readmitted.root.Key))
+	// A new version of R's document, then a new run from the architect above it: no earlier
+	// approval of R.
+	rerun := r.openRun(held, []string{"Windmill blade inspector", "Coastal energy cooperative"}, stayingOptions{})
+	r.editDocument(rerun.root.PrimaryArtifactID, insertParagraph("The inspector climbs at low wind."))
+	r.quiet(rerun.root.Key)
+	started, state := r.rerunFromAbove(&rerun)
+	if gates := r.gates(rerun.root.Key); len(gates) != 0 || stepOf(state, rerun.root.Key).Status != api.GatedStepUnregistered {
+		t.Fatalf("after its new run %s holds the gates %+v and the state serves %+v, want none: a new generation keeps no gate", rerun.root.Key, gates,
+			stepOf(state, rerun.root.Key))
 	}
 	if started.Kept.KeptApproval != (record.KeptApproval{}) {
-		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want none: no person approved its document", readmitted.root.Key, started.Kept.KeptApproval)
+		t.Fatalf("the start task of %s in its new run keeps the approval %+v, want none: no person approved its document", rerun.root.Key, started.Kept.KeptApproval)
 	}
-	r.keepsNoApprovalFrom(readmitted.root.Key, started.Kept, readmitted.rootVersion)
-	t.Logf("%s re-admitted with no gate; its start task %s of generation %d keeps no approval, and no decision of its own document",
-		readmitted.root.Key, started.ID, started.Generation)
+	r.keepsNoApprovalFrom(rerun.root.Key, started.Kept, rerun.rootVersion)
+	t.Logf("%s in a new run from its architect above with no gate; its start task %s of generation %d keeps no approval, and no decision of its own document",
+		rerun.root.Key, started.ID, started.Generation)
 
 	// The fourth run's R: its start task keeps the person's approval of v2 beside the latest version.
 	latest := r.editDocument(four.root.PrimaryArtifactID, insertParagraph("The polisher stops at the rim."))
 	r.quiet(four.root.Key)
-	started, state = r.readmit(four.root.Key)
+	started, state = r.rerunFromAbove(&four)
 	if gates := r.gates(four.root.Key); len(gates) != 0 || stepOf(state, four.root.Key).Status != api.GatedStepUnregistered {
-		t.Fatalf("after the re-admission %s holds the gates %+v, want none", four.root.Key, gates)
+		t.Fatalf("after its new run %s holds the gates %+v, want none", four.root.Key, gates)
 	}
 	want := record.KeptApproval{Step: record.DesignStepSpec, Artifact: four.root.PrimaryArtifactID, Approved: four.ownApproval.Version, Latest: latest}
 	if got := started.Kept.KeptApproval; got.Step.OrSpec() != want.Step || got.Artifact != want.Artifact || got.Approved != want.Approved || got.Latest != want.Latest {
-		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want %+v", four.root.Key, got, want)
+		t.Fatalf("the start task of %s in its new run keeps the approval %+v, want %+v", four.root.Key, got, want)
 	}
 	r.keepsNoApprovalFrom(four.root.Key, started.Kept, four.rootVersion)
-	t.Logf("%s re-admitted with no gate; its start task %s of generation %d keeps the person's approval %+v, below its version %d registered on the basis, and no decision of its own document",
+	t.Logf("%s in a new run from its architect above with no gate; its start task %s of generation %d keeps the person's approval %+v, below its version %d registered on the basis, and no decision of its own document",
 		four.root.Key, started.ID, started.Generation, started.Kept.KeptApproval, four.rootVersion)
 }
 
@@ -774,7 +823,12 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
+		// A parent the admission pass moved to awaiting_children for its open children (R9 of
+		// dispatch://INFRA-3320) carries the wait that phase holds, and the move out of it drops it.
 		issue.Phase = to
+		if to != phase.AwaitingChildren {
+			issue.ChildrenWait = nil
+		}
 		if err := records.PutIssue(ctx, tx, *issue); err != nil {
 			return err
 		}
@@ -849,36 +903,21 @@ func (r *personHandoverRig) resolveAsk(ask string, identity scratchIdentity) {
 	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "The request is withdrawn."}, nil, identity)
 }
 
-// launchedArchitect waits for the daemon to admit key and launch its architect, registers that
-// launch's session as admit does, and answers the start task its claim then holds
-// (heldStartTask). The caller holds that start (handovers.hold) before the act that admits key.
-func (r *personHandoverRig) launchedArchitect(key string) storedTask {
-	t := r.t
-	t.Helper()
-	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, key) })
-	token := r.architectToken(key)
-	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool { return r.launches(string(token)) > 0 })
-	launch := lastLaunch(t, r.rt, token)
-	session, secret := registerLaunch(t, r.d, launch)
-	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
-	return r.heldStartTask(key)
-}
-
 // pendingPlace is where a run of k11 places P: a live Legion root of its own tree, a member issue
-// of another live tree, labelled and in progress in no tree the daemon records, or a Legion root on
-// the backlog the daemon has not recorded.
+// of another live tree, labelled and in progress in no tree the daemon records, or a labelled
+// Legion root the person handed to Legion that waits in the line for its first slot.
 type pendingPlace int
 
 const (
 	ancestorLive pendingPlace = iota
 	ancestorMember
 	ancestorUnrecorded
-	ancestorOnBacklog
+	ancestorWaiting
 )
 
-// recorded says whether the daemon records P in a live tree, where a notice keyed by P reaches the
-// architect that owns it.
-func (p pendingPlace) recorded() bool { return p == ancestorLive || p == ancestorMember }
+// recorded says whether the daemon records P in a live tree, where a notice keyed by P is queued
+// for the architect that owns it.
+func (p pendingPlace) recorded() bool { return p != ancestorUnrecorded }
 
 // pendingOptions shape one run of k11 beyond P's place: P at v3 with no v4 (noV4); v4 written with
 // no approval request opened on it (noRequest); R's step opened on P's v3 before, closed again by
@@ -918,10 +957,20 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	run := pendingRun{place: opt.place}
 	run.root, run.rootVersion = r.create(asSession, names[0], labelled), 1
 	run.grant = r.admit(run.root.Key)
+	// R's architect registers R's own design, which waits on the person: R holds a step of its own
+	// from here on, as a root whose architect is at work does, so once it stands under P it still
+	// waits for that step (R19 of dispatch://INFRA-3320: an issue under a parent waits for each gate
+	// step it holds itself) whatever the gates above it do, until a registration opens it.
+	r.registerWaitingGate(run.root.Key, run.root.PrimaryArtifactID, run.rootVersion, run.grant)
 	fields := map[string]any{"labels": []string{"legion"}}
 	if opt.place == ancestorMember {
 		run.owner = r.create(asSession, names[2], labelled)
-		r.admit(run.owner.Key)
+		ownerGrant := r.admit(run.owner.Key)
+		// The owner's architect registers the owner's own gate on the person's approval: every
+		// issue under the owner in Legion's work, R among them, waits for that gate (R19 of
+		// dispatch://INFRA-3320).
+		ownerApproval := r.approve(run.owner.PrimaryArtifactID)
+		r.registerApprovedGate(run.owner.Key, run.owner.PrimaryArtifactID, ownerApproval.Version, ownerGrant)
 		fields["parent"] = run.owner.Key
 	}
 	run.parent, _ = r.ancestor(names[1], fields, "p1", "p2", "p3")
@@ -934,6 +983,10 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	switch opt.place {
 	case ancestorLive:
 		run.parentGrant = r.admit(run.parent.Key)
+		// P's architect registers P's own gate on the person's approval, as openRun's live P
+		// does: every issue under P in Legion's work waits for P's gate (R19 of
+		// dispatch://INFRA-3320), so R's step opening on P's approval is what then starts R.
+		r.registerApprovedGate(run.parent.Key, run.parent.PrimaryArtifactID, approved.Version, run.parentGrant)
 	case ancestorMember:
 		r.setStatus(run.parent.Key, "todo")
 		testwait.Eventually(t, "the daemon to record "+run.parent.Key+" as a member of "+run.owner.Key+"'s tree", func() bool {
@@ -942,17 +995,19 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 		})
 	case ancestorUnrecorded:
 		r.setStatus(run.parent.Key, "in_progress")
-	case ancestorOnBacklog:
-		// The approval is applied while P is in triage, so it is no person's handover of a root on
-		// the backlog.
-		r.applied(r.newestEvent(run.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
-		r.setStatus(run.parent.Key, "backlog")
+	case ancestorWaiting:
+		// The person hands P to Legion while the project stands at its cap, which the run's own R
+		// filled (the caller lowers the cap to it), so P waits in the line for its first slot and no
+		// architect of P runs (R19 of dispatch://INFRA-3320).
+		r.setStatus(run.parent.Key, "todo")
+		r.waiting(run.parent.Key)
 		r.quiet(run.parent.Key)
 	}
 	r.linkUnder(run.root, run.parent, opt.place == ancestorLive, approved.Version)
 	if opt.sibling != "" {
 		sibling := basisRun{root: r.create(asSession, opt.sibling, labelled), parent: run.parent, rootVersion: 1}
 		sibling.grant = r.admit(sibling.root.Key)
+		r.registerWaitingGate(sibling.root.Key, sibling.root.PrimaryArtifactID, sibling.rootVersion, sibling.grant)
 		r.linkUnder(sibling.root, run.parent, opt.place == ancestorLive, approved.Version)
 		run.sibling = &sibling
 	}
@@ -999,6 +1054,22 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 		r.writeDocument(run.sibling.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(run.parent.Key, served)}}))
 	}
 	return run
+}
+
+// registerWaitingGate is key's architect registering key's own spec step at version with no basis
+// while no person has approved that version: the step is registered and waits on the person.
+func (r *personHandoverRig) registerWaitingGate(key, artifactID string, version int, grant func() string) {
+	t := r.t
+	t.Helper()
+	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: version, Step: record.DesignStepSpec,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the design-gate registration of %s at version %d = %d; body %s", key, version, status, answer)
+	}
+	settled(t, r.d, "register the spec step of "+key+" waiting on the person", func(s api.State) bool {
+		step := stepOf(s, key)
+		return step.Status == api.GatedStepWaiting && step.CurrentVersion == version
+	})
 }
 
 // registerOn is run's architect's register_gate of its root's document on the version of P's
@@ -1216,9 +1287,9 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //     and sends both design-approved and basis-ended.
 //   - The pending registration and the approval again with R's step opened before on P's v3 and
 //     R implementing; with a member of R's tree in its planning; with P a member issue of another
-//     live tree; and with P a Legion root on the backlog the daemon has not recorded, whose
-//     admission by that approval hands its architect the start task of its first generation while
-//     the record names R as resting on P.
+//     live tree; and with P a labelled Legion root that waits in the line for its first slot,
+//     whose admission once a slot frees hands its architect the start task of its first
+//     generation while the record names R as resting on P.
 //   - The daemon stopped after the pending registration and its seed, the person's approval of v4
 //     given while it is down and dropped from its consumer when it starts again: the boot's
 //     pending-basis read alone opens the step.
@@ -1237,8 +1308,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //   - register_gate on P's v4 as a pending basis while v4 holds a changes request, and while no
 //     request is open: refused by name, recording nothing.
 //
-// What the rig does not build runs where it can: treeRuns of a lingering root, of one re-admitted
-// and waiting in the line, and of an answered root in the line, in
+// What the rig does not build runs where it can: treeRuns of a finished root, of a parked one, of
+// one returned to work and waiting in the line, and of an answered root in the line, in
 // TestTreeRunsIsServedForEveryRootState (internal/api); R waiting on a person, in
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
@@ -1300,7 +1371,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		// Dispatch closes the open request when the person sets P done, and the end names who
 		// closed it (judgeBasisRead's close).
 		{"P set done", []string{"Snowplow route planner", "Winter roads programme"}, "user:smoke", func(run pendingRun) {
-			r.setStatus(run.parent.Key, "done")
+			r.closeUnlinking(run.parent.Key)
 		}},
 		{"a new version of R's own document", []string{"Streetlight dimmer schedule", "Municipal lighting retrofit"}, "user:smoke", func(run pendingRun) {
 			r.editDocument(run.root.PrimaryArtifactID, insertParagraph("The dimmer skips holidays."))
@@ -1310,8 +1381,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		}},
 		{"P in Dispatch's retro after the daemon refused its sign-off", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
 			r.moveRecord(run.parent.Key, phase.Accepting)
-			// The sign-off names P's architect, P's generation and the run of the step P stands
-			// in, as the route reads them (api's signOff).
+			// R is under P in Legion's work, so the sign-off is refused for R as a child still in
+			// the workflow, which acceptanceHeld reads before the roots resting on P (R8, R9 of
+			// dispatch://INFRA-3320). The sign-off names P's architect, P's generation and the run
+			// of the step P stands in, as the route reads them (api's signOff).
 			var entry record.StepEntry
 			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -1322,8 +1395,8 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 			}
 			refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
 				By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
-			if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
-				t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
+			if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
+				t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
 			}
 			if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
 				t.Fatalf("%s stands at %s after its refused sign-off, want accepting: the daemon does not record it in retro", run.parent.Key, standing)
@@ -1372,13 +1445,15 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		t.Logf("%s ended the wait of %s", tc.name, run.root.Key)
 	}
 
-	// The person's approval of R's own document while the step waits: both notices.
+	// The person's approval of R's own document while the step waits: both notices. The step opens
+	// on that approval, and R stays at admitted: P's own gate is shut by v4 while the request waits,
+	// and R, under P in Legion's work, waits for it (R19 of dispatch://INFRA-3320).
 	own := r.pendingWorld([]string{"Chimney sweep roster", "Historic district upkeep"}, pendingOptions{place: ancestorLive})
 	r.registerOn(own.basisRun)
 	r.pendingRegistered(own.basisRun, own.ask, true, phase.Admitted)
 	r.approve(own.root.PrimaryArtifactID)
 	state, body := settled(t, r.d, "open the spec step of "+own.root.Key+" on the person's approval of its own document", func(s api.State) bool {
-		return stepOf(s, own.root.Key).Status == api.GatedStepApproved && s.Issues[own.root.Key].Phase == phase.Planning
+		return stepOf(s, own.root.Key).Status == api.GatedStepApproved && s.Issues[own.root.Key].Phase == phase.Admitted
 	})
 	if step := stepOf(state, own.root.Key); step.Basis != nil {
 		t.Fatalf("the spec step of %s = %+v (basis %+v), want it open on the person's approval with no basis\nstate %s", own.root.Key, step, step.Basis, body)
@@ -1423,18 +1498,6 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	r.approve(nested.parent.PrimaryArtifactID)
 	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
 
-	// P a Legion root on the backlog the daemon has not recorded.
-	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
-	r.registerOn(onBacklog.basisRun)
-	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, false, phase.Admitted)
-	r.handovers.hold(onBacklog.parent.Key, 1)
-	r.approve(onBacklog.parent.PrimaryArtifactID)
-	started := r.launchedArchitect(onBacklog.parent.Key)
-	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
-	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
-	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
-		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
-
 	// The daemon stopped after the pending seed ran; the approval while it is down, its event
 	// dropped when it starts again.
 	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorLive})
@@ -1456,7 +1519,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	r.boot()
 	testwait.Eventually(t, "the consumer to deliver and drop the person's approval of "+restarted.parent.Key, func() bool { return drop.count() == dropped+1 })
 	r.applied(r.newestEvent(restarted.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == downApproval.Version }))
-	r.openedOnBasis(restarted.root, restarted.parent, 1, restarted.basisVersion)
+	// The boot's read opens R's step on P's approval; R itself stays at admitted, since the event
+	// the consumer dropped is the approval that would open P's own gate too, which R, under P in
+	// Legion's work, waits for (R19 of dispatch://INFRA-3320).
+	settled(t, r.d, "open the spec step of "+restarted.root.Key+" on the approval the consumer dropped", func(s api.State) bool {
+		step := stepOf(s, restarted.root.Key)
+		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Version == restarted.basisVersion &&
+			s.Issues[restarted.root.Key].Phase == phase.Admitted
+	})
 	t.Logf("the boot's pending-basis read opened %s on the approval the consumer dropped", restarted.root.Key)
 
 	// The approval inside the registration's window.
@@ -1473,8 +1543,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	}
 	windowApproval := r.approve(window.parent.PrimaryArtifactID)
 	r.applied(r.newestEvent(window.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == windowApproval.Version }))
-	if gates := r.gates(window.root.Key); len(gates) != 0 {
-		t.Fatalf("while the registration is held, %s holds the gates %+v, want none", window.root.Key, gates)
+	// While the registration is held, R holds only the step of its own design its architect
+	// registered before (pendingWorld), waiting on the person with no basis.
+	if gate, gates := r.gates(window.root.Key)[record.DesignStepSpec], r.gates(window.root.Key); len(gates) != 1 || gate.Basis != nil || record.GateOpen(gate) {
+		t.Fatalf("while the registration is held, %s holds the gates %+v, want its own spec step alone, waiting with no basis", window.root.Key, gates)
 	}
 	release()
 	select {
@@ -1523,9 +1595,12 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	}
 	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
 	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
-	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
-		t.Fatalf("while the registration of %s is held, it holds gates %+v and basis-changes-requested notices %+v, want neither: the live event found no step",
-			inside.root.Key, r.gates(inside.root.Key), told)
+	// R holds only the step of its own design its architect registered before (pendingWorld),
+	// waiting on the person with no basis, so the live event finds no step resting on P.
+	gates := r.gates(inside.root.Key)
+	if told, gate := r.notices(inside.root.Key, "basis-changes-requested"), gates[record.DesignStepSpec]; len(told) != 0 || len(gates) != 1 || gate.Basis != nil || record.GateOpen(gate) {
+		t.Fatalf("while the registration of %s is held, it holds gates %+v and basis-changes-requested notices %+v, want its own waiting step alone and no notice: the live event found no step on P",
+			inside.root.Key, gates, told)
 	}
 	release()
 	select {
@@ -1536,7 +1611,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("the released registration never answered")
 	}
-	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
+	// R's step opens on P's approval of v3, which the changes request does not take back (R3); R
+	// itself stays at admitted, since the same request shuts P's own gate, which R, under P in
+	// Legion's work, waits for (R19 of dispatch://INFRA-3320).
+	settled(t, r.d, "open the spec step of "+inside.root.Key+" on version 3 of "+inside.parent.Key, func(s api.State) bool {
+		step := stepOf(s, inside.root.Key)
+		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Version == inside.basisVersion &&
+			s.Issues[inside.root.Key].Phase == phase.Admitted
+	})
 	r.basisChangesTold(inside.basisRun, asked, true)
 
 	// From P approved at v3 and R open on v3: the changes request through a later request that
@@ -1572,4 +1654,48 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		basisCall(unasked.grant(), unasked.root, unasked.rootVersion, unasked.parent.PrimaryArtifactID, unasked.basisVersion, basisReason),
 		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("an approval of version 3 by user:smoke, older than its latest version %d, and no open approval request",
 			unasked.basisVersion))
+
+	// P a labelled Legion root that waits in the line for its first slot. The daemon boots again
+	// with the cap lowered to the slots its roots hold and one more, which the run's R takes, so P
+	// waits; the resting-root rows keyed by P are held so that they are read where they stand. The
+	// approval opens R's step, and R stays admitted, waiting for P's own gate (R19). A person's done
+	// on a root of an earlier run frees a slot, whose promotion admits P and starts its architect,
+	// which holds the start task of P's first generation (handoverHold) while the record names R,
+	// admitted, as resting on P; P's architect registers P's gate on the approval, and R plans.
+	state, _ = settled(t, r.d, "answer its state before the cap is lowered", func(api.State) bool { return true })
+	r.cfg.AdmissionCap = len(state.Admission.Active) + 1
+	r.restart()
+	waiting := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorWaiting})
+	held.hold(waiting.parent.Key, record.OutboxKindNotice)
+	r.registerOn(waiting.basisRun)
+	r.pendingRegistered(waiting.basisRun, waiting.ask, true, phase.Admitted)
+	r.approve(waiting.parent.PrimaryArtifactID)
+	settled(t, r.d, "open the spec step of "+waiting.root.Key+" while "+waiting.parent.Key+" waits in the line", func(s api.State) bool {
+		return stepOf(s, waiting.root.Key).Status == api.GatedStepOpenOnBasis && s.Issues[waiting.root.Key].Phase == phase.Admitted &&
+			slices.Contains(s.Admission.Waiting, waiting.parent.Key)
+	})
+	architect := r.architectToken(waiting.parent.Key)
+	launched := r.launches(string(architect))
+	r.handovers.hold(waiting.parent.Key, 1)
+	r.setStatus(approved.root.Key, "done")
+	parentGrant := r.admitted(waiting.parent.Key, launched)
+	started := r.heldStartTask(waiting.parent.Key)
+	r.restsOn(waiting.parent.Key, waiting.root.Key, phase.Admitted)
+	held.release(waiting.parent.Key)
+	r.registerApprovedGate(waiting.parent.Key, waiting.parent.PrimaryArtifactID, waiting.basisVersion, parentGrant)
+	r.openedOnBasis(waiting.root, waiting.parent, 1, waiting.basisVersion)
+	t.Logf("the person's approval of %s, waiting in the line, opened %s; a slot admitted %s, whose architect held its start task %s of generation %d while %s rested on it",
+		waiting.parent.Key, waiting.root.Key, waiting.parent.Key, started.ID, started.Generation, waiting.root.Key)
+}
+
+// closeUnlinking closes key as the person does at the dashboard while issues under it are still
+// open: done with unlink_children through Dispatch's status-change route, which unlinks each open
+// issue under key, at its own status, before the close, so Dispatch's parent rule (R24 of
+// dispatch://INFRA-3320) holds throughout.
+func (r *personHandoverRig) closeUnlinking(key string) {
+	r.t.Helper()
+	if status, body := dispatchAnswerAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/status-change",
+		map[string]any{"status": "done", "unlink_children": true}, asPerson); status != http.StatusOK {
+		r.t.Fatalf("the person's close of %s with unlink_children = %d: %s", key, status, body)
+	}
 }

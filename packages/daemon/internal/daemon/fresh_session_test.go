@@ -62,7 +62,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	// The issue is at work, so it holds the admission slot its work holds: the task half of a
-	// start is claimable only while its issue holds one (workflow.StartOrOwe, record.NeedsSlot).
+	// start is claimable only while its issue holds one (workflow.StartOrOwe, record.KeepsSlot).
 	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
 		t.Fatalf("seed the issue's admission slot: %v", err)
 	}

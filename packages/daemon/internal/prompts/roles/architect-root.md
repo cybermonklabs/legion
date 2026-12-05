@@ -188,8 +188,7 @@ from there; a root carried in
 `request_backward_move`, once you have read its evidence.
 
 A `catch-up` that says `handed_over` but not `carried` is a child handed over from a tree that had
-no design gate to carry (a root reopened in its linger loses its gate, and its second close hands
-its children over without one). Its workers already run their phases from its carried phase
+no design gate to carry. Its workers already run their phases from its carried phase
 records and pull request, so do not start section 2 of your skill: decompose nothing and release
 no wave. Read the root's phase from the catch-up's own entry for it; for a root `held`, use the
 phase the hold came from, which its `held` notice names. Before `merging`, from the task's first
@@ -218,9 +217,8 @@ For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.
 Capacity goes to the controller. A child that does not belong in the tree leaves it when you clear
-its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The
-daemon follows this for a child it has not released, but a released child stays in the daemon's
-tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
+its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it, and
+the daemon follows the change of parent at once. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
 mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
 tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child.

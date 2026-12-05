@@ -169,15 +169,13 @@ var FailureCauses = []FailureCause{
 // the retry every launch has. A death is charged once however often its relaunch is raised
 // (deathLaunchFailureCharged).
 //
-// A relaunch the tree lifecycle refuses (its cleanup reserved) is checked before the charge, so
-// it costs none; one whose process is already stopped is relaunchRefused's. That check is a guard
-// of this site's and no outcome question: it asks whether the tree may launch at all, which no
-// event of the claim's answers. The retry relaunchRefused arms restores the machine's
-// stale-plugin intent (retryHolding), so the kind that retry is recorded under is read off that
-// same intent here (pluginIntent.waitsUnder, relaunchLater). No such intent is on the machine on
-// this path today, since a relaunch after a failure is no relaunch of the stale-plugin lane, so
-// the kind is the launch kind; it is read off the intent rather than written as the launch kind so
-// that the two cannot drift apart.
+// The issue's lifecycle is checked before charging a relaunch, so a refusal costs nothing.
+// A refusal after the process has already stopped goes through relaunchRefused. This guard asks
+// whether the issue allows launches; it does not judge the claim's last outcome. The retry
+// relaunchRefused arms restores the machine's stale-plugin intent (retryHolding), so the retry
+// uses the wake kind for that intent (pluginIntent.waitsUnder, relaunchLater). A relaunch after
+// a failure has no stale-plugin intent, so it uses the launch kind. Reading the kind from the
+// intent keeps the two from drifting apart.
 //
 // o is what failed the process this relaunch replaces, from the caller that saw it. Where the
 // policy charges o, the cause derived from it (failureCause) is recorded on the claim before the
@@ -352,8 +350,8 @@ func (m *Machine) turnOpen() bool {
 // retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
 //
 // Three guards here are not outcome questions, and stay this function's. A
-// relaunch the tree lifecycle refuses is checked before the suspension so the process is kept
-// (checkLaunch): it asks whether the tree may launch at all. A retirement while an operator's
+// relaunch the issue's lifecycle refuses is checked before the suspension so the process is kept
+// (checkLaunch): it asks whether the issue allows launches. A retirement while an operator's
 // suspension is held is that suspension's stop instead, charged nothing (suspendHeld): the
 // operator decided what becomes of the process. And the last retirement fails the claim (fail)
 // rather than relaunching it, which is the budget running out, not an event's charge. A retirement

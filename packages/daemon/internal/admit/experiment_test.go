@@ -27,11 +27,10 @@ var planLength = config.Experiment{
 // observations that follow write what Dispatch says and no answer at all.
 func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
-	admission.UseExperiments(append(declaring(config.ExperimentOn), planLength))
+	admission, source := quietDrawing(t, 1, append(declaring(config.ExperimentOn), planLength))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root = "LEGION-1"
 
 	// A root the daemon holds no record of, handed to Legion in todo: admission records it, and
@@ -51,9 +50,10 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	}
 
 	// A later observation of the recorded root — a rename — records the observation and draws
-	// nothing, not even for an experiment declared since.
+	// nothing, not even for an experiment declared since: a daemon started again under a
+	// configuration that declares one more.
 	before := answers(t, pool, root)
-	admission.UseExperiments(append(declaring(config.ExperimentOn), planLength, config.Experiment{
+	admission, _ = quietDrawing(t, 1, append(declaring(config.ExperimentOn), planLength, config.Experiment{
 		Name: "review-order", Mode: config.ExperimentOn, Unit: config.ExperimentIssue, OnVariant: "oldest",
 		Variants: []config.Variant{{Name: "oldest", Weight: 1}, {Name: "newest", Weight: 1}}}))
 
@@ -75,8 +75,7 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 // read by no draw of a root.
 func TestAdmissionDrawsWithItsEnginesSource(t *testing.T) {
 	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
-	admission.UseExperiments(declaring(config.ExperimentRandom))
+	admission, source := quietDrawing(t, 1, declaring(config.ExperimentRandom))
 	reads := 0
 	source.next = func(uint64) (uint64, error) {
 		reads++
@@ -123,11 +122,10 @@ func TestADrawRecordsThePlanOfItsArm(t *testing.T) {
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			pool := migratedPool(t)
-			admission, source := quietDrawing(t, 1)
-			admission.UseExperiments(append(declaring(""), planningExperiment(tc.mode)))
+			admission, source := quietDrawing(t, 1, append(declaring(""), planningExperiment(tc.mode)))
 			source.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 			const root = "LEGION-1"
 			apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
 				Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)

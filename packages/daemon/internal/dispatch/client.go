@@ -354,10 +354,23 @@ func deref(value *string) string {
 // refuses the write with ISSUE_CHANGED when anything was recorded on the issue since that read,
 // rather than writing over it. Every event moves the sequence, the daemon's own messages among
 // them, so a refusal says only that the read is stale: the caller reads the issue again and decides
-// from what it then shows (the outbox's status row), or answers its own caller so (the routes that
-// write a status for a caller). It returns the issue as Dispatch answers the write: as the write
-// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
-// Dispatch appends that event for every status it is sent, the issue's own status included.
+// from what it then shows (the outbox's status row), or, for a row a route queued at its caller's
+// reading (set_status, release_children, rerun_child), tells that caller of the refusal. It returns
+// the issue as Dispatch answers the write: as the write left it, at the sequence of the event the
+// write made (issue.updated, or issue.closed for done). Dispatch appends that event for every
+// status it is sent, the issue's own status included.
+//
+// On a Legion issue, one that carries the legion label or is under an issue of its own project
+// that carries it, a Dispatch whose DISPATCH_LEGION_STATUS_SCOPE is on takes the daemon's write
+// only on a token that holds the legion-status scope, and answers any other 403
+// LEGION_STATUS_SCOPE_REQUIRED before it writes (refuseLegionStatusWrite and
+// legionStatusScopeRefusal in packages/envoy/internal/dispatch/api/legion_status_scope.go, the
+// first check of refuseIssueWritePlan in parent_status_rule.go). The secrets broker grants that
+// scope only to the token it mints for a BROKER_EXCHANGE_ACCOUNTS entry that names one project
+// and fixes the session legion-daemon:<that project> (isLegionDaemon in
+// packages/envoy/internal/cipher/exchange/exchange.go), so the token that passes proves the
+// session legion-daemon:<PROJECT> (DaemonSession) and holds legion-status. No bearer that
+// dispatch_token_file names holds the scope (model.ScopeLegionStatus).
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
@@ -370,17 +383,40 @@ func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string
 	return response.issue(), nil
 }
 
-// SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
-// writes, or done, which close_root writes — under its key (AcceptanceWrite.Key), sent with
-// refuse_open_foreign_children, so Dispatch refuses it while a child of another project is open
-// under the issue. That refusal is a 409 FOREIGN_CHILD_OPEN *Error whose Issues name each such
-// child with its project and status. Dispatch takes the field beside retro or done alone, and
-// holds the lock every parent write takes across its check and its write, so no child is filed
-// under the issue between the two. The write is fenced on write.Sequence (expected_sequence), as
-// SetStatusAt's is: Dispatch refuses it with ISSUE_CHANGED when anything was recorded on the issue
-// since, so a person's move after that read is never written over. Dispatch's keyed layer settles
-// the request under its key: the error, nil included, reads as a Verdict (VerdictOf), and a
-// 2xx that names no key back is answered as an *Error whose verdict is Unsettled.
+// ChangeStatus writes change.Status on the issue key through POST
+// /api/v1/issues/{key}/status-change, the route that takes the options the PATCH does not
+// (StatusChange), as the daemon's own session, the actor every write of this client carries, and
+// under change.IdempotencyKey. Dispatch writes one issue at a time, each step in a transaction of
+// its own, in an order that keeps each parent's status in line with its children's after every
+// commit, and answers the named issue as the PATCH answers it with an entry for each issue the
+// call changed. Every refusal is an *Error that carries the entries of the steps that committed
+// before it (Error.Changed): 409 ISSUE_CHANGED for a stale ExpectedSequence, read as SetStatusAt's
+// is; 409 PARENT_STATUS_CONFLICT with the issues that hold the rule (Error.Issues); 403
+// LEGION_STATUS_SCOPE_REQUIRED, which a Dispatch whose DISPATCH_LEGION_STATUS_SCOPE is on answers
+// when a step writes a Legion issue's status on a token that does not hold the legion-status
+// scope; and the request key's own answers, 422 KEY_REUSED, 409 KEY_IN_FLIGHT and 409
+// KEY_COMMITTED. Dispatch judges the scope over the whole plan before the first step
+// (planStatusChangeUnderLocks in packages/envoy/internal/dispatch/api/status_change.go), and again
+// at each step (writeIssue in issue_patch.go), by SetStatus's rule: the token that passes proves
+// the session legion-daemon:<PROJECT> and holds legion-status. A dry run is refused the same way.
+// A Dispatch older than the route answers its router's 404 (NoRoute).
+func (c *HTTPClient) ChangeStatus(ctx context.Context, key string, change StatusChange) (StatusChangeResult, error) {
+	var response statusChangeResponse
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/status-change", change.IdempotencyKey, statusChangeWrite{
+		Status:           change.Status,
+		ExpectedSequence: change.ExpectedSequence,
+		IncludeChildren:  change.IncludeChildren,
+		UnlinkChildren:   change.UnlinkChildren,
+		IncludeParent:    change.IncludeParent,
+		DryRun:           change.DryRun,
+		Actor:            c.actor(key),
+	}, &response); err != nil {
+		return StatusChangeResult{}, err
+	}
+	return StatusChangeResult{Issue: response.Issue.issue(), Changed: statusChangeEntries(response.Changed)}, nil
+}
+
+// SetAcceptanceStatus uses a keyed PATCH and fences the write on the issue's sequence.
 func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
 	var response issueResponse
 	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
@@ -476,9 +512,18 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 // session) pairs appends quiet issue.role_holders_changed; a publication of the same pairs appends
 // no event and notifies nobody. The list is always sent, empty for an issue where no session holds
 // a role: Dispatch refuses a body that names no list, and the empty list is the publication that
-// removes every holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
-// ISSUE_NOT_FOUND for an issue it does not know; a Dispatch older than the route answers its
-// router's 404 (NoRoute), which the outbox's row waits on until the server release that has it.
+// removes every holder. Dispatch answers two 403s to a token it does not take as the daemon's own
+// (putIssueRoleHolders in packages/envoy/internal/dispatch/api/issue_role_holders.go). With
+// DISPATCH_LEGION_STATUS_SCOPE on, it takes the write only on a token that proves the session
+// legion-daemon:<PROJECT> of the issue's project and holds the legion-status scope, the token the
+// secrets broker mints for a BROKER_EXCHANGE_ACCOUNTS entry that names PROJECT and fixes that
+// session, and answers every other 403 ROLE_HOLDER_FORBIDDEN; with the setting off, it answers 403
+// ROLE_HOLDER_FORBIDDEN to a write whose actor is not a Legion daemon's session. Both come before
+// the checks of the body and the read of the issue. On a project whose proven_sessions is on, it
+// answers 403 ROLE_HOLDER_NOT_PROVEN to a token that does not prove that session, after those.
+// Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404 ISSUE_NOT_FOUND for
+// an issue it does not know; a Dispatch older than the route answers its router's 404 (NoRoute),
+// which the outbox's row waits on until the server release that has it.
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
 	if holders == nil {
 		holders = []RoleHolder{}
@@ -1080,10 +1125,8 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }
 
-// requestKeyed is request under key (IdempotencyKeyHeader), "" for none. A keyed answer's *Error
-// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
-// that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
-// not decoded.
+// requestKeyed sends the request under key, or with no key if it is empty. A keyed answer names its
+// key back, a 2xx among them, or it is no answer of the keyed layer (callKeyed).
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	payload, err := c.callKeyed(ctx, method, path, key, body)
 	if err != nil {
@@ -1153,6 +1196,9 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
+		if seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After"))); err == nil && seconds > 0 {
+			refusal.RetryAfter = time.Duration(seconds) * time.Second
+		}
 		return payload, refusal
 	}
 	if key != "" && !echoed {
@@ -1193,14 +1239,13 @@ func transportFailure(err error) error {
 }
 
 // DaemonSession is the session of the Legion daemon of the project it is given,
-// legion-daemon:<PROJECT>, PROJECT being key up to its first "-": a project key is its own project.
-// Every write of a client made with no option names the session of the key it is on, which is how
-// the daemon writes with dispatch_token_broker off. Under dispatch_token_broker the daemon makes its
-// client WritesAs the session of its own project, the one its broker token proves, and every write
-// names that session instead.
+// legion-daemon:<PROJECT>, PROJECT being key up to its first "-" (claim.KeyProject): a project key
+// is its own project. Every write of a client made with no option names the session of the key it
+// is on, which is how the daemon writes with dispatch_token_broker off. Under
+// dispatch_token_broker the daemon makes its client WritesAs the session of its own project, the
+// one its broker token proves, and every write names that session instead.
 func DaemonSession(key string) string {
-	project, _, _ := strings.Cut(key, "-")
-	return "legion-daemon:" + project
+	return "legion-daemon:" + claim.KeyProject(key)
 }
 
 func (c *HTTPClient) actor(key string) actor {
@@ -1223,29 +1268,30 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		response.Error = statusText
 	}
 	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
-	// Only the issues of the two refusals of an acceptance write are read: another refusal's list
-	// has a shape of its own. A list that does not decode leaves Issues empty, and the code and the
-	// message stand.
-	if len(response.Issues) == 0 {
-		return refusal
+	var members struct {
+		Changed []statusChangeEntryResponse `json:"changed"`
+	}
+	if json.Unmarshal(payload, &members) == nil {
+		refusal.Changed = statusChangeEntries(members.Changed)
 	}
 	switch response.Code {
 	case ForeignChildOpen:
-		_ = json.Unmarshal(response.Issues, &refusal.Issues)
-	case ParentStatusConflict:
+		var children []ForeignChild
+		if json.Unmarshal(response.Issues, &children) == nil {
+			refusal.ForeignChildren = children
+		}
+	case parentStatusConflictCode:
 		var holding []struct {
 			Key      string `json:"key"`
 			Status   string `json:"status"`
 			Relation string `json:"relation"`
 		}
-		if json.Unmarshal(response.Issues, &holding) != nil {
-			return refusal
-		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
-		for _, issue := range holding {
-			if issue.Relation == "child" {
-				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
+		if json.Unmarshal(response.Issues, &holding) == nil {
+			for _, issue := range holding {
+				refusal.Issues = append(refusal.Issues, ConflictIssue{Key: issue.Key, Status: issue.Status})
+				if issue.Relation == "child" {
+					refusal.ForeignChildren = append(refusal.ForeignChildren, ForeignChild{Key: issue.Key, Project: claim.KeyProject(issue.Key), Status: issue.Status})
+				}
 			}
 		}
 	}

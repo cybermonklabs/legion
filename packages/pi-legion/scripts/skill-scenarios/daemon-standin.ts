@@ -37,8 +37,9 @@
  * <answer>` with that version as C2's plan request, in the stand-in's own environment, so the
  * entry finds the binaries its RIG_TEXTS_BIN names. It answers the entry's answer, its status and
  * its body. Before it reads a block it refuses what the label's route refuses before it reads one
- * (`api/plan.go`, planOwner and documentOfIssue): 403 `ISSUE_OUTSIDE_TREE` for an issue outside the
- * claim's tree (the claim's issue, and each issue of `--issues` in its tree), and 404
+ * (`api/plan.go`, planOwner and documentOfIssue): 403 `ISSUE_NOT_OWNED` for an issue that is
+ * neither the claim's issue nor under it on its Dispatch chain (the claim's issue, and each issue
+ * of `--issues` under it), and 404
  * `ARTIFACT_NOT_ON_ISSUE` for a document Dispatch does not hold, holds on no issue, or holds on
  * another issue than the request's. Neither runs the entry. An entry that exits non-zero is
  * answered 500, naming its exit and the last line of its stderr; so is an entry that leaves no
@@ -132,7 +133,8 @@ function refuse(message: string): never {
 const words = Bun.argv.slice(2);
 const firstOption = words.findIndex((word) => word.startsWith("--"));
 const positional = firstOption < 0 ? words : words.slice(0, firstOption);
-const [portArg, logFile, bootTokenFile, project, ...claimArgs] = positional;
+const [portArg, logFile, bootTokenFile, projectArg, ...claimArgs] = positional;
+const project = projectArg ?? refuse(USAGE);
 const controller = claimArgs.length === 1 && claimArgs[0] === "controller";
 if (!controller && claimArgs.length !== 4 && claimArgs.length !== 5) refuse(USAGE);
 const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = controller
@@ -419,6 +421,20 @@ function resolveGrant(grantId: string): Response | undefined {
   const grant = grants.get(grantId);
   if (!grant || grant.expiresAt <= Date.now()) return forbidden("Invalid or expired grant");
   return undefined;
+}
+
+/** register_plan's refusal of key, 403 `ISSUE_NOT_OWNED`, for an issue outside the claim's tree,
+ * and nothing for one in it. The words are the daemon's (`intake.CallRefusal`): the call, the key,
+ * the caller's issue and claim token, and the architect that acts on key, that of its gate root,
+ * which is the tree the world gives key, or key itself for an issue the world does not hold. */
+function notOwned(key: string): Response | undefined {
+  if (TREE_ISSUES.has(key)) return undefined;
+  const owner = WORLD.find((each) => each.key === key)?.tree ?? key;
+  return failure(
+    403,
+    "ISSUE_NOT_OWNED",
+    `register_plan of ${key} is refused: on its Dispatch chain ${key} is neither the issue of the architect of ${issue} (${ROLE_TOKEN}) nor under it in Legion's work; the architect of ${owner} (${roleToken(project, owner, "architect")}) acts on it`
+  );
 }
 
 /** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as the stand-in
@@ -774,16 +790,9 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
         LegionPlanRegisterRequest.safeParse(body)
       );
       if ("refusal" in parsed) return { response: parsed.refusal };
-      // The route's order: the grant, the issue's tree (planOwner), then the document's issue.
-      const refused =
-        resolveGrant(parsed.data.grantId) ??
-        (TREE_ISSUES.has(parsed.data.issue)
-          ? undefined
-          : failure(
-              403,
-              "ISSUE_OUTSIDE_TREE",
-              `${parsed.data.issue} is outside the architect tree ${TREE}`
-            ));
+      // The route's order: the grant, the issue's place on its Dispatch chain (planOwner), then
+      // the document's issue.
+      const refused = resolveGrant(parsed.data.grantId) ?? notOwned(parsed.data.issue);
       return { response: refused ?? (await planCheck(parsed.data)), logged: parsed.data };
     }
     default: {

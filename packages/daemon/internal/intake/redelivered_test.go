@@ -281,13 +281,9 @@ func redeliveredPullRequestOpened() []byte {
 	})
 }
 
-// seedRedeliveredIssue records the issue implementing, slotted, with its Dispatch mirror row and
-// its tree's lifecycle open under the workflow. The lifecycle row is what says a tree runs: an
-// issue of a tree whose lifecycle is not open belongs to no live tree, so the admission pass
-// takes its slot and then takes the root out of the workflow (admit's unslotted). No daemon
-// writes a root into a worker phase without the row — admission opens it when it promotes the
-// root — and a pre-release store, the one place that shape ever stood, gets the row from the
-// migration that introduced this rule, so a fixture seeding a running tree writes it itself.
+// seedRedeliveredIssue records the issue implementing, slotted, with its Dispatch mirror row, its
+// implementer's claim at work and its tree's lifecycle open under the workflow, as the promotion
+// that started it leaves that row, though no decision reads it.
 func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()

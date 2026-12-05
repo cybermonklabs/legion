@@ -120,6 +120,15 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 	return r
 }
 
+// claimStore writes final credits against the current Dispatch gate, as the daemon does.
+func (r *newsReconcileRig) claimStore() *store.Store {
+	r.t.Helper()
+	st := outboxTreeStore(r.t, r.pool)
+	answers := &workflowRuntime{dispatchProject: "LEGION", records: r.records}
+	st.ReadGateRootsWith(answers.gateRootsOf)
+	return st
+}
+
 func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(_ context.Context, tx pgx.Tx) error { return write(tx) }); err != nil {
@@ -127,8 +136,25 @@ func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 	}
 }
 
+// treeMembers is the root architect's summary of the rig's tree as tx finds the record, read as a
+// send reads it for the root's own architect (readNewsAtSend): the root's record and one reading of
+// the Dispatch chains named from it, over which the summary names every member and its holder
+// (newsClaims, readTreeMembers).
+func (r *newsReconcileRig) treeMembers(tx pgx.Tx) ([]memberDraft, error) {
+	root, err := r.records.Issue(r.ctx, tx, reconcileRoot)
+	if err != nil {
+		return nil, err
+	}
+	chains, err := record.ReadChains(r.ctx, tx, r.records, root.Project, []string{root.Key})
+	if err != nil {
+		return nil, err
+	}
+	return readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, chains))
+}
+
 // member records key in the tree in phase at, the tree's root when it is reconcileRoot, the child
-// of parent otherwise.
+// of parent otherwise, with its row of the copy of Dispatch's issues (putChainIssue): the tree is
+// the gate root's on the Dispatch chain (record.Chains.GateTree), which the news reads.
 func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Issue {
 	r.t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -136,7 +162,7 @@ func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Iss
 	if key != reconcileRoot {
 		issue.Parent = &parent
 	}
-	putOutboxIssue(r.t, r.pool, r.records, issue)
+	putChainIssue(r.t, r.pool, r.records, issue)
 	return issue
 }
 
@@ -198,12 +224,13 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 }
 
 // machine is the claim of issue's role as its machine holds it: in state, suspended by by, and
-// given entry given, with a session to resume.
+// given entry given, with a session to resume, carrying what its start read on the Dispatch chain
+// (startMarked).
 func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
-		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
-		SuspendedBy: by, GivenEntry: given}, "")
+	machine, _, err := r.sup.Create(r.ctx, startMarked(r.t, r.pool, r.records, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion",
+		Tree: reconcileRoot, Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
+		SuspendedBy: by, GivenEntry: given}), "")
 	if err != nil {
 		r.t.Fatalf("create the %s claim of %s: %v", role, issue, err)
 	}
@@ -270,7 +297,7 @@ func (r *newsReconcileRig) recordOf(issue string, audience record.DesignAudience
 	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		rows, err = r.records.TreeTold(r.ctx, tx, reconcileRoot)
+		rows, err = r.records.TreeTold(r.ctx, tx, reconcileRoot, []string{issue})
 		return err
 	})
 	return record.ToldRow(rows, issue, audience, agent)
@@ -336,7 +363,14 @@ func pendingNews(t *testing.T, machine *supervise.Machine) (string, record.Deliv
 
 // heldItem is the news of the spec from version from to version 5 to issue's holder.
 func heldItem(issue string, from int) record.DeliveryNewsItem {
-	return newsItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
+	return reconcileItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
+}
+
+// reconcileItem is newsItem rendered under the reconcile rig's gate root, reconcileRoot.
+func reconcileItem(issue string, audience record.DesignAudience, step record.DesignStep, artifact string, from, to int) record.DeliveryNewsItem {
+	item := newsItem(issue, audience, step, artifact, from, to)
+	item.Root = reconcileRoot
+	return item
 }
 
 // The reconcile reads each pair of versions it needs once, whoever is owed it: two members that

@@ -79,7 +79,8 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.ControllerTick{})
 		readsQueued(t, rig, 1)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		// The child is done by then: one in icebox would still hold the close (childHoldsClose).
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 

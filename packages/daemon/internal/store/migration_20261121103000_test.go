@@ -66,7 +66,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			record.ControllerNotice{Kind: record.TickNotice},
 			record.ControllerNotice{Kind: record.TodoNotice},
 		} {
-			row, err := record.NewOutboxRow("ACME", notice, at)
+			row, err := record.NewOutboxRow("ACME", record.Fenced(notice, record.FirstFence), at)
 			if err != nil {
 				return err
 			}

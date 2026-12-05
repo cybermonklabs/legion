@@ -113,17 +113,10 @@ func (r SlotRule) PhaseKeepsSlot(at phase.Phase) bool {
 }
 
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
-// daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, in a
-// phase r keeps a slot in.
+// daemon's own: issue is in Legion's work (InLegionsWork) and stands, as StandsAt reads it,
+// in a phase r keeps a slot in.
 func (r SlotRule) KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && r.PhaseKeepsSlot(StandsAt(issue))
-}
-
-// NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's
-// NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
-// it keeps a slot where it stands (KeepsSlot).
-func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+	return InLegionsWork(issue) && r.PhaseKeepsSlot(StandsAt(issue))
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue

@@ -167,6 +167,9 @@ func (d *postingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issu
 func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, errors.New("postingDispatch takes no status")
 }
+func (d *postingDispatch) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
+	return dispatch.StatusChangeResult{}, errors.New("postingDispatch takes no status change")
+}
 func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
@@ -264,6 +267,9 @@ func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status stri
 	d.status = status
 	d.landed = append(d.landed, status)
 	return dispatch.Issue{}, nil
+}
+func (d *laneBoard) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
+	return dispatch.StatusChangeResult{}, errors.New("laneBoard takes no status change")
 }
 func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)

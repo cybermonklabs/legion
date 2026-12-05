@@ -19,7 +19,7 @@ const freshLead = "LEGION-208 is yours and its tree is open at generation 2, hol
 
 // The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
-	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
+	"holding an admission slot. Its new run cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
 
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
@@ -34,7 +34,7 @@ const (
 	carriedOwnClosing    = " That phase is your own, so the daemon starts no worker for it."
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
 	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
-		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
+		"verifying, where it waits for its checks and the issues beneath it before the daemon closes it."
 	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
 		"This merge closes nothing and moves no phase, so the root stays in merging. " +
 		"A person closes the root issue. `close_root` refuses it once its phase has started."
@@ -101,8 +101,8 @@ func childDecision() record.KeptDecisions {
 // are all pinned. Each ends in a closing sentence of its own, and every clause of it holds of the
 // root it is sent to: no root but a fresh tree's is told that nothing else starts it and no
 // message is coming, since a carried root's phase worker, an open gate's first phase, a person's
-// review of a registered step and the re-admitted members of a tree that ran each start something
-// or bring a message.
+// review of a registered step and the members of a tree that ran, each going on by its own status,
+// each start something or bring a message.
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria}
@@ -243,7 +243,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
 		},
 		{
-			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
+			name:  "a tree at a new run while a member of it runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
 		},
@@ -382,9 +382,9 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // root at admitted whose architect claim served the root's own generation and no phase entry, and
 // whose run never stood in a phase of its own, is a tree nobody has architected, since a task of
 // this run and of no entry, a wake's, says nothing of an earlier run; a claim that served a phase
-// entry ran the tree before whatever run it served, which is the claim the upgrade leaves a
-// re-admitted tree of the release before (served entry 1, no run) and a claim that served a wake's
-// task of the root's own generation after an entry of an earlier one; a root re-admitted while a
+// entry ran the tree before whatever run it served, which is the claim the upgrade leaves a tree
+// of the release before at its new run (served entry 1, no run) and a claim that served a wake's
+// task of the root's own generation after an entry of an earlier one; a root at a new run while a
 // member of its tree runs ran at an earlier generation though its claim served nothing, and the
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
 // member makes false; a root a hand-over carried in past admitted takes the carried shape
@@ -432,7 +432,7 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			label: ArchitectReadmittedLabel,
 		},
 		{
-			name:  "a root re-admitted while a member of its tree runs, whose architect claim served nothing",
+			name:  "a root at a new run while a member of its tree runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			label: ArchitectReadmittedLabel,
 			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", freshClosing},
@@ -521,10 +521,10 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 // The fourth rule reads what the tree's architect claim served, never the claim's launch count.
 // The claim is kept from one run to the next, and its generation (claims.generation) counts its
 // launches, so it can stand above the root's generation after relaunches in an earlier run, or
-// below it where the claim was never relaunched, whatever the tree has run. Each case is a root
-// re-admitted at generation 3, at admitted with no design gate row and no run of its own phase,
+// below it where the claim was never relaunched, whatever the tree has run. Each case is a root at
+// a new run at generation 3, at admitted with no design gate row and no run of its own phase,
 // read from the record through ArchitectStartOf, which reads the claim's serving_generation and
-// served_entry (record.Store.ArchitectServed):
+// served_entry (record.Store.ArchitectServedOf):
 //   - a claim that launched five times and last served generation 2 ran the tree at an earlier
 //     generation, so the task is of the fourth rule's shape;
 //   - a claim that served nothing took no task of any run, so the tree is one nobody has
@@ -586,7 +586,7 @@ func TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches(t *testi
 }
 
 // Whether a member of the tree runs is read from the record (ArchitectStartOf, through
-// record.Store.TreeMembersRun): an issue of the root's tree other than the root, standing past
+// record.Store.MembersRunOf): an issue of the root's tree other than the root, standing past
 // phase.Admitted in the workflow. Each case is the root of architectEntryRoot at admitted, at
 // generation 2, whose architect claim served nothing, beside one other issue:
 //   - a child in planning, in the workflow, runs, so the tree ran at an earlier generation;
@@ -647,9 +647,9 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 }
 
 // A root a hand-over carried into merging whose pull request has already merged stands in a phase
-// the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
-// (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
-// starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
+// the merge itself ended (PhaseFinished), so the promotion that starts it starts no merger
+// (StartCarriedRun), and its architect's task says so rather than that the daemon starts that
+// phase's worker. The reader reads it from the record (ArchitectStartOf), over the
 // same pull request the promotion reads. A pull request that merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
 // root: it closes nothing and moves no phase (merged, transition), so the task names the base it
@@ -674,10 +674,8 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			pool := migratedPool(t)
 			root := architectEntryRoot()
 			root.Phase, root.Generation, root.Status = phase.Merging, 2, "retro"
+			root.CarriedGeneration = root.Generation
 			seedIssue(t, pool, root)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
-			})
 			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
 			if tc.stacked {
@@ -712,13 +710,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 }
 
 // What a carried root's task says of the phase it stands in and of its design gate, read from the
-// record (ArchitectStartOf). The hand-over row names the issue, its generation and whether a gate
-// came with it, and no phase, so it does not say whether the root still stands in the phase that
+// record (ArchitectStartOf). The issue's own carried facts name its generation and whether a gate
+// came with it, and no phase, so they do not say whether the root still stands in the phase that
 // came with it: the task names the phase it stands in now and the run the hand-over carried it
 // into, which holds of a root still in its carried phase and of one that has moved on in that
-// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with none, and a task that said a gate came with it would be false of it.
+// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the issue's own
+// (record.Issue.CarriedGate): a child the release before handed over from a tree whose root was
+// reopened in its linger came with none, and a task that said a gate came with it would be false of it.
 func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -748,11 +746,8 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			pool := migratedPool(t)
 			root := architectEntryRoot()
 			root.Phase, root.Generation = tc.stands, 2
+			root.CarriedGeneration, root.CarriedGate = root.Generation, tc.gateCarried
 			seedIssue(t, pool, root)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key,
-					Generation: root.Generation, GateCarried: tc.gateCarried})
-			})
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var err error

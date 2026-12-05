@@ -150,22 +150,25 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 }
 
 // The control of the project refusal: a controller's set_status on an issue of the daemon's own
-// project, at the sequence of a current reading, writes Dispatch at that sequence, and the record
-// takes the write in the same request: the running child is parked at the write's own sequence
-// before the route answers.
-func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
+// project, at the sequence of a current reading, queues the write at that sequence, and the record
+// counts the write in the same request: the running child is parked (status backlog) before the
+// route answers, and Dispatch takes the write when its row runs.
+func TestSetStatusOnTheGrantsOwnProjectQueuesTheWriteAndCountsIt(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": h.controllerSession(), "issue": statusChild, "status": "backlog", "expectedSequence": 4,
 	}, nil)
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("set_status = %d %s, want 200 {}", recorder.Code, recorder.Body)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if want := []statusWrite{{issue: statusChild, status: "backlog", seq: 4}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
+	if queued := queuedWrite(t, h, recorder, statusChild, "backlog"); queued.ObservedSeq != 4 || queued.Call != "set_status" {
+		t.Errorf("the queued row = %+v, want set_status's backlog fenced at 4", queued)
 	}
-	if got := recordedChild(t, h, statusChild); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != 5 {
-		t.Errorf("the child's record once set_status answered = %#v, want it parked (phase done, status backlog) at its write's sequence 5", got)
+	if len(statuses.writes) != 0 {
+		t.Errorf("Dispatch took the writes %#v in the request, want none", statuses.writes)
+	}
+	if got := recordedChild(t, h, statusChild); got == nil || got.Status != "backlog" {
+		t.Errorf("the child's record once set_status answered = %#v, want it parked at status backlog", got)
 	}
 }
 

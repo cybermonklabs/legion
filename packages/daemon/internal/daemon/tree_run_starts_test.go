@@ -18,9 +18,9 @@ import (
 // serves a generation other than the one the issue's record holds for it (the outbox's supervise).
 const fenceDropLine = "outbox supervise row serves an earlier generation; finished without acting"
 
-// nextChange raises the root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutIssue writes a record of the same tree with the tree_generation the store
-// holds. The root's architect runs on that run (record.Issue.ArchitectGeneration).
+// nextChange raises the gate holder's own generation as its next change does, and leaves its
+// gate run where it stands. The root's architect runs on that run
+// (record.Issue.ArchitectGeneration).
 func (r *mainPathRig) nextChange() record.Issue {
 	r.t.Helper()
 	before := r.issue()
@@ -52,27 +52,27 @@ func (r *mainPathRig) newestArchitectStart() entryStartRow {
 	return starts[len(starts)-1]
 }
 
-// assertBackOnTheTreesRun holds the root architect's claim to what start, the newest start of it,
-// was queued to do: bring the claim back from its release, holding task where task is not empty.
-// The fence finishes a root architect's start of any generation but its tree's run without
-// acting, and the claim then stays released.
+// assertBackOnTheTreesRun holds the gate holder's architect claim to what start, the newest start
+// of it, was queued to do: bring the claim back from its release, holding task where task is not
+// empty. The fence finishes a gate holder's architect start of any generation but its gate run
+// without acting, and the claim then stays released.
 func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStartRow, root record.Issue, what, task string) {
 	r.t.Helper()
 	held := r.machine().Claim()
 	dropped := count(logs, fenceDropLine)
 	if held.Released() || dropped != 0 || (task != "" && (held.Pending == nil || held.Pending.Task != task)) {
-		r.t.Fatalf("%s serves generation %d. The root stands at generation %d, and its architect runs on the tree's run %d. "+
-			"The fence finished %d starts without acting, and the architect is %s by %q holding %#v. Want it back on the tree's run",
+		r.t.Fatalf("%s serves generation %d. The root stands at generation %d, and its architect runs on the gate run %d. "+
+			"The fence finished %d starts without acting, and the architect is %s by %q holding %#v. Want it back on the gate run",
 			what, start.request.Generation, root.Generation, root.ArchitectGeneration(), dropped, held.State, held.SuspendedBy, held.Pending)
 	}
 }
 
-// A root's next change raises the root's own generation and leaves its tree's run, which its
+// A gate holder's next change raises its own generation and leaves its gate run, which its
 // architect runs on (record.Issue.ArchitectGeneration), and the supervise fence holds every start
 // of that architect to that run. So a wake of the architect's released pod after the change queues
-// its start on the tree's run (workflow's wakeRow), and the start brings the architect back with
-// the wake's task. A start of the root's own generation is finished without acting, with the wake
-// already taken, and the architect stays released.
+// its start on the gate run, and the start brings the architect back with the wake's task. A
+// start of the root's own generation is finished without acting, with the wake already taken,
+// and the architect stays released.
 func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -93,10 +93,10 @@ func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *tes
 }
 
 // The resume a cancelled idle release queues for each claim it had suspended (the outbox's
-// releaseResume, store.CancelIssueRelease) is a start of that role. For a root's architect after
-// the root's next change, it is a start on the tree's run, so it brings the architect back. A
-// resume of the root's own generation is finished without acting, the release's mark is already
-// gone, and the architect stays released until a wake.
+// releaseResume, store.CancelIssueRelease) is a start of that role. For a gate holder's architect
+// after its next change, it is a start on the gate run, so it brings the architect back. A resume
+// of the root's own generation is finished without acting, the release's mark is already gone,
+// and the architect stays released until a wake.
 func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -125,11 +125,13 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	r.assertBackOnTheTreesRun(logs, start, root, "The resume of the cancelled release", "")
 }
 
-// nextChange raises the root's own generation as its next change does, and leaves its tree's run,
-// which its architect runs on (record.Issue.ArchitectGeneration). It returns the root as the store
-// reads it back.
+// nextChange raises the gate holder's own generation as its next change does, and leaves its gate
+// run, which its architect runs on (record.Issue.ArchitectGeneration). It returns the root as the
+// store reads it back.
 func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
 	r.t.Helper()
+	root.HoldsGate = true
+	root.TreeGeneration = root.Generation
 	run := root.ArchitectGeneration()
 	root.Generation++
 	putOutboxIssue(r.t, r.pool, r.records, root)
@@ -169,8 +171,8 @@ func startsAt(starts []entryStartRow) []string {
 	return named
 }
 
-// The reconcile of a tree's news tells the root's architect its summary by a news-only start
-// (the outbox's settleNews). After the root's next change that start serves the tree's run, which
+// The reconcile of a gate's news tells its root's architect its summary by a news-only start
+// (the outbox's settleNews). After the root's next change that start serves the gate run, which
 // the architect runs on, so the fence lets it through and it gives the architect its summary. A
 // start of the root's own generation is finished without acting, and the summary stays owed while
 // a later reconcile queues the same start again.
@@ -195,7 +197,7 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	}
 	machine.Wait()
 	if pending, dropped := machine.Claim().Pending, count(logs, fenceDropLine); pending == nil || dropped != 0 {
-		t.Fatalf("The root architect's news-only start serves generation %d. The root stands at generation %d, and its architect runs on the tree's run %d. "+
+		t.Fatalf("The root architect's news-only start serves generation %d. The root stands at generation %d, and its architect runs on the gate run %d. "+
 			"The fence finished %d starts without acting, and the architect holds %#v. Want the start to give it its summary",
 			starts[0].request.Generation, root.Generation, root.ArchitectGeneration(), dropped, pending)
 	}
@@ -206,9 +208,9 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 
 // The reconcile queues a claim's news-only start only where none is queued for it already
 // (newsStartQueued), and it reads that from the claim's run (readOwedHolders, record.Store.RoleRuns).
-// The run of a root's architect is the tree's run, which the root's next change leaves. So a
-// news-only start the architect was queued on that run, still waiting, is the architect's one start
-// after the change, and the reconcile queues no second one beside it.
+// The run of a gate holder's architect is the gate run, which its next change leaves. So a
+// news-only start the architect was queued on that run, still waiting, is the architect's one
+// start after the change, and the reconcile queues no second one beside it.
 func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -227,7 +229,7 @@ func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRoot
 		t.Fatalf("reconcile the tree's news: %v", err)
 	}
 	if starts := r.newsStarts(); len(starts) != 1 {
-		t.Fatalf("the news-only starts after the reconcile = %v. Want only the one already queued on the tree's run %d. "+
+		t.Fatalf("the news-only starts after the reconcile = %v. Want only the one already queued on the gate run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
 			startsAt(starts), root.ArchitectGeneration(), root.Generation)
 	}

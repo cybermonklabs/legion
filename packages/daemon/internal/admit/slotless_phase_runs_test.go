@@ -271,7 +271,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	})
 }
 
-// A return from accepting to reviewing is work in a phase that keeps a row (record.PhaseKeepsSlot):
+// A return from accepting to reviewing is work in a phase that keeps a row (record.SlotRule.PhaseKeepsSlot):
 // the review's outcome can send the change back to be written again. So the architect's move back
 // of an issue that holds no row in accepting writes the reviewer's start marked for a row, and
 // with the cap full that start stays unclaimable and the issue waits in the line. The row the cap
@@ -336,7 +336,7 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 			why: "an issue at work that holds no row waits in the line for one, and a repair that started its worker would put it to work on a row the cap never gave"},
 	}
 	for _, row := range rows {
-		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
+		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1)
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
 		// task of the entry its phases row names, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)

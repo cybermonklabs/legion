@@ -10,12 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// The tree lifecycle (internal/treelifecycle) is the store's barrier between a tree's runnable
-// work and its cleanup, under every runtime. A claim is bound to its tree's open epoch when it is
+// The issue lifecycle (internal/treelifecycle) is the store's barrier between an issue's runnable
+// work and its cleanup, under every runtime. A claim is bound to its issue's open epoch when it is
 // admitted (Store.AdmitClaim) and every launch rechecks that binding (Store.CheckLaunch) before it
 // persists StateLaunching or calls the runtime. A reserved cleanup answers either with
 // treelifecycle.ErrCleanupReserved, a wait that charges no budget and changes nothing but a claim
@@ -72,9 +71,11 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-// revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
-// launching. In-lifetime recovery only rechecks the bound epoch (checkLaunch), so an old launch
-// cannot cross a cleanup confirmation into a later admission. request names the decision that
+// revive binds an explicitly spawned, resumed or retried claim to its issue's open lifecycle
+// epoch before launching. A claim a stop suspended and a return starts again binds the epoch
+// the return's promotion opened, not the one it bound before its stop. In-lifetime recovery only
+// rechecks the bound epoch (checkLaunch), so an old launch cannot cross a cleanup confirmation
+// into a later admission. request names the decision that
 // brings the claim back, for a refusal and the line. exempt is whether the request that asked for
 // it is one the wake pacing never makes wait (exemptWake); every caller reads it from its own
 // event, so a request that carries no such field is paced. place is the place the request's
@@ -115,7 +116,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // The admission writes the claim as memory holds it, normalized as every claim write is
 // (stored), so one that lands is the repair of any claim write the machine owed
 // (settleOwedWrite), unless a pause's stop is owed, which only its own transaction records
-// (putStops). Its failure is put to the rule (writeFailed), but for the tree lifecycle's own
+// (putStops). Its failure is put to the rule (writeFailed), but for the issue lifecycle's own
 // answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
 // missing among them, or one whose cleanup is confirmed is returned as it is, the claim left
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
@@ -177,7 +178,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
+	m.claim.TreeEpoch, m.claim.IssueEpoch, m.claim.Start = bound.TreeEpoch, bound.IssueEpoch, start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -216,7 +217,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 // admission reaches no store before until, the window's end, and a launch with no admission starts
 // nothing, so the revive is made again then, as the request asked it (request, exempt, admitted),
 // over the claim as the request found it: the state is put back first, so the admission writes what
-// the request's own would have written, and one the tree lifecycle refuses leaves the claim exactly
+// the request's own would have written, and one the issue lifecycle refuses leaves the claim exactly
 // as it was (revive). Whether the session is another agent's is judged again then, over the claim
 // the window's end finds, as the request's own revive judges it. Until then the claim waits
 // launching with no process (relaunchLater), as a launch whose launching write the window held
@@ -260,9 +261,8 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 	})
 }
 
-// checkLaunch is the lifecycle recheck every launch makes first: a claim whose tree cleanup is
-// reserved, or whose bound epoch is no longer the open one, starts nothing and changes nothing, so
-// a relaunch refused here charges no budget.
+// checkLaunch rechecks the claim's issue lifecycle before every launch. A claim starts nothing and
+// charges no launch budget if the issue's cleanup is reserved or its bound epoch is no longer open.
 func (m *Machine) checkLaunch(ctx context.Context) error {
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
@@ -338,8 +338,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // stop already ended the process (the registration deadline and a prompt retirement check before
 // they stop, so the check failed while the stop waited out its grace), or a launch whose write
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
-// it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
-// retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
+// it. A reserved issue cleanup suspends the claim for the daemon, keeping its session while
+// cleanup finishes. Any other failure, such as a store that did not answer, ends nothing:
 // the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
@@ -495,37 +495,59 @@ func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	return relaunch.retry(ctx)
 }
 
-// RunsNothing is whether the claim is in a state with no process of its own (RunsNothingStates):
-// only such a claim may move to another tree.
+// RunsNothing is whether the claim is in a state with no process of its own (RunsNothingStates).
 func (c Claim) RunsNothing() bool { return slices.Contains(runsNothing, c.State) }
 
 // Gone is whether the claim is suspended, failed or retired (GoneStates): its process has been
 // let go, so a project's pause has nothing of it to stop.
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
-// Retree re-points a claim to tree, the tree its issue belongs to now: a child of a closed tree
-// re-admitted as a root of its own keeps its roles' claims, which still name the tree it left. The
-// claim drops its old tree's epoch, so its next start binds the new tree's lifecycle and launches
-// in the new tree's resources, and keeps its session: the session is the issue's, on the host under
-// tmux, and under a sandbox in the runtime's session database (runtime.kubernetes.session_store
-// postgres), which every tree's pods read, so it resumes in the new tree while the old tree
-// lingers, whatever the old tree's cleanup takes. Only a claim that runs nothing is re-pointed; one
-// whose process still runs in the old tree is a wait (wait.ErrWaiting): the new tree's start
-// suspends it first, keeping its session, and waits for that suspension to land (the daemon's
-// outbox, stopElsewhere).
-func (m *Machine) Retree(ctx context.Context, tree string) error {
+// MarkLaunch records on a claim with no process of its own (Claim.RunsNothing) what the Dispatch
+// chain reads of its issue when the claim is started, for the launch that start makes: tree, the
+// issue's gate root (record.Chains.StateTree), which the launch carries as its spawn spec's Tree,
+// so as the role's LEGION_TREE and the pod label of a pod that launch makes (Claim.LaunchTree,
+// decision 13 of dispatch://INFRA-4730), and holds, whether the issue holds its own design gate
+// (Claim.HoldsGate, record.Chains.HoldsOwnGate). The daemon's outbox marks at each start on a
+// known chain, so a change of parent that makes the issue a root, or takes a root under a parent
+// that holds the gate, reaches the claim's next launch. The mark is what the machine reads a gate
+// holder's architect by (Claim.TreeRoot); a claim already marked so writes nothing.
+//
+// A claim whose process runs, or is starting, keeps both as its launch carried them, since that
+// process holds what its launch told it: its LEGION_TREE, and, for an architect whose issue holds
+// its own gate, the design gate steps. A change of either reaches such a process only with the
+// relaunch that tells it: an architect is relaunched in its own session under both by the
+// GateRootMoved event the caller posts for architects alone (relaunchUnder), so its plugin
+// registers the gate root again (R22 of dispatch://INFRA-3320), and a phase worker keeps both
+// until a start finds it with no process.
+func (m *Machine) MarkLaunch(ctx context.Context, tree string, holds bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if m.claim.Tree == tree {
+	if !m.claim.RunsNothing() {
 		return nil
 	}
-	if !m.claim.RunsNothing() {
-		return wait.Errorf("re-point claim %s from tree %s to %s: it is %s there", m.claim.Token, m.claim.Tree, tree, m.claim.State)
+	changed := m.claim.HoldsGate != holds
+	if changed {
+		m.log.Info("supervise: the claim's issue holds its own design gate", "holds_gate", holds)
+		m.claim.HoldsGate = holds
 	}
-	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
-	m.claim.Tree, m.claim.TreeEpoch = tree, 0
+	if m.claim.LaunchTree != tree {
+		m.claim.LaunchTree, changed = tree, true
+	}
+	if !changed {
+		return nil
+	}
 	return m.persist(ctx)
+}
+
+// LaunchedTree is the tree the claim's launch names (Claim.LaunchTree): the gate root its issue
+// stood under when the daemon last started it, or, for a claim no start of this release has
+// marked (one the operator spawned, one the release before launched), the tree it stores.
+func (c Claim) LaunchedTree() string {
+	if c.LaunchTree != "" {
+		return c.LaunchTree
+	}
+	return c.Tree
 }

@@ -511,8 +511,10 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	}
 }
 
-// parkedAskRoot is LEGION-208 as a person's park leaves a root that ran: its phase done, its tree
-// lingering, in backlog, so nobody in its tree hears a decision made on it (relayParkedDecision).
+// parkedAskRoot is LEGION-208 out of Legion's work: a root whose run ended at phase done, which a
+// person then moved to backlog, so nobody in its tree hears a decision made on it
+// (relayParkedDecision). Its linger deadline is one the release before wrote, which this release
+// reads for no decision.
 func parkedAskRoot() record.Issue {
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -525,7 +527,7 @@ func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDe
 	t.Helper()
 	var kept *record.ParkedDecision
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		decisions, err := record.NewStore().ParkedDecisions(context.Background(), tx, "LEGION-208")
+		decisions, err := record.NewStore().ParkedDecisionsOf(context.Background(), tx, []string{"LEGION-208"})
 		for _, decision := range decisions {
 			if decision.Ref == ref {
 				kept = &decision

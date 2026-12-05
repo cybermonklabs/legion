@@ -26,13 +26,13 @@ import (
 // under.
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
-// testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
-// the shipped floor, under a daemon contract of the tests' own, so a pod a rig makes records a
-// number no bump of DaemonAPIVersion moves, and the manifest goldens stay what they pin. That
-// number stands far above every floor a build computes: a test build numbers its entries by id
+// testContracts keep the synthetic daemon and its floor together so ordinary rig pods
+// are current and the manifest goldens remain fixed. Tests of the shipped floor use
+// shippedContracts; tests of drift below a hypothetical floor set their own. That number stands
+// far above every floor a build computes: a test build numbers its entries by id
 // (internal/api's contractOrder), so an entry made before the floor's own entry and merged after
 // it raises the floor of a test build by one, and a number near the floor falls below it.
-var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+var testContracts = Contracts{Daemon: 1000, Floor: 1000, FirstFloor: api.DaemonAPIFirstFloor}
 
 // facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
 // the floor, moved alone: the configuration the pod is built under (before), the one the restarted
@@ -310,7 +310,7 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Contains(kinds, runtime.DriftImage) || !slices.Contains(kinds, runtime.DriftVolumes) {
 				t.Fatalf("PodDrift names kinds %v, want the image and the volumes, or this case proves nothing", kinds)
 			}
-			if released, err := r2.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
+			if released, err := r2.ReleaseIssue(g.ctx, testTree, "", authorized, nil); err != nil || !released {
 				t.Fatalf("ReleaseIssue = %t, %v; want the pod released", released, err)
 			}
 			next := g.relaunchOnNewPod(loc, &spec)

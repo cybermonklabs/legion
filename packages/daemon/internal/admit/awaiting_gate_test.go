@@ -53,7 +53,7 @@ func architectToken(t *testing.T, root string) claim.Token {
 }
 
 // seedArchitectClaim records session as the architect of the tree rooted at root, running a turn
-// it has taken its task for: the session SessionClaimsTree finds within that tree, and an
+// it has taken its task for: the session SessionClaimsOf finds within that tree, and an
 // architect that owes nothing (workflow's owed), so the root may wait on a person.
 //
 // It holds the architect's phases row at entry 1 with its claim given and serving that entry,
@@ -297,11 +297,9 @@ func applyThroughMirror(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 }
 
 // awaitingRoot records LEGION-100 waiting on waiting, holding the row it took at its admission
-// and keeps through the wait (record.KeepsSlot), beside LEGION-759 holding one of its own. Its
-// tree lifecycle stands open under the workflow, as a tree whose architect has run must: that
-// is what says the tree is live now that a row counts one issue the daemon has started, and a
-// root of no live tree recorded at a running status is one the INFRA-129 net takes out of the
-// workflow (admit's unslotted).
+// and keeps through the wait (record.KeepsSlot), beside LEGION-759 holding one of its own.
+// It carries the legion label (HandedOver), so it may resume, and admission leaves it in
+// Legion's work rather than taking it out as a root that may not resume (releaseUnresumable).
 func awaitingRoot(t *testing.T, pool *pgxpool.Pool, waiting record.Awaiting) {
 	t.Helper()
 	// A gate wait names the document it waits on, as every wait the workflow starts does.
@@ -578,10 +576,11 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	assertNoArchitectSuspension(t, pool, "LEGION-100")
 }
 
-// An approved gate that answers a root's wait resumes the root and then starts the root and its
-// admitted children at slots of their own, the root first: its first phase is work coming back
-// and stands in the line's first part, and the child follows in the second. Neither starts
-// before a slot is free, which the admitted child below the full cap pins.
+// An approved gate that answers a root's wait resumes the root, and the slot that frees then goes
+// to its admitted child: the child is an open Dispatch child of the root, so the root starts no
+// phase of its own while it stands open (R9 of dispatch://INFRA-3320) and stays at admitted, and
+// the child starts its first phase. Neither starts before a slot is free, which the admitted child
+// below the full cap pins.
 func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, nil)
@@ -615,8 +614,8 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
 		Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
-	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-		t.Fatalf("root after its resume = %#v, want planning", got)
+	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted {
+		t.Fatalf("root after its resume = %#v, want it at admitted: its open child holds its first phase", got)
 	}
 	if got := issue(t, pool, "LEGION-752"); got.Phase != phase.Planning {
 		t.Fatalf("child after its root's resume = %#v, want planning", got)
@@ -724,12 +723,6 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 		{name: "a member leaves the workflow",
 			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
 			clear: backlogChild},
-		{name: "a member set back to todo re-enters at admitted",
-			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
-			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
-					Type: "issue.updated", Status: "todo", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
-			}},
 		{name: "the legion label is put back",
 			guard: func(t *testing.T, pool *pgxpool.Pool) {
 				root := issue(t, pool, "LEGION-100")

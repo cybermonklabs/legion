@@ -64,8 +64,8 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 	}
 	teardownDecision := func(t *testing.T, st *store.Store, teardown int64) store.ReleaseDecision {
 		t.Helper()
-		decision, err := st.IssueRelease(context.Background(), wakeProjectToken(t), store.IssueReleased{Issue: "LEGION-208", Tree: "LEGION-208",
-			IssueGeneration: wakeIssueGeneration, TreeGeneration: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflow)
+		decision, err := st.IssueRelease(context.Background(), wakeProjectToken(t), store.IssueReleased{Issue: "LEGION-208",
+			Generation: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflow)
 		if err != nil {
 			t.Fatalf("the release's teardown decision: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 		}
 		resume := func(role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
-				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
+				Role: role, Generation: run.StartOf(role)}, time.Now())
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}

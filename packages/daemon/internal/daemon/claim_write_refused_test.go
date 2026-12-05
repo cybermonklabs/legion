@@ -176,7 +176,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				call = "PutClaim"
 			}
 			refusal := supervise.WriteRefusal{
-				Claim: supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
+				Claim: supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Issue: tc.issue,
 					Role: tc.role, Generation: 3, State: supervise.StateSuspended},
 				Store: call, Stored: supervise.StateIdle,
 				SQLState: tc.sqlstate, Constraint: tc.constraint, Err: err,

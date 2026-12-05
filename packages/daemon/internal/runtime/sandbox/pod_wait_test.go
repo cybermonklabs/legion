@@ -137,6 +137,8 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	if !errors.As(err, &refusal) || !errors.Is(err, runtime.ErrAwaitingPodRound) || refusal.Pod.Claim != secondImplementer ||
 		refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
 		t.Errorf("the launch of implementer-2 names the pod %+v, want implementer-2's locator in the live pod %s of %s", err, loc.Sandbox.PodUID, loc.Sandbox.Name)
+	} else if drift := driftReasonsOf(t, g, g.r, refusal.Pod); !slices.Equal(drift.Kinds(), []runtime.DriftKind{runtime.DriftRoles}) {
+		t.Errorf("pod drift = %+v, want one missing-slot reason", drift)
 	}
 	if writes := g.writes(); len(writes) > 0 {
 		t.Errorf("the launch of implementer-2 wrote %v, want nothing written", writes)

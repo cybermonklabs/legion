@@ -42,7 +42,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	}
 	hold := func(seq int64) {
 		t.Helper()
-		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
+		reconcileAdmission(t, pool, admission, "CAPTURE", []dispatch.IssueSummary{
 			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: seq},
 		}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
 		if !admission.Held() {

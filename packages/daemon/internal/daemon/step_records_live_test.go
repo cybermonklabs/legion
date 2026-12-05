@@ -7,11 +7,12 @@
 //
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch, as handoff-records.sh's driver starts it), on a database of its own on
-// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
-// whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
+// LEGION_TEST_PG_DSN's server, publishing its events on the script's broker, which the daemon
+// reads; it is stopped and started again on the same database and port for the outage. The daemon
+// is the whole daemon (run, the function `legion start` calls, through startDaemonLogging) with
+// dispatch_url at that server, so every step record it writes goes through its outbox and its
+// Dispatch client to the real route. The issue walks as the package's whole-daemon tests walk it
+// (stepRecordsRig, step_records_rig_test.go): each role over the worker
 // stream and the daemon's own routes, its handoff record written to Dispatch under its own
 // session, a person's review and the merge as GitHub's envelopes on the broker, and the
 // architect's sign-off through its own route. The reader is the real `dispatch` CLI
@@ -68,7 +69,7 @@ type stepRecordsLive struct {
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
-	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
+	l.note("Dispatch %s (database of its own, its events on the script's broker), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
 		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
 	l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
 	l.step("a-phase-moves-while-dispatch-is-down", l.outage)
@@ -87,7 +88,9 @@ func newStepRecordsLive(t *testing.T, script string, issues int, reader string) 
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, script)
 	root := liveCLICheckout(t)
-	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
+	// Dispatch's events reach the daemon: a status write waits for them, and a close lands on Dispatch's done.
+	dispatch := startHandoffDispatch(t, root, proof.cfg.NatsURLs[0])
+	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, dispatch.scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)
 	return l
 }

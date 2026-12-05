@@ -28,8 +28,9 @@ type CloseFacts struct {
 	Entered time.Time
 	// Beneath is each recorded issue beneath this one that is still in the workflow (OpenBeneath).
 	Beneath []string
-	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
-	// as open and the record does not hold in the workflow.
+	// OpenChildren is each child the Dispatch chain or the checks read (CheckReadAnswer.Children)
+	// shows not done, one in icebox or in verifying included, and that Beneath does not already
+	// name (workflow's openChildren): Dispatch's parent rule refuses the issue's done while one stands.
 	OpenChildren []string
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead

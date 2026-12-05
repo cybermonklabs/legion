@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
+const outboxAwaitsPodVersion = 20261201160224
+
 // The pod wait migration adds outbox.awaits_pod_since, null on every row it finds, since no release
 // before it records a start's wait for its pod. Its way back, which an operator runs with every
 // daemon of the database stopped before the release before starts, drops the column and deletes
@@ -17,7 +19,7 @@ import (
 // roll forward's Migrate never adds the column again.
 func TestTheOutboxAwaitsPodMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261201160224
+	const version = outboxAwaitsPodVersion
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)

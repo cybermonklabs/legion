@@ -110,7 +110,7 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	var rows []record.DesignTold
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		rows, err = record.NewStore().TreeTold(t.Context(), tx, gatedRoot)
+		rows, err = record.NewStore().TreeTold(t.Context(), tx, gatedRoot, []string{gatedRoot})
 		return err
 	})
 	for _, want := range []struct {

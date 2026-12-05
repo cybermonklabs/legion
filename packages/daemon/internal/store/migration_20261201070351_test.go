@@ -75,6 +75,10 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		('LEGION-2', 'LEGION-1', 'LEGION', 'waiting on its children', 'awaiting_children', 1, 'in_progress', 'B', 1,
 			'implementing', 'the held task', 'a child is open', now()),
 		('LEGION-3', 'LEGION-1', 'LEGION', 'in acceptance', 'accepting', 1, 'in_progress', 'C', 1, null, null, null, null)`)
+	for key, parent := range map[string]string{"LEGION-1": "", "LEGION-2": "LEGION-1", "LEGION-3": "LEGION-1"} {
+		seedNewsMigrationLink(t, st, key, parent)
+	}
+	st.ReadGateRootsWith(chainGateRoots)
 	for _, seed := range []struct{ token, role, session string }{
 		{string(reviewer), "reviewer", "ses-reviewer"}, {string(tester), "tester", "ses-tester"},
 		{string(architect), "architect", "ses-architect"},
@@ -87,12 +91,12 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		('LEGION-1', 'holder', '{"spec": 4}', false, now()), ('LEGION-2', 'holder', '{"spec": 4}', false, now()),
 		('LEGION-3', 'holder', '{"spec": 4}', false, now()), ('LEGION-1', 'architect', '{"spec": 5}', false, now())`)
 	const credit = `{"task": "Test it.", "items": [{"issue": "LEGION-1", "audience": "holder", "step": "spec", "artifact": "doc-1",
-		"from": 4, "to": 5, "generation": 1, "tree_generation": 1}]}`
+		"from": 4, "to": 5, "generation": 1, "root": "LEGION-1", "tree_generation": 1}]}`
 	exec("seed the tester's confirmed delivery", `insert into pending_task_deliveries
 		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, design_news, carried_news)
 		values ($1, 'outbox:7', 'Test it.', now(), now(), now(), 'testing', 1, $2, $2)`, string(tester), credit)
 	const accepting = `{"task": "Accept it.", "items": [{"issue": "LEGION-3", "audience": "holder", "step": "spec", "artifact": "doc-1",
-		"from": 4, "to": 5, "generation": 1, "tree_generation": 1}]}`
+		"from": 4, "to": 5, "generation": 1, "root": "LEGION-1", "tree_generation": 1}]}`
 	exec("seed the architect's confirmed delivery", `insert into pending_task_deliveries
 		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, design_news, carried_news)
 		values ($1, 'outbox:8', 'Accept it.', now(), now(), now(), 'accepting', 1, $2, $2)`, string(architect), accepting)
@@ -222,13 +226,15 @@ func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(
 	exec("seed the issues", `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-1', 'LEGION-1', 'LEGION', 'in review', 'reviewing', 1, 'in_progress', 'A', 1),
 		('LEGION-2', 'LEGION-1', 'LEGION', 'admitted', 'admitted', 1, 'in_progress', 'B', 1)`)
+	seedNewsMigrationLink(t, st, "LEGION-1", "")
+	seedNewsMigrationLink(t, st, "LEGION-2", "LEGION-1")
 	exec("seed the tester's claim", `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-1', 'LEGION-2', 'tester', 1, 'ses-tester', '/session.jsonl', 'idle', 0, 0, 0, 0)`, string(tester))
 	exec("seed the told row", `insert into design_news_told (issue, audience, versions, opening_owed, opening_seq, told_at)
 		values ('LEGION-2', 'holder', '{"spec": 5}', true, 1, now())`)
 	const opening = `{"task": "Test it.", "openings": [{"issue": "LEGION-2", "audience": "holder", "seq": 1, "generation": 1,
-		"tree_generation": 1}]}`
+		"root": "LEGION-1", "tree_generation": 1}]}`
 	exec("seed the tester's confirmed delivery", `insert into pending_task_deliveries
 		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, design_news, carried_news)
 		values ($1, 'outbox:7', 'Test it.', now(), now(), now(), 'testing', 1, $2, $2)`, string(tester), opening)
@@ -247,7 +253,7 @@ func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(
 			LatestVersion: 5, ApprovedVersion: new(5)}); err != nil {
 			return err
 		}
-		facts, err := record.TreeNewsFacts(ctx, records, tx, nil, "LEGION-1")
+		facts, _, err := record.ReadTreeNewsFacts(ctx, records, tx, nil, "LEGION", "LEGION-1")
 		news = record.OwedNews(facts)
 		return err
 	}); err != nil {
@@ -260,5 +266,24 @@ func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(
 		where issue = 'LEGION-2' and audience = 'holder' order by agent`
 	if got, want := rowsAsText(t, st, read), []string{"/true/false", "tester/false/true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("LEGION-2's records after the migration = %q, want %q: the issue's own row owing at 0, and the tester's cleared by its standing credit above 0", got, want)
+	}
+}
+
+// seedNewsMigrationLink gives the upgraded daemon the same gate root through its Dispatch copy
+// that the migration's earlier reader got from issues.tree.
+func seedNewsMigrationLink(t *testing.T, st *Store, key, parent string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if parent == "" {
+			if _, err := tx.Exec(ctx, `update issues set holds_gate = true where key = $1`, key); err != nil {
+				return err
+			}
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+			Status: record.Carry("in_progress"), Parent: record.Carry(parent)})
+	}); err != nil {
+		t.Fatalf("seed the Dispatch copy of %s: %v", key, err)
 	}
 }

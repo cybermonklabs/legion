@@ -70,10 +70,11 @@ type SlotsReading struct {
 // (Waiting's LineEntry, with its part, kind, slot, place, ranks and the priority that placed it),
 // the Dispatch rank of its tree root, whether a wait holds it back (blockers.LineWaitsOn gives it
 // something), and whether it stands in admission.blocked or in admission.held. The root's rank is
-// carried beside the entry because the entry carries it for a member of the starting part alone
-// (LineEntry.RootRank), and the first issue that waits for a slot can be a member of either part.
+// carried beside the entry because only the starting part carries its top key and rank
+// (LineEntry.RootKey and RootRank), and the first issue that waits for a slot can be in either part.
 type SlotsLineMember struct {
 	Entry    LineEntry
+	RootKey  string
 	RootRank string
 	HeldBack bool
 	Blocked  bool
@@ -87,9 +88,9 @@ type SlotsLineMember struct {
 type SlotHolder struct {
 	Issue Issue
 	// Priority is the priority that would place the holder in the waiting line, as
-	// LineEntry.Priority places an entry (PriorityOf, over the record of its tree root that
-	// RootRank is read from).
+	// LineEntry.Priority places an entry (PriorityOf, over the Dispatch chain's top issue).
 	Priority Priority
+	RootKey  string
 	RootRank string
 	State    HolderState
 	Since    *time.Time
@@ -115,7 +116,7 @@ type SlotHolder struct {
 // A holder is counted below the first issue that waits for a slot where it comes after it in the
 // line's own order (rankedIssue.before): first by the band of the priority that places each, the
 // entry's LineEntry.Priority and the holder's SlotHolder.Priority; then by the Dispatch rank of
-// its tree root and its own.
+// its top issue and its own.
 func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
@@ -155,9 +156,9 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 	}
 	if first != nil {
 		reading.BelowFirstWaiting.First = first.Entry.Issue.Key
-		waiting := rankedIssue{issue: first.Entry.Issue, priority: first.Entry.Priority, rootRank: first.RootRank}
+		waiting := rankedIssue{issue: first.Entry.Issue, priority: first.Entry.Priority, rootKey: first.RootKey, rootRank: first.RootRank}
 		for _, holder := range holders {
-			if waiting.before(rankedIssue{issue: holder.Issue, priority: holder.Priority, rootRank: holder.RootRank}) {
+			if waiting.before(rankedIssue{issue: holder.Issue, priority: holder.Priority, rootKey: holder.RootKey, rootRank: holder.RootRank}) {
 				reading.BelowFirstWaiting.Count++
 			}
 		}
@@ -176,28 +177,34 @@ func (c *StateCount) add(at *time.Time) {
 	}
 }
 
-// rankedIssue is an issue with the priority that places it in the waiting line and the Dispatch
-// rank of its tree root: what the line orders it by (Waiting's band of the priority, and within
-// one band its starting part's byRank), and so how a holder is placed against the first issue
-// that waits for a slot.
+// rankedIssue has the priority and Dispatch top issue that would place it in the starting part
+// of the waiting line (Waiting).
 type rankedIssue struct {
 	issue    Issue
 	priority Priority
+	rootKey  string
 	rootRank string
 }
 
 // before says whether r comes before other in the line's own order: by the band of the priority
 // that places each (Priority.band, P0 first and none after P3); and within one band in the
-// board's order, by their tree roots (RankLess over each root's rank, and its key, which is the
-// tree's) and within one tree by their own records, as the line's starting part is ordered.
+// board's order, by the top issues on their Dispatch chains, then within one top issue by
+// their own records.
 func (r rankedIssue) before(other rankedIssue) bool {
 	if band, otherBand := r.priority.band(), other.priority.band(); band != otherBand {
 		return band < otherBand
 	}
-	if r.issue.Tree != other.issue.Tree {
-		return RankLess(Issue{Key: r.issue.Tree, Rank: r.rootRank}, Issue{Key: other.issue.Tree, Rank: other.rootRank})
+	return rankLessUnder(r.issue, other.issue,
+		Issue{Key: r.rootKey, Rank: r.rootRank}, Issue{Key: other.rootKey, Rank: other.rootRank})
+}
+
+// rankLessUnder orders issues under different top issues by those records and issues under
+// the same top issue by their own records.
+func rankLessUnder(left, right, leftTop, rightTop Issue) bool {
+	if leftTop.Key != rightTop.Key {
+		return RankLess(leftTop, rightTop)
 	}
-	return RankLess(r.issue, other.issue)
+	return RankLess(left, right)
 }
 
 // slotsLineMinute is how the slots line prints a time: UTC, to the minute.

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -102,23 +101,23 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 	}
 }
 
-// A child's own architect that fails in a tree that lingers tells nobody, whatever failed it: the
-// tree is finished, and nothing of it waits on that architect (claimFailed's guard of a live issue,
-// before it splits on the failure's cause). The control is the same failure in a live tree, which
-// tells the architect above (TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn).
-func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
+// A child's own architect that fails while the child is out of Legion's work tells nobody,
+// whatever failed it: the child's work has stopped (R20 of dispatch://INFRA-3320), and nothing of
+// it waits on that architect (claimFailed's guard of the issue's own work, before it splits on the
+// failure's cause). The root above it still runs. The control is the same failure of a child in
+// work, which tells the architect above (TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn).
+func TestAChildsArchitectThatFailsOutOfLegionsWorkTellsNobody(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	linger := time.Now().Add(time.Hour)
-	lingering := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &linger}
+	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
-		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
+		Phase: phase.Testing, Generation: 1, Status: "backlog", Rank: "V"}
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedIssue(t, pool, lingering)
+			seedIssue(t, pool, liveRoot)
 			seedIssue(t, pool, child)
 			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
 				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
@@ -126,7 +125,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 			}
 			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {
-				t.Fatalf("the failure of the child's own architect in a lingering tree told %+v, want nobody told", notices)
+				t.Fatalf("the failure of the own architect of a child out of Legion's work told %+v, want nobody told", notices)
 			}
 		})
 	}
@@ -175,14 +174,16 @@ func TestAProductionCheckRoleFailedForCyberPolicyIsPromisedNoLook(t *testing.T) 
 	}
 }
 
-// A person's todo on a held child opens a new run of it (ReenterChild), and the new run's starts
-// are the daemon's own, so the start of the phase whose worker is held for OpenAI's cyber-policy
-// refusal carries no decision (record.SuperviseRequest.Decided) and the outbox refuses it. The
-// refusal tells the workflow of the failure again, built from the claim as it stands
-// (intake.ClaimFailedOf, the daemon outbox's heldStartRefused): the child is held at that phase and
-// its architect is told, as for any failure, and the architect's retry of the held phase is then a
-// decided start, which starts the agent in a new session (supervise's freshSession). Without the
-// refusal's fact the child would stand in the phase with no worker and nobody told.
+// A person's todo on a held child that a stop took out of Legion's work returns it to work and
+// releases its hold (ReturnToWork, releaseHeldRoot): the held phase's worker is started at a new
+// phase entry, as every return's worker is, and that start is the daemon's own, so the start of
+// the planner held for OpenAI's cyber-policy refusal carries no decision
+// (record.SuperviseRequest.Decided) and the outbox refuses it. The refusal tells the workflow of
+// the failure again, built from the claim as it stands (intake.ClaimFailedOf, the daemon outbox's
+// heldStartRefused): the child is held at that phase and its architect is told, as for any
+// failure, and the architect's retry of the held phase is then a decided start, which starts the
+// agent in a new session (supervise's freshSession). Without the refusal's fact the child would
+// stand in the phase with no worker and nobody told.
 func TestAHeldChildsTodoHoldsItAgainAtTheHeldWorkersPhaseAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -194,24 +195,20 @@ func TestAHeldChildsTodoHoldsItAgainAtTheHeldWorkersPhaseAndTellsItsArchitect(t 
 	parent := "LEGION-208"
 	const child = "LEGION-209"
 	seedIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION",
-		Title: "child", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 4})
+		Title: "child", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
+		Rank: "V", LastDispatchSeq: 4})
 	seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RolePlanner, Claim: "child-planner", Rounds: 1})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "child", Parent: parent, Rank: "V"})
-	if got := storedIssue(t, pool, child); got.Phase != phase.Admitted || got.Generation != 2 {
-		t.Fatalf("the child after its todo stands in %s at generation %d, want a new run at admitted", got.Phase, got.Generation)
-	}
-	// Admission's promotion starts the new run's first phase (admit's LineFirstPhase).
-	admitted := issueOf(t, pool, engine, child)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, admitted, nil) })
-	if got := storedIssue(t, pool, child); got.Phase != phase.Planning {
-		t.Fatalf("the child's first phase is %s, want planning: the held planner's phase is the one this case is about", got.Phase)
+	if got := storedIssue(t, pool, child); got.Phase != phase.Planning || got.Hold != nil || got.Generation != 1 {
+		t.Fatalf("the child after its todo stands in %s (%+v) at generation %d, want its hold released into planning at generation 1: the held planner's phase is the one this case is about",
+			got.Phase, got.Hold, got.Generation)
 	}
 	start := lastStartOf(t, pool, child, claim.RolePlanner)
-	if start.Decided {
-		t.Fatalf("the new run's planner start = %+v, want it the daemon's own: nobody decided to start the held planner again", start)
+	if start.Decided || start.Phase != phase.Planning {
+		t.Fatalf("the return's planner start = %+v, want a start of planning that is the daemon's own: nobody decided to start the held planner again", start)
 	}
 
 	// The outbox's refusal of that start, for a planner held for OpenAI's cyber-policy refusal.

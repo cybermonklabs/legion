@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 		t.Run(fmt.Sprintf("production_check %q", role), func(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return mergeCloseNow }}, nil)
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return mergeCloseNow }}, nil)
 
 			applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
@@ -73,13 +74,17 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return mergeCloseNow }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return mergeCloseNow }}, nil)
 	apply := applyFacts(t, pool, engine)
 
 	apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	readPassing(t, apply, "LEGION-209")
+	if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+		t.Fatalf("the child before Dispatch's done stands in %s, want verifying", got)
+	}
+	landClose(t, pool, engine, "LEGION-209")
 	if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-		t.Fatalf("the child after the read stands in %s, want done", got)
+		t.Fatalf("the child after Dispatch's done stands in %s, want done", got)
 	}
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("the production check = %+v, want none where the project checks nothing in production", check)
@@ -102,27 +107,26 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 }
 
 // A merged root's close under a project whose `production_check` is off waits in verifying for its
-// child, and the read after the child's departure closes it: it lingers its tree as any root's
-// close does, with every claim of every member suspended and none spared, and no check record, no
-// look and no bound row.
-func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T) {
+// child, and the read after the child's departure queues its close. Dispatch's done ends only the
+// root's run, retires every claim of the root and releases its pod, with no check record, no look
+// and no bound row.
+func TestAnOffProjectsMergedRootCloseRetiresEveryClaim(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
 	pool := rig.pool
 	assertPhase(t, pool, phase.Verifying)
 
-	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+	closeIssue(t, pool, rig.engine, "LEGION-209", "LEGION-208", "done", 2)
 	assertPhase(t, pool, phase.Verifying)
 	readPassing(t, rig.apply, "LEGION-208")
+	assertPhase(t, pool, phase.Verifying)
+	landClose(t, pool, rig.engine, "LEGION-208")
 	assertPhase(t, pool, phase.Done)
-	everyClaim := map[string]int{}
-	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
-		for _, role := range claim.Roles {
-			everyClaim[issue+"/"+string(role)]++
+	closed := superviseRequests(t, pool, "issue_close")
+	for _, role := range claim.Roles {
+		if closed["LEGION-208/"+string(role)] != 1 {
+			t.Fatalf("issue_close rows = %v, want one for every claim of the root", closed)
 		}
-	}
-	if suspended := superviseRequests(t, pool, "suspend"); !sameCounts(suspended, everyClaim) {
-		t.Fatalf("the linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
 		t.Fatalf("the root's production check = %+v, want none where the project checks nothing in production", check)
@@ -134,46 +138,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 		t.Fatalf("start rows = %v, want none: no look was queued", got)
 	}
 	if got := issueSuspensions(t, pool, "LEGION-208"); len(got) != 1 {
-		t.Fatalf("the root's issue suspensions = %+v, want the linger's one row", got)
-	}
-}
-
-// A merge that lands while the tree lingers stands the member in verifying: its status is testing,
-// nobody is told child-closed, no production check opens at the merge, and it retires nobody and
-// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote and
-// the tree's close completes.
-func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	until := mergeCloseNow.Add(time.Hour)
-	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 7, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return mergeCloseNow }}, nil)
-
-	if _, err := intake.ApplyFact(context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact merge: %v", err)
-	}
-	var childPhase phase.Phase
-	var childStatus string
-	if err := pool.QueryRow(context.Background(), "select phase, status from issues where key = 'LEGION-209'").Scan(&childPhase, &childStatus); err != nil {
-		t.Fatalf("read child: %v", err)
-	}
-	if childPhase != phase.Verifying || childStatus != "testing" {
-		t.Fatalf("the lingering member = %s/%s, want verifying/testing", childPhase, childStatus)
-	}
-	var statusWrites int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209' and payload->>'status' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
-		t.Fatalf("testing status writes = %d, %v; want one", statusWrites, err)
-	}
-	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
-		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
-	}
-	for _, op := range []string{"issue_close", "suspend", "start"} {
-		if got := superviseRequests(t, pool, op); len(got) != 0 {
-			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member, and no look starts at the merge", op, got)
-		}
-	}
-	if got := issueSuspensions(t, pool, "LEGION-209"); len(got) != 0 {
-		t.Fatalf("issue suspensions = %+v, want none", got)
+		t.Fatalf("the root's issue suspensions = %+v, want its one row", got)
 	}
 }
 
@@ -186,7 +151,7 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	parent := "LEGION-208"
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return mergeCloseNow }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return mergeCloseNow }}, nil)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-done", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact done: %v", err)
@@ -252,9 +217,9 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	assertWaitNotice(t, rig.pool, "LEGION-209")
 }
 
-// While its root's merged close waits, a child's tree is not lingering, so the child's implementer
-// completes its phase and the child moves on. Before the wait the root's close lingered the tree
-// mid-turn and that completion was refused 409 TREE_LINGERING.
+// While its root's merged close waits, the child stays in Legion's work, so the child's
+// implementer completes its phase and the child moves on: the wait stops nothing of an issue
+// under the root.
 func TestAWaitingRootsChildCompletesItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -281,7 +246,8 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 		record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"},
 		record.Issue{Key: "LEGION-210", Phase: phase.Testing, Status: "in_progress"},
 		record.Issue{Key: "LEGION-211", Phase: phase.Reviewing, Status: "needs_review"})
-	assertWaitNotice(t, rig.pool, "LEGION-209, LEGION-210, LEGION-211")
+	waiting := "LEGION-209, LEGION-210, LEGION-211"
+	assertWaitNotice(t, rig.pool, waiting)
 
 	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-210", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-210", Parent: "LEGION-208", Rank: "V2"})
 	assertPhase(t, rig.pool, phase.Verifying)
@@ -293,10 +259,9 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 }
 
 // A merged root closes once its last open child left the workflow and the read after that leave
-// finds nothing else holding it, however the child leaves: that child's own merge and its own close
-// on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
-// The close is the one a merge made before the wait: done written to Dispatch over testing, the
-// linger armed, and every claim of the tree suspended.
+// finds nothing else holding it, however the child leaves: that child's own merge and close on
+// its checks, or a person's done. The close writes done to Dispatch over testing and retires
+// every claim of the root only when Dispatch shows that done.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -309,9 +274,10 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			rig.apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			rig.apply("child-read", intake.CloseChecksRead{Issue: "LEGION-209", Generation: 3, ReadAt: mergeCloseRead,
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209"}}})
+			landClose(t, rig.pool, rig.engine, "LEGION-209")
 		}},
-		{name: "the architect parks the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
-			rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+		{name: "a person's done on the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
+			landClose(t, rig.pool, rig.engine, "LEGION-209")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,26 +285,22 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			tc.leave(t, rig)
 			assertPhase(t, rig.pool, phase.Verifying)
 			readPassing(t, rig.apply, "LEGION-208")
-			assertPhase(t, rig.pool, phase.Done)
-			var lingering bool
-			if err := rig.pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || !lingering {
-				t.Fatalf("the closed root lingers = %t, %v; want its linger armed", lingering, err)
-			}
+			assertPhase(t, rig.pool, phase.Verifying)
 			var statusWrites int
 			if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'
 				and payload->>'status' = 'done' and payload->>'observedStatus' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
 				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
 			}
-			assertOutboxCount(t, rig.pool, "linger_close", 1)
-			// The linger suspends every claim of the tree; a child the architect parked was suspended
-			// by its own departure first, so only the root's count is exactly one.
-			suspended := superviseRequests(t, rig.pool, "suspend")
-			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
-				for _, role := range claim.Roles {
-					key := issue + "/" + string(role)
-					if suspended[key] < 1 || issue == "LEGION-208" && suspended[key] != 1 {
-						t.Fatalf("the close suspended %v, want every tree claim and the root's once", suspended)
-					}
+			if check := productionCheck(t, rig.pool, "LEGION-208"); check != nil {
+				t.Fatalf("the root's production check before Dispatch shows it done = %+v, want none", check)
+			}
+
+			landClose(t, rig.pool, rig.engine, "LEGION-208")
+			assertPhase(t, rig.pool, phase.Done)
+			closed := superviseRequests(t, rig.pool, "issue_close")
+			for _, role := range claim.Roles {
+				if closed["LEGION-208/"+string(role)] != 1 {
+					t.Fatalf("the root's close retired %v, want every claim of the root", closed)
 				}
 			}
 			assertWaitNotice(t, rig.pool, "LEGION-209")
@@ -373,12 +335,10 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	assertWaitNotice(t, pool, "LEGION-209")
 }
 
-// Which members hold a merged root's close up: an issue is in the workflow when its status is one
-// the workflow runs in and its phase is short of done, so a child in backlog and a child already
-// done hold it not at all, while one held because its worker ran out of launches does. So does a
-// released child that has not started a phase: it stood pinned at admitted under its root while the
-// root stood in merging (record.AcceptedAncestor), and a root in verifying is no longer accepted,
-// so the child is free to start and its root's close waits for it (D10).
+// Every child not done holds a merged root's close. An issue in Legion's work is named beneath
+// the root, including a released child that has not started a phase: the root in verifying no
+// longer holds it under its acceptance (D10). A child in backlog is outside Legion's work but
+// still not done, so the copied Dispatch children name that wait instead.
 func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -386,7 +346,7 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 		child record.Issue
 		waits bool
 	}{
-		{name: "parked in backlog", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "backlog"}},
+		{name: "parked in backlog", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "backlog"}, waits: true},
 		{name: "already done", child: record.Issue{Key: "LEGION-209", Phase: phase.Done, Status: "done"}},
 		{name: "released, no phase started", child: record.Issue{Key: "LEGION-209", Phase: phase.Admitted, Status: "todo"}, waits: true},
 		{name: "held out of launches", child: record.Issue{Key: "LEGION-209", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Status: "in_progress"}, waits: true},
@@ -404,8 +364,10 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held := len(wait.Beneath) == 1 && wait.Beneath[0].Key == "LEGION-209"; held != tc.waits {
-				t.Fatalf("the stored wait's issues beneath = %+v, want LEGION-209 there %t", wait.Beneath, tc.waits)
+			held := slices.ContainsFunc(wait.Beneath, func(issue record.WaitIssue) bool { return issue.Key == "LEGION-209" }) ||
+				slices.ContainsFunc(wait.OpenChildren, func(issue record.WaitIssue) bool { return issue.Key == "LEGION-209" })
+			if held != tc.waits {
+				t.Fatalf("the stored wait's issues beneath = %+v, open children = %+v; want LEGION-209 holding the close %t", wait.Beneath, wait.OpenChildren, tc.waits)
 			}
 		})
 	}
@@ -456,8 +418,10 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 		UpdatedAt: time.Date(2026, 10, 20, 4, 0, 0, 0, time.UTC)})
 	assertPhase(t, rig.pool, phase.Verifying)
 
-	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+	closeIssue(t, rig.pool, rig.engine, "LEGION-209", "LEGION-208", "done", 2)
 	readPassing(t, rig.apply, "LEGION-208")
+	assertPhase(t, rig.pool, phase.Verifying)
+	landClose(t, rig.pool, rig.engine, "LEGION-208")
 	assertPhase(t, rig.pool, phase.Done)
 	var number, snapshot int
 	var merge, snapshotMerge string
@@ -468,14 +432,14 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 	if number != 42 || merge != "merge" || snapshot != 42 || snapshotMerge != "merge" {
 		t.Fatalf("the root's pull request = #%d at %q and its merge snapshot #%d at %q, want #42 at merge for both", number, merge, snapshot, snapshotMerge)
 	}
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
 }
 
 // mergedRootRig is a root whose pull request merged while its tree still ran: the pool it was
-// recorded in, and apply, which applies a fact and fails the test on an error.
+// recorded in, the engine, and apply, which applies a fact and fails the test on an error.
 type mergedRootRig struct {
-	pool  *pgxpool.Pool
-	apply func(id string, fact intake.Fact) intake.Result
+	pool   *pgxpool.Pool
+	engine *Engine
+	apply  func(id string, fact intake.Fact) intake.Result
 }
 
 // seedMergedRoot is seedMergedRootUnder for a project whose `production_check` names the tester,
@@ -495,10 +459,9 @@ func seedMergedRoot(t *testing.T, children ...record.Issue) mergedRootRig {
 func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return mergeCloseNow }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return mergeCloseNow }}, nil)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, "LEGION-208")
 	parent := "LEGION-208"
 	slots := 0
 	for i, child := range children {
@@ -513,7 +476,7 @@ func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue
 		}
 	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-	rig := mergedRootRig{pool: pool, apply: applyFacts(t, pool, engine)}
+	rig := mergedRootRig{pool: pool, engine: engine, apply: applyFacts(t, pool, engine)}
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
 	return rig
 }

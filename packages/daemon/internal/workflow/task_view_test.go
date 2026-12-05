@@ -141,9 +141,9 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 	}
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
-		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want implementing, where task b starts, with no done and no linger",
-			root.Key, issue.Phase, issue.Hold, issue.Status, issue.Lingers())
+	if issue.Phase != phase.Implementing || issue.Hold != nil || !record.InLegionsWork(issue) || issue.PendingClose != nil {
+		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, pending close %+v; want implementing, where task b starts, with no close",
+			root.Key, issue.Phase, issue.Hold, issue.Status, issue.PendingClose)
 	}
 	for _, write := range statusWrites(t, pool, root.Key) {
 		if write.Status == "done" {

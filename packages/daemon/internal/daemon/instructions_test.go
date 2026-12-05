@@ -9,18 +9,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The lines the daemon logs when a launch reads an instructions file again (instructionsCopies).
@@ -141,25 +144,55 @@ func worker(issue string, role claim.Role) api.SpawnRequest {
 	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, Prompt: "Reply ready and wait."}
 }
 
-// recordTree records key as an issue of cfg's project before its daemon boots, so the operator's
-// spawn of key's architect draws the tree's experiments onto it (api's drawExperiments): a tree the
-// daemon holds no record of is drawn into no arm. No workflow runs in such a daemon, so nothing
-// else reads the record.
-func recordTree(t *testing.T, cfg config.Config, key string) {
+// migratedStore is the store at dsn, migrated and open until the test ends: what a test writes
+// the daemon's records and its copy of Dispatch through before a daemon boots on it, and what it
+// reads a launch's arms over (launchVariants).
+func migratedStore(t *testing.T, dsn string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
+	return st
+}
+
+// recordStarted records key in st as an issue of cfg's project in Legion's work that the workflow
+// started, before its daemon boots: under parent, "" for a root, with its own lifecycle open, which
+// each claim of key binds, an operator's spawn among them (store.Store.AdmitClaim), and the
+// project's tree experiments on it as the promotion that starts it leaves them: a root draws its
+// own (experiment.DrawAndRecord), and a child carries its parent's (record.Store.CarryAssignments).
+// Each launch of a claim of key reads those rows (launchVariants). No workflow runs in such a
+// daemon, so nothing else reads the record.
+func recordStarted(t *testing.T, st *store.Store, cfg config.Config, key, parent string) {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue := record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", Rank: "A"})
+			Status: "in_progress", Rank: "A"}
+		if parent != "" {
+			issue.Parent, issue.Tree = &parent, parent
+		}
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := openIssueTx(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
+		if parent != "" {
+			_, err := records.CarryAssignments(ctx, tx, key, []string{parent})
+			return err
+		}
+		return experiment.DrawAndRecord(ctx, tx, records, key, cfg.ExperimentsDeclared(), config.ExperimentTree, experiment.CryptoSource, time.Now())
 	}); err != nil {
 		t.Fatalf("record %s: %v", key, err)
 	}
@@ -209,7 +242,17 @@ func TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart(t *testing.T)
 				{Name: "short", Weight: 1, InstructionsPath: mount.path("short.md")},
 			}}},
 	}}
-	recordTree(t, cfg, "LEGION-1")
+	// A launch of a recorded issue reads the arms the issue holds itself (launchVariants, R17 of
+	// dispatch://INFRA-3320): LEGION-1 is a root the workflow started, which drew it into memory
+	// and the long arm, and LEGION-2, whose worker launches after the edit, is a child the workflow
+	// started under it, which carries those arms. The operator's spawns on them open no lifecycle
+	// and draw nothing, since both are the workflow's: each claim binds the lifecycle the workflow
+	// opened.
+	st := migratedStore(t, cfg.PostgresDSN)
+	recordStarted(t, st, cfg, "LEGION-1", "")
+	recordStarted(t, st, cfg, "LEGION-2", "LEGION-1")
+	putCopyRow(t, st.Pool(), "LEGION-1", "", "in_progress")
+	putCopyRow(t, st.Pool(), "LEGION-2", "LEGION-1", "in_progress")
 	rt := newComposingRuntime(t)
 	d, logs := startLogging(t, cfg, rt)
 

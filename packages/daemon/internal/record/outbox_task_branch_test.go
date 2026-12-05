@@ -16,21 +16,29 @@ import (
 // names no task makes no branch, so it is refused where it is queued.
 func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
-	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
+	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Entry: 3, Task: "b"}, now)
 	must(t, err)
 	if row.Kind != OutboxKindTaskBranch || string(row.Kind) != "task_branch" {
 		t.Fatalf("row kind = %q, want task_branch", row.Kind)
 	}
+	row.Returns = 4
 	payload, err := DecodeOutboxPayload(row)
 	must(t, err)
-	if want := (TaskBranch{Generation: 2, Task: "b"}); !reflect.DeepEqual(payload, want) {
+	if want := (TaskBranch{Generation: 2, Entry: 3, Returns: 4, Task: "b"}); !reflect.DeepEqual(payload, want) {
 		t.Fatalf("decoded %#v, want %#v", payload, want)
 	}
 	if lane := LaneOf(OutboxKindTaskBranch); lane != LaneLifecycle {
 		t.Fatalf("LaneOf(task_branch) = %q, want the lifecycle lane, beside issue_branch", lane)
 	}
-	if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2}, now); err == nil {
+	if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Entry: 3}, now); err == nil {
 		t.Fatal("a task_branch row that names no task was queued, want it refused")
+	}
+	legacy := OutboxRow{Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
+		Payload: []byte(`{"generation":2,"task":"b"}`)}
+	decoded, err := DecodeOutboxPayload(legacy)
+	must(t, err)
+	if want := (TaskBranch{Generation: 2, Task: "b"}); !reflect.DeepEqual(decoded, want) {
+		t.Fatalf("decoded main's pending row as %#v, want %#v", decoded, want)
 	}
 }
 
@@ -57,7 +65,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 		return SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", TaskBranch{Generation: 1, Task: "b"})
+		enqueue(tx, "LEGION-208", TaskBranch{Generation: 1, Entry: 1, Task: "b"})
 		enqueue(tx, "LEGION-208", start("LEGION-208"))
 		enqueue(tx, "LEGION-209", start("LEGION-209"))
 	})

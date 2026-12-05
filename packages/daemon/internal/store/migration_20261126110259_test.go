@@ -14,17 +14,16 @@ const mergeHoldsChangedVersion = 20261126110259
 // merge holds document changed. The outbox refuses a kind its constraint does not name, so the row
 // could not be queued before this migration, and the transaction that applied the document's event
 // would fail with it: the negative control is that refusal, read before the migration, on a
-// database that already carries the basis seeds' list (20261122154643), which this version stands
-// above. After it the row is queued, and so is every kind the constraint already named,
-// thirty-three in all, conflict_confirm, merge_forward, design_changes, phase_ended,
-// pending_basis_seed and reparent_seed among them, since the migration rewrites the list whole and
-// a kind left out would stop its own effect. A kind that is none is still refused, and so is a kind
-// of the merge the daemon no longer submits.
+// database that carries the basis seeds' list (20261122154643), which this version stands above.
+// After the migration the row is queued, and so is every kind the check already named,
+// thirty-three in all, including conflict_confirm, merge_forward, design_changes, phase_ended,
+// pending_basis_seed and reparent_seed. A kind that is none is still refused, as is a retired
+// merge-lane kind.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, mergeHoldsChangedVersion-1)
+	migrateThrough(t, store, basisSeedsVersion)
 	queue := func(kind string) error {
 		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)

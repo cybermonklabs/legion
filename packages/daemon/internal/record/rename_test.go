@@ -355,10 +355,6 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			return err
 		}},
-		{"ClearTreeGeneration", func(tx pgx.Tx, key string) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
-			return err
-		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, key string) error {
 			return records.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation)
 		}},

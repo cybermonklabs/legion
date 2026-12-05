@@ -175,12 +175,12 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, func(at Standing) string {
 							return resumeText(s.issue, at)
-						}, kind == "retry")
+						}, nil, kind == "retry", true)
 					case "resume":
-						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.PhaseRow{})
+						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role}, record.PhaseRow{})
 						return err
 					case "silence repair":
-						return engine.repairSilence(ctx, tx, s, issue, record.RoleRun{Claim: &record.RoleClaim{}},
+						return engine.repairSilence(ctx, tx, s, record.RoleRun{Claim: &record.RoleClaim{}},
 							record.PhaseRow{Issue: key, Role: role}, intake.WorkerSilent{Issue: key, Role: role, LastStep: stepClock}, stepClock)
 					case "news only":
 						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}

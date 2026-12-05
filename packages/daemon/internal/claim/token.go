@@ -60,18 +60,22 @@ func ProjectToken(project string) (string, error) {
 // IsIssueKey reports whether key is a Dispatch issue key (`LEGION-208`).
 func IsIssueKey(key string) bool { return issueKey.MatchString(key) }
 
-// IsProjectKey reports whether key is a Dispatch project key (`LEGION`), as the contract reads one.
-func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
-
-// ProjectOfKey is the Dispatch project key names: its part before its first `-` (`LEGION` of
-// `LEGION-208`), the whole key where it has none, as a key of a project itself is.
-func ProjectOfKey(key string) string {
+// KeyProject is the project a Dispatch key names: its part before its first `-`, the whole key
+// where it has none, as a row keyed by a project itself is. It is the one reading of a key's
+// project in the daemon module's production Go code, which every reader of one there takes:
+// KeyOfProject, record's InProjectParent (a chain's project boundary for a parent the copy holds
+// no link to), and the daemon's own-key checks. The SQL that reads a key's project reads the same
+// part, `split_part(key, '-', 1)` (record's dueRowsSQL and inProjectParentSQL).
+func KeyProject(key string) string {
 	project, _, _ := strings.Cut(key, "-")
 	return project
 }
 
+// IsProjectKey reports whether key is a Dispatch project key (`LEGION`), as the contract reads one.
+func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
+
 // KeyOfProject reports whether an outbox row keyed key belongs to project: the key's project
-// (ProjectOfKey) — the whole key where it has no `-`, as a row keyed by a project itself is (a
+// (KeyProject) — the whole key where it has no `-`, as a row keyed by a project itself is (a
 // pause's stop of a claim of another project's issue, a controller notice, the gated-steps
 // publish) — is project, compared without regard to case, so that project may be the Dispatch key
 // (`LEGION`) or the claim token's project (`legion`, which ProjectToken lowercases one to one from
@@ -84,14 +88,20 @@ func ProjectOfKey(key string) string {
 // run only by the daemon whose project its key names, against that daemon's own claims, so a daemon
 // that writes it writes into another project's work.
 //
-// It is also the one rule for whether an issue's Dispatch parent is of another project than the
-// issue, which puts the issue at the top of a tree of its own: the walks up a parent chain
-// (internal/daemon's chainOf, internal/api's treeChain) end before such a parent, and a person's
-// handover takes such an issue as it takes a root (internal/intake's
-// DispatchIssue.LabelledTriageRoot and DispatchArtifact.MayQueueHandover).
-// internal/workflow's Engine.ofAnotherProject asks it of a key against the daemon's own project.
+// The parent-chain boundary uses the same key split (internal/record's Chains): an issue under
+// a parent of another project is a root for admission and for a person's handover.
 func KeyOfProject(project, key string) bool {
-	return strings.EqualFold(ProjectOfKey(key), project)
+	return strings.EqualFold(KeyProject(key), project)
+}
+
+// KeyOfOwnProject reports whether key is an issue of a daemon's own Dispatch project, project: the
+// key's project (KeyProject) is project exactly, the Dispatch key as the consumer reads it, and a
+// daemon given no Dispatch project, as a test's is, takes every key as its own. It is the check of
+// the API routes that serve only the daemon's own issues (api's ownDispatchIssue) and of
+// Dispatch's answer to the daemon's own status write (intake.ApplyOwnStatusWrite), since the
+// Dispatch consumer drops every event of another project.
+func KeyOfOwnProject(project, key string) bool {
+	return project == "" || KeyProject(key) == project
 }
 
 // ErrKeyOfAnotherProject is the refusal of a write of an outbox row whose key is not of the

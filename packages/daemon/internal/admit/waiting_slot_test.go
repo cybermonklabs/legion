@@ -40,7 +40,7 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // review), so an issue in merging or in accepting holds no row however it waits, the pass's
 // ordinary release takes the row it was seeded with (admit's releaseSlots), no mark of a release
 // for a wait is written, because such an issue waits on nothing (blockers.waitsOf), and the issue
-// stands in no waiting line at all, since it needs no slot (record.Waiting asks record.NeedsSlot
+// stands in no waiting line at all, since it needs no slot (record.Waiting asks record.KeepsSlot
 // before it places an issue as LineWaitingOnIssue).
 //
 // Three started issues keep theirs though a wait names them. A root in awaiting_person waits on a
@@ -48,10 +48,10 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // gate has never opened is its architect writing the design, the whole of that tree's work
 // (record.AtWork at phase.Admitted): releasing it would take the slot of the one issue of the
 // tree that is working, and it is still the root that may hand its work to a person, which this
-// test reads of it last (record.CanWaitOnPerson). And a root that arrived from another tree
-// carrying the row it held there (record.QueuedRoot) keeps it, because the line judges such a
-// root by the queued-root rule, which starts a root carrying a run whatever its links say: the
-// subtest below reads that one.
+// test reads of it last (record.CanWaitOnPerson). And a root a hand-over of the release before
+// carried in with the row it held there (record.CarriedIn, record.QueuedRoot) keeps it, because
+// the line judges such a root by the queued-root rule, which starts a root carrying a run whatever
+// its links say: the subtest below reads that one.
 //
 // blockers.Exempt is read by no part of this. That rule is the promotion's, about what a
 // candidate may start in spite of its links, so an issue carrying a run — which every issue in a
@@ -200,21 +200,20 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		if !record.CanWaitOnPerson(root, facts.Gates[root.Tree], true) {
+		if !record.CanWaitOnPerson(root, facts.Chains.HoldsOwnGate(root.Key), facts.Gates[root.Key], true) {
 			t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: it kept the slot that says the daemon started it")
 		}
 	})
 
-	// A root that arrived from another tree carrying the row it held there keeps it, though a
-	// blocker of it is not done. Such a root stands in the line as a queued root
-	// (record.QueuedRoot), whose own rule exempts the run it carries (blockers.Exempt), so the
-	// release and the promotion must read one judgement of it: released, its row goes to the
-	// candidate ahead of it in the line and no pass ever gives it back, though the line promises
-	// it keeps the row it arrived with.
-	t.Run("a root that arrived from another tree keeps the row it carries", func(t *testing.T) {
+	// A root a hand-over of the release before carried in with the row it held there keeps it,
+	// though a blocker of it is not done. Such a root stands in the line as a queued root
+	// (record.QueuedRoot, record.CarriedIn), whose own rule exempts the run it carries
+	// (blockers.Exempt), so the release and the promotion must read one judgement of it: released,
+	// its row goes to the candidate ahead of it in the line and no pass ever gives it back, though
+	// the line promises it keeps the row it arrived with.
+	t.Run("a root carried in keeps the row it carries", func(t *testing.T) {
 		const (
 			arrived   = "LEGION-30"
-			left      = "LEGION-31"
 			returning = "LEGION-32"
 			blocker   = "LEGION-98"
 		)
@@ -223,7 +222,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		// promotion would hand it straight back and hide the release behind its own grant.
 		admission := quiet(t, 1)
 		seedStarted(t, pool, arrived, phase.Implementing, func(issue *record.Issue) {
-			issue.HandedOverFrom = left
+			issue.CarriedGeneration = issue.Generation
 			issue.Status = "todo"
 		})
 		seedMirror(t, pool, arrived, "todo", blocker)
@@ -251,7 +250,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 // its work can pass its review while the wait still stands. Once it stands in accepting, where an
 // approval moves it in the default steps, it holds no slot by the phase rule (record.KeepsSlot),
 // so the wait has no slot to keep from it: the ordinary release clears the mark (releaseSlots,
-// which reads record.NeedsSlot over every marked issue), and the issue leaves the waiting line
+// which reads record.KeepsSlot over every marked issue), and the issue leaves the waiting line
 // rather than standing in it for a slot it does not need.
 func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	const (

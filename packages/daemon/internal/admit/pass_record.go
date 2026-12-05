@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// passMoves is what one admission pass did with the cap's slots, gathered across the whole of
-// promoteHolds — its releases, its grants and every round of its promotion loop — or across the
-// releases of a re-admitted root's tree during a pause (releaseTreeSlots), for the one record line
-// the pass writes once its fact commits (logPassMoves; the line's types are
-// record/pass_record.go's). The per-slot lines (logSlot) say which slots moved, and only this one
-// says why and which candidates of the line the pass went past.
+// passMoves records the slots an admission pass releases or grants and the candidates
+// its final round passes over. logPassMoves writes it once the fact commits.
 type passMoves struct {
 	// slots is the slots in use after the pass's latest move: the count the per-slot line of that
 	// move logged (logSlot), so the record and those lines name one count of the cap's slots.
@@ -72,22 +68,16 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 // PassMovedSlotsLine is the record line of a pass that moved a slot (logPassMoves).
 const PassMovedSlotsLine = "admission: a pass moved slots"
 
-// releaseReason is the path of releaseSlots that took issue's slot back, by the term of
-// record.LineFacts.NeedsSlot it failed: its tree's root lingers after its close; its tree no
-// longer runs, or the issue has left the workflow; or the issue stands where the pass's rule
-// keeps no slot (record.StandsAt) — in awaiting_children, a started parent that waits on its open
-// children (childrenWaits moves it there before the release), and anywhere else past its review.
-// root is the record of its tree's root, and running whether that tree is live.
-func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {
+// releaseReason reports why the issue's own record no longer keeps a slot.
+func releaseReason(issue record.Issue) record.SlotTakenReason {
 	switch {
-	case root.Lingers():
-		return record.TakenTreeLingers
-	case !running || !record.InWorkflow(issue):
+	case !record.InLegionsWork(issue):
 		return record.TakenOutOfWork
 	case record.StandsAt(issue) == phase.AwaitingChildren:
 		return record.TakenChildrenWait
+	default:
+		return record.TakenPastReview
 	}
-	return record.TakenPastReview
 }
 
 // waitReason is the path of releaseSlotsForWaits that took issue's slot back for waits, what it

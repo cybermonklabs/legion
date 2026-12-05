@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +12,7 @@ import (
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
-// snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
+// snapshot: the issue record and whether it is out of Legion's work (record.InLegionsWork), the
 // task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
@@ -25,7 +24,8 @@ import (
 // holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
 // opened, and the record of its newest run that holds a retro Legion opened after the issue's
 // close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
-// reads a role's row where the task stands from these (roleRow).
+// reads a role's row where the task stands from these (roleRow). Every part is the issue's own:
+// no tree's root is read (R17 of dispatch://INFRA-3320).
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -39,22 +39,21 @@ import (
 // and taskState are "", branch the issue's own and the pull request the issue's own row, as before
 // tasks.
 type completionPosition struct {
-	issue          *record.Issue
-	recorded       *record.Issue
-	taskState      record.TaskState
-	treeGeneration uint64
-	lingers        bool
-	task           string
-	noStep         bool
-	branch         string
-	pass           int
-	at             record.TaskPlace
-	steps          []record.PlanStep
-	merges         bool
-	rows           []record.PhaseRow
-	pullRequest    *record.PullRequest
-	check          *record.ProductionCheck
-	retro          *record.RunRetro
+	issue       *record.Issue
+	recorded    *record.Issue
+	stopped     bool
+	task        string
+	taskState   record.TaskState
+	noStep      bool
+	branch      string
+	pass        int
+	at          record.TaskPlace
+	steps       []record.PlanStep
+	merges      bool
+	rows        []record.PhaseRow
+	pullRequest *record.PullRequest
+	check       *record.ProductionCheck
+	retro       *record.RunRetro
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
@@ -81,15 +80,6 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		if err != nil || issue == nil {
 			return err
 		}
-		root := issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = s.records.Issue(ctx, tx, issue.Tree); err != nil {
-				return err
-			}
-			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
-			}
-		}
 		rows, err := s.records.Phases(ctx, tx, key)
 		if err != nil {
 			return err
@@ -98,8 +88,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		if err != nil {
 			return err
 		}
-		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), branch: claim.IssueBranch(key),
-			rows: rows}
+		pos := completionPosition{issue: issue, recorded: issue, stopped: !record.InLegionsWork(*issue), branch: claim.IssueBranch(key), rows: rows}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, ok := completingTask(*issue, stored, rows, completing)

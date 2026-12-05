@@ -478,9 +478,11 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	// Item 6: the issue closes on its checks.
 	r.awaitCloseRead(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
+	// This change runs no linger (dispatch://INFRA-4730): the close ends the issue's own run, and no
+	// tree lingers after it.
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
-		if issue.Phase != phase.Done || issue.LingerUntil == nil {
-			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
+		if issue.Phase != phase.Done {
+			return fmt.Errorf("it stands in %s, want done", issue.Phase)
 		}
 		return nil
 	})
@@ -775,9 +777,11 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
 // the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
+// and the root stays in verifying, close-wait.md naming the child, while the child is not done: in
+// backlog, and still once it moves to icebox (the architect's ruling,
+// dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da). The architect then closes
+// the child as done: the controller's tick reads the root's children from Dispatch again, and the
+// root closes at that read.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
@@ -814,12 +818,29 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	r.sessionStatus(child, architect, "icebox")
 	moved := time.Now()
 	r.awaitCloseRead(root, "the child's move to icebox", moved, func(read doneByChecksRead) error {
-		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
+		if filed, listed := read.child(child); !listed || filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
 		}
 		return nil
 	})
-	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
+	r.awaitIssue(root, "the child in icebox", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(issue.CloseWait.OpenChildren, func(open api.CloseWaitIssueView) bool { return open.Key == child }) {
+			return fmt.Errorf("its closeWait %+v names no child %s, which is in icebox and not done", issue.CloseWait, child)
+		}
+		return nil
+	})
+	r.sessionStatus(child, architect, "done")
+	closed := time.Now()
+	r.awaitCloseRead(root, "the child's done", closed, func(read doneByChecksRead) error {
+		if filed, listed := read.child(child); listed && filed.Status != "done" {
+			return fmt.Errorf("the read's children name %s as %+v, want it done", child, filed)
+		}
+		return nil
+	})
+	r.awaitIssue(root, "the child's done", inPhase(phase.Done))
 }
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch

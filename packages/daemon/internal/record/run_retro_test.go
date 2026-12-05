@@ -25,22 +25,22 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	}{
 		{
 			name: "a run that started and has had no retro",
-			row:  RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started},
+			row:  RunRetro{Issue: "LEGION-208", Generation: 2, StartedAt: started},
 		},
 		{
 			name:     "a retro that started inside the run before the close",
-			row:      RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro},
+			row:      RunRetro{Issue: "LEGION-208", Generation: 2, StartedAt: started, RetroStartedAt: &retro},
 			retroHad: true,
 		},
 		{
 			name: "a retro opened after the close, not yet reported",
-			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
+			row: RunRetro{Issue: "LEGION-208", Generation: 2, StartedAt: started, RetroStartedAt: &retro,
 				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer"},
 			retroHad: true, afterClose: true, isOpen: true,
 		},
 		{
 			name: "a retro after the close that its report ended",
-			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
+			row: RunRetro{Issue: "LEGION-208", Generation: 2, StartedAt: started, RetroStartedAt: &retro,
 				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
 				EndedAt: &ended, Outcome: RetroOutcomePassed, EndedBy: RetroEndReport},
 			retroHad: true, afterClose: true,

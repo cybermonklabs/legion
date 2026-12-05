@@ -96,7 +96,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The running steps of the issue a leave writes, and those the end of a next change with no pull
 	// request writes: the ones the move of its last task left (to done at a leave, to verifying at the
 	// change's end), read fresh by that move (moveTask), none for a task moved to done or left.
-	{file: "internal/workflow/linger.go", fn: "Engine.endTasks"}: {calls: 2, tests: []string{
+	{file: "internal/workflow/leave.go", fn: "Engine.endTasks"}: {calls: 2, tests: []string{
 		"TestTheTaskPlaceAndThePhaseMoveInOneWrite", "TestAChangeWithNoPullRequestEndsWhenItsCheckPasses"}},
 	// The task whose running step a role's agent holds, whose pull request a merge forward or a
 	// conflict notice owed to that agent, or holding it, is read on (agentTask: holdSentWorker,
@@ -106,9 +106,15 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The role of a held task's own step at the phase the hold is from, which its held notice names
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
-		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootHeldFromItsPhaseStartsNoWorkerAndTellsItsArchitectTheHold"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
+	{file: "internal/workflow/return.go", fn: "Engine.runOwners"}: {calls: 1, tests: []string{
+		"TestAnIssueBackInWorkResumesItsPhaseAtANewEntry", "TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps"}},
+	{file: "internal/workflow/return.go", fn: "Engine.returnToWork"}: {calls: 1, tests: []string{
+		"TestAHeldIssueBackInWorkStaysHeldAndStartsNoWorkerOfItsHeldPhase"}},
+	{file: "internal/workflow/return.go", fn: "returnEntryRole"}: {calls: 1, tests: []string{
+		"TestAReturnOfAWaitingParentRaisesItsEntryAndKeepsItsHeldStart"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
 	// stands (settlementReach, ownSteps).
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{

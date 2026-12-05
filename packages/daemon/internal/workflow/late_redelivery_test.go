@@ -200,8 +200,8 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			now := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
 			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
 				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
-			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil)
+			apply := githubFacts(t, pool, engine)
 			apply("merged-read", lateMerged)
 			assertPhase(t, pool, phase.Verifying)
 			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {

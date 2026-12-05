@@ -419,7 +419,8 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateThrough(t, before, doneByChecksVersion-1)
+	// The rollback leaves 20261203194600_status_count_owners recorded (its header).
+	migrateBelowKeepingStatusOwners(t, before, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437:\nit holds besides: %q\nit lacks: %q", extra, missing)

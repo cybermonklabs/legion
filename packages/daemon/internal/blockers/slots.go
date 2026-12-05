@@ -17,13 +17,9 @@ import (
 // holder state `issue` reads (record.HolderFacts.WaitsOnIssue), and what the admission pass marks
 // the start of on the slot (admit's markSlotWaits).
 //
-// It is not record.LineFacts.Waits, which holds the waits that give the slot back and so names a
-// started issue the release is about to free, never one that keeps its row. Under the daemon's own
-// rule a link wait and a children wait both give the slot back, so a holder keeps its slot through
-// a wait only where waitsOf answers nothing for it: a root waiting on a person, a tree's own root
-// whose design gate has never opened, and a root that arrived carrying the row of the tree it
-// left. A rule whose link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes
-// every holder that waits on a link a holder of this kind.
+// It is not LineFacts.Waits, which holds the waits that give the slot back. An issue whose
+// phase needs no slot can still appear here as a holder until the pass releases its row.
+// A rule whose link wait keeps the slot counts an unfinished link as a kept wait.
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	given := waitsOf(rows, issue, facts)
 	var kept []string
@@ -48,9 +44,8 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 type SlotsInputs struct {
 	// Cap is the project's admission cap.
 	Cap int
-	// Issues are the records the line was judged from: a holder, a member of the line and a tree
-	// root are each read from here, and a root they leave out from Facts.Roots. A holder's tree
-	// root gives both its rank and the priority that places the holder (SlotHolder.Priority).
+	// Issues are the project's live records the line was judged from. Facts.Chains
+	// supplies the top issue's rank and fallback priority.
 	Issues []record.Issue
 	// Slots are the slots of the line's judgement; a slot whose issue Issues does not hold is no
 	// holder of this project's.
@@ -76,21 +71,13 @@ type SlotsInputs struct {
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
 // each holder's `slot` carries. Each holder is read by slotHolderState, so the two callers read
 // one holder alike, and is placed against the first issue that waits for a slot in the line's own
-// order by the priority that would place it in the line (record.PriorityOf, as Waiting places an
-// entry) and by its tree root's rank, both read off the one record of its tree root: the records'
-// own, else the one Facts.Roots carries. Each record of in.Issues in awaiting_children that holds
-// no slot is a started parent that waits on its open children, which the reading counts in
-// reading (b).
+// order by its resolved priority and the rank of the top issue on its Dispatch chain.
+// An issue in Legion's work in awaiting_children with no slot also counts as started
+// work without a slot.
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
 		byKey[issue.Key] = issue
-	}
-	rootOf := func(issue record.Issue) record.Issue {
-		if root, recorded := byKey[issue.Tree]; recorded {
-			return root
-		}
-		return in.Facts.Roots[issue.Tree]
 	}
 	stranded := make(map[claim.Token]bool, len(in.Stranded))
 	for _, stopped := range in.Stranded {
@@ -111,9 +98,9 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 			continue
 		}
 		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
-		root := rootOf(issue)
+		root := in.Facts.Chains.TopRecord(issue)
 		holder := record.SlotHolder{Issue: issue, Priority: record.PriorityOf(issue, root),
-			RootRank: root.Rank, State: state, Since: since}
+			RootKey: root.Key, RootRank: root.Rank, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder
 	}
@@ -128,12 +115,13 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		members[i] = record.SlotsLineMember{Entry: entry, RootRank: rootOf(entry.Issue).Rank,
-			HeldBack: len(LineWaitsOn(in.Rows, entry)) > 0, Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key]}
+		root := in.Facts.Chains.TopRecord(entry.Issue)
+		members[i] = record.SlotsLineMember{Entry: entry, RootKey: root.Key, RootRank: root.Rank,
+			HeldBack: len(LineWaitsOn(in.Rows, in.Facts.Chains, entry)) > 0, Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key]}
 	}
 	var waitingParents []record.Issue
 	for _, issue := range in.Issues {
-		if _, holds := byHolder[issue.Key]; !holds && issue.Phase == phase.AwaitingChildren {
+		if _, holds := byHolder[issue.Key]; !holds && record.InLegionsWork(issue) && issue.Phase == phase.AwaitingChildren {
 			waitingParents = append(waitingParents, issue)
 		}
 	}
@@ -158,7 +146,7 @@ func slotHolderState(issue record.Issue, slot record.Slot, claims []record.Holde
 	if issue.Hold != nil {
 		holder.HeldSince = issue.Hold.Since
 	}
-	if issue.AwaitingPerson() && !issue.Answered() && claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.AwaitingPerson() && !issue.Answered() {
 		holder.Person = true
 		holder.PersonSince = record.KnownTime(issue.Awaiting.Since.At)
 	}

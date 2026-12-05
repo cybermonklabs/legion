@@ -15,7 +15,7 @@ import (
 
 // technicalReviewReadOwed is the rule both the completion and the read scheduler use.
 func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
+	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InLegionsWork(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
 	_, owed := record.OwedMergeForward(*pr, issue.Phase)
@@ -52,16 +52,13 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending.
+// merge request takes the notice's place. An issue out of Legion's work leaves the notice pending.
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, by string) error {
-	if !record.InWorkflow(issue) {
+	if !record.InLegionsWork(issue) {
 		return nil
 	}
 	if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
 		return e.clearDeferredReview(ctx, tx, row)
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
@@ -116,7 +113,7 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	for _, row := range due {
 		issue := byKey[row.Issue]
 		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
+		if issue == nil || !record.InLegionsWork(*issue) || deferredReviewOf(row, &pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}

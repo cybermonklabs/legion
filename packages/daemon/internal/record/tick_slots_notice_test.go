@@ -17,7 +17,7 @@ func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 		BelowFirstWaiting: BelowFirstWaiting{First: "ACME-2"}}
 	reading.Line = SlotsLine(reading)
 
-	tick, err := NewOutboxRow("ACME", ControllerNotice{Kind: TickNotice, Slots: &reading}, oldest)
+	tick, err := NewOutboxRow("ACME", Fenced(ControllerNotice{Kind: TickNotice, Slots: &reading}, FirstFence), oldest)
 	if err != nil {
 		t.Fatalf("write a tick carrying a slots reading: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 		{"a todo wake", "ACME-2", ControllerNotice{Kind: TodoNotice, Slots: &reading}, "carries a slots reading only when it is a tick"},
 		{"an architect notice", "ACME-1", Notice{Kind: "held", Slots: &reading}, "only the controller's tick notice does"},
 	} {
-		if _, err := NewOutboxRow(refused.issue, refused.payload, oldest); err == nil || !strings.Contains(err.Error(), refused.reason) {
+		if _, err := NewOutboxRow(refused.issue, Fenced(refused.payload, FirstFence), oldest); err == nil || !strings.Contains(err.Error(), refused.reason) {
 			t.Errorf("%s carrying a slots reading was written with %v, want it refused: %s", refused.name, err, refused.reason)
 		}
 	}

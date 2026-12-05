@@ -17,10 +17,7 @@ import (
 // what the model says the claim store credits each record with, read from the writes the store let
 // through, and the rules each record is held to after every step.
 
-// credits is what the copy carried credits rec, a record of row, with, by the model's rule: each
-// item to that record (record.DeliveryNewsItem.Agent) as a link, and each opening it says opened on
-// that record, by its number, counting only what was rendered for the run the issue stands in now
-// (design_news_current).
+// credits reads the items and openings rendered for this agent's record and gate run.
 func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []byte) ([]newsModelLink, map[int]bool) {
 	m.t.Helper()
 	var news record.DeliveryNews
@@ -290,7 +287,7 @@ func (m *newsModel) check() {
 // holds (nil for none), in the place of the task whose turn a's agent runs. Two things do. The
 // supersede step's newer task leaves the reviewer's claim holding that task, or none where the
 // retirement landed and the write of the task was refused. The start of a newer entry, which a
-// re-entry, a re-admission, a hand-over, the sweep or the starts step can run (entryStarts), leaves
+// re-entry, a hand-over, the sweep or the starts step can run (entryStarts), leaves
 // the claim holding a task of an entry above the one whose turn runs, or none on the same refusal.
 // A task of news alone carries no entry, so it never takes that place.
 func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) bool {
@@ -311,13 +308,7 @@ func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) boo
 // claim store as stored reads it; lagging says the claim store lags the machine of a claim that
 // credits row.
 //
-// After a re-admission of the tree nothing says what the child's reviewer stood on, and the record
-// of its own that its promotion's entry wrote knows no version (readmit), until the reconcile reads
-// the review history: the version approved before the one that stands, which is the one below it
-// (newNewsModel). The model takes that as the run's start of the record at the reconcile that reads
-// it (settled), and holds the record to it from that step on. A record no entry wrote in the run,
-// and no write for an agent with no record of its own made, is not there, and is held to know no
-// version and owe no opening.
+// checkRecord compares each agent's versions and owed opening against the credits it took.
 func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery, told record.DesignTold,
 	lagging bool) {
 	m.t.Helper()

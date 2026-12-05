@@ -269,37 +269,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 			}
 		}
 	})
-	// A person's done on the root lingers its tree, which stops a child's step. That fact reads the
-	// root's agents and never the child's implementer, so the child's step ends with no end read.
-	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
-		child, number := r.seedChildInReviewing()
-		own := r.tokenOf(child, claim.RoleImplementer)
-		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
-		}
-		writePrompt(t, r.cfg, own)
-		r.restart()
-		childImpl := r.workerOf(child, claim.RoleImplementer)
-		r.publishReview(number, "CHANGES_REQUESTED")
-		r.waitPhaseOf(child, phase.Implementing)
-		childImpl.take()
-		r.personMoves(record.DoneStatus, "issue.closed")
-		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
-		// The control: the step's start used a read of the child's implementer. So the log does name
-		// the record's id where the step used a read.
-		r.waitUsedRead("the read of "+string(own)+" that the start of "+stopped.ID+" used", func(line usedRead) bool {
-			return line.Side == "start" && line.Step == stopped.ID && line.Claim == string(own)
-		})
-		for _, line := range r.usedReads() {
-			if line.Side == "end" && line.Step == stopped.ID {
-				t.Fatalf("the end of %s, stopped by the root's done, used the read %+v, want none: that fact reads only the root's agents", stopped.ID, line)
-			}
-		}
-	})
 	// GitHub's merge ends the merge step while the merger's launch is still starting. A try of the
 	// launch was written and its process may run, but no read of it can be made. So the merge's
 	// record names no set model and does not know its counts.

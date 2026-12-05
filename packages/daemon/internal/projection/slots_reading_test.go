@@ -71,13 +71,8 @@ type slotsFixture struct {
 	cap      int
 }
 
-// runs opens tree: its lifecycle stands open under the workflow and its root's design gate
-// stands open, approved ten hours before slotsAt, unless the fixture gave that root a gate of
-// its own already.
+// runs opens the top issue's design gate unless the fixture supplied it already.
 func (f *slotsFixture) runs(tree string) {
-	if !slices.Contains(f.store.lifecycles, tree) {
-		f.store.lifecycles = append(f.store.lifecycles, tree)
-	}
 	if f.store.gates == nil {
 		f.store.gates = map[string]map[record.DesignStep]record.DesignGate{}
 	}

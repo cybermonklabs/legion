@@ -64,10 +64,6 @@ const (
 // while leaving each pass as far apart as the work it does.
 const idleRigTick = 250 * time.Millisecond
 
-// idleRigLinger is the rig's `linger_hours`: the 72 hours a deployment defaults to, long enough
-// that a tree a test closes lingers until the test brings its end forward (endLinger).
-const idleRigLinger = 72 * time.Hour
-
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
@@ -134,10 +130,26 @@ type idleWakeRig struct {
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
 
-	// stop ends the running daemon, and done answers when it has.
+	*idleRigDaemonRun
+}
+
+// idleRigDaemonRun belongs to the parent rig, not the subtest's view of it.
+type idleRigDaemonRun struct {
 	stopMu sync.Mutex
 	stop   context.CancelFunc
 	done   chan error
+}
+
+// forSubtest uses the same running rig and closes nothing. Tests and helper failures through
+// this view belong to t; boot, restart and teardown still belong to the parent.
+func (r *idleWakeRig) forSubtest(t *testing.T) *idleWakeRig {
+	view := *r
+	view.t = t
+	view.api = &daemon{t: t, ctx: r.api.ctx, client: r.api.client, base: r.api.base}
+	listener := *r.listener
+	listener.t = t
+	view.listener = &listener
+	return &view
 }
 
 // idleRigIssue is one issue of the rig: its key, the key of its tree's root (its own key, but for a
@@ -152,12 +164,12 @@ type idleRigIssue struct {
 	role claim.Role
 }
 
-// idleRigChildOf names, by the name a test calls it, each issue of the rig that is a child in the
-// tree of another rig issue, the root, rather than a root of its own, and that root's name: INFRA-
-// 5602's s27, whose linger's end closes the root while the child's retro after its close is open.
-// A root is seeded before its child, which holds no admission slot and no lifecycle of its own, and
-// whose implementer's claim is bound to the root's tree.
-var idleRigChildOf = map[string]string{idleRigPastLingerChild: idleRigPastLinger}
+// idleRigChildOf names, by the name a test calls it, each issue of the rig that is a child of
+// another rig issue on the Dispatch chain, rather than a root of its own, and that parent's name:
+// INFRA-5602's s27, whose parent closes while the child's retro after its close is open. A parent
+// is seeded before its child, which holds no admission slot and opens no tree lifecycle of its own,
+// and whose implementer's claim stores the parent's key as its tree, as the release before reads it.
+var idleRigChildOf = map[string]string{idleRigParentClosedChild: idleRigParentClosed}
 
 // idleRigIsParent is whether the rig issue called name is the root of a child of the rig
 // (idleRigChildOf): a parent whose child is open starts no phase (awaiting_children), so the boot
@@ -208,14 +220,9 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
-	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
-	// daemon has not admitted is one its boot lingers closed.
+	// One admission slot per root of the rig, and a cap with room for them all, so the cap counts
+	// every slot the rig's roots hold.
 	cfg.AdmissionCap = len(issues) + 4
-	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
-	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
-	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
-	// s27 each wait on what the close leaves before the linger ends.
-	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	// Every launcher of the rig reaches that database through its generation's proxy, which
 	// carries the launcher's own startup packet to it unchanged, so the password the rig's DSN
@@ -233,14 +240,14 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The rig's board lists the issues it holds: the daemon's boot lingers closed every recorded
-	// issue Dispatch's listing does not name.
+	// The rig's board lists the issues it holds: the boot's listing writes each one's row of the
+	// copy of Dispatch's issues, which the rig's records lack (liveDispatch's lists).
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, idleRigDaemonRun: &idleRigDaemonRun{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -398,10 +405,11 @@ func (r *idleWakeRig) address() string {
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim, and records
 // where each launcher writes its generations so the role process can be handed its boot token.
-// Every issue of the rig has its implementer's claim; the root architect has a claim only where a
-// subtest starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose
-// woken process must get the message sent to its role topic), so its launcher is started too.
-// The seeded issues hold no architect claim, so no other subtest's pod runs a second launcher.
+// Every issue of the rig has its implementer's claim; a gate root's architect has a claim only
+// where a subtest starts it (the wakes of a closed gate root's architect, INFRA-5602's s16 and
+// s21, whose woken process must get the message sent to its role topic), so its launcher is
+// started too. The seeded issues hold no architect claim, so no other subtest's pod runs a second
+// launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	key := pod
 	for _, issue := range r.issues {
@@ -471,6 +479,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
 	}
+	openIssue(r.t, st, r.project, key, treelifecycle.AuthorityWorkflow)
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,

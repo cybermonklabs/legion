@@ -47,8 +47,8 @@ type architectWakeFixture struct {
 	status string
 	// awaiting is the wait of a root that stands in awaiting_person, nil for every other.
 	awaiting *record.Awaiting
-	// carried records a hand-over row at the root's generation, which is what says the root
-	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
+	// carried records the root as carried in at its generation (record.Issue.CarriedGeneration),
+	// which is what says the root stands in the run a hand-over carried it into.
 	carried bool
 	// registered gives the root a design-gate row its architect registered, which is what the
 	// gate arm reads the absence of.
@@ -88,24 +88,24 @@ func architectWakeRoot(key string) architectWakeFixture {
 		given: seededEntry, task: true, queuedAt: fixedNow, confirmed: true}
 }
 
-// seedArchitectWakeRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row, and the architect's claim with the
-// task it holds.
+// seedArchitectWakeRoot records one fixture: the issue with its own facts (a root a hand-over of
+// the release before carried in at its generation, record.Issue.CarriedGeneration, where carried),
+// its lifecycle, its slot, its design gate, the architect's phases row, and the architect's claim
+// with the task it holds.
 func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
 	t.Helper()
 	ctx := context.Background()
-	putIssue(t, pool, record.Issue{Key: f.key, Tree: f.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	root := record.Issue{Key: f.key, Tree: f.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "the root " + f.key, Phase: f.stands, Generation: f.generation, Awaiting: f.awaiting,
-		Status: f.status, DispatchStatus: f.status, Rank: f.key, HandedOver: true, LastDispatchSeq: 1})
+		Status: f.status, DispatchStatus: f.status, Rank: f.key, HandedOver: true, LastDispatchSeq: 1}
+	if f.carried {
+		root.CarriedGeneration = f.generation
+	}
+	putIssue(t, pool, root)
 	seedLifecycle(t, pool, f.key)
 	takeSlotAt(t, pool, f.key, f.admittedAt)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if f.carried {
-			if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: f.key, Generation: f.generation}); err != nil {
-				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
-			}
-		}
 		if f.registered {
 			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: f.key, ArtifactID: "artifact-" + f.key, LatestVersion: 1}); err != nil {
 				t.Fatalf("record the design gate %s registered: %v", f.key, err)
@@ -338,7 +338,7 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 				t.Fatalf("the wake of %s = %q, want it not to say %q: %s", root, reason, tc.never, tc.why)
 			}
 			if tc.says != "" {
-				if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
+				if starts := roleStarts(t, pool, root, claim.RoleArchitect); len(starts) != 1 {
 					t.Fatalf("the architect starts of %s = %+v, want the one the first pass wrote: the reason says it wrote one", root, starts)
 				}
 			}
@@ -465,7 +465,7 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 			applySweep(t, pool, admission, "superseded-2")
 			assertArchitectWakes(t, pool, root, tc.want, tc.why)
 
-			starts := architectStartsOf(t, pool, root)
+			starts := roleStarts(t, pool, root, claim.RoleArchitect)
 			if tc.sent == 0 {
 				if len(starts) != 0 {
 					t.Fatalf("the architect starts of %s = %+v, want none: %s", root, starts, tc.why)
@@ -671,7 +671,7 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 			applySweep(t, pool, admission, "first-queued-1")
 			applySweep(t, pool, admission, "first-queued-2")
 			assertArchitectWakes(t, pool, root, tc.want, tc.why)
-			if starts := architectStartsOf(t, pool, root); len(starts) != 0 {
+			if starts := roleStarts(t, pool, root, claim.RoleArchitect); len(starts) != 0 {
 				t.Fatalf("the architect starts of %s = %+v, want none: its claim was given the entry its row names", root, starts)
 			}
 			if len(tc.want) == 0 {
@@ -694,13 +694,13 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 // start is the daemon's own next move: the outbox's start of a failed or a retired claim
 // relaunches it, on its kept session, or a new one once supervise's Machine.forgetSession has
 // dropped that (an architect's start asks for no new session), and a controller woken now would
-// take `fresh_session`, which discards that session. Every re-admission of a closed tree makes this
-// shape: the linger's end retires the architect's claim, and the promotion queues the architect's
-// start in the same pass that reads the arms. A start in its run against the claim is still the
-// next move: the outbox records the start on the claim (claims.last_start_row) before it
-// relaunches the claim, so a pass that reads the record in that moment reads the claim failed or
-// retired beside the start that is relaunching it, whatever an earlier run of that start that
-// waited added to its attempts.
+// take `fresh_session`, which discards that session. Every new run of a closed root makes this
+// shape: the root's close retired the architect's claim (workflow's leave), and the promotion
+// queues the architect's start in the same pass that reads the arms. A start in its run against
+// the claim is still the next move: the outbox records the start on the claim
+// (claims.last_start_row) before it relaunches the claim, so a pass that reads the record in that
+// moment reads the claim failed or retired beside the start that is relaunching it, whatever an
+// earlier run of that start that waited added to its attempts.
 //
 // workflow.Stranded is asked here too, of the claims the store holds for the very fixture the
 // pass then reads, and the two readings answer different questions. Stranded asks whether nothing
@@ -937,7 +937,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 	}
 }
 
-// A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
+// A re-admitted root starts its own bound, and is told again. The mark is keyed by the root's
 // generation, so the run that was told says nothing about the run after it; the bound the gate
 // arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
 // until it has stood its own 90 minutes.
@@ -1006,10 +1006,12 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 		t.Fatalf("the architect wakes of the carried root = %q, want none: the gate arm reads a root standing at admitted", reasons)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
-			record.PhaseEntry{}, record.RoleRun{})
-		if err != nil || !reached {
-			t.Fatalf("the architect reach over the carried root = %t, %v, want the root inside it: the quiet above must be the arm's own reading", reached, err)
+		chains, err := record.ReadChains(context.Background(), tx, record.NewStore(), testProject, []string{root})
+		if err != nil {
+			t.Fatalf("read the chain of %s: %v", root, err)
+		}
+		if !workflow.ArchitectAtWork(issue(t, pool, root), chains.HoldsOwnGate(root), record.PhaseEntry{}, record.RoleRun{}) {
+			t.Fatal("the architect reach over the carried root leaves it out, want the root inside it: the quiet above must be the arm's own reading")
 		}
 	})
 }
@@ -1073,6 +1075,46 @@ func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	if entrySweepGateOpens(t, pool, admission) {
 		t.Fatalf("the gate after the wake of %s was told answers yes: the sweep would apply a fact a minute for a stall already told", stalled)
 	}
+}
+
+// The mark that keeps an arm to one wake is keyed by the root itself and its own run, and reads
+// none of the tree the root's record stores (R15 of dispatch://INFRA-3320). A root whose record
+// stores another issue as its tree is told once, under its own key, and a later change of that
+// stored tree neither opens the entry sweep's gate for it nor tells the controller again.
+func TestTheArchitectWakeMarkReadsNoStoredTree(t *testing.T) {
+	pool := migratedPool(t)
+	registerController(t, pool)
+	admission := quiet(t, 2)
+	const stalled, other = "LEGION-842", "LEGION-843"
+	fixture := architectWakeRoot(stalled)
+	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
+	seedArchitectWakeRoot(t, pool, fixture)
+	seedArchitectWakeRoot(t, pool, architectWakeRoot(other))
+	// The stored tree is written by the record's first insert alone (record.Issue.Tree), so the
+	// case writes it as a record first written under another gate root holds it.
+	storeTree := func(tree string) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `update issues set tree = $2 where key = $1`, stalled, tree); err != nil {
+			t.Fatalf("store %s as the tree of %s: %v", tree, stalled, err)
+		}
+	}
+	storeTree(other)
+
+	applySweep(t, pool, admission, "stored-tree-1")
+	assertArchitectWakes(t, pool, stalled, []record.ArchitectStallArm{record.ArchitectTookNothing},
+		"its architect took nothing, whatever tree its record stores")
+	if marks := architectWakeMarks(t, pool, stalled, architectWakeGeneration); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectTookNothing}) {
+		t.Fatalf("the arms %s is marked told for under its own key = %v, want the took-nothing arm: the mark is keyed by the root, not by the tree %s its record stores",
+			stalled, marks, other)
+	}
+
+	storeTree(stalled)
+	if entrySweepGateOpens(t, pool, admission) {
+		t.Fatalf("the gate after the stored tree of %s changed answers yes: its arm is told, and a stored tree decides nothing", stalled)
+	}
+	applySweep(t, pool, admission, "stored-tree-2")
+	assertArchitectWakes(t, pool, stalled, []record.ArchitectStallArm{record.ArchitectTookNothing},
+		"a change of the stored tree tells the controller nothing again")
 }
 
 // An arm read while no controller is registered is marked for nobody and queued for nobody, as

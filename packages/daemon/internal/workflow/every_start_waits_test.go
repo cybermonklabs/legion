@@ -204,7 +204,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				root := stepRoot(t, pool, phase.Admitted)
 				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-				seedTreeLifecycle(t, pool, root.Key)
+				seedIssueLifecycle(t, pool, root.Key)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting})

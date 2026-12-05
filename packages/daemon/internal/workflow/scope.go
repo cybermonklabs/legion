@@ -755,7 +755,7 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
 		if status := PhaseStatus(written.Phase); status != "" && status != written.Status {
-			if err := e.status(ctx, tx, written, status, ""); err != nil {
+			if err := e.status(ctx, tx, &written, status, ""); err != nil {
 				return record.Issue{}, err
 			}
 			written.Status = status
@@ -767,8 +767,14 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 	if err := e.store.PutIssue(ctx, tx, written); err != nil {
 		return record.Issue{}, err
 	}
-	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored
+	s.issue.Status = written.Status
+	takeStatusCount(&s.issue, &written)
+	s.issue.TakenBack, s.plan = written.TakenBack, stored
 	return written, nil
+}
+
+func takeStatusCount(dst, src *record.Issue) {
+	dst.StatusOwner, dst.StatusUnlink, dst.CountsStatus = src.StatusOwner, src.StatusUnlink, src.CountsStatus
 }
 
 // tasksStanding is where the issue s's copy was read from stands for its tasks as tx holds them now
@@ -902,8 +908,7 @@ func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason r
 // (record.Store.ReleaseTask) where it is held, and sets that state on s's walk: the scope's release
 // of its own held task, which the retry of a held step makes before it writes the issue
 // (retryPhase), so a retry releases the task it is of and no other. A task that is not held, and a
-// run with no plan rows, have nothing to release. The writes that end an issue's hold with no task
-// of their own release each held task of the issue (ReleaseHeldTasks).
+// run with no plan rows, have nothing to release.
 func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	if !s.walk.Stored || s.walk.State != record.TaskHeld {
 		return nil

@@ -358,31 +358,42 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 }
 
 // The agents a fact of an issue can start or end a step of are the issue's own claims and the
-// architect of its tree, which signs a step off and stands in its acceptance, whichever claim of
-// them is not retired. A claim of another issue of the tree, a retired claim and an architect of
-// another tree are none of them. An issue the record does not hold has its own claims alone.
-func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
+// architect claims of the issues on its Dispatch chain, among which the owner walk finds the one
+// that signs a step off and stands in its acceptance, whichever claim of them is not retired. The
+// chain is the copy's (ChainRowsOf), whatever tree the record stores: a sibling's architect, a
+// claim of another issue under the same parent, a retired claim and an architect of another chain
+// are none of them. An issue the copy holds no row of has its own claims alone, though its record
+// stores a tree whose root's architect is live, and an issue the daemon holds nothing of has none.
+func TestStepAgentClaimsAreTheIssuesClaimsAndTheArchitectsOnItsChain(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		child := issueFixture("LEGION-209")
-		child.Tree = "LEGION-208"
-		must(t, store.PutIssue(t.Context(), tx, child))
+		for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-404"} {
+			issue := issueFixture(key)
+			issue.Tree = "LEGION-208"
+			must(t, store.PutIssue(t.Context(), tx, issue))
+		}
 		must(t, store.PutIssue(t.Context(), tx, issueFixture("LEGION-208")))
+		chainRow(t, tx, "LEGION-208", "", 1)
+		chainRow(t, tx, "LEGION-209", "LEGION-208", 1)
+		chainRow(t, tx, "LEGION-210", "LEGION-208", 1)
+		chainRow(t, tx, "LEGION-300", "", 1)
 		for _, c := range []agentClaim{
 			{token: "legion-legion-legion-209-implementer", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateSuspended},
 			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateRetired},
 			{token: "legion-legion-legion-208-architect", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
 			{token: "legion-legion-legion-208-implementer", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
+			{token: "legion-legion-legion-210-architect", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
 			{token: "legion-legion-legion-210-implementer", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-300-architect", issue: "LEGION-300", tree: "LEGION-300", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-404-implementer", issue: "LEGION-404", tree: "LEGION-404", role: claim.RoleImplementer, live: true},
+			{token: "legion-legion-legion-404-implementer", issue: "LEGION-404", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 		} {
 			putAgentClaim(t, tx, c)
 		}
 		for issue, want := range map[string][]claim.Token{
 			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner"},
+			"LEGION-210": {"legion-legion-legion-208-architect", "legion-legion-legion-210-architect", "legion-legion-legion-210-implementer"},
 			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer"},
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,

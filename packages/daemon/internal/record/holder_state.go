@@ -161,7 +161,6 @@ type HolderClaim struct {
 	Token claim.Token
 	Issue string
 	Role  claim.Role
-	Tree  string
 	State supervise.ClaimState
 	// SuspendedBy is who suspended the claim while it is suspended, which the stranded judgement
 	// reads (workflow.Stranded).
@@ -208,7 +207,7 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
 		held := HolderClaim{
-			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State, SuspendedBy: c.SuspendedBy,
+			Token: c.Token, Issue: c.Issue, Role: c.Role, State: c.State, SuspendedBy: c.SuspendedBy,
 			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd, QueuedAt: c.Handshake.QueuedAt,
 			Pending: c.Pending != nil,
 		}

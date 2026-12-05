@@ -478,9 +478,9 @@ func TestAPullRequestWriteSavesTheMergeOfTheRowOfItsOwnBranch(t *testing.T) {
 // order it reads them in (clearPullRequests). LEGION-208's plan holds task a, on legion/LEGION-208,
 // task c, on legion/LEGION-208.c, and task b, which needs both and so is the task that merges, on
 // legion/LEGION-208.b (AssignTaskBranch); their pull requests #7, #8 and #9 merged in the order a,
-// b, c. The clear of the issue saves b's merge, and so does the clear of its tree after the root's
-// next generation is written, as a re-admission writes it, handed the generation it leaves. With
-// no plan rows, a's #7, on the issue's own branch, is saved. Each runs with the rows written in
+// b, c. The clear saves b's merge even if the next generation is already written, when handed
+// the issue record for the generation it leaves. With no plan rows, a's #7 on the issue's own
+// branch is saved. Each runs with the rows written in
 // both orders, deletes all three and keeps their three clocks. Control: the save of each merged
 // row in read order, which leaves the last row read, #9 or #7.
 func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) {
@@ -504,14 +504,13 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		want    PullRequest
 	}{
 		{name: "the issue's clear", planned: true, clear: clearIssue, want: b},
-		{name: "the tree's clear after a re-admission", planned: true, want: b, clear: func(tx pgx.Tx, issue Issue) error {
+		{name: "the issue's clear after the next generation is written", planned: true, want: b, clear: func(tx pgx.Tx, issue Issue) error {
 			readmitted := issue
 			readmitted.Generation++
 			if err := records.PutIssue(ctx, tx, readmitted); err != nil {
 				return err
 			}
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return clearIssue(tx, issue)
 		}},
 		{name: "the issue's clear with no plan rows", clear: clearIssue, want: a},
 	} {

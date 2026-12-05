@@ -31,6 +31,15 @@ func seedStackedArchitects(t *testing.T, pool *pgxpool.Pool, root, child string)
 			token, root, key, "session-"+key, supervise.StateWorking); err != nil {
 			t.Fatalf("seed the architect of %s: %v", key, err)
 		}
+		// The architect above is told from the names its claim's session is held under
+		// (claim_sessions, supervise.RecordedHolds), as a launch's registration holds them: the role
+		// holder rule that takes that architect's done reads them (record.Store.RoleHoldersAt).
+		for _, hold := range supervise.RecordedHolds("session-"+key, "") {
+			if _, err := pool.Exec(t.Context(), `insert into claim_sessions (project, kind, name, claim) values ('acme', $1, $2, $3)`,
+				string(hold.Kind), hold.Name, token); err != nil {
+				t.Fatalf("hold %s %s for the architect of %s: %v", hold.Kind, hold.Name, key, err)
+			}
+		}
 	}
 }
 
@@ -50,17 +59,19 @@ func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, record.PRMergedIntoBaseNotice)
 	}
 	notice := notices[0]
+	// The architect above is the issue's Dispatch parent's, read on its chain: the daemon stores
+	// no tree, and the fixture's parent is the issue its record names as its tree.
 	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, "acme", issue.Tree)
+		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, issue.Project, []string{issue.Key})
 		if err != nil {
 			return err
 		}
 		// Without the parent start, this fixture must route to the child's own architect.
-		if got, err := walk.Architect(issue, false); err != nil || got != child {
+		if got, err := walk.Architect(issue.Key, false); err != nil || got != child {
 			t.Fatalf("child's architect does not hold its role: walk from %s = %s, %v; want %s", issue.Key, got, err, child)
 		}
-		recipient, err := walk.Architect(issue, record.NoticeStartsAtParent(notice.Kind, notice.Role))
+		recipient, err := walk.Architect(issue.Key, record.NoticeStartsAtParent(notice.Kind, notice.Role))
 		if err != nil {
 			return err
 		}
@@ -289,10 +300,11 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			done := intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
 				Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root}
-			// The admission stub does not record the observed status.
+			// A done that is not the merge's close keeps the phase the child stood in and writes the
+			// status it left for (applyStatus, leave).
 			if name == checkOff {
 				apply("dispatch", "child-done", done)
-				assertStanding(phase.Done, issue.Status)
+				assertStanding(phase.Merging, record.DoneStatus)
 				var waitBase string
 				var waitAfter *time.Time
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -311,7 +323,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				t.Fatalf("production check before the child's close = %+v, want no check", check)
 			}
 			apply("dispatch", "child-done", done)
-			assertStanding(phase.Done, issue.Status)
+			assertStanding(phase.Merging, record.DoneStatus)
 			check := productionCheck(t, pool, child)
 			if check == nil {
 				t.Fatalf("production check after the child's close = nil, want open on PR #%d at %s", carrier.Number, carrier.MergeSHA)
@@ -401,8 +413,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				if closed.Phase != phase.Done {
-					t.Fatalf("child phase after close = %s, want done", closed.Phase)
+				if closed.Phase != phase.Merging || closed.Status != record.DoneStatus {
+					t.Fatalf("child phase and status after close = %s and %s, want merging and done: a done that is not the merge's close keeps the phase", closed.Phase, closed.Status)
 				}
 				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
@@ -578,12 +590,16 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}); result.Refusal != nil {
 		t.Fatalf("the architect's done was refused: %+v", result.Refusal)
 	}
+	// The architect's done takes the child out of Legion's work in the phase it stood in (R20), as
+	// TestAnArchitectsDoneOnAnUnmergedChildDropsIt holds.
 	closed := storedIssue(t, pool, child)
-	if closed.Phase != phase.Done {
-		t.Fatalf("%s phase after its architect's done = %s, want done", child, closed.Phase)
+	if closed.Phase != phase.Merging {
+		t.Fatalf("%s phase after its architect's done = %s, want merging, kept as it left", child, closed.Phase)
 	}
-	// The admission stub does not record the Dispatch observation.
-	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+	// The admission stub does not record the Dispatch observation. The record at phase done is the
+	// one the release before left at an architect's done, which a todo takes into a new run
+	// (decision 8); a todo on the record this branch leaves returns it to merging (ReturnToWork).
+	closed.Phase, closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = phase.Done, record.DoneStatus, record.DoneStatus, 2
 	seedIssue(t, pool, closed)
 	// The root's tree runs, so the person's todo takes the child into a new run of it (ReenterChild).
 	approved := 1
@@ -756,8 +772,10 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			mark := logged.Len()
 			apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
-			if got := storedIssue(t, pool, child).Phase; got != phase.Done {
-				t.Fatalf("%s phase after its close = %s, want done", child, got)
+			// The architect's done takes the child out of Legion's work in the phase it stood in
+			// (R20), as TestAnArchitectsDoneOnAnUnmergedChildDropsIt holds.
+			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
+				t.Fatalf("%s phase after its close = %s, want merging, kept as it left", child, got)
 			}
 
 			journal := logged.String()[mark:]

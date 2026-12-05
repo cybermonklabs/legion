@@ -1,26 +1,31 @@
 package claim
 
-// IsTreeRoot is whether the issue is its tree's root. A tree is named for the issue it grew from,
-// so the root is the one issue whose key is the tree's, whichever role is on it.
+// IsTreeRoot is whether the issue is the gate root its caller names. The daemon stores no tree:
+// the caller computes the gate root on the Dispatch chain (record.Chains.GateRoot or
+// record.Chains.StateTree, R15 and R18 of dispatch://INFRA-3320) and passes it as tree, so the
+// root is the one issue whose key is that gate root's, whichever role is on it. A claim's or an
+// issue's stored tree is not that answer.
 func IsTreeRoot(issue, tree string) bool { return issue == tree }
 
-// IsTreeArchitect is whether a claim is the architect of its tree's own issue: the tree's root
-// claim, one per tree, which ends only when the tree closes. An architect on a child issue is a
-// sub-architect, the child's own, which the daemon starts with the child's first phase. A worker
-// on the root issue is not the root claim.
+// IsTreeArchitect is whether a claim is the architect of the gate root its caller names (tree, as
+// IsTreeRoot reads it): the claim of an issue that holds its own design gate, which ends only when
+// that issue leaves Legion's work. An architect on an issue under it is that issue's own, which
+// the daemon starts with the issue's first phase. A worker on the gate root is not its architect.
 func IsTreeArchitect(role Role, issue, tree string) bool {
 	return role == RoleArchitect && IsTreeRoot(issue, tree)
 }
 
-// StartGeneration is the generation a start of role serves on issue, of tree, whose own generation
-// is generation and whose tree's run is treeRun (0 where the record names none, when the issue's own
-// generation stands for it): the tree's run for the tree's architect (IsTreeArchitect), which a
-// root's next change leaves, and the issue's own generation for every other start, a child's own
-// architect's among them. It is the one rule: record.Issue.GenerationOf reads it for a start, and
-// the store, which reads no record.Issue, reads it for the resumes a cancelled release queues
-// (store.IssueRun.StartOf), so every writer of a start and the outbox's fence agree.
-func StartGeneration(role Role, issue, tree string, generation, treeRun uint64) uint64 {
-	if IsTreeArchitect(role, issue, tree) && treeRun != 0 {
+// StartGeneration is the generation a start of role serves on an issue whose own generation is
+// generation and whose gate's run is treeRun (issues.tree_generation, 0 where the record names
+// none, when the issue's own generation stands for it): the gate's run for the architect of an
+// issue that holds its own design gate (holdsGate, the claim IsTreeArchitect names), which the
+// issue's next change leaves, and the issue's own generation for every other start, the own
+// architect of an issue under a gate root among them. It is the one rule: record.Issue.GenerationOf
+// reads it for a start, and the store, which reads no record.Issue, reads it for the resumes a
+// cancelled release queues (store.IssueRun.StartOf), so every writer of a start and the outbox's
+// fence agree.
+func StartGeneration(role Role, holdsGate bool, generation, treeRun uint64) uint64 {
+	if role == RoleArchitect && holdsGate && treeRun != 0 {
 		return treeRun
 	}
 	return generation

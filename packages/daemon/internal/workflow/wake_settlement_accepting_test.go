@@ -209,15 +209,15 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 	}
 }
 
-// An issue in accepting that has left the workflow (record.InWorkflow: it stands in triage,
+// An issue in accepting that is out of Legion's work (record.InLegionsWork: it stands in triage,
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
-// request wakes no architect. The row is a child in backlog with no architect of its own, whose
-// acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWakeRoles's own check is what
-// keeps the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
+// request wakes no architect. The row is a child in backlog with no architect of its own: the
+// settlement wakes only the issue's own role (settlementWakeRoles), whose check of the issue's own
+// work keeps the wake away. The settlement still applies, so the row's empty outbox is the wake
+// rule's.
 //
-// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
-// root's architect.
+// Negative control: without the InLegionsWork check in settlementWakeRoles, the settlement names
+// the issue's own architect to wake.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

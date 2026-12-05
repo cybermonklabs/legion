@@ -255,23 +255,22 @@ type scratchReview struct {
 	CreatedAt time.Time    `json:"created_at"`
 }
 
-// personHandoverRig is one proof's rig: the scratch Dispatch, the daemon's configuration and
-// database, the daemon once booted (boot), the fake runtime it launches on, and the JSON log it
-// writes. The spec document every issue is created with gives its primary document a settled
-// version 1 to approve. architects keeps, by tree, the launch and the registered session of each
-// architect admit launched, which ready reports ready; handovers holds the start task of an
-// architect the proof names at its hand-over until the proof reads that claim (handoverHold,
-// heldStartTask); tune, when set, adjusts the daemon's test overrides at each boot, as a proof
-// that holds the outbox or a registration sets them. scratch is the scratch Dispatch itself,
-// which a proof that writes a row Dispatch's API refuses reaches through its database, and which
-// a second project's rig shares (newProjectRigOn). experimentSource, set before boot, is the
-// random source the booted daemon draws a `random` experiment with; nil is the daemon's own.
-// daemonLog, set before boot, also receives the daemon's log, as a live proof keeps it for its
-// evidence; nil keeps it in logs alone.
+// personHandoverRig is one proof's rig: the scratch Dispatch (dispatch, which a proof restarts
+// with other settings, and baseURL, where it serves), the daemon's configuration and database, the
+// daemon once booted (boot), the fake runtime it launches on, and the JSON log it writes. The spec
+// document every issue is created with gives its primary document a settled version 1 to approve.
+// architects keeps, by tree, the launch and the registered session of each architect admit
+// launched, which ready reports ready; handovers holds the start task of an architect the proof
+// names at its hand-over until the proof reads that claim (handoverHold, heldStartTask); tune,
+// when set, adjusts the daemon's test overrides at each boot, as a proof that holds the outbox or
+// a registration sets them. experimentSource, set before boot, is the random source the booted
+// daemon draws a `random` experiment with; nil is the daemon's own. daemonLog, set before boot,
+// also receives the daemon's log, as a live proof keeps it for its evidence; nil keeps it in logs
+// alone.
 type personHandoverRig struct {
 	t                *testing.T
+	dispatch         *scratchDispatch
 	baseURL          string
-	scratch          *scratchDispatch
 	cfg              config.Config
 	pool             *store.Pool
 	logs             *syncBuffer
@@ -302,16 +301,22 @@ type rigArchitect struct {
 // first generation's task. The hold puts every run in that order, so a read that does not wait
 // for the hand-over fails in every run. It holds only an architect's start of the generation the
 // proof names, on the issue it names (hold), and records the first start row whose hand-over it
-// met, the row whose delivery the claim must then hold.
+// met, the row whose delivery the claim must then hold. A start that resumes a claim in the run
+// it served finds the claim holding that run's earlier task, of the same generation, until the
+// held task takes its place: the proof names that delivery as stale (holdOver), and the read
+// passes over it.
 type handoverHold struct {
 	mu   sync.Mutex
 	held map[string]*heldHandover
 }
 
-// heldHandover is one issue's hold: the generation whose architect start it holds, read, which the
-// proof's first read of the claim closes, and row, the first start row whose hand-over it met.
+// heldHandover is one issue's hold: the generation whose architect start it holds, stale, the
+// delivery of that generation the claim held before the act that queues the start ("" for none),
+// read, which the proof's first read of the claim closes, and row, the first start row whose
+// hand-over it met.
 type heldHandover struct {
 	generation uint64
+	stale      string
 	read       chan struct{}
 	once       sync.Once
 	row        int64
@@ -319,12 +324,18 @@ type heldHandover struct {
 
 // hold holds the next hand-over of issue's architect start of generation.
 func (h *handoverHold) hold(issue string, generation uint64) {
+	h.holdOver(issue, generation, "")
+}
+
+// holdOver is hold for a start of generation whose claim already holds stale, a delivery of that
+// same generation, which the held task replaces.
+func (h *handoverHold) holdOver(issue string, generation uint64, stale string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.held == nil {
 		h.held = map[string]*heldHandover{}
 	}
-	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
+	h.held[issue] = &heldHandover{generation: generation, stale: stale, read: make(chan struct{})}
 }
 
 // before is the daemon's overrides.beforeStartTask: it records the start row of a held issue and
@@ -371,14 +382,15 @@ func (h *handoverHold) row(issue string) int64 {
 	return 0
 }
 
-// generation is the generation whose architect start of issue the hold holds, 0 for none.
-func (h *handoverHold) generation(issue string) uint64 {
+// generation is the generation whose architect start of issue the hold holds, 0 for none, and the
+// stale delivery the hold passes over ("" for none).
+func (h *handoverHold) generation(issue string) (uint64, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if held := h.held[issue]; held != nil {
-		return held.generation
+		return held.generation, held.stale
 	}
-	return 0
+	return 0, ""
 }
 
 // storedTask is the task a claim holds as the claim store keeps it (pending_task_deliveries): its
@@ -415,16 +427,17 @@ func (r *personHandoverRig) storedTask(token claim.Token) storedTask {
 }
 
 // heldStartTask waits until the claim of key's architect holds a start task of the generation the
-// rig holds key's architect start of (handovers.hold, which the caller sets before the act that
-// queues the start), and answers that task as the claim store keeps it. It reads the claim store
-// once before the held hand-over goes, and then until the task is of that generation. It reports
-// an error, and goes on, unless the task is the delivery of the start row the hold met, so a run
-// that reads a stale task, or none, names each start that read one. The caller calls it once the
-// daemon has launched that architect and the rig has registered the launch.
+// rig holds key's architect start of (handovers.hold or holdOver, which the caller sets before the
+// act that queues the start), other than the stale delivery holdOver names, and answers that task
+// as the claim store keeps it. It reads the claim store once before the held hand-over goes, and
+// then until the task is of that generation and not the stale one. It reports an error, and goes
+// on, unless the task is the delivery of the start row the hold met, so a run that reads a stale
+// task, or none, names each start that read one. The caller calls it once the daemon has launched
+// that architect and the rig has registered the launch.
 func (r *personHandoverRig) heldStartTask(key string) storedTask {
 	t := r.t
 	t.Helper()
-	generation := r.handovers.generation(key)
+	generation, stale := r.handovers.generation(key)
 	if generation == 0 {
 		t.Fatalf("the rig holds no architect start of %s", key)
 	}
@@ -435,7 +448,7 @@ func (r *personHandoverRig) heldStartTask(key string) storedTask {
 	task := testwait.Until(t, fmt.Sprintf("the claim of the architect of %s to hold the start task of generation %d", key, generation), func() (storedTask, bool) {
 		held := r.storedTask(token)
 		r.handovers.readOnce(key)
-		return held, held.Generation == int64(generation)
+		return held, held.Generation == int64(generation) && held.ID != stale
 	})
 	switch row := r.handovers.row(key); {
 	case row == 0:
@@ -507,7 +520,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
-	return &personHandoverRig{t: t, baseURL: baseURL, scratch: scratch, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: blockersGitHub(t),
+	return &personHandoverRig{t: t, baseURL: baseURL, dispatch: scratch, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: blockersGitHub(t),
 		architects: map[string]rigArchitect{}}
 }
 
@@ -1248,20 +1261,24 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 // architect's registered session holds, as architectGrants does for the blockers proof, and keeps
 // that launch and session for ready.
 func (r *personHandoverRig) admit(key string) func() string {
+	r.t.Helper()
+	setDispatchStatus(r.t, r.baseURL, key, "todo")
+	return r.admitted(key, 0)
+}
+
+// admitted waits for key, handed to Legion, to take a slot, for the daemon to launch its architect
+// a time past the launched it had launched it before, and for Dispatch to show the daemon's
+// in_progress, and answers as admit does: a root that waited in the line is admitted by the
+// promotion a freed slot brings, with no act of the person's.
+func (r *personHandoverRig) admitted(key string, launched int) func() string {
 	t := r.t
 	t.Helper()
-	setDispatchStatus(t, r.baseURL, key, "todo")
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
 	architect := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool {
-		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect {
-				return true
-			}
-		}
-		return false
+		return r.launches(string(architect)) > launched
 	})
 	launch := lastLaunch(t, r.rt, architect)
 	session, secret := registerLaunch(t, r.d, launch)
@@ -1326,17 +1343,20 @@ func (r *personHandoverRig) registerGate(key, artifactID string, grant func() st
 	}
 }
 
-// cleaned waits for the cleanup of key's tree, which its park began, to be confirmed
-// (tree_lifecycles), as the blockers proof waits before it takes a tree back: a root handed back
-// while its cleanup still runs waits for it, and is promoted at the next fact.
-func (r *personHandoverRig) cleaned(key string) {
+// stopped waits for the stop key's park made to finish: every supervise and issue_suspend row of
+// key has run, so its claims are suspended with their sessions kept and its Sandbox is gone. Its
+// own lifecycle stays open and nothing of it is cleaned up: a stopped issue comes back with its
+// claims (R20 of dispatch://INFRA-3320), so a root handed back after this is promoted at the next
+// fact with no cleanup to wait for.
+func (r *personHandoverRig) stopped(key string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the cleanup of "+key+"'s tree to be confirmed", func() bool {
-		var cleaned bool
-		if err := r.pool.QueryRow(r.t.Context(), `select cleanup_confirmed_at is not null from tree_lifecycles where tree = $1`, key).Scan(&cleaned); err != nil {
+	testwait.Eventually(r.t, "the stop of "+key+" to finish", func() bool {
+		var left int
+		if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind in ('supervise', 'issue_suspend')`,
+			key).Scan(&left); err != nil {
 			return false
 		}
-		return cleaned
+		return left == 0
 	})
 }
 
@@ -1468,8 +1488,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})
-	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
+	r.stopped(recorded.Key)
+	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its stop has finished", recorded.Key, parkedRecorded.LastSeq)
 
 	// 2. The running root takes the slot for good.
 	running := r.create(asSession, "Flagship tree occupies everything", labelled)

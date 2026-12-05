@@ -80,7 +80,7 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":0:1:1:tester:testing:a:3:"+written+":pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's completion is of task a, at testing", key, got, want)
 	}
 	applied := facts.recorded()
@@ -251,8 +251,8 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ key, want string }{
-		{one, "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:pass"},
-		{several, "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:pass"},
+		{one, "handoff:" + one + ":0:1:1:tester:implementing:a:2:%s:pass"},
+		{several, "handoff:" + several + ":0:1:1:tester:implementing:a:3:%s:pass"},
 	} {
 		tester := newLiveClaim(t, h, tc.key, claim.RoleTester)
 		// The row the start of a's tester's step raised, which names its claim and its step.
@@ -334,7 +334,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	written := tester.writeHandoff("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":0:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
 	}
 	applied := facts.recorded()
@@ -440,7 +440,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	written := tester.writeHandoff("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":0:1:1:tester:awaiting_children:a:2:"+written+":pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: a plan of one task is keyed by its issue's phase", key, got, want)
 	}
 	applied := facts.recorded()
@@ -510,7 +510,7 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 			written := tester.writeHandoff("test", 1)
 			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
 			completion(t, h.complete(request))
-			if got, want := completionKeys(t, h, tc.key), "handoff:"+tc.key+":1:1:1:tester:testing:"+tc.counted+":"+written+":pass"; len(got) != 1 || got[0] != want {
+			if got, want := completionKeys(t, h, tc.key), "handoff:"+tc.key+":0:1:1:tester:testing:"+tc.counted+":"+written+":pass"; len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.key, got, want)
 			}
 			request.GrantID = tester.grant(t)
@@ -524,9 +524,9 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 // HANDOFF_ALREADY_RECORDED and moves nothing, whatever that release keyed it by: the plan of
 // LEGION-226 holds one task, a, at its tester's step at pass 1, and the processed events hold the
 // key the release before's route gave the tester's completion of it, written as that release's
-// intake writes it (record's MarkProcessed, by plain SQL): the issue, its tree's and its own
-// generation, the serving run, the role, the issue's phase, the task and its pass, the handoff
-// record and the verdict, where a plan with rows puts its task before the pass. The same
+// intake writes it (record's MarkProcessed, by plain SQL): the issue, its entry and generation,
+// the serving run, the role, the issue's phase, the task and its pass, the handoff
+// record and the verdict. This record has no phase entry, so that part of the key is zero. The same
 // completion through this release's route is refused naming task a, applies no fact, tells the
 // completion hook nothing, and records no key of its own.
 //
@@ -542,7 +542,7 @@ func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
-	before := "handoff:" + key + ":1:1:1:tester:testing:a:1:" + written + ":pass"
+	before := "handoff:" + key + ":0:1:1:tester:testing:a:1:" + written + ":pass"
 	if _, err := h.store.Pool().Exec(context.Background(), `insert into processed_events (source, event_id) values ('api', $1)`, before); err != nil {
 		t.Fatalf("record the release before's completion of %s: %v", key, err)
 	}

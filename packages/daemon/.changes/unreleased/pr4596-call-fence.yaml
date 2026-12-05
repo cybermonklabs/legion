@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `set_status`, `release_children` and `rerun_child` queue their status writes. A call is answered
+  409 `ISSUE_CHANGED` and queues nothing where the daemon's copy of Dispatch already shows the issue
+  changed after the caller's reading. A queued write goes out at the caller's reading only where
+  someone other than the daemon moved the issue's status after that reading, so Dispatch refuses
+  it `ISSUE_CHANGED`: the daemon takes back the status it counted and tells the caller with a
+  `message-refused` notice that names `ISSUE_CHANGED`. Any other event after the reading, such as a
+  comment, a reparent or a label change, refuses nothing, and the write goes out at the newest
+  sequence the daemon read.
+time: 2026-12-02T00:15:43Z
+custom:
+    Issue: pr4596

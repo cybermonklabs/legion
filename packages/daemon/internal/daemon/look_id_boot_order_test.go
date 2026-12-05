@@ -104,7 +104,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	opened, lingers, wake := now.Add(-72*time.Hour), now.Add(24*time.Hour), now.Add(24*time.Hour)
 	issue := func(key, tree string, parent *string, at phase.Phase, generation uint64, status, rank string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
-			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
+			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HoldsGate: parent == nil, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
 	}
 	// The open check of an older binary: no generation, no look id, its look 1 ended pending and its
 	// next look named a day out.

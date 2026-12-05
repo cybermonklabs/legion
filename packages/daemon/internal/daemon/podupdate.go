@@ -770,9 +770,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			// that wait opened ends here when this reading comes before the claim's next try records
 			// the pod again (launchUnfinished, its minute's retry); the sweep after that try reads the
 			// wait and opens the round again. The readings by issue (podlessBootReading,
-			// bootReadingAtLaunch) read the pod for the role of every claim of the issue that has not
-			// retired (bootIssuePodDrift, groupRoles) and the slots its plan names (planSlotsDrift), so
-			// they keep such a round going while any claim of a role the pod lacks remains, or the plan
+			// bootReadingAtLaunch) read the pod for the slot of every claim of the issue that has not
+			// retired (bootIssuePodDrift, groupSlots) and the slots its plan names (planSlotsDrift), so
+			// they keep such a round going while any claim needs a slot the pod lacks, or the plan
 			// names a slot it lacks, even where a machine lost its wait at the restart.
 			s.endRoundOverDrainingDrift(issue, group, open, pod, drift.reasons)
 			s.takeBootRound(open)
@@ -3014,7 +3014,7 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // the issue left the pod's repository, so the reading decides nothing of the round
 // (errBootRecordUnread).
 func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart) (runtime.DriftReasons, error) {
-	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
+	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupSlots(group))
 	if err != nil {
 		return nil, err
 	}
@@ -3048,13 +3048,15 @@ func (s *supervision) sweepEnded(issue, round string) bool {
 	return s.podUpdateEnded[issue] == round
 }
 
-// groupRoles is the role of each claim of group, in its order.
-func groupRoles(group []supervise.Claim) []claim.Role {
-	roles := make([]claim.Role, 0, len(group))
+// groupSlots gives the launcher name of each claim in group, in order.
+func groupSlots(group []supervise.Claim) []claim.Role {
+	slots := make([]claim.Role, 0, len(group))
 	for _, c := range group {
-		roles = append(roles, c.Role)
+		if slot, ok := c.Token.Slot(); ok {
+			slots = append(slots, claim.Role(slot))
+		}
 	}
-	return roles
+	return slots
 }
 
 // launchRound is what the launches into one issue's pod decided of the update round open over that

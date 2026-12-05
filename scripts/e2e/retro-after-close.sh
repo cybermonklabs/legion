@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
 # runs that retro after the close, in the way it runs a production check after a merge, and that
-# the retro of an open issue whose pull request merged sends its findings to the root architect
-# the same way (INFRA-5602, A1 and A2).
+# the retro of an open issue whose pull request merged sends its findings to the architect of its
+# gate root on the Dispatch chain the same way (INFRA-5602, A1 and A2).
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
@@ -36,33 +36,33 @@
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
 #      runs a turn of its own, then closed done -> the retro's task the claim held reaches the
 #      agent once its turn ends, completes with rating, no other retro task.
-#  14. todo-ends-retro: another child closed (retro row starts), set back to todo (row ends
-#      stopped, no rating), then closed again before run 2's first phase -> no retro after close.
+#  14. todo-ends-retro: another child closed (retro row starts), set back to todo, which returns
+#      it to work in its run (row ends stopped, no rating), then closed again -> no retro after
+#      close.
 #  19. todo-drops-held-task: another child closed done while its implementer runs a turn of its
 #      own (the retro's task waits on the claim), then set back to todo (row ends stopped) -> once
 #      its turn ends the agent gets no retro task.
 #  20. member-left-open: another child closed done -> one retro task, its retro left open past
 #      T's close for step 21.
 #  11. root-closed: once all children close, T starts its own first phase and a person closes T ->
-#      one retro task to T's retro agent; a finding published through the real Envoy listener wakes
-#      and resumes T's suspended architect in its kept session and is delivered to it; T's retro
-#      completes.
+#      one retro task to T's retro agent; T's architect retired by the close; a finding published
+#      through the real Envoy listener wakes and relaunches T's architect in its kept session and
+#      is delivered to it; T's retro completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
-#  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's lingering tree, is set back to todo (row ends stopped) ->
-#      T's architect suspended, and its stop for the hour after queued (linger_close retrosEnded).
-#  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
-#      its default linger -> implementer resumed in its kept session, retro completes; R2's
-#      architect woken for the finding.
-#  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
-#      pass and its linger_close retrosEnded row brought due -> R2's architect suspended.
-#  13. expired-root-closed: root R3 run into implementing, parked in triage, its linger end brought
-#      forward so its claims retire, then closed done -> implementer relaunched in its kept session
-#      in a reopened tree lifecycle, retro completes.
-#  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left
-#      open), R4 closed done and its retro completed, R4's linger end brought forward, then the
-#      child set back to todo (row ends stopped) and the hour after made to pass -> R4's tree
-#      cleanup reserved.
+#  21. todo-ends-retro-stops-nothing-above: T's woken architect ends its turn, and step 20's child
+#      is set back to todo, which returns it to work (row ends stopped) -> T's architect stays
+#      idle: the end of a child's retro stops nothing of its gate root's architect.
+#  12. parked-root-closed-with-architect: root R2 run into implementing with its architect live,
+#      parked in icebox, closed done -> implementer resumed in its kept session, architect retired
+#      by the close, retro completes; R2's architect relaunched for the finding.
+#  22. woken-gate-root-held-for-the-hour: R2's woken architect ends its turn -> it stays idle, and
+#      R2's own cleanup reserves nothing within the hour after its retro's end.
+#  13. parked-root-closed: root R3 run into implementing, parked in triage, closed done ->
+#      implementer resumed in its kept session, retro completes.
+#  23. own-cleanup-waits-for-retros: root R4 with a started child closed done (retro left open),
+#      R4 closed done and its retro completed -> R4's own cleanup waits; the child set back to todo
+#      (row ends stopped) -> it still waits; the hour after those retros made to pass -> R4's own
+#      cleanup reserved and confirmed.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.

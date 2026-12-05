@@ -55,6 +55,19 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 	}
 }
 
+// childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
+// backlog, where an architect's release_children takes it from. The daemon records nothing of it
+// until that release. It answers the child's key. Main keeps it in plan_readmission_test.go, a
+// file this branch does not have, since no tree is re-admitted here.
+func (r *ownerStepsRig) childInBacklog() string {
+	r.t.Helper()
+	var created createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
+		"parent": r.key}, http.StatusCreated, &created)
+	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	return created.Key
+}
+
 // childHoldsTheRoot files a child of the walk's issue in Dispatch (childInBacklog) and has the
 // issue's architect release it (release_children), and waits for the admission pass to move the
 // issue, which the open child now holds, to awaiting_children. It answers the child's key.
@@ -97,7 +110,10 @@ func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state rec
 
 // personSetsChildDone is a person setting child, a child of the walk's issue, done in Dispatch, and
 // the issue.updated event Dispatch relays for that write, which carries the issue as Dispatch
-// answered the write, its parent among it (relayIssueEvent). It waits for the child to stand done.
+// answered the write, its parent among it (relayIssueEvent). It waits for the child to stand done:
+// at the status done, or the phase done. A person's done that is not the merge's close keeps the
+// phase the child stood in, and its status says that it left Legion's work (R20 of
+// dispatch://INFRA-3320), where main's release parks the phase at done.
 func (r *ownerStepsRig) personSetsChildDone(child string) {
 	const status = "done"
 	r.t.Helper()
@@ -112,7 +128,10 @@ func (r *ownerStepsRig) personSetsChildDone(child string) {
 		moved.Labels = []string{}
 	}
 	r.relayIssueEvent(child, status, "issue.updated", moved.Title, moved.Parent, moved.Labels, moved.createdIssue)
-	r.waitPhaseOf(child, phase.Done)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, child+" standing done", func() bool {
+		got := r.d.state().Issues[child]
+		return got.Status == status || string(got.Phase) == string(phase.Done)
+	})
 }
 
 // textVersion is a person writing version, a later version of the plan.md artifact whose one

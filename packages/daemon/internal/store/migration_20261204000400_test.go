@@ -21,7 +21,10 @@ const treeRunRelease = "the release that reads the tree's run"
 // runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back from
 // the tree run's down to the task copies', as a rollback past them runs them. The tree run's runs
 // before every way back below it: the done-by-checks way back's block B drops
-// issues.tree_generation, which the functions the tree run's migration writes read.
+// issues.tree_generation, which the functions the tree run's migration writes read. Between the
+// held task's and the claim's session agent's stand the two migrations of the release that stores
+// no tree: 20261203194600_status_count_owners, which a rollback leaves recorded with its columns
+// (its header) and so runs no way back here, and 20261203194500_retention_end, whose way back runs.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	after := ""
@@ -34,6 +37,7 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		{waitedStartsVersion, waitedStartsRelease},
 		{stepWaitVersion, stepWaitRelease},
 		{taskHeldVersion, taskHeldRelease},
+		{retentionEndVersion, conversionRelease},
 		{claimSessionAgentVersion, claimSessionAgentRelease},
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
@@ -50,6 +54,28 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		}
 		after = wayBack.release
 	}
+}
+
+// migrateBelowKeepingStatusOwners is the store a rollback past every migration above version
+// leaves: migrateThrough(version), and 20261203194600_status_count_owners, which a rollback leaves
+// recorded with its columns, its partial index and its version (its header).
+func migrateBelowKeepingStatusOwners(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version != statusCountOwnersVersion {
+			continue
+		}
+		if _, err := store.apply(t.Context(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		return
+	}
+	t.Fatalf("no embedded migration %d", statusCountOwnersVersion)
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.

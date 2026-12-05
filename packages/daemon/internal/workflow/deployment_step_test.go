@@ -192,7 +192,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
-	seedTreeLifecycle(t, pool, root.Key)
+	seedIssueLifecycle(t, pool, root.Key)
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"critic": "review"}, "critic", "implementer")
 
 	stepVerdict(t, pool, engine, root.Key, "critic", "pass", "The design holds.")
@@ -463,7 +463,7 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 		var found record.DesignTold
 		var held bool
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			rows, err := record.NewStore().TreeTold(t.Context(), tx, root.Key)
+			rows, err := record.NewStore().TreeTold(t.Context(), tx, root.Key, []string{root.Key})
 			for _, row := range rows {
 				if row.Issue == root.Key && row.Audience == record.AudienceHolder && row.Agent == agent {
 					found, held = row, true
@@ -544,7 +544,7 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	seedTreeLifecycle(t, pool, root.Key)
+	seedIssueLifecycle(t, pool, root.Key)
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
@@ -561,7 +561,7 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 
 	kept := migratedPool(t)
 	defined := checkerAtStep2(t, kept)
-	seedTreeLifecycle(t, kept, defined.Key)
+	seedIssueLifecycle(t, kept, defined.Key)
 	applyRefusingNothing(t, kept, deploymentEngine(), intake.DaemonBooted{Boot: 1})
 	if task := taskOf(t, kept, deploymentEngine(), defined.Key); task.State != record.TaskRunning {
 		t.Fatalf("task a under a deployment that defines the checker = %s (%q) after the boot, want running", task.State, task.StoppedReason)
@@ -692,7 +692,7 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 
 	returnsFromChildren(t, pool, engine, cwParent)
 
-	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
+	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{countedStatusWrite(PhaseStatus(phase.Step), "todo")}; !slices.Equal(got, want) {
 		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows", got, want)
 	}
 	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
@@ -768,8 +768,8 @@ func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *test
 		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, holding %+v, want implementing with %q, where b runs, holding no start",
 			cwParent, back.Phase, back.Hold, back.Status, back.ChildrenWait, PhaseStatus(phase.Implementing))
 	}
-	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
-		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows, once", got, want)
+	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{countedStatusWrite(PhaseStatus(phase.Implementing), "todo")}; !slices.Equal(got, want) {
+		t.Fatalf("the return's status writes = %+v, want %+v: the status of implementing, where b runs, over the todo the record shows, once", got, want)
 	}
 }
 
@@ -782,6 +782,10 @@ func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
 	pool := migratedPool(t)
 	engine := deploymentEngine()
 	root := checkerAtStep2(t, pool)
+	const agent claim.Agent = "checker-2"
+	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = $2 where issue = $1 and task = 'a' and position = 2", root.Key, agent); err != nil {
+		t.Fatalf("name the checker's agent: %v", err)
+	}
 	stop := ownersStop(t, root, "a")
 
 	if result := applyFacts(t, pool, engine)("stop", stop); result.Refusal != nil {
@@ -792,8 +796,9 @@ func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
 		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 	}
-	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != deploymentChecker || stops[0].Reason != stopsBy {
-		t.Fatalf("the step stops = %+v, want one of the checker naming why", stops)
+	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != deploymentChecker ||
+		stops[0].Reason != stopsBy || startClaim(t, root.Key, stops[0]) != agentClaim(t, root.Key, agent) {
+		t.Fatalf("the step stops = %+v, want one of the checker's agent %s naming why", stops, agent)
 	}
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].StoppedBy != stop.By ||
@@ -846,7 +851,7 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 		{"a task the boot stopped", func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Step)
 			seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "checker", "implementer")
-			seedTreeLifecycle(t, pool, root.Key)
+			seedIssueLifecycle(t, pool, root.Key)
 			applyRefusingNothing(t, pool, lostChecker(), intake.DaemonBooted{Boot: 1})
 			return root
 		}},
@@ -856,7 +861,7 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 			if result := applyFacts(t, pool, deploymentEngine())("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 			}
-			seedTreeLifecycle(t, pool, root.Key)
+			seedIssueLifecycle(t, pool, root.Key)
 			applyRefusingNothing(t, pool, lostChecker(), intake.DaemonBooted{Boot: 1})
 			return root
 		}},
@@ -921,7 +926,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	// noDeployment is an engine built as the daemon builds one whose configuration names no
 	// deployment: New, with no Config.Deployment.
 	noDeployment := func() *Engine {
-		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
+		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3,
 			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
 	}
 	// testerRuns fails unless the implementer's completion of key started the tester once, the

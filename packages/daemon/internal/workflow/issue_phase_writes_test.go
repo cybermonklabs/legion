@@ -52,13 +52,10 @@ func forgeTaskPlace(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // names both: the phase the write stands in (a hold by the phase it is from) and the task's state,
 // place and the phase that place stands in. Each fixture puts the task elsewhere through the store
 // alone, since no write of the workflow can leave the two apart. The writers that move the task
-// before they write (transition and its hold before the retro, closeMerged, leave and
-// beginLinger), that write a task's copy (putScope: the retry of a hold and the hold of a stop,
-// whose copy stands where its task stands, so its write cannot disagree with it) or that refuse a
-// task elsewhere themselves (StartHeldRetro, and claimFailed, whose failed role runs no step at
-// the issue's phase while its task stands elsewhere) write the phase the place gives, so no fixture
-// makes them disagree: claimFailed's refusal, which writes no hold and tells the architect, is the
-// last case.
+// before they write (transition, closeLanded and leave), or write where their task stands
+// (putScope: the retry of a hold and the hold of a stop), cannot write a mismatched phase.
+// A failed claim whose role runs no step of the task does not write a hold. The last case
+// checks that it tells the architect instead.
 func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 	t.Parallel()
 	reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
@@ -88,15 +85,6 @@ func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 				return engine.WriteIssue(ctx, tx, issue)
 			},
 			refusal: "put LEGION-208 at generation 1: it stands in held from awaiting_person, and its task a is running at {Kind: Position:0}, which stands in admitted",
-		},
-		{
-			name: "an adopted member parked at its next run (moveIntoTree)", at: phase.Admitted, generation: 2, place: implementing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				issue.Status = "backlog"
-				into := record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION"}
-				return engine.moveIntoTree(ctx, tx, issue, into, intake.AdoptedChild{})
-			},
-			refusal: "put LEGION-208 at generation 2: it stands in done, and its task a is running at {Kind:step Position:1}, which stands in implementing",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,10 +129,11 @@ func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
 	})
 }
 
-// A root that leaves the workflow while the operator runs a tree under its key ends its task as
-// every other leave does (leaveState): left where the status is not done, at the place it stood,
-// so the phase done its record takes is the phase its task stands in.
-func TestARootLeavingUnderTheOperatorsTreeEndsItsTask(t *testing.T) {
+// A root that leaves the workflow while the operator runs a tree under its key keeps its run as
+// every other leave does (leave): its phase and its task stand where they stood, so the phase its
+// record keeps is still the phase its task stands in, and the leave is taken. A task waiting for
+// its first step keeps waiting: a leave stops a running task alone (stopTaskAtLeave).
+func TestARootLeavingUnderTheOperatorsTreeKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -164,10 +153,10 @@ func TestARootLeavingUnderTheOperatorsTreeEndsItsTask(t *testing.T) {
 		t.Fatalf("the leave under the operator's tree: %v", err)
 	}
 
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Done {
-		t.Fatalf("%s stands in %s after its leave, want done", root.Key, issue.Phase)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Admitted {
+		t.Fatalf("%s stands in %s after its leave, want admitted, its run kept", root.Key, issue.Phase)
 	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskLeft || task.Place != (record.TaskPlace{}) {
-		t.Fatalf("task a is %s at %+v after its issue left, want left at no act", task.State, task.Place)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskWaiting || task.Place != (record.TaskPlace{}) {
+		t.Fatalf("task a is %s at %+v after its issue left, want waiting at no act", task.State, task.Place)
 	}
 }

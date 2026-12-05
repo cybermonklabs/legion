@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, opening_mark, told_at`
-
 // scanTold reads a design_news_told row in the shape the writers below keep it.
 func scanTold(row scanner) (DesignTold, error) {
 	var told DesignTold
@@ -33,25 +31,53 @@ func scanTold(row scanner) (DesignTold, error) {
 	return told, nil
 }
 
-// TreeTold is every told row of the issues of tree, by issue, audience and agent, as each audience
-// took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
-// the SQL function design_news_told_in, which counts beside each row's own versions the credit of
-// every confirmed delivery whose turn's result has not yet made it final (the claim store's
-// carried_news), each item and opening of it on the record of the agent it names, and the copy of
-// such a credit a fresh agent's record inherited while that confirmation stands (BaselineAgentTold),
-// only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
-// TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
-// a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
-func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
-	rows, err := tx.Query(ctx, `select `+toldColumns+` from design_news_told_in($1)`, tree)
+// TreeTold reads each agent's record and standing credits for the members of a Dispatch gate.
+func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, root string, members []string) ([]DesignTold, error) {
+	rows, err := tx.Query(ctx, `
+		with standing as (select carried, mark from design_news_standing()),
+		credits as (
+			select item.issue, item.audience,
+				design_news_recipient(item.issue, item.audience, coalesce(item.agent, '')) as agent,
+				jsonb_agg(item.link) as links
+			from standing cross join lateral design_news_credits_under(standing.carried, $1) item
+			where item.issue = any($2)
+			group by item.issue, item.audience, 3),
+		cleared as (
+			select opened.issue, opened.audience,
+				design_news_recipient(opened.issue, opened.audience, coalesce(opened.agent, '')) as agent,
+				opened.seq, max(standing.mark) as mark
+			from standing cross join lateral design_news_openings_under(standing.carried, $1) opened
+			where opened.issue = any($2)
+			group by opened.issue, opened.audience, 3, opened.seq),
+		pair as (
+			select issue, audience, agent from design_news_told where issue = any($2)
+			union select issue, audience, agent from credits)
+		select pair.issue, pair.audience, pair.agent, coalesce(told.session, ''),
+			design_news_known(coalesce(told.versions, '{}'::jsonb), coalesce(told.unreached, '[]'::jsonb)
+				|| coalesce(credits.links, '[]'::jsonb)),
+			coalesce(told.opening_owed, false) and clear.mark is null,
+			coalesce(told.opening_seq, 0), coalesce(clear.mark, told.opening_mark, 0), told.told_at
+		from pair left join design_news_told told using (issue, audience, agent)
+		left join credits using (issue, audience, agent)
+		left join cleared clear on (clear.issue, clear.audience, clear.agent) = (pair.issue, pair.audience, pair.agent)
+			and clear.seq = told.opening_seq and told.opening_owed
+		order by pair.issue, pair.audience, pair.agent`, root, members)
 	if err != nil {
-		return nil, fmt.Errorf("read what the holders of tree %s took: %w", tree, err)
+		return nil, fmt.Errorf("read what the holders of the tree of %s took: %w", root, err)
 	}
 	told, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DesignTold, error) { return scanTold(row) })
 	if err != nil {
-		return nil, fmt.Errorf("read what the holders of tree %s took: %w", tree, err)
+		return nil, fmt.Errorf("read what the holders of the tree of %s took: %w", root, err)
 	}
 	return told, nil
+}
+
+// ForgetTold clears the holder records whose versions belonged to the gate the issue left.
+func (s *Postgres) ForgetTold(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, `delete from design_news_told where issue = $1 and audience = $2`, issue, string(AudienceHolder)); err != nil {
+		return fmt.Errorf("forget what %s's holder took of the design of the gate it left: %w", issue, err)
+	}
+	return nil
 }
 
 // ToldAgent is the agent whose holder record an entry writes (Store.BaselineAgentTold): its name in
@@ -74,10 +100,8 @@ const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter 
 // a row already there is left as it stands: the baseline is the version the work started from, and
 // a later baseline would hide the news of every version approved since. A step whose row holds no
 // approval is left out, which is a version the record does not know (DesignTold.Took). The versions
-// are read in the statement that writes them, from the rows the caller's transaction holds, so the
-// baseline is the gate as that transaction leaves it: the write that opens the tree's gate for the
-// first time (workflow's putGateTold), or the hand-over of a gate to a re-admitted root (admit's
-// readmit).
+// are read in the statement that writes them, so the baseline is the gate as the first opening
+// leaves it (workflow's putGateTold).
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
 		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
@@ -192,9 +216,10 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 			select 'openings', each.value from jsonb_array_elements(coalesce(standing.carried -> 'openings', '[]'::jsonb)) each) said
 		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
 			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
-			and design_news_current($1::text, 'holder', (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
+			and said.value ->> 'root' = $4::text
+			and design_news_counts($1::text, 'holder', (said.value ->> 'generation')::bigint, $4::text, (said.value ->> 'tree_generation')::bigint)
 		group by standing.claim_token, standing.confirmed_at`,
-		issue, string(agent.Name), *source); err != nil {
+		issue, string(agent.Name), *source, root); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
 	}
 	return nil
@@ -255,16 +280,11 @@ func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, a
 	return nil
 }
 
-// CloseOpenings settles the gate's close on every told row of tree's issues, the record of each
-// agent among them: no audience is owed an opening once the gate has closed, since each holder is
-// told the close and the next opening decides afresh how each is told that one (workflow's
-// openingDelivery). Each row takes its next opening number and its own next mark, as at
-// SettleOpening, through the same function, so a task that carried the opening before the close
-// says closed when it is sent after it, and its credit clears nothing of a reopening that follows.
-func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error {
+// CloseOpenings advances every member agent's opening and clears what it owes.
+func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, members []string) error {
 	if _, err := tx.Exec(ctx, `select design_news_opening_settled(told.issue, told.audience, told.agent, false)
-		from design_news_told told join issues owner on owner.key = told.issue where owner.tree = $1`, tree); err != nil {
-		return fmt.Errorf("settle the close of tree %s's gate on its told rows: %w", tree, err)
+		from design_news_told told where told.issue = any($1)`, members); err != nil {
+		return fmt.Errorf("settle the close of a gate on the told rows of %v: %w", members, err)
 	}
 	return nil
 }
@@ -296,30 +316,33 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 	return nil
 }
 
-// TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
-// root's gate rows, every member with the root among them, their told rows, and whether each
-// member's pull request has merged, read from the pull request's own state whatever phase the
-// member stands in, in one read for the whole tree (Store.PullRequestsOf). A merge into another
-// issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
-// Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
-// reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
-// over one read.
-func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, tree string) (NewsFacts, error) {
-	gates, err := store.GatesOf(ctx, tx, tree)
+// TreeNewsFacts is what OwedNews reads of the tree of the gate root root, as tx finds the record:
+// the deployment's steps, the gate root's rows, every member of the tree on chains with the gate
+// root among them (Chains.GateTree: the gate root and the issues in Legion's work whose gate root it
+// is, whatever tree their records store), their told rows, and whether each member's pull request
+// has merged, read from the pull request's own state whatever phase the member stands in, in one
+// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged. chains is a
+// read that started from root or from an issue under it (ReadChains). Every reader of a tree's
+// owed news reads its facts here, so the opening, a phase move, the reconcile, a start, the
+// merger's hold, the sweep and the root architect's summary weigh one rule over one read.
+func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, chains *Chains, root string) (NewsFacts, error) {
+	gates, err := store.GatesOf(ctx, tx, root)
 	if err != nil {
 		return NewsFacts{}, err
 	}
-	members, err := store.TreeIssues(ctx, tx, tree)
+	tree := chains.GateTree(root)
+	members := make([]Issue, 0, len(tree))
+	keys := make([]string, 0, len(tree))
+	for _, key := range tree {
+		if member, recorded := chains.Record(key); recorded {
+			members = append(members, member)
+			keys = append(keys, key)
+		}
+	}
+	told, err := store.TreeTold(ctx, tx, root, keys)
 	if err != nil {
 		return NewsFacts{}, err
-	}
-	told, err := store.TreeTold(ctx, tx, tree)
-	if err != nil {
-		return NewsFacts{}, err
-	}
-	keys := make([]string, len(members))
-	for i, member := range members {
-		keys[i] = member.Key
 	}
 	requests, err := store.PullRequestsOf(ctx, tx, keys)
 	if err != nil {
@@ -330,7 +353,20 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 		pr := requests[member.Key]
 		merged[member.Key] = IssueMerged(&pr)
 	}
-	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
+	return NewsFacts{Root: root, Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
+}
+
+// ReadTreeNewsFacts is TreeNewsFacts of the tree key stands in on the Dispatch chains of project,
+// read here with key named (ReadChains): its gate root's, or, for an issue out of Legion's work,
+// the gate holder the state names it under (Chains.StateTree). It answers the chains it read, which
+// a caller that walks the tree's owners reads too.
+func ReadTreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, project, key string) (NewsFacts, *Chains, error) {
+	chains, err := ReadChains(ctx, tx, store, project, []string{key})
+	if err != nil {
+		return NewsFacts{}, nil, err
+	}
+	facts, err := TreeNewsFacts(ctx, store, tx, steps, chains, chains.StateTree(key))
+	return facts, chains, err
 }
 
 // designNewsNotBegun is the rule of a reconcile of tree $2's news (kind $1) that has not begun to

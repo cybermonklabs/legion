@@ -38,12 +38,13 @@ const bmBranch = "legion/" + bmY
 // main. The merge of #12 is applied twice, under two delivery ids, as GitHub's redelivery of a
 // webhook does:
 //
-//   - Y in merging with no other issue of its tree in the workflow: the merge moves Y to verifying,
-//     where its close waits for the checks of its goal.
-//   - Y in merging with its child Z still in the workflow, Z's architect claim working and Z's open
+//   - Y in merging with no Dispatch child: the merge moves Y to verifying, where its close waits
+//     for the checks of its goal.
+//   - Y in merging with its Dispatch child Z in work, Z's architect claim working and Z's open
 //     pull request #13 based on legion/LEGION-300: the merge moves Y to verifying, where its close
 //     waits for Z and for the checks of its goal. No pr-merged notice follows the awaitsMerge path.
-//   - the same tree with Y in reviewing: the merge leaves Y in reviewing with its pr-merged notice.
+//   - the same issues with Y in reviewing: the merge leaves Y in reviewing with its pr-merged
+//     notice.
 //
 // After the first merge the outbox holds exactly one base-merged notice on X's issue, and in the
 // two cases with Z exactly one on Z's issue, each to the architect and naming both pull requests;
@@ -57,10 +58,9 @@ const bmBranch = "legion/" + bmY
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
 // (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
-// read from the record (record.ReadOwnerWalk) over the tree the issue's stored record names gives
-// X's notice to X, since every walk from a tree root ends at the root, and Z's to Z: with Z's own
-// architect claim working, the walk from Z (not from its parent Y, the tree root, where it would
-// end at Y) stops at Z (record.OwningIssue).
+// read from the record (record.ReadOwnerWalk) over each issue's Dispatch chain gives X's notice to
+// X, since a root's walk ends at itself, and Z's to Z: with Z's own architect claim working, the
+// walk from Z (not from its parent Y, where it would end at Y) stops at Z (record.OwningIssue).
 func TestBaseMergedNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -135,11 +135,11 @@ func TestBaseMergedNotice(t *testing.T) {
 			owners := make([]string, len(routes))
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				for i := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
+					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, []string{told[i].Key})
 					if err != nil {
 						return err
 					}
-					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
+					owners[i] = walk.Owner(told[i].Key, record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
 				}
 				return nil
 			})
@@ -196,7 +196,6 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 			HeadSHA: key + "-head", Failing: []string{}}
 	}
 	seedIssue(t, pool, issue(bmY, bmY, nil, at, "U"))
-	seedTreeLifecycle(t, pool, bmY)
 	seedPR(t, pool, pullRequest(bmY, 12, "main"))
 	seedIssue(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"))
 	seedSlot(t, pool, record.Slot{Issue: bmX, Index: 0})

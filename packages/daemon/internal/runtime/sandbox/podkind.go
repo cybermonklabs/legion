@@ -94,17 +94,19 @@ type podKind interface {
 }
 
 // podKindOf is the kind a Sandbox's labels name: an issue pod's carry legion.dev/issue, the project
-// controller's legion.dev/role=controller and no tree. Any other labelling names no kind and is
-// refused, so a pod is never judged against a role list its labels do not state.
+// controller's legion.dev/role=controller and no issue. Any other labelling names no kind and is
+// refused, so a pod is never judged against a role list its labels do not state. The tree label
+// names nothing here: it is the gate root at the pod's creation, read by no decision (decision 14
+// of dispatch://INFRA-4730).
 func podKindOf(labels map[string]string) (podKind, error) {
 	switch {
 	case labels[labelIssue] != "":
 		return issuePod{}, nil
-	case labels[labelRole] == string(claim.RoleController) && labels[labelTree] == "":
+	case labels[labelRole] == string(claim.RoleController):
 		return controllerPod{}, nil
 	}
-	return nil, fmt.Errorf("its labels name neither an issue nor the project controller (%s=%q, %s=%q, %s=%q)",
-		labelIssue, labels[labelIssue], labelTree, labels[labelTree], labelRole, labels[labelRole])
+	return nil, fmt.Errorf("its labels name neither an issue nor the project controller (%s=%q, %s=%q)",
+		labelIssue, labels[labelIssue], labelRole, labels[labelRole])
 }
 
 // keptVolume is the one rule that decides whether a launch keeps its volume: an issue pod (kind)
@@ -376,11 +378,12 @@ func ephemeralDisk(spec corev1.PersistentVolumeClaimSpec) corev1.VolumeSource {
 // keptVolumeTemplates are the claim templates of an issue's kept volume, with spec as its claim:
 // the one `issue` template, labelled with project, the issue (issueLabel, the issue key as
 // labelValue writes it) and labelVolume=volumeKept, which marks the volume as kept
-// (keptTemplate). They are not the pod's own labels (labels), which carry the tree: a launch
-// relabels the Sandbox for a new tree (ensureSandbox), and the daemon's restricted identity has no
-// PVC verb to relabel the claim. The Sandbox CRD keeps the labels of a Sandbox's own claim
-// template. A launch writes them (issuePod.disk), and the boot census renders them
-// (IssueDisks.templates).
+// (keptTemplate). They are not the pod's own labels (labels), which carry the tree: a pod's tree
+// label is the issue's gate root when that pod is made, and a running pod is never relabelled
+// (ensureSandbox), but a kept volume outlives its pod, so the next pod can carry another gate
+// root, and the daemon's restricted identity has no PVC verb to relabel the claim. The Sandbox
+// CRD keeps the labels of a Sandbox's own claim template. A launch writes them (issuePod.disk),
+// and the boot census renders them (IssueDisks.templates).
 func keptVolumeTemplates(project, issueLabel string, spec corev1.PersistentVolumeClaimSpec) []volumeClaimTemplate {
 	return []volumeClaimTemplate{{
 		Metadata: volumeClaimMetadata{Name: issueVolume, Labels: map[string]string{
@@ -801,8 +804,8 @@ func (controllerPod) prepare(l *launch) error {
 	return nil
 }
 
-// labels carry the controller role and no tree or issue: the controller belongs to no tree, so no
-// tree's cleanup lists its Sandbox (CleanupTree), and the labels name its kind (podKindOf).
+// labels carry the controller role and no tree or issue: the controller belongs to no issue, so no
+// issue's cleanup deletes its Sandbox (CleanupIssue), and the labels name its kind (podKindOf).
 func (controllerPod) labels(project string, _ launch) map[string]string {
 	return map[string]string{labelProject: project, labelRole: string(claim.RoleController)}
 }

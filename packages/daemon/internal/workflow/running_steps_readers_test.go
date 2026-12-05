@@ -81,7 +81,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion brings back each step's role (PromotedOwners);
+//   - promotion's worker selection names each step's role (OpenWorkers);
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
@@ -108,7 +108,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	stored := twoRunningTasks(t, pool, key, 1)
 
 	t.Run("the boot's resume by rule", func(t *testing.T) {
-		seedTreeLifecycle(t, pool, key)
+		seedIssueLifecycle(t, pool, key)
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +155,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 		})
-		seedTreeLifecycle(t, pool, atStep)
+		seedIssueLifecycle(t, pool, atStep)
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
 			t.Fatal(err)
@@ -263,7 +263,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("a promotion", func(t *testing.T) {
-		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
+		if got := OpenWorkers(stored); !slices.Equal(got, reached) {
 			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
 		}
 	})

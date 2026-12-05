@@ -208,10 +208,24 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 }
 
 // StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a step
-// of: the issue's own claims and the architect of its tree.
+// of: the issue's own claims, and the architect claims of the issues on its Dispatch chain, the
+// issue's own among them. The agent of the issue's acceptance is its own architect (OwnerClaim,
+// workflow's startAgent), and the architect that signs it off or moves it back is that one or an
+// architect above it on that chain (ArchitectActsOn, R18 of dispatch://INFRA-3320). The chain is the
+// copy's, walked from the issue alone (ChainRowsOf), so the read grows with the chain, which
+// Dispatch bounds (MaxChainLinks), and reads no stored tree. An issue the copy holds no row of has
+// its own claims alone.
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+	chain, err := s.ChainRowsOf(ctx, tx, []string{issue})
+	if err != nil {
+		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
+	}
+	links := make([]string, 0, len(chain))
+	for _, link := range chain {
+		links = append(links, link.Key)
+	}
 	rows, err := tx.Query(ctx, `select token from claims where state <> 'retired' and (issue = $1 or
-		(role = 'architect' and tree = (select tree from issues where key = $1))) order by token`, issue)
+		(role = 'architect' and issue = any($2))) order by token`, issue, links)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}

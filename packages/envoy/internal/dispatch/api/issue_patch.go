@@ -130,8 +130,12 @@ type issueWriteCall struct {
 // issueWriteCallStep is what the write of one step of a status change (POST
 // /api/v1/issues/{key}/status-change, or the status-change form of PATCH /api/v2/issues/{key}:
 // changeIssueStatusFrom) or of R25's fix (RunParentStatusFixAtBoot) carries beside
-// the PATCH's fields. Each step is a write of its own, and it decides its write from what it reads
-// under its own owner lock, not from the plan that the call read before its first step.
+// the PATCH's fields. Each step reads and decides its write under its own issue's owner lock.
+// A status-change step first checks that issue's planned sequence. When the caller sent
+// expected_sequence, every step checks it under the named issue's owner lock, including
+// the named issue's own step, which uses it instead of the planned sequence.
+// Both checks allow events committed by earlier steps of this call, including steps saved
+// in the recovery point. The boot fix has no sequence fence.
 type issueWriteCallStep struct {
 	// named is the issue that the status change names, or empty for a step of R25's fix, which
 	// names none. A fenced step, or a step of a keyed call (claim), that holds its owner lock reads
@@ -139,6 +143,11 @@ type issueWriteCallStep struct {
 	named string
 	// fence is the call's fence on named, or nil for a call that sent no expected_sequence.
 	fence *issueWriteFence
+	// plannedFence is the fence on the issue this step writes. The named issue's own step
+	// can use fence instead when the caller sent expected_sequence.
+	plannedFence *issueWriteFence
+	// savedPlan is written with the first committed step of a keyed call.
+	savedPlan json.RawMessage
 	// claim is the request key's claim of a keyed status change, nil for a call with no key and
 	// for a step of R25's fix: a step that writes adds its entry to the call's recovery point
 	// under it (queueStatusChangeStep).
@@ -162,19 +171,22 @@ type issueWriteCallStep struct {
 	options statusChangeOptions
 }
 
-// issueWriteFence is the fence of a status change that sent expected_sequence: the sequence it
-// sent, and the ids of the events on the named issue that the call counts as its own. Each step
-// locks the named issue beside its own issue, and refuses 409 ISSUE_CHANGED when an event on the
-// named issue after that sequence is not one of the call's own.
+// issueWriteFence holds the sequence the plan read for a step's issue, or the expected_sequence
+// the caller sent for the named issue. The write locks the named issue alongside the step's own
+// issue when checking the caller's sequence. Both fences share the set of events committed by
+// this call, including those saved in its recovery point by an earlier attempt.
 type issueWriteFence struct {
+	// sequence is the last sequence accepted by the plan or supplied by the caller.
 	sequence int64
-	own      map[int64]bool
+	// own is the set of event IDs committed by the call and allowed past sequence.
+	own map[int64]bool
 }
 
-// refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
-// ISSUE_CHANGED when an event on named after the fenced sequence is not one of the call's own.
-func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx, named string) error {
-	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
+// refuseForeignEvents checks the events on key after the fenced sequence. The caller holds
+// key's owner lock through the write. A newer event that the call did not commit stops the
+// step with 409 ISSUE_CHANGED and names key.
+func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx, key string) error {
+	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2`, key, fence.sequence)
 	if err != nil {
 		return err
 	}
@@ -184,16 +196,10 @@ func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx
 	}
 	for _, id := range ids {
 		if !fence.own[id] {
-			return errIssueChanged()
+			return errStatusChangeIssueChanged(key)
 		}
 	}
 	return nil
-}
-
-// errIssueChanged is the 409 ISSUE_CHANGED of a write whose expected_sequence is no longer the
-// issue's last event.
-func errIssueChanged() error {
-	return errorf(apicode.IssueChanged, "issue changed since the hand-over read")
 }
 
 // issueWriteResult is what writeIssue wrote.
@@ -488,8 +494,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			named = append(named, *input.Rank.Before)
 		}
 	}
-	// A fenced step of a status change locks the issue the call names beside its own, in the same
-	// one lock order, and decides the fence first, before every other answer of the step.
+	// The step checks its own sequence under its owner lock. With expected_sequence it also
+	// locks the issue the call names, in the same owner lock order as the rest of the write.
+	// Once locked, it checks both fences before deciding whether to write or judging the rule.
 	step := call.step
 	if step != nil && step.fence != nil {
 		named = append(named, step.named)
@@ -504,14 +511,23 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err := lock(ctx, tx, key, named...); err != nil {
 		return issueWriteResult{}, err
 	}
-	if step != nil && step.fence != nil {
-		if err := step.fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if step != nil {
+		// Check the step first. A change on it can also append an event on its parent,
+		// which may be the issue the call names.
+		if fence := step.plannedFence; fence != nil && int64(before.LastSeq) != fence.sequence {
+			if err := fence.refuseForeignEvents(ctx, tx, key); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		if fence := step.fence; fence != nil && (key != step.named || int64(before.LastSeq) != fence.sequence) {
+			if err := fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
@@ -524,10 +540,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
-		if call.step == nil {
-			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
-		}
-		return issueWriteResult{}, errIssueChanged()
+		return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
 	}
 	// A step of a status change decides here, from the issue as it reads it under its own lock,
 	// whether it writes at all. A step that leaves the issue as it stands rolls back.
@@ -1093,7 +1106,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				answered := after
 				answered.LastSeq = appendedIssueLastSeq(key, appended)
 				return queueStatusChangeStep(b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
-					namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+					namedLastSeq, holdsNamed, closedAsks, otherStatusChangeEventIDs(step.named, key, appended), &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err
 			}

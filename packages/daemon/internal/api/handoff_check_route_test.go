@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -27,25 +28,32 @@ import (
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
 // apply, over a real Postgres and the GitHub stand-in a completing implementer reads, and with the
 // workflow's own table of which role works each phase (workflow.RoleFor), as the daemon wires it.
+// The Mirror writes each route's reads of Dispatch into the copy, as the daemon's own chain does
+// (daemon/workflow.go).
 // The workflow judges sign_off and close_root before they write in Dispatch (Options.Acceptance),
 // as the daemon wires it too. It answers the engine the test applies its own facts with — a
 // settlement, a status a person set, a failed claim — and the recorder of every fact the routes
-// applied.
-func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
+// applied. Each of configure sets an option of the server first, such as a test's seam.
+func newWorkflowHarness(t *testing.T, cfg workflow.Config, configure ...func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
 	facts := &factRecorder{}
-	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	records := record.NewStore()
+	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	opts := Options{
 		Steps:      cfg.Steps,
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, facts}, Dispatch: h.handoffs,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
-	}).Handler
+	}
+	for _, set := range configure {
+		set(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, engine, facts
 }
 
@@ -115,7 +123,7 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 // mergedCloseBehindATestingTurn drives the reviewer's trace as far as the close. A child's pull
 // request merges while the child is still in testing, before it reaches merging, and a person
 // sets the issue done from Dispatch while the tester's testing turn is still running: the close
-// spares the check's role (workflow's linger.go, `except = e.checkRole()`), opens the tester's
+// spares the check's role (workflow's leave.go, `except = e.checkRole()`), opens the tester's
 // production check and starts look 1 behind that running turn. It answers the harness, its
 // record of every fact the routes applied, and the tester's claim with the machine that holds it.
 func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
@@ -193,10 +201,11 @@ func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 }
 
 // A tester ends its testing turn after the merge closed the issue. Its verdict also names a
-// valid check outcome, but only checkOpenedAt selects a check report. This fieldless call is a
-// phase completion, and a done issue runs no phase. The route refuses it with
-// CHECK_LOOK_NOT_SERVED, which says that a report gives check_opened_at and look_id from the
-// task of its look. It records nothing and leaves the check untouched.
+// valid check outcome, but only checkOpenedAt selects a check report, so this fieldless call is a
+// phase completion. The issue runs no phase: the person's done kept its testing phase (R20 of
+// dispatch://INFRA-3320), yet its record is done by its status, so the route refuses the call with
+// CHECK_LOOK_NOT_SERVED, which says that a report gives check_opened_at and look_id from the task
+// of its look. It records nothing and leaves the check untouched.
 func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *testing.T) {
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 1 {
@@ -205,11 +214,17 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 	if look := machine.Claim().ServingCheck(); look.Look != 0 {
 		t.Fatalf("the tester serves check look %+v, want none: its live assignment is the testing task's", look)
 	}
+	if stopped := recordedChild(t, h, "LEGION-209"); stopped == nil || stopped.Phase != phase.Testing || stopped.Status != "done" || record.InLegionsWork(*stopped) {
+		t.Fatalf("LEGION-209 after the person's done = %#v, want it done, out of Legion's work with its testing phase kept", stopped)
+	}
 
 	// The testing turn ends with the verdict a check report also names.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
+	if !strings.Contains(message, "production check is the tester's") {
+		t.Fatalf("the refusal is %q, want the check's role named", message)
+	}
 	theCheckIsUntouched(t, h, facts)
 }
 
@@ -222,9 +237,10 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 //
 // That verdict names no check and gives no look id, so it is no report on production: read as
 // one, it would close the production check as a pass with nobody having looked at production.
-// Which task the claim holds and whether a turn confirmed it decide nothing of that. And a done
-// issue runs no phase for the verdict to complete either: it is refused CHECK_LOOK_NOT_SERVED,
-// before the phase path, with nothing recorded and the check left open at its look.
+// Which task the claim holds and whether a turn confirmed it decide nothing of that. And it
+// completes no phase either: the person's done kept the issue's testing phase, yet the issue is
+// done, so the call is refused CHECK_LOOK_NOT_SERVED, before the phase path, with nothing recorded
+// and the check left open at its look.
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
@@ -405,7 +421,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	t.Helper()
 	const root = "LEGION-208"
 	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour})
+		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
@@ -421,7 +437,11 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 		if err != nil {
 			return err
 		}
-		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+		chains, err := record.ReadChainsOf(ctx, tx, record.NewStore(), issue.Project, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		if err := engine.StartFirstPhase(ctx, tx, *issue, chains, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

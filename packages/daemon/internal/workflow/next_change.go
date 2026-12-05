@@ -54,10 +54,10 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // generation's facts are cleared with the gate kept (record.Store.ClearChangeGeneration),
 // so the change asks no person to approve the design again; and the owning architect is told.
 //
-// It raises the issue's own generation and never its tree's, so a root's next change keeps each
-// member's queued idle release, its suspension and its design-news credits, and leaves the tree's
-// architect's run standing. It touches no other issue's record, phase row, pull request, gate or
-// claim.
+// It raises the issue's own generation and never the run of its gate (Issue.TreeGeneration), so a
+// gate holder's next change ends no run of another issue: the design news of each issue under it
+// still counts, and its own architect's run stands (record.Issue.ArchitectGeneration). It touches
+// no other issue's record, phase row, pull request, gate or claim.
 //
 // The one hard guard, which is no count: a next change never starts while another one of the same
 // issue is open (Issue.NextChange).
@@ -88,7 +88,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	// The status write is read against the status the record holds now, before the field below
 	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
 	// re-enters nothing (dispatchIssue).
-	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
+	if err := e.status(ctx, tx, &issue, "todo", ""); err != nil {
 		return err
 	}
 	started := issue
@@ -415,10 +415,10 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	// and a start held in awaiting_children (ChildrenWait), which issues_children_wait_shape refuses
 	// outside that phase, as StartNextChange clears them at the change's start.
 	ended.Phase, ended.Hold, ended.Awaiting, ended.ChildrenWait = phase.Verifying, nil, nil, nil
-	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
+	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, true); err != nil {
 		return err
 	}
-	if err := e.status(ctx, tx, issue, PhaseStatus(phase.Verifying), ""); err != nil {
+	if err := e.status(ctx, tx, &ended, PhaseStatus(phase.Verifying), ""); err != nil {
 		return err
 	}
 	if status := PhaseStatus(phase.Verifying); status != "" {
@@ -453,11 +453,9 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if len(after.wait.Beneath) > 0 || e.checkRole() == "" {
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, ended.Tree)
-	if err != nil {
-		return err
-	}
-	return e.openCheck(ctx, tx, ended, ended.Merge, lingers)
+	// The issue keeps its claims in verifying (no row into verifying suspends them), so the
+	// checking role's look is no wake.
+	return e.openCheck(ctx, tx, ended, ended.Merge, false)
 }
 
 // changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
@@ -493,9 +491,9 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
 // merge of s's task (an entry's task stands on its phases row, read on s's walk), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
-// replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
-// (changeMerged), nil where the merge ended no open change.
+// replaced by this merge (closeEarlierCheck). The entry into verifying from a merge takes it, the
+// table's (enterVerifying). It answers the change's end (changeMerged), nil where the merge ended
+// no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	at := issue.Merge.MergedAt
@@ -523,8 +521,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // recorded as a reason (recordCheckReasons), and where a reason waits that no change carries and
 // the change's moment has come (changeDue), the change starts in place (StartNextChange). Where
 // the merger's completion is what holds the change, the checks are read again when the hour after
-// the merge falls due, so the change starts then with no other event. In a tree that lingers the
-// reason is recorded and no change starts: it waits until the tree runs again (D10). An issue
+// the merge falls due, so the change starts then with no other event. An issue
 // whose change is already open is refused by StartNextChange's one guard, which this function
 // does not repeat: a rule written twice has no control that can fail. It answers whether a
 // change started.
@@ -553,9 +550,6 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 			return false, e.askCloseReadAt(ctx, tx, *issue, at)
 		}
 		return false, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return false, err
 	}
 	return true, e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
 }

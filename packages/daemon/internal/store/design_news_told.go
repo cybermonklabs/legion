@@ -2,8 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,20 +23,8 @@ import (
 // pending_task_deliveries.carried_news), written when a prompt is acknowledged, after its
 // working-copy adoption and identity mint went through.
 //
-// That copy, on a confirmed delivery, is the delivery's credit, and it is held nowhere else but in
-// the copies a fresh agent's record inherited of it, each bound to its confirmation
-// (design_news_inherited, record.Postgres.BaselineAgentTold): the record of what each audience took
-// (design_news_told, 20261119203047_design_news) is read as a function of the told rows and of
-// every credit that stands (the SQL function design_news_told_in), so no write raises or puts back
-// a told version for a confirmation. The write that records the confirmation makes the credit by
-// writing the delivery; the write that takes it back, a second confirmation that replaces its copy,
-// and the retirement of the delivery end it, and every copy bound to it, by writing or deleting the
-// delivery, and touch no credit of any other delivery, whatever has been credited since. A write
-// that fails leaves the row, and with it the credit, as the last write that landed left it, which
-// the machine's next write of the same delivery finishes or undoes. Once the turn's result says the
-// turn ran (supervise.Delivery.Ran), the write that records it folds the copy, and each copy bound
-// to it, into the told rows (settleDesignNews), so the credit is final and outlives the delivery's
-// row.
+// Standing credits live on the confirmed delivery and its inherited copies. A take-back
+// ends both; a turn that ran folds both into the respective agent records.
 //
 // The confirmation is the machine's, and a turn the agent started by itself confirms a task that
 // carries news only where a prompt of that task was acknowledged (supervise.Delivery.Carried):
@@ -45,85 +34,97 @@ import (
 // task sent twice, its acknowledgement lost to a crash before the copy was written, is the fault
 // left, and it loses nothing.
 //
-// The payload is read in SQL, by its JSON names, as the kept decisions are read beside it
-// (kept_decisions.go): this package imports no record, whose own tests read the claim store, so
-// the shape is the one record.DeliveryNews writes and its doc names these readers. The copy is read
-// as credits by two SQL functions alone, design_news_credits for its items and design_news_openings
-// for the openings it says opened, which the read of a standing credit (design_news_told_in) and
-// the fold here both call. Each counts an item or an opening only while the record still holds the
-// run it was rendered in (design_news_current: record.DeliveryNewsItem.Generation and
-// TreeGeneration), so a copy of a run that a clear of a generation ended tells the next run
-// nothing. Each item and opening names the agent whose record it raises (record.DeliveryNewsItem.Agent,
-// record.DeliveryOpening.Agent), so a credit, standing or final, raises that agent's record and no
-// other (store migration 20261201070351_design_news_agents). A final credit is folded through the
-// SQL function design_news_folded, the one write record.Postgres.RaiseTold makes too, and its
-// openings through design_news_opening_told, the delivery's settlement of the owed opening.
+// The SQL below reads the JSON names record.DeliveryNews writes. Each credit is fenced by
+// the issue and gate generations and by the issue's current gate root.
 
-// settleDesignNews folds a delivery's final credit into the told rows: on a write of a confirmed
-// delivery whose turn's result said the turn ran (supervise.Delivery.Ran), what its copy carried
-// (carried, the write's own, whose rendering holds mark, deliveryMarks) is folded
-// (foldDesignNews), and so is each copy of that credit a fresh agent's record inherited, bound to
-// the same confirmation, at the same mark (foldInheritedNews). Every other write folds nothing,
-// since a standing credit is the delivery's own row and is read from it (design_news_told_in), and
-// an inherited copy is read beside it while the confirmation it is bound to stands. Folding the
-// same copy again changes nothing, so a final delivery written again — the repair of a write that
-// failed, or any later write of it before its retirement — needs no reading of the row it replaces.
-func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
+// GateRoots reads, in tx, the gate root each of issues stands under on the Dispatch chain, by
+// issue: the daemon's own reading of the chain (record.Chains.StateTree), which this package does
+// not import.
+type GateRoots func(ctx context.Context, tx pgx.Tx, issues []string) (map[string]string, error)
+
+// ReadGateRootsWith wires the reader the fold of a delivery's final credit asks which gate root
+// each item's issue stands under now (settleDesignNews). Until it is called a write that folds a
+// final credit fails (carriedUnder): the daemon wires it before any claim runs, and a daemon with
+// no workflow, which does not wire it, renders no news for a delivery to carry.
+func (s *Store) ReadGateRootsWith(read GateRoots) {
+	s.gateRoots.Store(&read)
+}
+
+// gateRootsOf is the wired reader, nil where none is.
+func (s *Store) gateRootsOf() GateRoots {
+	if read := s.gateRoots.Load(); read != nil {
+		return *read
+	}
+	return nil
+}
+
+// settleDesignNews folds a ran delivery's own and inherited credits into the agent records.
+// Folding the same copy again changes nothing. Once folded, the inherited copies are deleted,
+// so rewriting a final delivery does not need to read the row it replaces.
+func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64, roots GateRoots) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
 	}
-	if err := foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt, mark); err != nil {
-		return err
+	under, err := carriedUnder(ctx, tx, carried, roots)
+	if err != nil {
+		return fmt.Errorf("read gate roots for delivery %s on %s: %w", d.ID, token, err)
 	}
-	return foldInheritedNews(ctx, tx, token, d, mark)
-}
-
-// foldInheritedNews folds each copy a fresh agent's record inherited of the credit of d, a delivery
-// on token whose turn ran, into that record, as foldDesignNews folds the credit itself, each
-// opening at mark, the delivery's mark of the copy its prompt carried, and deletes the copies: the
-// credit is final on both records. A copy's record names no session by it, since the turn was
-// another agent's.
-func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, mark int64) error {
-	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent, '', jsonb_agg(credit.link),
-			$2::timestamptz)
-		from design_news_inherited inherited cross join design_news_credits(inherited.carried) credit
-		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz
-		group by credit.issue, credit.audience, credit.agent`, string(token), d.ConfirmedAt); err != nil {
-		return fmt.Errorf("fold what the records that inherited the delivery %s on %s took of the approved design: %w", d.ID, token, err)
+	// An inherited credit belongs to a different agent; it must not stamp the source session.
+	const copies = `with copies as (
+		select $1::jsonb as carried, coalesce((select session from claims where token = $3), '') as session
+		union all
+		select inherited.carried, '' from design_news_inherited inherited
+		where inherited.claim_token = $3 and inherited.confirmed_at = $2::timestamptz)`
+	if _, err := tx.Exec(ctx, copies+`
+		select design_news_folded(item.issue, item.audience, coalesce(item.agent, ''), copies.session,
+			jsonb_agg(item.link), $2::timestamptz)
+		from copies cross join lateral design_news_credits_under(copies.carried, null) item
+		where item.root = $4::jsonb ->> item.issue
+		group by item.issue, item.audience, item.agent, copies.session`, carried, d.ConfirmedAt, string(token), under); err != nil {
+		return fmt.Errorf("fold what delivery %s on %s told: %w", d.ID, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $3::bigint)
-		from design_news_inherited inherited cross join design_news_openings(inherited.carried) opened
-		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz`, string(token), d.ConfirmedAt, mark); err != nil {
-		return fmt.Errorf("clear the opening the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
+	if _, err := tx.Exec(ctx, copies+`
+		select design_news_opening_told(opened.issue, opened.audience, coalesce(opened.agent, ''), opened.seq, $5::bigint)
+		from copies cross join lateral design_news_openings_under(copies.carried, null) opened
+		where opened.root = $4::jsonb ->> opened.issue`,
+		carried, d.ConfirmedAt, string(token), under, mark); err != nil {
+		return fmt.Errorf("clear what delivery %s on %s told of the opening: %w", d.ID, token, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from design_news_inherited where claim_token = $1 and confirmed_at = $2::timestamptz`,
+	if _, err := tx.Exec(ctx, `delete from design_news_inherited where claim_token = $1 and confirmed_at = $2`,
 		string(token), d.ConfirmedAt); err != nil {
-		return fmt.Errorf("delete what the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
+		return fmt.Errorf("clear inherited copies of delivery %s on %s: %w", d.ID, token, err)
 	}
 	return nil
 }
 
-// foldDesignNews folds what carried told into the told rows: the credits of each audience and agent
-// it spoke to (design_news_credits), each counted from its item's From on that agent's record
-// (design_news_folded, which writes the record where there is none and names the session token's
-// claim records on a record written before its agent's session was known), and each opening it
-// said opened (design_news_openings) as owed no longer where that agent's record still owes that
-// same opening (its Seq, design_news_opening_told), at mark, the mark of the rendering carried
-// copies, which the standing credit held. An opening it said closed clears nothing, an item or an
-// opening of a run the record no longer holds (design_news_current) folds nothing, and a copy that
-// carried no news folds nothing.
-func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time, mark int64) error {
-	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent,
-			coalesce((select held.session from claims held where held.token = $3), ''), jsonb_agg(credit.link), $2::timestamptz)
-		from design_news_credits($1::jsonb) credit
-		group by credit.issue, credit.audience, credit.agent`, carried, at, string(token)); err != nil {
-		return fmt.Errorf("fold what the delivery %s on %s told of the approved design: %w", delivery, token, err)
+// carriedUnder reads the gate root of each credited issue on the current Dispatch chain.
+func carriedUnder(ctx context.Context, tx pgx.Tx, carried []byte, roots GateRoots) ([]byte, error) {
+	if roots == nil {
+		return nil, errors.New("no reader of the gate roots is wired (ReadGateRootsWith)")
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $2::bigint)
-		from design_news_openings($1::jsonb) opened`, carried, mark); err != nil {
-		return fmt.Errorf("clear the opening the delivery %s on %s carried: %w", delivery, token, err)
+	var told struct {
+		Items []struct {
+			Issue string `json:"issue"`
+		} `json:"items"`
+		Openings []struct {
+			Issue string `json:"issue"`
+		} `json:"openings"`
 	}
-	return nil
+	if err := json.Unmarshal(carried, &told); err != nil {
+		return nil, err
+	}
+	issues := make([]string, 0, len(told.Items)+len(told.Openings))
+	for _, item := range told.Items {
+		issues = append(issues, item.Issue)
+	}
+	for _, opening := range told.Openings {
+		issues = append(issues, opening.Issue)
+	}
+	under, err := roots(ctx, tx, issues)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(under)
 }
 
 // deliveryMarks is the mark of a delivery's news and of the copy its prompt carried, for a write

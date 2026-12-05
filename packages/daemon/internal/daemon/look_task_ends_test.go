@@ -84,7 +84,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		Project:              "LEGION",
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
@@ -126,11 +125,20 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	return r
 }
 
+// openTree opens tree's lifecycle and its root's own issue lifecycle, as admission's promotion of
+// the root opens them (the package's openTree): each claim of the root binds the root's own
+// (store.Store.AdmitClaim).
 func (r *lookEndsRig) openTree(tree string) {
 	r.t.Helper()
-	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
-		r.t.Fatalf("open tree lifecycle %s: %v", tree, err)
-	}
+	openTree(r.t, r.pool, "LEGION", tree)
+}
+
+// openIssue opens issue's own lifecycle, as admission opens it at the issue's first start. A done
+// issue whose production check is open keeps it (outbox.cleanupClosedIssue), and the claim of the
+// check's role binds it (store.Store.AdmitClaim).
+func (r *lookEndsRig) openIssue(issue string) {
+	r.t.Helper()
+	openIssue(r.t, r.st, "legion", issue, treelifecycle.AuthorityWorkflow)
 }
 
 func (r *lookEndsRig) apply(id string, fact intake.Fact) {
@@ -169,9 +177,9 @@ func (r *lookEndsRig) boot() {
 	}
 }
 
-// seedChildCheck creates a running root (with slot and open lifecycle), a done child LEGION-209
-// with an open look 1 production check carrying lookEndsFirstLookID, and a ready tester claim on
-// LEGION-209.
+// seedChildCheck creates a running root (with slot and open lifecycles), a done child LEGION-209
+// with its own lifecycle open and an open look 1 production check carrying lookEndsFirstLookID, and
+// a ready tester claim on LEGION-209.
 func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.Machine, *fake.Conn, record.ProductionCheck) {
 	r.t.Helper()
 	r.openTree(lookEndsRoot)
@@ -187,6 +195,7 @@ func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.
 		Project: "LEGION", Tree: lookEndsRoot, Parent: &parent, Title: "child", Phase: phase.Done,
 		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 1,
 	})
+	r.openIssue(lookEndsChild)
 	check := record.ProductionCheck{
 		Issue: lookEndsChild, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
 		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
@@ -482,17 +491,16 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "a child's re-entry", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
-	t.Run("a root's re-admission", func(t *testing.T) {
+	t.Run("a root's new run", func(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)
 		opened := base.Add(-time.Hour)
-		until := base.Add(time.Hour)
 		r.openTree(lookEndsRoot)
 		putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 			Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
 			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-			LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+			HoldsGate: true, HandedOver: true, LastDispatchSeq: 1,
 		})
 		putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
 			Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
@@ -506,13 +514,13 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		r.deliverUnconfirmedLook(machine, token, opened)
 		before := len(conn.Prompts())
 
-		// Lingering root LEGION-208 is re-admitted via Dispatch todo.
-		r.apply("root-readmit", intake.DispatchIssue{
+		// Closed root LEGION-208 opens its new run on a Dispatch todo.
+		r.apply("root-new-run", intake.DispatchIssue{
 			Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true,
 		})
 		r.drain()
-		assertOldTaskGone(t, "a root's re-admission", machine, lookEndsOldTask, conn.Prompts()[before:])
+		assertOldTaskGone(t, "a root's new run", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
 	t.Run("a check closed by its bound while the issue runs again", func(t *testing.T) {
@@ -580,6 +588,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		done := merging
 		done.Phase, done.Generation, done.Status, done.DispatchStatus, done.LastDispatchSeq = phase.Done, 1, "done", "done", 1
 		putOutboxIssue(r.t, r.pool, r.records, done)
+		r.openIssue(lookEndsChild)
 		putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
 			Issue: lookEndsChild, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
 			Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,

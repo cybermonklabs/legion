@@ -2,8 +2,6 @@ package admit
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -28,9 +26,6 @@ import (
 // person's own approval it keeps apart, with the root's own verdict (dispatch://INFRA-3320, R2),
 // which is the root's own from the step's entry into hash mode on, an entry on a version of the
 // root's own document included (classify.ApplyGateFact).
-//
-// carriedGate gives the copy it writes onto a handed-over child the old root's verdict, the digest
-// of the approval and the standing last told, and marks it a copy (record.DesignGate.Carried).
 func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 	m10 := record.EventMark{Seq: 10, At: fixedNow.Add(-2 * time.Hour)}
 	m20 := record.EventMark{Seq: 20, At: fixedNow.Add(-time.Hour)}
@@ -105,63 +100,6 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 						t.Fatalf("kept approval after the re-admission = %d, %d, %v; want %d, %d", approved, latest, err, tc.approved, tc.latest)
 					}
 				})
-			})
-		}
-	})
-
-	t.Run("carriedGate", func(t *testing.T) {
-		hash := func(latest int, at *record.GateVerdict, told *bool) record.DesignGate {
-			return record.DesignGate{Issue: carryRoot, ArtifactID: carryRootDoc, LatestVersion: latest, ApprovedVersion: new(7),
-				ApprovedMark: m10, ApprovedDigest: "sha256:approved", Verdict: at, ToldOpen: told}
-		}
-		for _, tc := range []struct {
-			name string
-			old  record.DesignGate
-			open bool
-		}{
-			{"a step whose approval of 7 Dispatch reports current for 8", hash(8, verdict(8, true), new(true)), true},
-			{"a step whose approval of 7 Dispatch reports not current for 8", hash(8, verdict(8, false), new(false)), false},
-			{"a step whose version 9 owes its digest, told open", hash(9, verdict(8, true), new(true)), false},
-			{"a step in version mode", hash(7, nil, nil), true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				seedCarry(t, pool, nil, tc.old)
-				var old record.DesignGate
-				inTx(t, pool, func(tx pgx.Tx) {
-					gates, err := record.NewStore().GatesOf(context.Background(), tx, carryRoot)
-					if err != nil || len(gates) != 1 {
-						t.Fatalf("the old root's gates = %#v, %v; want its one spec step", gates, err)
-					}
-					old = gates[record.DesignStepSpec]
-				})
-				if !reflect.DeepEqual(old.Verdict, tc.old.Verdict) || !reflect.DeepEqual(old.ToldOpen, tc.old.ToldOpen) ||
-					old.ApprovedDigest != tc.old.ApprovedDigest || old.Carried {
-					t.Fatalf("the old root's step reads %#v, want it as written: %#v", old, tc.old)
-				}
-
-				handOver(t, pool, admission)
-
-				got, ok := childGates(t, pool)[record.DesignStepSpec]
-				if !ok {
-					t.Fatalf("the child holds no spec step, want the old root's carried")
-				}
-				if !got.Carried {
-					t.Fatalf("the carried step = %#v, want it marked a copy", got)
-				}
-				if !reflect.DeepEqual(got.Verdict, old.Verdict) || got.ApprovedDigest != old.ApprovedDigest || !reflect.DeepEqual(got.ToldOpen, old.ToldOpen) {
-					t.Fatalf("the carried step's verdict %#v, approved digest %q and told standing %v, want the old root's: %#v, %q, %v",
-						got.Verdict, got.ApprovedDigest, got.ToldOpen, old.Verdict, old.ApprovedDigest, old.ToldOpen)
-				}
-				want := old
-				want.Issue, want.Carried = carryChild, true
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("the carried step = %#v, want the old root's row on %s, marked a copy: %#v", got, carryChild, want)
-				}
-				if record.GateOpen(got) != tc.open {
-					t.Fatalf("the carried step reads open %t, want %t, as the old root's row read", record.GateOpen(got), tc.open)
-				}
 			})
 		}
 	})

@@ -172,21 +172,21 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 // 10 (config), and ProvisionBound's 295 minutes (workspace.FetchBudget, whose terms hold the
 // fetch's 15-minute attempt on the repository cache's bucket, workspace.BucketFetchTimeout, +
 // workspace.CloneTimeout + workspace.CheckoutTimeout) — the start bound is the boot timeout, and
-// the sum is 6 h 7 min 11 s with relaunchCalls at 89: well past the 295-minute floor a
+// the sum is 6 h 6 min 41 s with relaunchCalls at 88: well past the 295-minute floor a
 // provisioning pod's rightful wait sets, and never under the boot timeout, ProvisionBound and the
 // grace together. With keep_volume on, the start bound is the kept-volume bound of 7 minutes
-// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 12 min 11 s. The rig's runtime
+// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 11 min 41 s. The rig's runtime
 // answers the same arithmetic over its own options.
 func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	t.Parallel()
 	boot, provision, grace := 120*time.Second, 295*time.Minute, 10*time.Second
-	if relaunchCalls(len(claim.Roles)) != 89 || cacheEnsureCalls != 15 {
-		t.Fatalf("relaunchCalls = %d, want 89: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
+	if relaunchCalls(len(claim.Roles)) != 88 || cacheEnsureCalls != 15 {
+		t.Fatalf("relaunchCalls = %d, want 88: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
 	}
 	cache := 5*boot + 15*apiTimeout
 	waits := 3*boot + cache + (boot + boot + provision + 2*recheckInterval) + grace
-	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+89*apiTimeout; got != want || want != 6*time.Hour+7*time.Minute+11*time.Second {
-		t.Fatalf("launchBound = %s, want %s (6h7m11s)", got, want)
+	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+88*apiTimeout; got != want || want != 6*time.Hour+6*time.Minute+41*time.Second {
+		t.Fatalf("launchBound = %s, want %s (6h6m41s)", got, want)
 	}
 	production := testOptions()
 	production.BootTimeout, production.TerminationGrace = boot, grace
@@ -202,8 +202,8 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	if r, err = configure(kept); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+12*time.Minute+11*time.Second {
-		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h12m11s)", got, want)
+	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+11*time.Minute+41*time.Second {
+		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h11m41s)", got, want)
 	}
 	g := newRig(t, nil)
 	if got, want := g.r.LaunchBound(), launchBound(g.opts.BootTimeout, g.opts.BootTimeout, g.r.ProvisionBound(), g.opts.TerminationGrace, len(claim.Roles)); got != want {
@@ -219,32 +219,20 @@ func (c countingTokens) Token(ctx context.Context, repo ghrepo.Repository) (stri
 	return staticTokens{}.Token(ctx, repo)
 }
 
-// countingStore counts the store reads a launch makes (ensureSandbox, provision) over the rig's
-// store.
-type countingStore struct {
-	Store
-	reads *atomic.Int32
-}
-
-func (s countingStore) IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error) {
-	s.reads.Add(1)
-	return s.Store.IssueRunsElsewhere(ctx, project, issue, tree)
-}
-
 // relaunchCalls never undercounts a replacing try: one that reads every launcher binding of a live
 // pod, finds it unbound and replaces it — the longest path a try takes — makes no more bounded
 // calls than relaunchCalls counts, every request through the fakes (the informers' lists and
-// watches aside), every mint, every store read and every launcher frame together.
+// watches aside), every mint and every launcher frame together. A launch reads nothing of the
+// store: a Sandbox under another tree label is used as it is (ensureSandbox).
 func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	t.Parallel()
-	var mints, renders, reads atomic.Int32
+	var mints, renders atomic.Int32
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Tokens = countingTokens{&mints}
 		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			renders.Add(1)
 			return staticCredential(ctx, role, repo)
 		})
-		o.Store = countingStore{Store: o.Store, reads: &reads}
 	}))
 	tester := g.spawn(workerSpec(t))
 	// The merger's Secret, the last of the pod's six a start reads (launcherBound), binds another
@@ -255,7 +243,6 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	g.clearActions()
 	mints.Store(0)
 	renders.Store(0)
-	reads.Store(0)
 
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	loc := g.spawn(reviewer)
@@ -264,9 +251,9 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	}
 	requests := g.requests()
 	frames := len(g.sent(reviewer.Claim))
-	calls := len(requests) + int(mints.Load()) + int(renders.Load()) + int(reads.Load()) + frames
-	t.Logf("the replacing try made %d calls: %d requests, %d mints, %d credential renders, %d store reads, %d launcher frames; relaunchCalls is %d",
-		calls, len(requests), mints.Load(), renders.Load(), reads.Load(), frames, relaunchCalls(len(claim.Roles)))
+	calls := len(requests) + int(mints.Load()) + int(renders.Load()) + frames
+	t.Logf("the replacing try made %d calls: %d requests, %d mints, %d credential renders, %d launcher frames; relaunchCalls is %d",
+		calls, len(requests), mints.Load(), renders.Load(), frames, relaunchCalls(len(claim.Roles)))
 	if calls > relaunchCalls(len(claim.Roles)) {
 		var listed []string
 		for _, a := range requests {

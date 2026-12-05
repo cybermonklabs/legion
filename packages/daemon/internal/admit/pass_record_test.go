@@ -220,6 +220,11 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 					Status: "todo", Rank: fmt.Sprintf("%04d", i), HandedOver: true}); err != nil {
 					t.Fatalf("put the waiting root %s: %v", key(i), err)
 				}
+				if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{
+					Key: key(i), Project: acmeProject, Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(""),
+				}); err != nil {
+					t.Fatalf("put the Dispatch chain row for %s: %v", key(i), err)
+				}
 			}
 		})
 		want := passRecord{Slots: 1, Cap: 1, Given: []record.SlotGiven{{Issue: key(0), Kind: record.LineQueuedRoot.String()}}}
@@ -267,56 +272,31 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 	}
 }
 
-// A tree whose own root is admitted again while its project is paused gives back every slot of
-// its generation before (releaseTreeSlots), and that release writes the record line of a pass
-// that took slots back: each slot with the re-admission's own reason, the slots left in use after
-// it, and nothing given out, since a paused project promotes nothing. The release still raises no
-// slot-free wake: the project is paused, and its resume tells the controller of the capacity.
-func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
+// A pause holds slot moves. The pass after the pause releases only the slots of issues
+// whose own counted status gives them back, and records the release once.
+func TestTheFirstPassAfterPauseRecordsOnlyTheStoppedIssuesSlotRelease(t *testing.T) {
+	const root, child = "LEGION-208", "LEGION-209"
 	pool := migratedPool(t)
 	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	registerController(t, pool)
-	runningTree(t, pool, false)
-	takeSlot(t, pool, rmImplementing)
-	pause := pauseTestProject(t, pool, fixedNow)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	tree := map[string]bool{}
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
-			tree[slot.Issue] = true
-		}
+	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
+	seedSlotted(t, pool, root, "A")
+	seedSlottedInPhase(t, pool, testProject, child, "B", phase.Implementing, func(issue *record.Issue) {
+		issue.Parent = record.ParentOf(root)
+	})
+	held := pauseTestProject(t, pool, fixedNow)
+	parked := issue(t, pool, root)
+	parked.Status, parked.DispatchStatus = "backlog", "backlog"
+	putIssue(t, pool, parked)
+	tick(t, pool, admission, "while paused")
+	if got, _ := passRecords(t, &logged); len(got) != 0 || !holdsSlot(t, pool, root) || !holdsSlot(t, pool, child) {
+		t.Fatalf("the paused pass moved slots: %+v", got)
 	}
-	if len(tree) < 2 {
-		t.Fatalf("the tree holds the slots %#v as its root comes back, want its root's and a member's: the case's premise", slots(t, pool))
+	endTestPause(t, pool, held, fixedNow)
+	tick(t, pool, admission, "after pause")
+	want := []passRecord{{Slots: 1, Cap: 2, Taken: []record.SlotTaken{{Issue: root, Reason: record.TakenOutOfWork}}}}
+	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) || !holdsSlot(t, pool, child) {
+		t.Fatalf("passes moved %+v, want %+v, keeping the child's slot", got, want)
 	}
-	logged.Reset()
-
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-
-	got, _ := passRecords(t, &logged)
-	if len(got) != 1 {
-		t.Fatalf("the re-admission during the pause wrote %d record lines (%+v), want one for the slots it took back; the log:\n%s", len(got), got, logged.String())
-	}
-	taken := map[string]bool{}
-	for _, slot := range got[0].Taken {
-		if slot.Reason != record.TakenRootReadmitted {
-			t.Fatalf("the record line takes %s back for %q, want %q", slot.Issue, slot.Reason, record.TakenRootReadmitted)
-		}
-		taken[slot.Issue] = true
-	}
-	if !reflect.DeepEqual(taken, tree) || got[0].Given != nil || got[0].Slots != len(slots(t, pool)) || got[0].Cap != 1 {
-		t.Fatalf("the record line = %+v, want the slots of %v taken back, none given out, the %d slots left in use and the cap of 1",
-			got[0], tree, len(slots(t, pool)))
-	}
-	for _, row := range effects(t, pool) {
-		if notice, isNotice := row.payload.(record.ControllerNotice); isNotice && notice.Kind == record.SlotFreeNotice {
-			t.Fatalf("the re-admission during the pause queued a slot-free wake %#v, want none while the project is paused", row)
-		}
-	}
-	endTestPause(t, pool, pause, fixedNow)
 }
 
 // A P0 issue that would start outside the cap, held because the P0 holders have reached the P0

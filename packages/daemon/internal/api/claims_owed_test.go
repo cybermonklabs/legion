@@ -88,8 +88,9 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	ctx := context.Background()
-	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	// LEGION-208 and its row of the copy of Dispatch's issues, as the mirror of a running daemon
+	// holds it: the daemon reads the chain there (R15 of dispatch://INFRA-3320).
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
@@ -512,10 +513,11 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
 
-	// A person moves the child out of the workflow in Dispatch, to each status besides done that
+	// A person moves the child out of Legion's work in Dispatch, to each status besides done that
 	// takes an issue out of it (record.OutOfWorkflowStatuses, read here so a status added to that
-	// list gets its row): the workflow puts the child's phase in done (workflow's leave), where
-	// phase.RoleFor names no role, so the tester owes nothing and its completion is refused.
+	// list gets its row): the workflow keeps the child's phase (workflow's leave, R20 of
+	// dispatch://INFRA-3320), and no role works an issue out of Legion's work, so the tester owes
+	// nothing and the workflow refuses its completion as of no current phase.
 	for _, status := range record.OutOfWorkflowStatuses {
 		if status == record.DoneStatus {
 			continue
@@ -531,23 +533,23 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			tester.owes(t, "the testing phase of LEGION-209")
 			applyEntryFact(t, h, engine, "moved-out-of-the-workflow", intake.DispatchIssue{Key: "LEGION-209", Status: status, Title: "LEGION-209",
 				Parent: parent, ResolvedRepo: "acme/widgets"})
-			if child := readIssue(t, h, "LEGION-209"); child == nil || child.Phase != phase.Done {
-				t.Fatalf("the child moved out of the workflow to %s = %+v, want it in done: the case's own premise", status, child)
+			if child := readIssue(t, h, "LEGION-209"); child == nil || record.InLegionsWork(*child) || child.Phase != phase.Testing {
+				t.Fatalf("the child moved out of the workflow to %s = %+v, want it out of Legion's work, still in testing: the case's own premise", status, child)
 			}
 			tester.owesNothing(t)
-			refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+			refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 		})
 	}
 
-	// A person closes the root in Dispatch: its tree lingers (completionPosition.lingers), and
-	// the root's phase is done.
-	t.Run("tree closed", func(t *testing.T) {
+	// A person closes the issue in Dispatch: it leaves Legion's work (record.InLegionsWork) and
+	// keeps the phase it stood in (R20 of dispatch://INFRA-3320), and a done issue runs no phase.
+	t.Run("closed in Dispatch", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		applyEntryFact(t, h, engine, "closed", intake.DispatchIssue{Key: "LEGION-208", Status: "done", Title: "LEGION-208", ResolvedRepo: "acme/widgets"})
-		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.Lingers() {
-			t.Fatalf("the closed root = %+v, want its tree lingering: the case's own premise", root)
+		if issue := readIssue(t, h, "LEGION-208"); issue == nil || record.InLegionsWork(*issue) || issue.Phase != phase.Testing {
+			t.Fatalf("the closed issue = %+v, want it out of Legion's work, still in testing: the case's own premise", issue)
 		}
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
@@ -971,8 +973,8 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 // A phase task leaves the look a claim served in place (supervise's ServingCheck), and the
 // completion route takes a phase's completion from such a claim unless its report names its check
 // (checkOpenedAt). So a tester that served a look of a check that has since closed, and holds a
-// confirmed testing task in testing again, a root reopened in its linger, owes the testing phase,
-// not nothing; while the check still holds its served look open, it owes that look.
+// confirmed testing task in testing again, a merged issue reopened into a new run, owes the
+// testing phase, not nothing; while the check still holds its served look open, it owes that look.
 func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing.T) {
 	opened := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	closed := opened.Add(2 * time.Hour)
@@ -1072,11 +1074,12 @@ func TestClaimOwedResponseGolden(t *testing.T) {
 }
 
 // The answer names the architect that owns the claim now, the end of the owner walk the daemon's
-// own notices about the claim's issue take (record.OwnerWalk.Architect from the issue itself): a
-// child's worker is owned by the child's own architect while that claim holds its role, and once
-// the child's architect is retired, by the nearest architect above it whose claim does, here the
-// tree root's. It is named whether or not the claim owes. An architect's own ask names none, and
-// neither does a worker on an issue the workflow does not record, which has no tree to walk.
+// own notices about the claim's issue take (record.OwnerWalk.Architect from the issue itself, over
+// its Dispatch chain): a child's worker is owned by the child's own architect while that claim
+// holds its role, and once the child's architect is retired, by the nearest architect above it
+// whose claim does, here the root's. It is named whether or not the claim owes. An architect's own
+// ask names none, and neither does a worker on an issue the workflow does not record, which has no
+// record to start the walk from.
 func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -1125,5 +1128,27 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	stray := newLiveClaim(t, h, "LEGION-999", claim.RoleImplementer)
 	if got := stray.owed(t); got != (OwedResponse{}) {
 		t.Fatalf("a worker on an unrecorded issue is told %+v, want nothing at all", got)
+	}
+}
+
+// A worker whose issue stands on a Dispatch chain the copy cannot show to its top — the copy
+// holds no row of its parent (R16 of dispatch://INFRA-3320) — is told what it owes all the same,
+// and the architect named is its own issue's, where the owner walk starts, as its launch names it
+// (workflowRuntime.owningArchitect in internal/daemon/specs.go). Which architect above it owns it
+// is not known until the daemon has read Dispatch again (record.ErrChainUnknown), and a failure
+// would read to the reminder as an answer that did not arrive.
+func TestClaimOwedNamesTheIssuesOwnArchitectOnAnUnknownChain(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	workingIssue(t, h, phase.Testing)
+	parent := "LEGION-208"
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return seedCopy(tx, "LEGION-209", parent, "in_progress")
+	}); err != nil {
+		t.Fatalf("write LEGION-209's row of the copy: %v", err)
+	}
+	tester := newLiveClaimIn(t, h, parent, "LEGION-209", claim.RoleTester)
+	own := freshSessionToken(t, "LEGION-209", claim.RoleArchitect)
+	if got, want := tester.owed(t), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-209", Architect: own}); got != want {
+		t.Fatalf("the tester on a chain the copy cannot show to its top is told %+v, want %+v", got, want)
 	}
 }

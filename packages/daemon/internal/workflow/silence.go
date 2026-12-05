@@ -72,7 +72,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	if fact.Waiting {
 		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
 	}
-	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
+	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.run, read.row, fact, now)
 }
 
 // workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
@@ -103,13 +103,9 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue recor
 const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its admission slot back to wait on another issue, and a start would wait for that slot and hold the pod meanwhile. " +
 	"The first sweep after the issue holds a slot again sends the worker its phase's task if it is still quiet; to reach it before then, message it"
 
-// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
-// tree's design gate, the role's run and its phase row. It answers nil where there is nothing to
-// do: no such issue, another run of it, a role that works none of its steps that take work
-// (OpenStepsOf), a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token.
-// The two cheap refusals come before the other reads because the sweep cannot make them: a
-// supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
-// as (IssueAtStep), which for an issue of one task is the issue's own.
+// phaseWorkerRecord reads the worker at its running step's phase, its gate root from Dispatch's
+// links, and the design gate and role run. It returns nil if the issue or generation does not
+// match, the role has no step that takes work, or the worker owes no turn.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -122,9 +118,6 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if !ok {
 		return nil, nil
 	}
-	// The root is the issue as recorded where the issue is its own root; the worker's step is read
-	// on the scope of its step's task, at the phase it runs as (scopeOfStep).
-	root := issue
 	scope, err := e.scopeOfStep(ctx, tx, *issue, step)
 	if err != nil {
 		return nil, err
@@ -134,12 +127,11 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil || !owed {
 		return nil, err
 	}
-	if issue.Tree != issue.Key {
-		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
-			return nil, err
-		}
+	root, err := e.gateRootOf(ctx, tx, *issue)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	rows, err := e.store.GatesOf(ctx, tx, root.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +150,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
+	return &phaseWorkerReading{scope: scope, root: root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
 }
 
 // phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
@@ -204,12 +196,12 @@ type phaseWorkerReading struct {
 // (record.QuietTrees), which is where a recovery is read.
 //
 // The log line goes through warnOnCommit, so a fact that rolls back logs no repair.
-func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, row record.PhaseRow,
+func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
 	issue := s.issue
 	given := run.Claim.GivenEntry
-	behind := OwedEntry(run, root, row.Entry)
+	behind := OwedEntry(run, row.Entry)
 	if behind {
 		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, nil, startMarks{}); err != nil {
 			return err

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -36,7 +38,7 @@ func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
 		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
-		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
+		TreeGeneration: 2,
 		Claims: []pods.IdleClaim{
 			{
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
@@ -53,8 +55,8 @@ func idleChild() pods.IdleView {
 	}
 }
 
-// idleRoot is the same pod as its tree's root, which is the only shape a root's own wait on a
-// person holds.
+// idleRoot is the same pod as an issue's that holds its own gate, whose architect is the role
+// that waits on a person in its own phase.
 func idleRoot() pods.IdleView {
 	view := idleChild()
 	view.Issue, view.Tree, view.Phase = "LEGION-208", "LEGION-208", phase.Admitted
@@ -65,12 +67,11 @@ func idleRoot() pods.IdleView {
 	return view
 }
 
-// idleRetroChild is a merged child closed as done in testing under a root still in the workflow,
-// whose retro after the close holds its pod (pods.IdleView.RetroHolds): its implementer, the
-// retro's agent, and its tester, the production check's role, are both live and idle, each
-// reported no background work after its last turn, and the pod has been quiet past the idle
-// period. Only the retro's hold keeps the pod live: the ordinary rule
-// (pods.InWorkflowNotLingering with RetroHolds false) is false for it.
+// idleRetroChild is a merged child closed as done in testing, whose retro after the close holds
+// its pod (pods.IdleView.RetroHolds): its implementer, the retro's agent, and its tester, the
+// production check's role, are both live and idle, each reported no background work after its last
+// turn, and the pod has been quiet past the idle period. Only the retro's hold keeps the pod live:
+// the issue's own standing (pods.Standing.InWorkflow) is out of the workflow.
 func idleRetroChild() pods.IdleView {
 	view := idleChild()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
@@ -79,14 +80,14 @@ func idleRetroChild() pods.IdleView {
 	return view
 }
 
-// idleRetroRoot is a root closed as done that does not linger, whose tree takes the wake of a
-// retro's finding (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the
-// last one ended within the hour), with its architect and its tester live and idle as
-// idleRetroChild's roles are. Only the retro's hold keeps it live as well.
+// idleRetroRoot is an issue holding its own gate, closed as done, that takes the wake of a retro's
+// finding as a gate root (pods.IdleView.RetroHolds: a retro after the close of an issue it is the
+// gate root of on the Dispatch chain is open, or the last one ended within the hour), with its
+// architect and its tester live and idle as idleRetroChild's roles are. Only the retro's hold keeps
+// it live as well.
 func idleRetroRoot() pods.IdleView {
 	view := idleRoot()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
-	view.Root.Phase, view.Root.Status = phase.Done, "done"
 	view.Claims = append(view.Claims, view.Claims[0])
 	view.Claims[1].Role = claim.RoleTester
 	return view
@@ -168,13 +169,15 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldReleasing,
 		},
 		{
-			name:  "the issue has left the workflow",
-			view:  func() pods.IdleView { v := idleChild(); v.Status = "backlog"; return v }(),
-			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
-		},
-		{
-			name:  "the tree root lingers",
-			view:  func() pods.IdleView { v := idleChild(); v.Root.LingerUntil = &idleNow; return v }(),
+			// The issue's own departure was its close, and nothing else closes it again, so the
+			// rule hands its pod to the close of a left pod (LeftPodClose), which keeps a pod whose
+			// lifecycle the operator holds for the operator's own close.
+			name: "the issue has left the workflow and the operator holds its lifecycle",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Status, v.OperatorHolds = "backlog", true
+				return v
+			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
@@ -195,21 +198,22 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			roles: []claim.Role{claim.RoleImplementer, claim.RoleTester},
 		},
 		{
-			// The root's own look holds its pod while its tree takes a retro's wake, as a child's
-			// look holds the child's: a wake brings back only the root's architect.
-			name:  "a closed root's tree takes a retro's wake while a look of the root's check is open",
+			// A closed gate root's own look holds its pod while it takes a retro's wake, as a
+			// child's look holds the child's: a wake brings back only the gate root's own
+			// architect.
+			name:  "a closed gate root takes a retro's wake while a look of its check is open",
 			view:  func() pods.IdleView { v := idleRetroRoot(); v.CheckLookOpen = true; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
-			name: "a closed root's tree takes a retro's wake and no look of the root's check is open",
+			name: "a closed gate root takes a retro's wake and no look of its check is open",
 			view: idleRetroRoot(), image: runtime.PodImageConfigured, want: IdleHoldNone,
 			roles: []claim.Role{claim.RoleArchitect, claim.RoleTester},
 		},
 		{
 			// The ordinary rule makes the pod live, so a look holds nothing here, whatever the
-			// retro's hold says: a root back in the workflow inside its tree's retro hour, say,
-			// with a look of its check still open.
+			// retro's hold says: a gate root back in the workflow inside the hour of a retro's
+			// wake, say, with a look of its check still open.
 			name: "a look is open on a pod the ordinary rule makes live",
 			view: func() pods.IdleView {
 				v := idleRoot()
@@ -239,29 +243,32 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldPaused,
 		},
 		{
-			name: "the root waits on a person who has not answered",
+			name: "the issue waits on a person who has not answered",
 			view: func() pods.IdleView {
 				v := idleRoot()
-				v.Phase, v.Root.Phase, v.Root.AwaitingPerson = phase.AwaitingPerson, phase.AwaitingPerson, true
+				v.Phase, v.AwaitingPerson = phase.AwaitingPerson, true
 				return v
 			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldAwaitingPerson,
 		},
 		{
-			name: "the root's person has answered and it waits only for the pass that resumes it",
+			name: "the issue's person has answered and it waits only for the pass that resumes it",
 			view: func() pods.IdleView {
 				v := idleRoot()
-				v.Phase, v.Root.Phase = phase.AwaitingPerson, phase.AwaitingPerson
-				v.Root.AwaitingPerson, v.Root.Answered = true, true
+				v.Phase = phase.AwaitingPerson
+				v.AwaitingPerson, v.Answered = true, true
 				return v
 			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleArchitect},
 		},
 		{
-			name: "a child of a root that waits on a person",
+			// No standing above the issue is read (R20 of dispatch://INFRA-3320): its stored
+			// tree naming a root that waits on a person, or one that left the workflow, holds
+			// nothing, since the view carries only the issue's own standing.
+			name: "an issue whose stored tree names another root",
 			view: func() pods.IdleView {
 				v := idleChild()
-				v.Root.Phase, v.Root.AwaitingPerson = phase.AwaitingPerson, true
+				v.Tree = "LEGION-1"
 				return v
 			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
@@ -658,10 +665,10 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
 // nudge a role whose completion stands, so such a hold would never end. The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished before it moves the issue on to verifying (closeMerged); its
-// control, the same merger with its pull request not merged, owes the merge and is held. A fresh
-// claim, which has retired no run, holding the first task of the issue's run and phase with its
-// send failed before any turn, serves that task's run and entry as the owed answer reads them
+// merge finished before it moves the issue on to verifying (closeMerged); its control, the same
+// merger with its pull request not merged, owes the merge and is held. A fresh claim, which has
+// retired no run, holding the first task of the issue's run and phase with its send failed before
+// any turn, serves that task's run and entry as the owed answer reads them
 // (supervise.Claim.ServingAt, which the store fills the view's claim with through
 // pods.IdleClaim.ReadServing, as this row does), so it owes its phase and is held too.
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
@@ -786,7 +793,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	}
 
 	var decided IdleDecision
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(_ context.Context, _ pgx.Tx, view pods.IdleView) (store.IdleReleaseMark, error) {
 		decided = IdleRelease(view, now, idlePeriod, runtime.PodImageConfigured, false)
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil

@@ -30,7 +30,9 @@ func architectTopic(t *testing.T, issue string) string {
 // taskTree runs the tree these tests read a retro task in: the root LEGION-208, its child
 // LEGION-209 in implementing, and the grandchild LEGION-210 under LEGION-209, with its pull request
 // numbered pr (none for 0), started and in implementing. LEGION-209's architect owns the grandchild,
-// and LEGION-208's is the tree's root architect, so the two topics a task could name differ. It
+// and LEGION-208 is the gate root on the Dispatch chain of both, so the two topics a task could
+// name differ. The stored trees of LEGION-209 and LEGION-210 then name each issue itself, which no
+// decision reads (R15 of dispatch://INFRA-3320): the gate root a task names is the chain's. It
 // answers the steps sentence of the grandchild's implementer task.
 func taskTree(t *testing.T, r *retroRig, pr int) string {
 	t.Helper()
@@ -47,15 +49,19 @@ func taskTree(t *testing.T, r *retroRig, pr int) string {
 	if steps == "" {
 		t.Fatalf("the grandchild's implementer task names no steps: %q", implementing[0].Task)
 	}
+	if _, err := r.pool.Exec(t.Context(), `update issues set tree = key where key in ('LEGION-209', 'LEGION-210')`); err != nil {
+		t.Fatalf("store each issue's own key as its tree: %v", err)
+	}
 	return steps
 }
 
 // The task of a retro after a close (P11) opens as every retro task does, carries the task's steps
 // as every task of its run does, names the pull request only where the issue has one, and sends a
-// finding to the tree's root architect: it names the role topic of LEGION-208's architect, the
-// root's, and never that of LEGION-209's, which owns the grandchild that closed. The start that
-// carries it names no phase.
-func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
+// finding to the architect of the issue's gate root on the Dispatch chain: it names the role topic
+// of LEGION-208's architect, and never that of LEGION-209's, which owns the grandchild that closed,
+// nor that of the grandchild's own, which its stored tree names. The start that carries it names
+// no phase.
+func TestTheRetroTaskAfterACloseNamesTheGateRootsArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -73,10 +79,12 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 
 			start := assertOneRetroStart(t, r.pool, "LEGION-210", 3, mark)
 			if root := architectTopic(t, "LEGION-208"); !strings.Contains(start.Task, root) {
-				t.Fatalf("the retro task after the close names no %s, the root architect's topic:\n%s", root, start.Task)
+				t.Fatalf("the retro task after the close names no %s, the gate root architect's topic:\n%s", root, start.Task)
 			}
-			if owner := architectTopic(t, "LEGION-209"); strings.Contains(start.Task, owner) {
-				t.Fatalf("the retro task after the close names %s, the owning architect's topic, want the root's alone:\n%s", owner, start.Task)
+			for _, other := range []string{"LEGION-209", "LEGION-210"} {
+				if topic := architectTopic(t, other); strings.Contains(start.Task, topic) {
+					t.Fatalf("the retro task after the close names %s, want the gate root's alone:\n%s", topic, start.Task)
+				}
 			}
 			if !strings.Contains(start.Task, steps) {
 				t.Fatalf("the retro task after the close lacks the run's steps %q:\n%s", steps, start.Task)
@@ -93,11 +101,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 }
 
 // The retro task of an issue still in the workflow whose pull request merged before its retro
-// sends a finding to the tree's root architect too (R2): it names the root architect's role topic
-// and never the owning architect's, beside the retro's first line, the run's steps and the pull
-// request. The control is the same issue whose pull request is open: its retro is the ordinary
-// one, and its task names no architect's topic.
-func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t *testing.T) {
+// sends a finding to the architect of its gate root on the Dispatch chain too (R2): it names the
+// gate root architect's role topic and never the owning architect's, beside the retro's first
+// line, the run's steps and the pull request. The control is the same issue whose pull request is
+// open: its retro is the ordinary one, and its task names no architect's topic.
+func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheGateRootsArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -136,7 +144,7 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			}
 			root := architectTopic(t, "LEGION-208")
 			if tc.merged && !strings.Contains(task, root) {
-				t.Fatalf("the retro task of an open issue whose pull request merged names no %s, the root architect's topic:\n%s", root, task)
+				t.Fatalf("the retro task of an open issue whose pull request merged names no %s, the gate root architect's topic:\n%s", root, task)
 			}
 			if !tc.merged && strings.Contains(task, root) {
 				t.Fatalf("the retro task of an open issue whose pull request is open names %s, want the ordinary retro task:\n%s", root, task)

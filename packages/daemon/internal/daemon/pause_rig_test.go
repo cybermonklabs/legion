@@ -397,8 +397,8 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	pool := isolatedOutboxPool(t)
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.PostgresDSN = pool.Config().ConnString()
-	// The rig's board lists the issues it holds: the daemon's boot lingers closed every recorded
-	// issue Dispatch's listing does not name (newIdleWakeRig).
+	// The rig's board lists the issues it holds, as Dispatch does, so the boot's listing reads each
+	// of them as the board shows it (liveDispatch's lists).
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url
@@ -932,13 +932,12 @@ func (r *pauseDaemonRig) count(sql string, args ...any) int {
 // that read it (dueNow).
 func (r *pauseDaemonRig) enqueue(issue string, payload record.OutboxPayload) int64 {
 	r.t.Helper()
-	row, err := record.NewOutboxRow(issue, payload, r.dueNow())
-	if err != nil {
-		r.t.Fatalf("build the outbox row of %s: %v", issue, err)
-	}
 	var id int64
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
+		row, err := record.NewFencedRow(r.ctx, tx, r.records, issue, payload, r.dueNow())
+		if err != nil {
+			return err
+		}
 		id, err = r.records.EnqueueID(r.ctx, tx, row)
 		return err
 	}); err != nil {

@@ -25,7 +25,7 @@ import (
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -290,20 +290,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		{"the production check", claim.RoleTester, func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "Its production check of generation 3 at merge commit " + waitRootMerge},
-		// A reason of a live tree waits only until the next change starts, which is the hour after
-		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
-		// a tree that does not run: the daily notice names the reason itself here, and the sentence
-		// about the tree in the case below.
-		{"a reason", "", func(t *testing.T, rig *waitRig) {
-			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
-			lingerTree(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02")},
-		{"a reason in a parked tree", "", func(t *testing.T, rig *waitRig) {
-			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
-			lingerTree(t, rig)
-			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		}, "does not run while its root lingers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
@@ -326,6 +312,23 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			}
 		})
 	}
+	// A reason waits only until the issue's next change starts, which is the hour after the merge
+	// at the latest (changeDue), and no linger holds a next change, so no reason stands a day: the
+	// daily notice names a reason while the merger's completion is owed, within that hour.
+	t.Run("a reason while the merger's completion is owed", func(t *testing.T) {
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		owedMerger(t, rig)
+		rig.mergeRoot()
+		rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
+		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.ControllerTick{})
+		says := "waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02")
+		if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing"); len(told) != 1 || !strings.Contains(told[0].Reason, says) {
+			t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want one saying %q", told, says)
+		}
+	})
 	t.Run("a term that stands no more is not named", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		mergedRoot(t, rig)
@@ -339,16 +342,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			t.Fatalf("the second day's notice = %+v, want it to name LEGION-300 and not c-after, which passes now", told)
 		}
 	})
-}
-
-// lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
-// the daemon starts nothing of it and a reason of it waits until the tree runs again (D10).
-func lingerTree(t *testing.T, rig *waitRig) {
-	t.Helper()
-	until := rig.now.Add(30 * 24 * time.Hour)
-	root := rig.issue(waitRoot)
-	root.LingerUntil = &until
-	seedIssue(t, rig.pool, root)
 }
 
 // A check of the issue that waits in verifying is deferred while a rerun of the issue runs:
@@ -501,33 +494,6 @@ func TestARootsProductionCheckOpensAfterItsLastChildLeft(t *testing.T) {
 	bounds := issueOutboxOf(t, rig.pool, waitRoot, "check_bound")
 	if len(bounds) != 1 || !bounds[0].nextAt.Equal(check.OpenedAt.Add(48*time.Hour)) {
 		t.Fatalf("the root's bound rows = %+v, want one due %s", bounds, check.OpenedAt.Add(48*time.Hour))
-	}
-}
-
-// A tree that lingers past its deadline waits for each open production check of its members
-// (lingerExpired). A member that waits in verifying has its check's close re-arm the tree's close,
-// a LingerClose due now, as any member's check close does, and the close deletes nothing of the
-// member's pod there: its close on its checks does that.
-func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.mergeChild()
-	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
-	if check := rig.check(waitChild); !check.Open() {
-		t.Fatalf("the member's check after its first read = %+v, want it open", check)
-	}
-	rig.now = until.Add(time.Minute)
-	rig.report(waitChild, 1, "pass", "the check passed in production", nil)
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if closes := issueOutboxOf(t, rig.pool, waitRoot, "linger_close"); len(closes) != 1 || !closes[0].nextAt.Equal(rig.now) {
-		t.Fatalf("the root's linger_close rows after its member's check closed = %+v, want one due now, %s", closes, rig.now)
-	}
-	if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
-		t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want none", got)
 	}
 }
 

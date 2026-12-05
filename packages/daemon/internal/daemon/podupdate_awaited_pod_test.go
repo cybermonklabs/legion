@@ -359,8 +359,8 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 		}, read: findsWork, found: work},
 		{name: "the_architect_was_told_of_the_pod_first", before: func(rig *podUpdateRig) {
 			decline := silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil)
-			told, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
-				Body: "the architect's workspace-kept notice of this pod"}, rig.clock.Now())
+			told, err := record.NewOutboxRow(podUpdateIssue, record.Fenced(record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
+				Body: "the architect's workspace-kept notice of this pod"}, record.FirstFence), rig.clock.Now())
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -336,21 +336,22 @@ func TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason(t *testing.T) {
 // An end the daemon itself made reads as its own: the record the daemon writes before the act
 // names the pod, and that record is what tells its own ends from an eviction's, since the daemon
 // deletes no pod itself and every one of its ends reaches the pod as a deletion timestamp it did
-// not write. Four acts are driven here as the daemon makes them — an issue's close or idle release
-// through SuspendIssue, a launch that cannot use the pod it found through the relaunch that
-// replaces it, whose roles are reported displaced, the bare JSON patch of the mode that a
-// suspension naming nothing beside the mode sends (suspend, sendSuspended), and the relabel of a
-// Sandbox an issue's old tree left Running, which suspends it in the relabel's own patch and
-// records its end beside it (ensureSandbox). A launch whose pod is not live enough to displace and
-// the suspension of a failed launch, which name nothing beside the mode (suspendOver, daemonEnd),
-// and a repository cache's own (suspend) end their pod through that patch, and whoever sends it
-// records the end under daemonSuspendedAct first, so that none of them can end a pod without one.
-// The record is consumed by the end it was written for, so the runtime holds none afterwards. The
-// pod store can lag the API: the Agent Sandbox controller may have made the pod a moment ago, and
-// the informer not yet delivered it. The relabel, the suspending patch and a delete of the Sandbox
-// each record the end of such a pod too, which they read from the API (meanToEndPodOf), so its
-// end reads as the daemon's own, in the act's words, when the informer delivers it with the end
-// behind it.
+// not write. Three acts are driven here as the daemon makes them — an issue's close or idle
+// release through SuspendIssue, a launch that cannot use the pod it found through the relaunch
+// that replaces it, whose roles are reported displaced, and the bare JSON patch of the mode that a
+// suspension naming nothing beside the mode sends (suspend, sendSuspended). Main's fourth, the
+// relabel of a Sandbox an issue's old tree left Running, is no act of this release: a launch uses
+// the issue's Sandbox as it finds it, whatever tree label it carries, and ends no pod for that
+// label (ensureSandbox, decision 14 of dispatch://INFRA-4730). A launch whose pod is not live
+// enough to displace and the suspension of a failed launch, which name nothing beside the mode
+// (suspendOver, daemonEnd), and a repository cache's own (suspend) end their pod through that
+// patch, and whoever sends it records the end under daemonSuspendedAct first, so that none of them
+// can end a pod without one. The record is consumed by the end it was written for, so the runtime
+// holds none afterwards. The pod store can lag the API: the Agent Sandbox controller may have made
+// the pod a moment ago, and the informer not yet delivered it. The suspending patch and a delete
+// of the Sandbox each record the end of such a pod too, which they read from the API
+// (meanToEndPodOf), so its end reads as the daemon's own, in the act's words, when the informer
+// delivers it with the end behind it.
 func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("a suspending patch of the sandbox", func(t *testing.T) {
@@ -382,7 +383,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		g := newRig(t, nil)
 		loc := g.spawn(workerSpec(t))
 
-		if err := g.r.SuspendIssue(g.ctx, testTree, testTree, func(context.Context) (bool, error) { return true, nil }); err != nil {
+		if err := g.r.SuspendIssue(g.ctx, testTree, loc.Sandbox.PodUID, func(context.Context) (bool, error) { return true, nil }); err != nil {
 			t.Fatalf("suspend the issue: %v", err)
 		}
 
@@ -418,67 +419,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		if !endsProcess(obs.Kind) || obs.EndReading != runtime.PodEndOurs || !obs.Displaced {
 			t.Fatalf("observed %s EndReading=%q Displaced=%t (%s), want an end reading %s and displaced as it always was",
 				obs.Kind, obs.EndReading, obs.Displaced, obs.Detail, runtime.PodEndOurs)
-		}
-		if held := g.intendedEnds(); held != 0 {
-			t.Errorf("the runtime holds %d records of an intended end, want none: the record goes with the pod it names", held)
-		}
-	})
-	t.Run("a relabel for the issue's new tree", func(t *testing.T) {
-		orphan := claim.Token("legion-legion-legion-209-architect")
-		name := SandboxName(orphan)
-		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
-		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
-		// No claim of another tree runs in the Sandbox, so the orphan root's launch relabels it and
-		// suspends it in the same patch, ending the old tree's pod.
-		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
-		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
-		old := string(g.pod(name).UID)
-		spec := testSpec(t, orphan, claim.RoleArchitect, "LEGION-209")
-		spec.Tree = "LEGION-209"
-
-		g.spawn(spec)
-
-		end := g.awaitEndReadingRecord(old)
-		if end.reading != runtime.PodEndOurs || !strings.Contains(end.words, "relabel") {
-			t.Fatalf("read %+v of the pod the relabel suspended, want %s naming the relabel: a suspension with no record reads as an end from outside the pod",
-				end, runtime.PodEndOurs)
-		}
-		if held := g.intendedEnds(); held != 0 {
-			t.Errorf("the runtime holds %d records of an intended end, want none: the record goes with the pod it names", held)
-		}
-	})
-	t.Run("a relabel for the issue's new tree, its pod not yet in the store", func(t *testing.T) {
-		orphan := claim.Token("legion-legion-legion-209-architect")
-		name := SandboxName(orphan)
-		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
-		release := make(chan struct{})
-		// The controller stand-in makes the old tree's pod once the informers have synced, and the
-		// runtime's pod store hears nothing of it until release is closed.
-		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
-			withHeldPodEvents(release, heldPodAdd(name)))
-		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
-		g.eventually("the old tree's pod in the API", func() bool { return g.pod(name) != nil })
-		old := string(g.pod(name).UID)
-		spec := testSpec(t, orphan, claim.RoleArchitect, "LEGION-209")
-		spec.Tree = "LEGION-209"
-		l, err := g.r.prepare(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if g.r.storedPod(name) != nil {
-			t.Fatal("the pod store holds the old tree's pod; this case is about a relabel the store lags")
-		}
-
-		// The launch's own step that relabels the Sandbox and suspends it in the same patch.
-		if _, err := g.r.ensureSandbox(g.ctx, l); err != nil {
-			t.Fatalf("relabel the sandbox: %v", err)
-		}
-		close(release)
-
-		end := g.awaitEndReadingRecord(old)
-		if end.reading != runtime.PodEndOurs || !strings.Contains(end.words, "relabel") {
-			t.Fatalf("read %+v of the pod the relabel suspended before the store held it, want %s naming the relabel: an act whose pod the store lags must read it from the API",
-				end, runtime.PodEndOurs)
 		}
 		if held := g.intendedEnds(); held != 0 {
 			t.Errorf("the runtime holds %d records of an intended end, want none: the record goes with the pod it names", held)

@@ -171,7 +171,7 @@ const (
 	// NewsDone is a member told nothing because its work is done.
 	NewsDone NewsState = "done"
 	// NewsOutOfWorkflow is a member told nothing because its Dispatch status takes it out of the
-	// workflow (record.InWorkflow).
+	// workflow (record.InLegionsWork).
 	NewsOutOfWorkflow NewsState = "out-of-workflow"
 	// NewsMerged is a member told nothing because its pull request has merged, and merged work
 	// never moves back. The summary gives the architect the duty that follows.

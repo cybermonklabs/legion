@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -114,9 +115,8 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 // is taken once Dispatch is back; Dispatch then stops again, and the retro walks the issue to
 // merging. The merger's start reads Dispatch's approval of the tree's spec before it acts (the
 // outbox's designGateStandsInDispatch), so it waits for Dispatch, and once Dispatch is back on the
-// same database the merge walks the issue to done and its seven records reach it, each ended. The
-// control holds the second outage real: while Dispatch is stopped, the outbox holds the issue's
-// step records unfinished and the read finds no server.
+// same database the merge queues the close and waits for the done event; then its seven ended
+// step records reach Dispatch. During the second outage those records are still unfinished.
 func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -153,14 +153,14 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// one more lease; the merge's record is queued at the close's landing.
 	within := record.RetryBackoffMost + outboxLease
 	started := time.Now()
 	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {
 		got, err := r.readSteps()
-		t.Fatalf("within %s of Dispatch's start the issue's steps read %+v (%v), and the assertion says: %v", within, got, err, stepsHold(got, want))
+		t.Fatalf("within %s of the close's landing the issue's steps read %+v (%v), and the assertion says: %v", within, got, err, stepsHold(got, want))
 	}
-	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
+	t.Logf("the seven records reached Dispatch %s after the close landed", time.Since(started).Round(time.Second))
 }
 
 // The daemon restarts in the middle of a step. It stops while the issue is in
@@ -214,8 +214,8 @@ var stepRecordsSeven = []stepWant{
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest first: the delivery branch's (rollBackDeliveryBranch), the waited starts' and the step
-// wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then the claim session
-// agent's (rollBackClaimSessionAgent), then the key of a phases row by its step's
+// wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then the retention end's,
+// then the claim session agent's (rollBackClaimSessionAgent), then the key of a phases row by its step's
 // (rollBackStepKey), then the roll forward's as its header carries it
 // (internal/textcheck holds it to docs/kubernetes.md), and every outbox row and every count stands
 // after the last two as it stood before them. The earlier release came before the owner's plan
@@ -283,6 +283,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
 	r.rollBackHeldTask()
+	r.exec(r.wayBackEnding("_retention_end.up.sql"))
 	r.rollBackClaimSessionAgent()
 	outbox := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
@@ -814,15 +815,17 @@ func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
 	return r.seedChildOn(number, "A child in the walk's tree"), number
 }
 
-// seedChildOn records a child of the walk's root titled title, created in Dispatch and held by the
-// daemon's store in reviewing at generation 1. It stands on open pull request number at
+// seedChildOn records a child of the walk's root titled title, created in Dispatch under the root
+// and shown there in needs_review, so the daemon's copy holds its chain up to the root, and held by
+// the daemon's store in reviewing at generation 1. It stands on open pull request number at
 // stepRecordsHead, which GitHub reports clean, with its reviewer's round completed, so a person's
 // approval ends the round (workflow's reviewRound). It answers the child's key.
 func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": r.key}, http.StatusCreated, &created)
+	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "needs_review"}, http.StatusOK, &created)
 	parent := r.key
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -837,7 +840,12 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
 			return err
 		}
-		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
+		if err := r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number)); err != nil {
+			return err
+		}
+		// The child started its phases, so admission opened its own lifecycle, which each claim of it
+		// binds.
+		return openIssueTx(ctx, tx, r.project, created.Key, treelifecycle.AuthorityWorkflow)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}

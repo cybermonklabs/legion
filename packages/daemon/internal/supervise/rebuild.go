@@ -216,12 +216,14 @@ func (m *Machine) rereadWait() error {
 // leaves nothing held either: what the refused decision held, given back through each one's own
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
 // placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
-// mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
-// forgetOutstanding), and what the refused decision was to do outside the machine once its record
-// was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
-// send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
-// outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and one of that delivery at its generation is taken.
+// mark and the plugin intent, a relaunch under a moved gate root (Machine.retree, which the
+// daemon's sweep posts again for a claim whose launch still names another place), the send in
+// flight and the prompts outstanding (forgetSend, forgetOutstanding), and what the refused
+// decision was to do outside the machine once its record was written (Machine.awaitingRecord):
+// the refused write acts on nothing. The outcomes of that send and of those prompts are then
+// fenced as a daemon start fences them (fenceOutcome): an outcome of another generation or of
+// another delivery than the rebuilt claim's pending one is stale, and one of that delivery at its
+// generation is taken.
 //
 // The start parked at the issue pod's gate, the refresh credit and the wake wait the daemon was
 // told of stay in their fields: unlock gives them back against the claim the decision leaves, as it
@@ -230,7 +232,7 @@ func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch, m.pluginRelaunch = nil, nil
+	m.staleRelaunch, m.pluginRelaunch, m.retree = nil, nil, GateRootMoved{}
 	m.forgetSend()
 	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}

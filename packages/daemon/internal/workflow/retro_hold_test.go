@@ -54,12 +54,14 @@ func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p p
 }
 
 // childLeavesDone is a person's done on heldParentChild in Dispatch, which takes it out of the
-// workflow (leave).
+// workflow (leave), applied in the daemon's own handler order (applyMirrored): the mirror of
+// Dispatch first, so the hold over a parent's open Dispatch children (acceptanceHeld) reads the
+// done this very event writes, as it does in the daemon, and not the row the child was seeded with.
 func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	fact := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
 		Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-	if result := applyFacts(t, pool, engine)("child-done", fact); result.Refusal != nil {
+	if result := applyMirrored(t, pool, engine, "child-done", fact); result.Refusal != nil {
 		t.Fatalf("the done of %s was refused: %+v", heldParentChild, result.Refusal)
 	}
 }
@@ -91,19 +93,21 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
-	// heldParentChild in implementing beneath it where child is true.
+	// heldParentChild in implementing beneath it where child is true. The child enters once the
+	// parent stands in reviewing: an open Dispatch child holds each start of planning through
+	// accepting in awaiting_children (R9 of dispatch://INFRA-3320), and the retro's is none of them.
 	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine, *bytes.Buffer) {
 		t.Helper()
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+		if child {
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+		}
 		return pool, engine, logged
 	}
 
@@ -185,7 +189,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if count, rows := retroStarts(t, pool, "LEGION-208"); count != 1 || rows != 1 {
 			t.Fatalf("the release counted %d starts of the retro in %d rows, want one start", count, rows)
 		}
-		if got, want := statusWrites(t, pool, "LEGION-208")[len(statuses):], []record.StatusWrite{record.OrdinaryStatusWrite("retro", "needs_review", "")}; !reflect.DeepEqual(got, want) {
+		if got, want := statusWrites(t, pool, "LEGION-208")[len(statuses):], []record.StatusWrite{countedStatusWrite("retro", "needs_review")}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the release queued the status writes %+v, want %+v: the retro's, over the review's Dispatch shows", got, want)
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 {
@@ -209,7 +213,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
+		if ancestor := record.AcceptedAncestor(projectChains(t, pool, heldParentChild), heldParentChild); ancestor != "" {
 			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
@@ -235,24 +239,34 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 
 	// An issue with no plan rows walks today's line, whose review approval goes to accepting
-	// with an issue beneath it in the workflow, as today; the child's leave starts nothing of it.
-	t.Run("an issue with no plan rows goes to accepting, and the child's leave starts nothing", func(t *testing.T) {
+	// with an issue beneath it in the workflow, as today; that issue's leave starts nothing of it.
+	// The issue beneath is a grandchild, under heldParentChild done: an open Dispatch child would
+	// hold the start of accepting in awaiting_children (R9 of dispatch://INFRA-3320), a wait of its own.
+	t.Run("an issue with no plan rows goes to accepting, and the leave of the issue beneath starts nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		stepRoot(t, pool, phase.Reviewing)
-		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+		parent, child, beneath := "LEGION-208", heldParentChild, "LEGION-210"
+		seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent,
+			Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "V", LastDispatchSeq: 1})
+		seedIssue(t, pool, record.Issue{Key: beneath, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent,
+			Project: "LEGION", Title: beneath, Parent: &child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1})
 
 		approveReview(t, pool, engine)
 
 		if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Accepting || got.Hold != nil {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want accepting with none", got.Phase, got.Hold)
 		}
-		childLeavesDone(t, pool, engine)
+		done := intake.DispatchIssue{Key: beneath, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
+			Title: beneath, Parent: child, Rank: "W"}
+		if result := applyFacts(t, pool, engine)("beneath-done", done); result.Refusal != nil {
+			t.Fatalf("the done of %s was refused: %+v", beneath, result.Refusal)
+		}
 		if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Accepting || got.Hold != nil {
-			t.Fatalf("LEGION-208 after the child's leave stands in %s with hold %+v, want accepting still", got.Phase, got.Hold)
+			t.Fatalf("LEGION-208 after the leave of %s stands in %s with hold %+v, want accepting still", beneath, got.Phase, got.Hold)
 		}
 		if got := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(got) != 0 {
-			t.Fatalf("the child's leave wrote the retro's starts %+v, want none", got)
+			t.Fatalf("the leave of %s wrote the retro's starts %+v, want none", beneath, got)
 		}
 		if notices := noticesOf(t, pool, "LEGION-208", "retro-held"); len(notices) != 0 {
 			t.Fatalf("an issue with no plan rows was told %+v, want no retro-held notice", notices)
@@ -451,9 +465,10 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	engine, _ := loggedEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	// The child enters once the parent stands in reviewing, as TestAParentWithNoAcceptanceIsHeldBeforeItsRetro's does.
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 	seedClaimSession(t, pool, "reviewer-claim", "ses-reviewer")
 	// The review event approves the round before the reviewer reports: its row has no report yet.
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer))

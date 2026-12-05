@@ -34,7 +34,7 @@ import (
 // RetroRun and RetroWake are the marks of a retro Legion runs after a close that the resume
 // carries (record.SuperviseRequest.RetroRun and RetroWake). The outbox fences a start that carries
 // one on the retro's record rather than on the issue's standing, and finishes every other start of
-// an issue that has left the workflow, or whose tree lingers, without acting. So the cancel sets
+// an issue out of Legion's work without acting. So the cancel sets
 // them only where the pod is live only because such a retro holds it (retroHoldsPod,
 // issueStanding.retroMarks). An issue the ordinary rule reads as live runs again, and the todo
 // that took it back ended its retro: a mark there would have the outbox finish the resume as a
@@ -42,7 +42,7 @@ import (
 // a resume with none brings the role back. RetroRun is the run of the issue's open retro after its
 // close, which the cancel reads in its own transaction, on the resume of the claim of that retro's
 // agent, whether or not the cancel dropped a wake of it, and 0 on every other resume. RetroWake is
-// the mark of the wake of the tree root's architect for a finding of such a retro, where the start
+// the mark of the wake of a gate root's architect for a finding of such a retro, where the start
 // the cancel deleted carried it, beside that start's kind, detail and task; false otherwise.
 type DroppedWake struct {
 	Kind, Detail, Task string
@@ -58,21 +58,22 @@ type DroppedWake struct {
 // resume's own task carries is the workflow's rule (workflow.CancelledWakeTask).
 type ReleaseWokenRow func(role claim.Role, run IssueRun, wake DroppedWake) (IdleReleaseRow, error)
 
-// IssueRun is what a cancel reads of its issue's record for the resumes it queues: the issue's
-// tree, its own generation, and its tree's run (issues.tree_generation), from which the row's
-// builder takes the generation each role's start serves (record.Issue.GenerationOf), and the
-// cancel the one it looks for among the starts already queued (StartOf).
+// IssueRun is what a cancel reads of its issue's record for the resumes it queues: the issue's own
+// generation, the run of its design gate (issues.tree_generation, which its next change leaves),
+// and whether it holds its own gate, from which StartOf gives the generation each role's start
+// serves: the one the row's builder queues, and the one the cancel looks for among the starts
+// already queued.
 type IssueRun struct {
-	Tree           string
 	Generation     uint64
 	TreeGeneration uint64
+	HoldsGate      bool
 }
 
-// StartOf is the generation a start of role serves on issue in this run: the tree's run for the
-// tree's architect, the issue's own generation for every other role (claim.StartGeneration, the
-// rule record.Issue.GenerationOf reads too).
-func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
-	return claim.StartGeneration(role, issue, r.Tree, r.Generation, r.TreeGeneration)
+// StartOf is the generation a start of role serves on the issue in this run: the gate's run for
+// the architect of an issue that holds its own gate, the issue's own generation for every other
+// role (claim.StartGeneration, the rule record.Issue.GenerationOf reads too).
+func (r IssueRun) StartOf(role claim.Role) uint64 {
+	return claim.StartGeneration(role, r.HoldsGate, r.Generation, r.TreeGeneration)
 }
 
 // CancelIssueRelease ends a release that did not finish, in one transaction: the resume of each
@@ -92,7 +93,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // It answers the roles it queued a resume for (ReleaseCancelled.Resumed): the claims this release
 // suspended that are still suspended as `released`, less a role whose stop the mark does not
 // record that a queued start already brings back (below). A claim another path took over — a
-// close, a linger, an operator — is left to that path, which is what the source on the suspension
+// close, a stop, an operator — is left to that path, which is what the source on the suspension
 // says; one an earlier release left `released` is no business of this release, which is why the
 // mark's own set and this release's own stops are read and never every released claim of the
 // issue.
@@ -121,7 +122,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // Two kinds of role that this release stopped keep the start of their wake. Each such start says
 // that the release took the pod, and the release took none, so the cancel tells it in the words of
 // a release that did not finish (ReleaseCancelPause.TakenOverWakeTask, retellWakesOf), paused or
-// not. The first is a role of the mark's set whose claim a close, a linger or an operator took
+// not. The first is a role of the mark's set whose claim a close, a stop or an operator took
 // over after its wake: its start is that path's (dropTakenOverWakes), and no cancel resumes it.
 // The second is a role whose stop suspended its claim as `released` and did not record it on the
 // mark (unrecordedStops): the stop records the role in a transaction of its own after the
@@ -136,7 +137,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // the project is paused (below): nothing else brings it back, since its stop's row, run again,
 // reads the release over, and a pod that stayed arms no backstop. While the claim is still
 // `released`, the cancel keeps that wake's resume and makes it pair with release 0, since no
-// release took the pod (pairUnrecordedWakesWithNoRelease). Where a close, a linger or an operator
+// release took the pod (pairUnrecordedWakesWithNoRelease). Where a close, a stop or an operator
 // took that claim over too, its start is that path's, as for a role of the set, and the cancel
 // deletes the wake's resume by the same rule (dropTakenOverWakes). A role this release did not
 // stop is not told again: one an earlier release left `released` and a wake brought back while
@@ -175,10 +176,10 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // wake of the pause (holdWakesUnderPause): its resume names the pause and release 0, as the resume
 // of a wake taken while the project is paused does (decision 15).
 //
-// An issue the record no longer holds, one that has left the workflow, and one whose tree
-// lingers are given no resume at all, and the mark goes all the same: those claims are a close's
-// to end. The gate is the one every path that acts on a released pod reads
-// (pods.InWorkflowNotLingering), read here inside the cancel's own transaction, because the
+// An issue the record no longer holds and one that has left the workflow by its own standing,
+// whatever stands above it, are given no resume at all, and the mark goes all the same: those
+// claims are a close's to end. The gate is the one every path that acts on a released pod reads
+// (pods.Standing.InWorkflow), read here inside the cancel's own transaction, because the
 // cancel of a release whose issue left the workflow runs beside that issue's close — the close's
 // rows are queued above the release's and the teardown answers Unauthorized for the same leave —
 // and a resume queued above them supersedes the close: the close's own suspension then finishes
@@ -317,7 +318,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		}
 		var standing issueStanding
 		if len(roles) > 0 || len(unrecordedReleased) > 0 {
-			if standing, err = resumeStanding(ctx, tx, issue, outOfWorkflow); err != nil {
+			if standing, err = resumeStanding(ctx, tx, s.gateRootsOf(), project, issue, outOfWorkflow); err != nil {
 				return err
 			}
 		}
@@ -338,7 +339,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		// the cancel resumes it, or records it stopped by the pause while the project is paused, as
 		// it does a role of the set.
 		for _, r := range unrecordedReleased {
-			queued, err := startQueued(ctx, tx, issue, r.role, standing.run.StartOf(issue, r.role))
+			queued, err := startQueued(ctx, tx, issue, r.role, standing.run.StartOf(r.role))
 			if err != nil {
 				return err
 			}
@@ -436,7 +437,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 //
 // TakenOverWakeTask is the workflow's rule for the task of a wake's start that every cancel keeps,
 // paused or not, for a role this release stopped and no cancel resumes: a role whose claim a
-// close, a linger or an operator took over after the wake, and a role whose stop the mark does not
+// close, a stop or an operator took over after the wake, and a role whose stop the mark does not
 // record (workflow.TakenOverWakeTask, CancelIssueRelease). It answers, from the wake kind, the
 // detail and the task the start carries, the task that start carries from now on. nil rewrites
 // no task.
@@ -527,7 +528,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 			if err != nil {
 				return err
 			}
-			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.run.StartOf(issue, r.role), c)
+			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.run.StartOf(r.role), c)
 			if err != nil {
 				return err
 			}
@@ -623,12 +624,11 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, roles 
 // issueStanding is what a cancel reads of its issue before it queues a resume (resumeStanding):
 // the record the resume is built from (IssueRun), the phase whose worker a paused cancel may arm
 // a backstop for (ReleaseCancelPause.GetsBackstop decides, at the generation that worker's start
-// serves), whether the issue and its tree root are both still the workflow's to run
-// (pods.InWorkflowNotLingering), and what of a retro after a close its resumes carry
-// (retroMarks). retroOnly is whether the pod is live only because such a retro holds it
-// (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
-// retroAgent are the run of the issue's open retro after its close and the claim of that retro's
-// agent, 0 and "" where none is open.
+// serves), whether the issue is still the workflow's to run by its own standing
+// (pods.Standing.Live), and what of a retro after a close its resumes carry (retroMarks).
+// retroOnly is whether the pod is live only because such a retro holds it (retroHoldsPod), the
+// issue having left the workflow. retroRun and retroAgent are the run of the issue's open retro
+// after its close and the claim of that retro's agent, 0 and "" where none is open.
 type issueStanding struct {
 	run        IssueRun
 	phase      phase.Phase
@@ -638,38 +638,42 @@ type issueStanding struct {
 	retroAgent claim.Token
 }
 
-// resumeStanding is issue's standing as a cancel reads it. An issue or a root the record no
-// longer holds is not live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod
-// gate reads it. The same statement reads the issue's open retro after its close, the record the
-// resume of that retro's agent takes its run from (retroMarks): an issue holds one at most, and
-// were there two, the newest run's is the one read, as record.Postgres.OpenRetroOfIssue reads it.
-func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
-	var tree string
+// resumeStanding is issue's standing as a cancel reads it, of project, with read the reader of the
+// gate roots a retro's wake holds (takesRetroWake). An issue the record no longer holds is not
+// live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod gate reads it: the
+// issue's own open retro, read with its row (retroOpenOnIssue), or else the wake of a retro's
+// finding the issue takes. The same statement reads the issue's open retro after its close, the
+// record the resume of that retro's agent takes its run from (retroMarks): an issue holds one at
+// most, and were there two, the newest run's is the one read, as
+// record.Postgres.OpenRetroOfIssue reads it.
+func resumeStanding(ctx context.Context, tx pgx.Tx, read GateRoots, project, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
 	var generation, treeGeneration, retroRun int64
-	var issuePhase, status, rootPhase, rootStatus, retroAgent string
-	var lingering, rootLingering, retroHolds bool
-	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
+	var issuePhase, status, retroAgent string
+	var holdsGate, retroHolds bool
+	err := tx.QueryRow(ctx, `select i.generation, i.tree_generation, i.holds_gate, i.phase, i.status, `+retroOpenOnIssue+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
-		from issues i join issues root on root.key = i.tree
+		from issues i
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
-		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
-		&retroHolds, &retroRun, &retroAgent)
+		&generation, &treeGeneration, &holdsGate, &issuePhase, &status, &retroHolds, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
 	if err != nil {
 		return issueStanding{}, fmt.Errorf("read %s for the resumes of its cancelled release: %w", issue, err)
 	}
-	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering}
-	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering}
-	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
+	if !retroHolds {
+		if retroHolds, err = takesRetroWake(ctx, tx, read, project, issue); err != nil {
+			return issueStanding{}, err
+		}
+	}
+	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}
+	ordinary := own.InWorkflow(outOfWorkflow)
 	own.RetroHolds = retroHolds
-	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
-	run := IssueRun{Tree: tree, Generation: uint64(generation), TreeGeneration: uint64(treeGeneration)}
+	live := own.Live(outOfWorkflow)
+	run := IssueRun{Generation: uint64(generation), TreeGeneration: uint64(treeGeneration), HoldsGate: holdsGate}
 	return issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: live && !ordinary,
 		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}, nil
 }
@@ -678,9 +682,9 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 // that r's resume carries (DroppedWake.RetroRun and RetroWake). Where the pod is live only because
 // such a retro holds it, the resume of the claim of the agent of the issue's open retro carries
 // that retro's run, read from the record whether or not the cancel dropped a wake of the agent, and
-// the resume of the tree root's architect keeps the dropped start's mark of a retro's wake. Where
-// the pod is live by the ordinary rule, as for an issue a todo took into its next run, which ended
-// its retro, no resume carries a mark.
+// the resume of the gate root's architect keeps the dropped start's mark of a retro's wake. Where
+// the pod is live by the ordinary rule, as for an issue a todo took back into work, which ended its
+// retro, no resume carries a mark.
 func (s issueStanding) retroMarks(r releasedRole, wake DroppedWake) DroppedWake {
 	if !s.retroOnly {
 		wake.RetroWake = false
@@ -740,7 +744,7 @@ func releasedRoleNames(roles []releasedRole) []string {
 // dropTakenOverWakes deletes the resumes of the wakes taken under the mark (above wake, the mark's
 // wake_row) of each of takenOver: the roles this release stopped whose claim is not suspended as
 // `released` (CancelIssueRelease). One rule holds for the roles of the mark's suspended set and
-// for the roles whose stop the mark does not record (unrecordedStops). A close, a linger or an
+// for the roles whose stop the mark does not record (unrecordedStops). A close, a stop or an
 // operator took such a claim over after the wake. A role whose stop has not run yet is among them
 // too, but its claim is live, so no wake of it was taken and the delete finds nothing of it. The
 // release did not finish, so no pod of it went away, and such a resume is no pod's return. Left
@@ -748,7 +752,7 @@ func releasedRoleNames(roles []releasedRole) []string {
 // count a pod return for a release that did not take that pod. With no first turn it would also be
 // warned and recorded stuck, and it would refuse the role's next wake until a later release closed
 // it. The wake's own start stays: it is the start of the path that took the claim over. It
-// finishes without acting under a close or a linger (decision 10 of dispatch://INFRA-3759), and it
+// finishes without acting under a close or a stop (decision 10 of dispatch://INFRA-3759), and it
 // waits for an operator's resume under an operator's suspension. The cancel has already told that
 // start in the words of a release that did not finish (retellWakesOf), which read this resume as
 // the wake taken under the mark before this delete.
@@ -784,7 +788,7 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 // it out (UnfinishedPodResumesTx). A held wake already pairs with release 0, and this leaves it as
 // it is. A cancel calls this whether the project runs or is paused (CancelIssueRelease).
 //
-// A role whose stop the mark does not record and whose claim a close, a linger or an operator
+// A role whose stop the mark does not record and whose claim a close, a stop or an operator
 // took over is not one of paired. Its wake's start finishes without acting, or waits for an
 // operator's resume, so the role takes no first turn from it. A kept resume would then be warned
 // and recorded stuck, and it would refuse the role's next wake. The cancel deletes that resume
@@ -811,8 +815,8 @@ func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, i
 // holdWakesUnderPause.
 //
 // It answers, for each role whose wake it dropped, the wake kind, the detail and the task of the
-// start it deleted, the newest of each, with that start's mark of a retro's wake of the tree
-// root's architect (record.SuperviseRequest.RetroWake), which the cancel hands its builder
+// start it deleted, the newest of each, with that start's mark of a retro's wake of a gate root's
+// architect (record.SuperviseRequest.RetroWake), which the cancel hands its builder
 // (DroppedWake) where that retro alone holds the pod (issueStanding.retroMarks). The kind is the
 // start's own (record.SuperviseRequest.WakeKind), the kind its task was rendered with: the builder
 // renders that task again (workflow.CancelledWakeTask), and the deleted resume can be another

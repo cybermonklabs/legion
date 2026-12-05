@@ -21,8 +21,8 @@ import (
 const maxOpenDefects = 20
 
 // defectReport applies a role's report_defect (intake.DefectReport, D8). It is refused, recording
-// nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that lingers
-// (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
+// nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), after the issue's close
+// (DEFECT_ISSUE_CLOSED), before its task's last step
 // passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
 // the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
 // caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
@@ -43,13 +43,6 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this report of a defect recorded nothing")
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(issue, "this report of a defect"), nil
 	}
 	if issue.Phase == phase.Done || issue.Status == record.DoneStatus {
 		return refused("DEFECT_ISSUE_CLOSED", fmt.Sprintf(
@@ -228,18 +221,17 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return false, nil
 }
 
-// ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the
-// issue's tree now (record.ArchitectOfTree) that is the issue's own architect or one above it
-// (record.ArchitectAbove), as the workflow judges sign_off under the fact lock (requestRefusal).
+// ownsBySignOff says whether architect owns issue by the rule of sign_off: the architect claim of
+// the issue itself or of an issue above it on its Dispatch chain in Legion's work
+// (record.ArchitectActsOn), read on the chain in the fact's own transaction, as the workflow judges
+// sign_off where its fact commits (architectCallRefusal, intake.SignOffCall). An unknown chain owns
+// nothing.
 func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
 	if architect == "" {
 		return false, nil
 	}
-	ofTree, err := record.ArchitectOfTree(ctx, e.store, tx, architect, issue)
-	if err != nil || !ofTree {
-		return false, err
-	}
-	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
+	refusal, err := e.architectCallRefusal(ctx, tx, architect, issue, intake.SignOffCall)
+	return err == nil && refusal == nil, err
 }
 
 // waitNamesDefects writes issue's open reported defects, and withdrawn, the defects a withdrawal

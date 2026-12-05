@@ -62,13 +62,14 @@ For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.
 A child that does not belong in this tree leaves it when you clear its parent
-(`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
-this for a child it has not released, but a released child stays in the daemon's tree, and runs as
-a child, until cybermonklabs/legion#4596 merges. A problem
+(`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it, and the daemon
+follows the change of parent at once. A problem
 outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 
 ## Gates and children
+
+An open child in another project, a root there, holds the parent's phases; never release or end it.
 
 Extend the issue's own primary document in place as the specification (never a second "spec"
 artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the

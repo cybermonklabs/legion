@@ -148,7 +148,7 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	pool := migratedPool(t)
 	engine := deploymentEngine()
 	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedTreeLifecycle(t, pool, waiting.Key)
+	seedIssueLifecycle(t, pool, waiting.Key)
 	seedStepsAt(t, pool, waiting.Key, waiting.Generation, 4, map[string]string{"checker": "testing", "linter": "testing"},
 		"checker", "implementer", "linter", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: waiting.Key, Role: "linter", Claim: "linter-claim", HandoffCommit: "head", Verdict: "pass",

@@ -26,13 +26,13 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	reason := ArchitectTookNothing.Words() + ": the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
-	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err != nil {
+	if _, err := unrecordedRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err != nil {
 		t.Fatalf("the wake the daemon writes is refused: %v", err)
 	}
-	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, at); err == nil {
+	if _, err := unrecordedRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, at); err == nil {
 		t.Fatalf("a wake carrying no reason is taken, and a controller reading it would learn nothing of which arm raised it")
 	}
-	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err == nil {
+	if _, err := unrecordedRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err == nil {
 		t.Fatalf("the wake is taken as an architect's notice, which is the one reader that cannot act on it")
 	}
 }
@@ -57,7 +57,7 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	}
 }
 
-// The mark tells once for one issue, one tree, one run and one arm, and tells again for a second
+// The mark tells once for one root, one run and one arm, and tells again for a second
 // arm and for the run after it. It is what keeps the wake the admission pass raises to one
 // however many facts, ticks and sweeps read the same root (admit's architectStalls), and the
 // pass writes every mark of one pass in one call, so the call answers each stall at its own
@@ -72,7 +72,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	root.Parent = nil
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	stall := func(arm ArchitectStallArm, generation uint64, at time.Time) ArchitectStall {
-		return ArchitectStall{Issue: root.Key, Tree: root.Tree, Generation: generation, Arm: arm, At: at}
+		return ArchitectStall{Issue: root.Key, Generation: generation, Arm: arm, At: at}
 	}
 	took := stall(ArchitectTookNothing, root.Generation, at)
 	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)

@@ -69,7 +69,7 @@ func (r *mainPathRig) queueReleaseResume() entryStartRow {
 	r.t.Helper()
 	root := r.issue()
 	row, err := r.runner.releaseResume(r.key, r.key)(claim.RoleArchitect,
-		store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration}, store.DroppedWake{})
+		store.IssueRun{Generation: root.Generation, TreeGeneration: root.TreeGeneration, HoldsGate: root.HoldsGate}, store.DroppedWake{})
 	if err != nil {
 		r.t.Fatalf("build the release's resume: %v", err)
 	}

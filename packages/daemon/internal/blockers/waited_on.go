@@ -5,11 +5,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -54,31 +53,27 @@ const ReadFanout = 25
 // whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
 // children that rule reads too, and comes out sorted.
 //
-// It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
-// waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
-// caller's own clock.
-func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
-) (keys, parents []string, err error) {
+// blocked is the same judgement as the keys, for the caller's foreign blocker log.
+func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep) (keys, parents []string, blocked []record.BlockedIssue, err error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list the issues of %s: %w", project, err)
+		return nil, nil, nil, fmt.Errorf("list the issues of %s: %w", project, err)
 	}
 	slots, err := store.Slots(ctx, tx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list the admission slots: %w", err)
+		return nil, nil, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
 	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Judged through the one judgement admission itself promotes from (JudgeLine): the rows of
 	// every issue a blocker can hold come before the line, which leaves such an issue out and
 	// cannot judge that itself (record.LineFacts.Held); the issues the line names are read after
 	// it, since only the line says which they are.
-	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, slots, facts, nil, now)
+	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, record.OwnSlots(issues, slots), facts, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	seen := make(map[string]struct{})
 	add := func(key string) {
@@ -88,12 +83,14 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		seen[key] = struct{}{}
 		keys = append(keys, key)
 	}
-	for _, blocked := range Blocked(rows, issues, line, facts) {
+	blocked = Blocked(rows, issues, line, facts)
+	for _, blocked := range blocked {
 		for _, blocker := range blocked.BlockedBy {
 			add(blocker)
 		}
 	}
-	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
+	parents = slices.Concat(record.StartedParents(issues, facts.Owed), record.ChildrenFirstCandidates(issues, facts))
+	parents = slices.AppendSeq(parents, maps.Keys(facts.RetroHolds))
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	for _, parent := range parents {
@@ -103,11 +100,22 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		for _, child := range facts.RetroHolds[parent].Open {
 			add(child)
 		}
+		for _, child := range facts.ChildWaits[parent].Open {
+			add(child.Key)
+		}
 	}
-	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
-	return keys, parents, nil
+	// Read each incomplete chain again to refresh the copy, including any stale links it holds.
+	for _, key := range facts.Chains.Unknown() {
+		add(key)
+		chain := facts.Chains.Chain(key)
+		for _, link := range chain.Links {
+			add(link)
+		}
+		if chain.At != "" {
+			add(chain.At)
+		}
+	}
+	return keys, parents, blocked, nil
 }
 
 // ReadPlan is how a tick reads keys and the children of parents, as WaitedOn names them, for
@@ -123,11 +131,11 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 func ReadPlan(project string, keys, parents []string) (listProject, all bool, single []string) {
 	switch {
 	case len(keys) > ReadFanout:
-		return true, true, foreignKeys(project, keys)
+		return true, true, ForeignKeys(project, keys)
 	case len(parents) == 0:
 		return false, false, keys
 	default:
-		return true, false, foreignKeys(project, keys)
+		return true, false, ForeignKeys(project, keys)
 	}
 }
 
@@ -148,12 +156,11 @@ func Taken(project string, summary dispatch.IssueSummary, keys, parents []string
 // OwnKey says whether key is an issue of project, by its key's prefix: the one reading of which
 // keys a project's listing holds, so the keys a tick reads singly are the keys it does not.
 func OwnKey(project, key string) bool {
-	keyProject, _, _ := strings.Cut(key, "-")
-	return keyProject == project
+	return claim.KeyProject(key) == project
 }
 
-// foreignKeys is the keys of keys that are not of project (OwnKey), in their order.
-func foreignKeys(project string, keys []string) []string {
+// ForeignKeys returns the keys that are not of project (OwnKey), in their order.
+func ForeignKeys(project string, keys []string) []string {
 	var foreign []string
 	for _, key := range keys {
 		if !OwnKey(project, key) {

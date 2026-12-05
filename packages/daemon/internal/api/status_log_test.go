@@ -9,15 +9,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The two lines a status write of a route leaves in the daemon's log, one for a write Dispatch
-// took and one for a write it refused or that failed before it answered. The production check
-// reads the first by its message, so each is held whole.
+// took and one for a write that was not made (intake.StatusWriteLanded, StatusWriteNotLanded). The
+// production check reads the first by its message, so each is held whole. A write the route
+// queued leaves its line where its row's write ends (the daemon's outbox); a write the route
+// refused before it queued it leaves the second here.
 const (
 	statusWrittenLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusNotWrittenLine = "api: a route did not write an issue status in Dispatch for its caller"
@@ -25,7 +30,7 @@ const (
 
 // statusCall is one call of a route that writes an issue's status in Dispatch for its caller, as
 // it was made: the route, the issue and the status it writes, the caller and the sequence its log
-// line names, the grant it was made with and the daemon's answer.
+// line and its queued row name, the grant it was made with and the daemon's answer.
 type statusCall struct {
 	route, issue, status, caller string
 	sequence                     int64
@@ -68,7 +73,7 @@ var statusRoutes = []struct {
 }
 
 // setStatusCall is set_status of statusChild to backlog under grant, at the sequence 4 Dispatch
-// shows it at, which the route writes for caller.
+// shows it at, which the route queues for caller.
 func setStatusCall(h *harness, grant, caller string) statusCall {
 	answer := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": grant, "issue": statusChild, "status": "backlog", "expectedSequence": 4,
@@ -82,13 +87,35 @@ func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &root, Rank: "C", LastSeq: seq}
 }
 
-// Each status write that set_status, release_children or rerun_child makes in Dispatch leaves one
-// line in the daemon's log, naming the route, the issue, the status written, the sequence it was
-// fenced on and the caller: the controller session that minted a controller grant, `operator` for
-// one the operator's bearer minted, and the claim an architect's grant was minted for. The caller
-// is built from who minted the grant, never from the grant's id, which is the bearer of its calls
-// and is never logged (credential.Grant.ID).
-func TestStatusWritesLogTheirCaller(t *testing.T) {
+// copyAhead is a test's seam (Options.StatusWriteRead) that has the daemon's copy of Dispatch's
+// issues show key one event past the reading the route made of it, where the route reads it at
+// seq and before its status call is applied: a comment or a person's move that the Dispatch
+// consumer delivered between the two. *h is the harness the seam writes the copy of.
+func copyAhead(h **harness, key, status string, seq int64) func(*Options) {
+	return func(opts *Options) {
+		opts.StatusWriteRead = func(ctx context.Context, _, issue string) {
+			if issue != key {
+				return
+			}
+			if err := store.Transact(ctx, (*h).store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testDispatchProject, Seq: seq + 1,
+					Status: record.Carry(status)})
+			}); err != nil {
+				panic(fmt.Sprintf("write the copy of %s at %d: %v", key, seq+1, err))
+			}
+		}
+	}
+}
+
+// Each status write that set_status, release_children or rerun_child queues names its call: the
+// row carries the route, the caller and the sequence of the reading it is fenced on
+// (record.StatusWrite.Call, Caller, ObservedSeq), which its log line names where its write ends in
+// the outbox (the daemon's logCallWrite): the controller session that minted a controller grant,
+// `operator` for one the operator's bearer minted, and the claim an architect's grant was minted
+// for. The caller is built from who minted the grant, never from the grant's id, which is the
+// bearer of its calls and is never logged (credential.Grant.ID). The route leaves no line of a
+// write it did not make.
+func TestStatusCallsQueueWritesNamingTheirCaller(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name, func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
@@ -96,58 +123,58 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 			if call.answer.Code != http.StatusOK {
 				t.Fatalf("%s = %d %s, want 200", call.route, call.answer.Code, call.answer.Body)
 			}
-			call.wantNamedBy(t, oneStatusLine(t, h, statusWrittenLine))
+			queued := callRow(t, h, call.issue, call.route)
+			if queued.Call != call.route || queued.Caller != call.caller || queued.ObservedSeq != call.sequence {
+				t.Errorf("the queued row names call %q, caller %q and sequence %d, want %q, %q and %d", queued.Call, queued.Caller, queued.ObservedSeq,
+					call.route, call.caller, call.sequence)
+			}
+			if len(statuses.writes) != 0 {
+				t.Errorf("Dispatch took the writes %#v in the request, want none: the write is queued", statuses.writes)
+			}
 			if lines := statusLines(t, h, statusNotWrittenLine); len(lines) != 0 {
-				t.Errorf("the log holds %d lines %q for a write that landed, want none: %v", len(lines), statusNotWrittenLine, lines)
+				t.Errorf("the log holds %d lines %q for a write that was queued, want none: %v", len(lines), statusNotWrittenLine, lines)
 			}
 			wantNoGrantID(t, h, call.grant)
 		})
 	}
 }
 
-// A status write of set_status, release_children or rerun_child that Dispatch refuses, or that
-// fails before Dispatch answers, leaves one line naming the route, the issue, the status, the
-// sequence, the caller, the code and the error, and the route's answer carries the cause beside its
-// code: `Dispatch status write of <KEY> to <status> failed: <the error>` for a write that got no
-// answer, `Dispatch refused the status write of <KEY> to <status>: <Dispatch's message>` for
-// Dispatch's refusal. The Dispatch of the first rows answers each read and fails the status write
-// before it answers: the write meets a refused connection, which the architect routes reach only
-// after their reads.
-func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
+// A status write of set_status, release_children or rerun_child that the route refuses because
+// the daemon's copy of Dispatch shows its issue past the reading it was decided on leaves one line
+// naming the route, the issue, the status, the sequence, the caller, the code and the error, and
+// the route answers 409 ISSUE_CHANGED and queues nothing. The copy is moved past the reading
+// between the route's read and its call (copyAhead), as the Dispatch consumer's delivery of a
+// comment would; set_status's reading is the caller's, which Dispatch's read has passed already.
+func TestRefusedStatusWritesRecordTheirCause(t *testing.T) {
+	// ahead is the issue each row's copy is moved past and the reading it is moved past, for the
+	// architect routes, which read the issue themselves; set_status's caller read statusChild at
+	// 4, and Dispatch has an event past it before the route reads it.
+	ahead := map[string]struct {
+		issue, status string
+		seq           int64
+	}{"release_children": {firstReleased, "backlog", 6}, "rerun_child": {statusChild, "backlog", 5}}
 	for _, row := range statusRoutes {
-		t.Run(row.name+" whose write meets a refused connection", func(t *testing.T) {
-			h, handlers, statuses := statusHarnessOver(t, refusingStatusWrites(t))
+		t.Run(row.name, func(t *testing.T) {
+			var h *harness
+			var configure []func(*Options)
+			if move, ok := ahead[row.name]; ok {
+				configure = append(configure, copyAhead(&h, move.issue, move.status, move.seq))
+			}
+			h, handlers, statuses := statusHarness(t, configure...)
+			if _, ok := ahead[row.name]; !ok {
+				statuses.eventWithoutStatus(statusChild)
+			}
 			call := row.call(t, h, handlers, statuses)
-			cause := refused(t, call.answer, http.StatusBadGateway, "DISPATCH_FAILED")
-			if prefix := fmt.Sprintf("Dispatch status write of %s to %s failed: ", call.issue, call.status); !strings.HasPrefix(cause, prefix) ||
-				!strings.Contains(cause, "connection refused") {
-				t.Fatalf("the DISPATCH_FAILED answer says %q, want %q followed by the dial's error (connection refused)", cause, prefix)
+			if text := refused(t, call.answer, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, call.issue) {
+				t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s", text, call.issue)
 			}
 			line := oneStatusLine(t, h, statusNotWrittenLine)
 			call.wantNamedBy(t, line)
-			if line["code"] != "DISPATCH_FAILED" || !strings.Contains(line["error"], "connection refused") {
-				t.Errorf("the line of the failed write has code %q and error %q, want DISPATCH_FAILED and the dial's error (connection refused)", line["code"], line["error"])
+			if line["code"] != "ISSUE_CHANGED" || !strings.Contains(line["error"], call.issue) {
+				t.Errorf("the line of the refused write has code %q and error %q, want ISSUE_CHANGED and the refusal's text", line["code"], line["error"])
 			}
-			if lines := statusLines(t, h, statusWrittenLine); len(lines) != 0 {
-				t.Errorf("the log holds %d lines %q for a write that failed, want none: %v", len(lines), statusWrittenLine, lines)
-			}
-			wantNoGrantID(t, h, call.grant)
-		})
-		t.Run(row.name+" whose write Dispatch refuses", func(t *testing.T) {
-			h, handlers, statuses := statusHarness(t)
-			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-			call := row.call(t, h, handlers, statuses)
-			want := fmt.Sprintf("Dispatch refused the status write of %s to %s: issue not found", call.issue, call.status)
-			if cause := refused(t, call.answer, http.StatusBadGateway, "NOT_FOUND"); cause != want {
-				t.Fatalf("the NOT_FOUND answer says %q, want %q", cause, want)
-			}
-			line := oneStatusLine(t, h, statusNotWrittenLine)
-			call.wantNamedBy(t, line)
-			if line["code"] != "NOT_FOUND" || !strings.Contains(line["error"], "issue not found") {
-				t.Errorf("the line of the refused write has code %q and error %q, want NOT_FOUND and Dispatch's message (issue not found)", line["code"], line["error"])
-			}
-			if lines := statusLines(t, h, statusWrittenLine); len(lines) != 0 {
-				t.Errorf("the log holds %d lines %q for a write Dispatch refused, want none: %v", len(lines), statusWrittenLine, lines)
+			if rows := statusRows(t, h, call.issue); len(rows) != 0 {
+				t.Errorf("the outbox holds the status rows %v of %s, want none", rows, call.issue)
 			}
 			wantNoGrantID(t, h, call.grant)
 		})
@@ -233,27 +260,4 @@ func textLogAttributes(line string) (map[string]string, error) {
 		line = rest
 	}
 	return attributes, nil
-}
-
-// refusedStatusWrites is the Dispatch: every read answers from the fake, and every status write
-// goes through the real client (dispatch.HTTPClient) to an address that refuses the connection
-// (testport.Refused), so the write fails before Dispatch answers, as a Dispatch that is down fails
-// it.
-type refusedStatusWrites struct {
-	*statusRecorder
-	client *dispatch.HTTPClient
-}
-
-// refusingStatusWrites is statusHarnessOver's Dispatch whose status writes meet a refused
-// connection (refusedStatusWrites), over the harness's fake.
-func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
-	t.Helper()
-	address := testport.Refused(t)
-	return func(fake *statusRecorder) dispatch.Client {
-		return refusedStatusWrites{statusRecorder: fake, client: dispatch.New("http://"+address, nil)}
-	}
-}
-
-func (d refusedStatusWrites) SetStatusAt(ctx context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.client.SetStatusAt(ctx, reading, status)
 }

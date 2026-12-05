@@ -46,9 +46,8 @@ type bootClaimFixture struct {
 	recorded *record.Issue
 	// liveClaim is the claim the issue's own read shows when the release row runs, nil for none.
 	liveClaim *dispatch.Claim
-	// slotted holds the issue's admission slot and opens its tree under the workflow, which a
-	// root in a phase must have: admission takes an unslotted root out of the workflow
-	// (LeaveUnslotted), which queues a release row of its own.
+	// slotted holds the issue's admission slot and opens its tree under the workflow, as the
+	// promotion that started a root at work in a phase left them.
 	slotted bool
 	// operatorHolds opens the issue's tree under the operator's authority.
 	operatorHolds bool
@@ -202,8 +201,10 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 				if err != nil {
 					return err
 				}
-				_, err = records.OpenTreeLifecycle(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator)
-				return err
+				if _, err := records.OpenTreeLifecycle(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator); err != nil {
+					return err
+				}
+				return openIssueTx(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator)
 			}
 			if !fixture.slotted {
 				return nil

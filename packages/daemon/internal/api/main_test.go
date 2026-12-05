@@ -11,7 +11,7 @@ import (
 )
 
 // guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
-// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues.
+// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnATreeOf1024Issues.
 var guardKeep = []string{owedTimingEnabled}
 
 // guardedAtStart is what TestMain's own Guard kept, read before any test of this package ran.

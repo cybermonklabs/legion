@@ -356,15 +356,13 @@ type endShape int
 const (
 	// endAtOwn is LEGION-208, a root of its own, at its acceptance.
 	endAtOwn endShape = iota
-	// endAtLingering is LEGION-209 at its acceptance under LEGION-208, a root that lingers, whose
-	// own architect holds no role: an architect stopped with its finished tree.
-	endAtLingering
 	// endAtHeld is LEGION-208 held from its acceptance while the run stays open: a step that no
 	// longer runs.
 	endAtHeld
-	// endAtUnroutable is LEGION-209 at its acceptance under LEGION-900, which is not recorded: an
-	// issue with no architect.
-	endAtUnroutable
+	// endAtUnrecorded is LEGION-209, whose open run of its acceptance the store holds and which
+	// the daemon records no issue of: an issue with no architect (the executor's
+	// errNoticeUnroutable).
+	endAtUnrecorded
 	// endAtChild is LEGION-209 at its acceptance under LEGION-208, a root that implements.
 	endAtChild
 )
@@ -393,13 +391,8 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtHeld:
 		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
 		issues = []record.Issue{root}
-	case endAtLingering:
-		linger := time.Now().UTC().Add(time.Hour)
-		root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &linger
-		issues, key = []record.Issue{root, child}, child.Key
-	case endAtUnroutable:
-		child.Tree, child.Parent = "LEGION-900", new("LEGION-900")
-		issues, key = []record.Issue{child}, child.Key
+	case endAtUnrecorded:
+		key = child.Key
 	case endAtChild:
 		root.Phase, root.Status = phase.Implementing, "in_progress"
 		issues, key = []record.Issue{root, child}, child.Key
@@ -436,12 +429,12 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	}
 }
 
-// rehold is an earlier listener's report of a failed forward of the owner-step of run 1 (row 1),
-// which comes after that row finished, answered as the outbox answers it (reholdNotice): no copy
-// is queued.
-func (c *endCase) rehold() {
+// rehold is an earlier listener's report of a failed forward of the owner-step of run 1 (row 1)
+// with resends copies spent before it, which comes after that row finished, answered as the
+// outbox answers it (reholdNotice): no copy is queued, since the report is of the last copy.
+func (c *endCase) rehold(resends int) {
 	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
+	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, resends), row: 1, architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
 		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
@@ -456,14 +449,15 @@ func (c *endCase) rehold() {
 // owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
 // and finished half the bound later, which ends at its finish and not at its publish, and each
 // end of a row without a telling: (a) the last copy of a receipt_timeout re-send, not held again;
-// (b) a copy not held again because its architect stopped with its finished tree, which an earlier
-// listener reports after the row finished, an hour later, so the end stays the finish; (c) a
-// holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
-// holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs. A last row holds a
-// stale notice: run 2 of the acceptance started while the owner-step of run 1 was queued, and the
-// end of the notice of run 1 leaves owner_notice_ended_at of run 2 as it was, so the owner's
-// silence over run 2 still runs from its own moments.
+// (b) the last copy, told, which an earlier listener then reports as a failed forward after the row
+// finished, an hour later, and which is not held again, so the end stays the finish; (c) a holder
+// that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no holder,
+// where the architect will not hold its role again because its claim failed; (f) an issue with no
+// architect, which the daemon does not record; (g) no holder, where the architect's claim retired;
+// (h) a step that no longer runs. A last row holds a stale notice: run 2 of the acceptance started
+// while the owner-step of run 1 was queued, and the end of the notice of run 1 leaves
+// owner_notice_ended_at of run 2 as it was, so the owner's silence over run 2 still runs from its
+// own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
 // unwritten; an end written at the publish fails the telling, which then holds T; and a write not
@@ -497,11 +491,11 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
 				return c.at
 			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
+		{name: "(b) the last copy, reported after its row finished", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
+				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{})
 				c.clock.advance(time.Hour)
-				c.rehold()
+				c.rehold(len(noticeReholdDelays))
 				return c.at
 			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
@@ -510,8 +504,9 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 			end: endsAt(&outboxPublisher{err: denied})},
 		{name: "(e) no holder, and the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
-		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(f) an issue with no architect", shape: endAtUnrecorded, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(g) no holder, and the architect's claim retired", shape: endAtOwn, state: supervise.StateRetired, starts: 1,
+			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
 		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {

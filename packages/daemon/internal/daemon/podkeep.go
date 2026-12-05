@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -137,55 +139,90 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // (waitingLaunchKept). The store queues that notice in the decline's own transaction unless the
 // controller was told of the same pod and the same result already, whatever any role was told
 // (store's recordDecline); and the sweep opens no other round over the pod while that read stands
-// (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise the
-// live worker of an open step (openPhaseWorker: the role of one of the issue's steps that take
-// work, workflow.OpenWorkers of where keep stands) is told by a role message when the read
-// succeeds; the architect receives a workspace-kept notice in every other case. The store
-// deduplicates each message by the work or pod it names.
+// (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a
+// live worker of an open step is told on a successful read; the architect is told in the other
+// cases. Each message is deduplicated and fenced by the issue's run, entry and returns as read
+// in the decline's transaction. Claim states named in an architect notice are read separately.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
+	var waiting []supervise.Claim
+	var worker supervise.Claim
+	var tellsWorker bool
+	var claims store.ClaimStates
 	if read.allHeads {
-		decline := silentKeptDecline(pod, at, read.work, read.err)
-		var waiting []supervise.Claim
 		for _, c := range group {
 			if awaitsRoundPod(c, round) {
 				waiting = append(waiting, c)
 			}
 		}
-		if len(waiting) > 0 {
-			message, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
-				Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
-				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
-			if err != nil {
-				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
+	} else {
+		var live bool
+		worker, live = openPhaseWorker(issue, group, round, keep)
+		if tellsWorker = live && read.err == nil; !tellsWorker {
+			if claims, err = s.supervisor.store.ClaimStatesIn(ctx, s.plan.project, issue); err != nil {
+				return false, err
 			}
-			decline.Role = claim.RoleController
-			decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 		}
-		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
-	if worker, live := openPhaseWorker(issue, group, round, keep); live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+	records := record.NewStore()
+	var told bool
+	err = store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var decline store.IdleReleaseDecline
+		var err error
+		if read.allHeads {
+			decline, err = unusedPodKeptDecline(ctx, tx, records, issue, round, pod, reasons, read, at, waiting)
+		} else {
+			decline, err = podKeptDecline(ctx, tx, records, issue, pod, reasons, read, at, worker, tellsWorker, claims)
+		}
 		if err != nil {
-			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
+			return err
 		}
-		decline := declineOf(worker.Role, pod, at, read.work, read.err)
-		decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
-		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+		told, err = s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+		return err
+	})
+	return told, err
+}
+
+// unusedPodKeptDecline is the decline row of a round's keep of an unused post-pause pod
+// (recordPodKept, read.allHeads): the silent keep (silentKeptDecline), or, where waiting names
+// the launches that wait on the round, the controller's decline with its update-stalled notice
+// fenced in tx.
+func unusedPodKeptDecline(ctx context.Context, tx pgx.Tx, records record.Store, issue, round, pod, reasons string, read workspaceRead, at time.Time,
+	waiting []supervise.Claim) (store.IdleReleaseDecline, error) {
+	decline := silentKeptDecline(pod, at, read.work, read.err)
+	if len(waiting) == 0 {
+		return decline, nil
 	}
-	claims, err := s.supervisor.store.ClaimStatesIn(ctx, s.plan.project, issue)
+	message, err := record.NewFencedRow(ctx, tx, records, issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
+		Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
+		Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
 	if err != nil {
-		return false, err
+		return store.IdleReleaseDecline{}, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
 	}
-	decline, err := keptNoticeDecline(issue, pod, at, read.work, read.err, roundKeptMessage(issue, pod, reasons, claims, read.work, read.err))
+	decline.Role = claim.RoleController
+	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+	return decline, nil
+}
+
+// podKeptDecline is the decline row of a round's keep (recordPodKept), with its message fenced in
+// tx: the open phase's worker's role message where tellsWorker, else the architect's
+// workspace-kept notice, which names claims.
+func podKeptDecline(ctx context.Context, tx pgx.Tx, records record.Store, issue, pod, reasons string, read workspaceRead, at time.Time,
+	worker supervise.Claim, tellsWorker bool, claims store.ClaimStates) (store.IdleReleaseDecline, error) {
+	if !tellsWorker {
+		return keptNoticeDecline(ctx, tx, records, issue, pod, at, read.work, read.err, roundKeptMessage(issue, pod, reasons, claims, read.work, read.err))
+	}
+	message, err := record.NewFencedRow(ctx, tx, records, issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
 	if err != nil {
-		return false, err
+		return store.IdleReleaseDecline{}, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 	}
-	return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+	decline := declineOf(worker.Role, pod, at, read.work, read.err)
+	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+	return decline, nil
 }
 
 // waitingLaunchKept is the reason of the controller's update-stalled notice of a held pod that a

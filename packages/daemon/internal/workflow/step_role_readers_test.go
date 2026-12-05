@@ -96,7 +96,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				const key = "LEGION-212"
 				standAtStep(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedTreeLifecycle(t, pool, key)
+				seedIssueLifecycle(t, pool, key)
 				seedRuleSuspendedOwner(t, pool, project, key, deploymentChecker)
 				engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 

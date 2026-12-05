@@ -108,8 +108,10 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
-		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		reviewingWithoutAcceptance(t, pool, engine, root.Key)
+		// The open child must appear after the parent entered reviewing. Otherwise
+		// the child holds the review's start instead of the retro.
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		approvesReviewOf(t, pool, engine, root.Key)
 		heldSince(t, pool, root.Key, record.HoldForChildren, stepClock, "after its reviewer's approval")
 	})

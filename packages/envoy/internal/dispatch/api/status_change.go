@@ -12,8 +12,8 @@ package api
 // or not started, the descendants that include_children moves, deepest first; the issue the call
 // names; and for a status in work, the descendants that include_children moves, highest first.
 // Before the first write, the call checks its whole plan under the owner locks of every issue the
-// plan writes (planStatusChange). Each write then decides what it writes from what it reads under
-// its own lock, so a write that another writer made unneeded writes nothing.
+// plan writes (planStatusChange). Each write then checks its issue's planned sequence under
+// its own lock, counting only events the call itself committed as its own.
 //
 // Each write of an option leaves a comment of Dispatch's system actor on its issue, which names
 // the call. When the options changed at least one issue, the issue the call names gets one comment
@@ -120,9 +120,33 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 // as this shape too (addChangedToRefusals), but the router's cookie-origin 403, which no layer of
 // the route answers.
 type statusChangeRefusal struct {
-	Code    string              `json:"code"`
-	Error   string              `json:"error"`
+	// Code identifies the refusal.
+	Code string `json:"code"`
+	// Error explains the refusal.
+	Error string `json:"error"`
+	// Changed holds the entries that committed before the refusal.
 	Changed []statusChangeEntry `json:"changed"`
+	// IssueKey identifies the issue whose fence a newer event crossed, if any.
+	IssueKey string `json:"issue_key,omitempty"`
+}
+
+// statusChangeIssueChanged adds the affected issue key to a status-change fence refusal.
+// Plain PATCH keeps its existing error body.
+type statusChangeIssueChanged struct {
+	*apiError
+	// key identifies the issue whose step fence did not stand.
+	key string
+}
+
+// Unwrap returns the ISSUE_CHANGED error for handlers that read the API code.
+func (err *statusChangeIssueChanged) Unwrap() error { return err.apiError }
+
+// errStatusChangeIssueChanged reports a crossed status-change fence on key.
+func errStatusChangeIssueChanged(key string) error {
+	return &statusChangeIssueChanged{
+		apiError: errorf(apicode.IssueChanged, "issue changed since the hand-over read"),
+		key:      key,
+	}
 }
 
 // statusChangeConflict is the route's 409 PARENT_STATUS_CONFLICT: the rule's refusal
@@ -231,8 +255,12 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 // which a dry run answers.
 type statusChangeStep struct {
 	issueWriteStep
-	option  string
+	// option identifies the move this step executes, or is empty for the named issue.
+	option string
+	// lastSeq is the issue's sequence as the plan originally read it.
 	lastSeq int
+	// disconnected marks a saved step whose issue is no longer in the cascade.
+	disconnected bool
 }
 
 // statusChangePlan is a status change as its planning transaction read it under its owner locks:
@@ -302,20 +330,34 @@ func readStatusChange(ctx context.Context, q queryer, key string, change statusC
 	return read, nil
 }
 
+// makeStatusChangeStep builds one planned or recovered step with the write for its option.
+func makeStatusChangeStep(key, option, before string, parent *string, target *string) statusChangeStep {
+	step := statusChangeStep{option: option, issueWriteStep: issueWriteStep{
+		key: key, statusBefore: before, parentBefore: parent,
+	}}
+	switch option {
+	case optionIncludeParent:
+		inProgress := "in_progress"
+		step.statusAfter = &inProgress
+	case optionUnlinkChildren:
+		step.reparent = true
+	default:
+		step.statusAfter = target
+	}
+	return step
+}
+
 // steps is the plan's steps over read, in the order they run. Each option acts whenever the call
 // passes it, whether or not the rule needs it.
 func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 	var steps []statusChangeStep
 	if change.includeParent {
-		inProgress := "in_progress"
 		for index := len(read.ancestors) - 1; index >= 0; index-- {
 			ancestor := read.ancestors[index]
 			if statusGroup(ancestor.status) == groupInWork {
 				continue
 			}
-			steps = append(steps, statusChangeStep{option: optionIncludeParent, issueWriteStep: issueWriteStep{
-				key: ancestor.key, statusBefore: ancestor.status, statusAfter: &inProgress, parentBefore: ancestor.parent,
-			}})
+			steps = append(steps, makeStatusChangeStep(ancestor.key, optionIncludeParent, ancestor.status, ancestor.parent, &change.status))
 		}
 	}
 	named := read.named.key
@@ -324,9 +366,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 			if child.Depth != 1 || statusGroup(child.Status) == groupDone {
 				continue
 			}
-			steps = append(steps, statusChangeStep{option: optionUnlinkChildren, issueWriteStep: issueWriteStep{
-				key: child.Key, statusBefore: child.Status, parentBefore: &named, reparent: true,
-			}})
+			steps = append(steps, makeStatusChangeStep(child.Key, optionUnlinkChildren, child.Status, &named, &change.status))
 		}
 	}
 	var moved []statusChangeStep
@@ -336,9 +376,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 				continue
 			}
 			parent := descendant.Parent
-			moved = append(moved, statusChangeStep{option: optionIncludeChildren, issueWriteStep: issueWriteStep{
-				key: descendant.Key, statusBefore: descendant.Status, statusAfter: &change.status, parentBefore: &parent,
-			}})
+			moved = append(moved, makeStatusChangeStep(descendant.Key, optionIncludeChildren, descendant.Status, &parent, &change.status))
 		}
 	}
 	intoWork := statusGroup(change.status) == groupInWork
@@ -351,9 +389,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 		slices.SortStableFunc(moved, func(a, b statusChangeStep) int { return cmp.Compare(depths[b.key], depths[a.key]) })
 		steps = append(steps, moved...)
 	}
-	steps = append(steps, statusChangeStep{issueWriteStep: issueWriteStep{
-		key: named, statusBefore: read.named.status, statusAfter: &change.status, parentBefore: read.named.parent,
-	}})
+	steps = append(steps, makeStatusChangeStep(named, "", read.named.status, read.named.parent, &change.status))
 	if intoWork {
 		steps = append(steps, moved...)
 	}
@@ -451,10 +487,11 @@ func (s *server) planStatusChange(
 // An attempt that resumes a call from resumed, its recovery point, decides the fence by event ids
 // rather than by the PATCH's equality, which the earlier attempt's own events moved: an event on
 // the named issue after expected_sequence that the point does not hold is 409 ISSUE_CHANGED, as
-// the uninterrupted call would have answered at its next step. It plans every step of the call
-// whose entry the point does not hold, since a step counts as made only when the point holds its
-// entry, and runs no closed-issue gate on the named issue when the point holds its entry: the
-// call's own close closed it.
+// the uninterrupted call would have answered at its next step. If the point has a saved plan,
+// remainingSteps uses its original order and sequences and omits committed steps. The closed-issue
+// gate must not preempt that recovery: the point and the step fences decide what remains to write.
+// An older point with no saved plan plans from the new read, skipping the closed-issue gate if
+// the point already contains the named issue's close.
 func (s *server) planStatusChangeUnderLocks(
 	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
 ) (statusChangePlan, *statusChangeRead, error) {
@@ -491,19 +528,24 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	if change.expectedSeq != nil {
 		if resumed != nil {
-			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, tx, key); err != nil {
+			fence := issueWriteFence{sequence: *change.expectedSeq, own: resumed.ownEventIDs()}
+			if err := fence.refuseForeignEvents(ctx, tx, key); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		} else if *change.expectedSeq != int64(named.LastSeq) {
-			return statusChangePlan{}, nil, errIssueChanged()
+			return statusChangePlan{}, nil, errStatusChangeIssueChanged(key)
 		}
 	}
-	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) {
+	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) && !resumed.hasPlan() {
 		return statusChangePlan{}, nil, errorf(apicode.IssueClosed, "issue is closed")
 	}
 	again, err := readStatusChange(ctx, tx, key, change)
 	if err != nil {
 		return statusChangePlan{}, nil, err
+	}
+	if resumed.hasPlan() {
+		steps, err := resumed.remainingSteps(ctx, tx, again, change, credential, callerProject)
+		return statusChangePlan{named: named, steps: steps}, nil, err
 	}
 	steps := slices.DeleteFunc(again.steps(change), func(step statusChangeStep) bool { return resumed.holds(step.key) })
 	if !locksHeld(held, steps) {
@@ -597,26 +639,43 @@ type statusChangeRun struct {
 // steps runs each step of the plan through the PATCH's write core, in a transaction of its own,
 // and answers the entry of each issue it changed. It keeps what each step of an option changed in
 // run.moved. A step refused stops the call: it answers that refusal, with the entries of the steps
-// that committed before it. A call that sent expected_sequence is fenced at each step
-// (issueWriteFence), with every event an earlier step appended on the issue the call names counted
-// as the call's own, those of the point it resumes included. Each step of a keyed call that writes
-// adds its entry, and what it changed for a step of an option, to the call's recovery point in its
+// that committed before it. Each step checks its planned sequence, and a call that sent
+// expected_sequence also checks the named issue across steps. Both checks count committed
+// event ids from this attempt and its recovery point as the call's own.
+// Each keyed step adds its entry and any option change to the recovery point in its
 // own transaction (writeIssue, queueStatusChangeStep), under the request key's claim that each
 // step carries (issueWriteCallStep.claim). The close of the issue the call names leaves its ask
 // sweep to the call's answer (statusChangeRun.answer).
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
 	s := run.server
 	ran := []statusChangeEntry{}
+	own := run.resumed.ownEventIDs()
 	var fence *issueWriteFence
 	if run.change.expectedSeq != nil {
-		fence = run.resumed.fence(*run.change.expectedSeq)
+		fence = &issueWriteFence{sequence: *run.change.expectedSeq, own: own}
 	}
 	var claim *requestKeyClaim
+	var savedPlan json.RawMessage
 	if held, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim); keyed {
 		claim = &held
+		if !run.resumed.hasPlan() {
+			plan, err := encodeStatusChangePlan(steps)
+			if err != nil {
+				return ran, err
+			}
+			savedPlan = plan
+		}
 	}
 	for index, step := range steps {
-		written, err := s.writeIssue(ctx, run.call(step, fence, claim))
+		if step.disconnected {
+			return ran, errStatusChangeIssueChanged(step.key)
+		}
+		call := run.call(step, fence, claim)
+		call.step.savedPlan = savedPlan
+		if step.key != run.key || fence == nil {
+			call.step.plannedFence = &issueWriteFence{sequence: int64(step.lastSeq), own: own}
+		}
+		written, err := s.writeIssue(ctx, call)
 		if err != nil {
 			return ran, err
 		}
@@ -626,9 +685,13 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		if !written.wrote {
 			continue
 		}
-		if fence != nil {
-			for _, id := range written.namedEvents {
-				fence.own[id] = true
+		savedPlan = nil // The first committed step saved the plan with its entry.
+		for _, id := range written.namedEvents {
+			own[id] = true
+		}
+		for _, event := range written.appended {
+			if event.IssueKey != nil && *event.IssueKey != step.key {
+				own[event.ID] = true
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
@@ -975,7 +1038,12 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	answer := statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed}
+	var changedIssue *statusChangeIssueChanged
+	if errors.As(err, &changedIssue) {
+		answer.IssueKey = changedIssue.key
+	}
+	WriteJSON(w, refused.status, answer)
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

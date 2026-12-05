@@ -18,7 +18,9 @@ import (
 )
 
 // toldRig is a store holding one tree, its root and a child the root's reviewer works, the told
-// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design.
+// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design. Its
+// store reads the gate roots as the daemon wires them (chainGateRoots), so the fold of a final
+// credit runs the daemon's rule.
 type toldRig struct {
 	*keptRig
 	reviewer supervise.Claim
@@ -32,7 +34,8 @@ const (
 func newToldRig(t *testing.T) *toldRig {
 	t.Helper()
 	r := &toldRig{keptRig: newKeptRig(t)}
-	r.issue(toldRoot, toldRoot)
+	r.store.ReadGateRootsWith(chainGateRoots)
+	r.issue(toldRoot, "")
 	r.issue(toldChild, toldRoot)
 	token, err := claim.NewToken("legion", toldChild, claim.RoleReviewer)
 	if err != nil {
@@ -44,6 +47,24 @@ func newToldRig(t *testing.T) *toldRig {
 		t.Fatalf("put the reviewer's claim: %v", err)
 	}
 	return r
+}
+
+// chainGateRoots is the gate root each of issues stands under on the Dispatch chain of the rig's
+// project, as the copy holds it (record.ReadChainsOf, record.Chains.StateTree): the reader the
+// daemon wires into its store (the daemon's workflowRuntime.gateRootsOf).
+func chainGateRoots(ctx context.Context, tx pgx.Tx, issues []string) (map[string]string, error) {
+	if len(issues) == 0 {
+		return map[string]string{}, nil
+	}
+	chains, err := record.ReadChainsOf(ctx, tx, record.NewStore(), "LEGION", issues)
+	if err != nil {
+		return nil, err
+	}
+	roots := make(map[string]string, len(issues))
+	for _, issue := range issues {
+		roots[issue] = chains.StateTree(issue)
+	}
+	return roots, nil
 }
 
 // tell writes issue's audience row as holding versions, owing the opening or not.
@@ -58,26 +79,18 @@ func (r *toldRig) tell(issue string, audience record.DesignAudience, versions ma
 		issue, string(audience), encoded, openingOwed, r.at)
 }
 
-// told reads issue's audience row as every reader reads it (the SQL function design_news_told_in,
-// record.Postgres.TreeTold): the version of each step it holds with every standing credit counted
-// in, whether it owes the opening, and when a write of its versions last touched it.
+// told reads the issue-wide record and credits under the rig's gate root.
 func (r *toldRig) told(issue string, audience record.DesignAudience) (map[record.DesignStep]int, bool, time.Time) {
 	r.t.Helper()
-	var encoded []byte
-	var owed bool
-	var at *time.Time
-	if err := r.store.Pool().QueryRow(r.ctx, `select versions, opening_owed, told_at from design_news_told_in($3)
-		where issue = $1 and audience = $2`, issue, string(audience), toldRoot).Scan(&encoded, &owed, &at); err != nil {
-		r.t.Fatalf("read the %s row of %s: %v", audience, issue, err)
+	var row record.DesignTold
+	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().TreeTold(ctx, tx, toldRoot, []string{issue})
+		row = record.ToldRow(rows, issue, audience, "")
+		return err
+	}); err != nil {
+		r.t.Fatalf("read %s's %s record: %v", issue, audience, err)
 	}
-	var versions map[record.DesignStep]int
-	if err := json.Unmarshal(encoded, &versions); err != nil {
-		r.t.Fatal(err)
-	}
-	if at == nil {
-		return versions, owed, time.Time{}
-	}
-	return versions, owed, at.UTC()
+	return row.Versions, row.OpeningOwed, row.ToldAt
 }
 
 // wantTold fails the test unless issue's audience row holds versions and owes the opening as owed.
@@ -94,18 +107,19 @@ func (r *toldRig) wantTold(why string, issue string, audience record.DesignAudie
 // no version of it and whose review history could not say which (record.DeliveryHistoryUnread),
 // and the opening to the child's holder, under the opening number the child's row holds as tell
 // writes it (0). Each is rendered in the run the rig records its issues in, generation 1 of the
-// issue and of its tree's root (keptRig.issue). Its prompt was acknowledged carrying exactly that
-// news, so the delivery holds it as the copy its confirmation credits (supervise.Delivery.Carried).
+// issue and of its tree's gate root, toldRoot (keptRig.issue). Its prompt was acknowledged
+// carrying exactly that news, so the delivery holds it as the copy its confirmation credits
+// (supervise.Delivery.Carried).
 func (r *toldRig) newsTask(id string) supervise.Delivery {
 	r.t.Helper()
 	news, err := json.Marshal(record.DeliveryNews{Task: "Review the change.", Items: []record.DeliveryNewsItem{
 		{Issue: toldChild, Audience: record.AudienceHolder, Step: record.DesignStepSpec, Artifact: "artifact-spec", From: new(3), To: 5,
-			Generation: 1, TreeGeneration: 1},
+			Generation: 1, Root: toldRoot, TreeGeneration: 1},
 		{Issue: toldRoot, Audience: record.AudienceArchitect, Step: record.DesignStepCriteria, Artifact: "artifact-checks", To: 2,
-			Generation: 1, TreeGeneration: 1,
+			Generation: 1, Root: toldRoot, TreeGeneration: 1,
 			HistoryUnread: &record.DeliveryHistoryUnread{Reason: "Dispatch failed 3 reads of the document's review history, the last with: 502 BAD_GATEWAY",
 				ReadAt: r.at}},
-	}, Openings: []record.DeliveryOpening{{Issue: toldChild, Audience: record.AudienceHolder, Generation: 1, TreeGeneration: 1}}})
+	}, Openings: []record.DeliveryOpening{{Issue: toldChild, Audience: record.AudienceHolder, Generation: 1, Root: toldRoot, TreeGeneration: 1}}})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -163,7 +177,7 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
 	refused := errors.New("the transaction that confirms fails after the delivery's write")
 	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := putDelivery(ctx, tx, r.reviewer.Token, confirmed); err != nil {
+		if err := putDelivery(ctx, tx, r.reviewer.Token, confirmed, r.store.gateRootsOf()); err != nil {
 			return err
 		}
 		return refused
@@ -545,16 +559,45 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// agentRecord is the holder record of agent on the rig's child as every reader reads it (the SQL
-// function design_news_told_in), with the credits that stand counted in, and as its row holds it,
-// with only what was folded: the version of the spec each says the agent took.
+// A final credit cannot be folded without a reader of current gate roots.
+func TestAFinalCreditWithNoReaderOfTheGateRootsIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newToldRig(t)
+	r.store.ReadGateRootsWith(nil)
+	r.seedTold()
+	confirmed := r.newsTask("outbox:7")
+	confirmed.ConfirmedAt = r.at.Add(time.Minute)
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+		t.Fatalf("confirm the task: %v", err)
+	}
+	final := confirmed
+	final.Ran = true
+	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, final); err == nil || !strings.Contains(err.Error(), "ReadGateRootsWith") {
+		t.Fatalf("making the credit final with no reader of the gate roots answered %v, want the refusal naming ReadGateRootsWith", err)
+	}
+	if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
+		t.Fatalf("retire the task: %v", err)
+	}
+	r.wantTold("after the refused fold and retirement", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
+	r.wantTold("after the refused fold and retirement", toldRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+}
+
+// agentRecord returns the effective and durably folded spec versions for an agent.
 func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	r.t.Helper()
-	if err := r.store.Pool().QueryRow(r.ctx, `select coalesce((told.versions ->> 'spec')::int, -1),
-			coalesce((select (stored.versions ->> 'spec')::int from design_news_told stored
-				where stored.issue = told.issue and stored.audience = told.audience and stored.agent = told.agent), -1)
-		from design_news_told_in($1) told where told.issue = $2 and told.audience = 'holder' and told.agent = $3`,
-		toldRoot, toldChild, string(agent)).Scan(&read, &stored); err != nil {
+	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().TreeTold(ctx, tx, toldRoot, []string{toldChild})
+		if err != nil {
+			return err
+		}
+		took, known := record.ToldRow(rows, toldChild, record.AudienceHolder, agent).Took(record.DesignStepSpec)
+		read = -1
+		if known {
+			read = took
+		}
+		return tx.QueryRow(ctx, `select coalesce((versions ->> 'spec')::int, -1)
+			from design_news_told where issue = $1 and audience = 'holder' and agent = $2`, toldChild, string(agent)).Scan(&stored)
+	}); err != nil {
 		r.t.Fatalf("read the record of %s: %v", agent, err)
 	}
 	return read, stored
@@ -586,7 +629,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	task := func(agent claim.Agent, to int) supervise.Delivery {
 		news, err := json.Marshal(record.DeliveryNews{Task: "Work the step.", Items: []record.DeliveryNewsItem{
 			{Issue: toldChild, Audience: record.AudienceHolder, Agent: agent, Step: record.DesignStepSpec, Artifact: "artifact-spec",
-				From: new(3), To: to, Generation: 1, TreeGeneration: 1}}})
+				From: new(3), To: to, Generation: 1, Root: toldRoot, TreeGeneration: 1}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +670,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 }
 
 // The mark of a record's opening (record.DesignTold.OpeningMark), as every reader reads the record
-// (record.TreeNewsFacts, through the SQL function design_news_told_in), orders the last write of
+// (record.TreeNewsFacts through record.Postgres.TreeTold), orders the last write of
 // its opening among every such write. A record an entry writes from the gate holds 0. Each
 // settlement of the opening, owed or not, marks the record above the mark before, and so does a
 // close; a raise and a fill leave the mark as it stands. A fresh agent's record holds the mark of
@@ -653,7 +696,7 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 		var facts record.NewsFacts
 		write("read the tree's news facts", func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			facts, err = record.TreeNewsFacts(ctx, records, tx, nil, toldRoot)
+			facts, _, err = record.ReadTreeNewsFacts(ctx, records, tx, nil, "LEGION", toldRoot)
 			return err
 		})
 		return facts
@@ -691,7 +734,7 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	task := func(id, text string) supervise.Delivery {
 		t.Helper()
 		news, err := json.Marshal(record.DeliveryNews{Task: text, Openings: []record.DeliveryOpening{{Issue: toldChild,
-			Audience: record.AudienceHolder, Agent: reviewer, Seq: read(reviewer).Opening, Generation: 1, TreeGeneration: 1}}})
+			Audience: record.AudienceHolder, Agent: reviewer, Seq: read(reviewer).Opening, Generation: 1, Root: toldRoot, TreeGeneration: 1}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -784,7 +827,9 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			got.OpeningOwed, got.OpeningMark, standing.OpeningMark)
 	}
 
-	write("close the gate", func(ctx context.Context, tx pgx.Tx) error { return records.CloseOpenings(ctx, tx, toldRoot) })
+	write("close the gate", func(ctx context.Context, tx pgx.Tx) error {
+		return records.CloseOpenings(ctx, tx, []string{toldRoot, toldChild})
+	})
 	for _, agent := range []claim.Agent{reviewer, tester} {
 		if got := read(agent); got.OpeningOwed || got.OpeningMark <= standing.OpeningMark {
 			t.Fatalf("the %s's record after the close owes %t at mark %d, want no opening owed at a mark above %d",

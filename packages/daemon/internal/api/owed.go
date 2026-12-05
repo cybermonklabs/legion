@@ -29,13 +29,13 @@ type OwedRequest struct {
 // one of its own.
 //
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
-// architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim and an issue the
-// workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
-// packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
-// (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
-// of the issue reach, without a read of the daemon's whole state.
+// architect while its claim holds its role, else the nearest one above it on its Dispatch chain
+// whose claim does, else its gate root's. It is named for a phase worker whose issue the workflow
+// records, whether or not the claim owes, and left out for an architect, the controller, a failed
+// claim and an issue the workflow does not record. The reminder's architect notice goes to it
+// (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
+// notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
+// the daemon's own notices of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`
@@ -133,21 +133,27 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 }
 
 // owningArchitect is the architect claim that owns a phase worker on issue now (OwedResponse's
-// Architect): the end of the owner walk from issue itself (record.OwnerWalk.Architect), over the
-// architect claims of issue's tree as the store records them. That is the walk the daemon's own
-// notices about a phase worker take (workflowRuntime.owningArchitect in
-// internal/daemon/specs.go): the issue's own architect while its claim holds its role, else the
-// nearest one above it that does, else the tree root's. It reads the tree's issues and their
-// architect claims, so it grows with the tree and not with the deployment, in a read-only
-// transaction of its own, which the completion route, sharing handoffPosition, does not pay for.
+// Architect): the end of the owner walk from issue itself over its Dispatch chain
+// (record.OwnerWalk.Architect, R18 of dispatch://INFRA-3320), as the store records the architect
+// claims on that chain now. That is the walk the daemon's own notices about a phase worker take
+// (workflowRuntime.owningArchitect in internal/daemon/specs.go): the issue's own architect while
+// its claim holds its role, else the nearest one above it in Legion's work that does, else its
+// gate root's. A walk that meets a chain the copy cannot show to its top (record.ErrChainUnknown)
+// names the issue's own architect, where it starts, as that reader does
+// (record.OwnerWalk.ArchitectOrOwn). Nothing of the stored tree is read: the route reads the
+// issue's chain once per ask (record.ReadOwnerWalk: the copy's rows of the chain, the records they
+// name and the architect claims on it, and no child of the issue), in the same statements whatever
+// the chain, the tree or the deployment, so only their rows grow, and with the chain alone, which
+// Dispatch bounds (record.MaxChainLinks). It reads in a read-only transaction of its own, which
+// the completion route, sharing handoffPosition, does not pay for.
 func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim.Token, error) {
 	var owner claim.Token
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, issue.Tree)
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, issue.Project, []string{issue.Key})
 		if err != nil {
 			return err
 		}
-		owner, err = walk.Architect(issue, false)
+		owner, err = walk.ArchitectOrOwn(issue.Key, false)
 		return err
 	})
 	return owner, err
@@ -179,14 +185,14 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // that look. Every other claim owes the retro after the close, its phase or nothing, by the rules
 // below, and that includes a claim whose served look the check has left: a phase task leaves the
 // served look in place (supervise's ServingCheck), so a tester that once served a look and holds
-// testing work again, a root reopened in its linger, owes its testing phase, and the completion
-// route takes that phase's completion from it, since only a report that names its check
-// (checkOpenedAt) is taken on the check route. A look the record holds open for the claim's role
-// while the claim serves none — its task not yet taken, or a testing turn still running behind a
-// merged close — is not owed yet: the look's task comes as the next prompt. This reading is the
-// owed route's alone. The check route reads no turn: it records a report that gives the current
-// look's id, which only that look's task gives, whatever the claim serves (the completion route's
-// checkReport).
+// testing work again, a merged issue reopened into a new run, owes its testing phase, and the
+// completion route takes that phase's completion from it, since only a report that names its
+// check (checkOpenedAt) is taken on the check route. A look the record holds open for the claim's
+// role while the claim serves none — its task not yet taken, or a testing turn still running
+// behind a merged close — is not owed yet: the look's task comes as the next prompt. This reading
+// is the owed route's alone. The check route reads no turn: it records a report that gives the
+// current look's id, which only that look's task gives, whatever the claim serves (the completion
+// route's checkReport).
 //
 // The retro Legion runs after the issue's close is read the same way, after the look: a claim
 // serving that retro (servedRetroRun, the rule the completion route takes the retro's report on:
@@ -210,16 +216,14 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
-//   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
-//     until the merge moves the issue on to verifying (closeMerged), or for good where the merge
-//     went into another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a role whose
-//     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
-//     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
-//     closed. A merger in merging whose pull request is not merged owes the merge, since the
-//     merger merges.
+//   - The claim's role works a running step at the phase the issue stands on
+//     (record.Issue.RunsAt), and the issue is in Legion's work: a stop or a person's done
+//     keeps its phase, but a completion there moves nothing (R20 of dispatch://INFRA-3320).
+//     A merger whose pull request has already merged owes no merge (record.MergedInMerging),
+//     while its issue stands in merging until the merge moves it on to verifying (closeMerged),
+//     or for good where the merge went into another issue's branch, which moves nothing
+//     (record.PullRequest.MergedIntoIssueBase). A role whose phase ended owes nothing, whatever
+//     work it was handed.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
@@ -269,8 +273,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	works := issue.RunsAt(issue.Phase, c.Role)
-	if position.lingers || !works {
+	if position.stopped || !issue.RunsAt(issue.Phase, c.Role) {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)

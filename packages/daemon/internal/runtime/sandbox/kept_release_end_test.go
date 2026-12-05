@@ -31,7 +31,7 @@ func TestAReleaseEndsAPodWhoseInitFailedOnItsKeptVolumeAsTheDaemonsOwn(t *testin
 		}}}
 	})
 
-	if _, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil {
+	if _, err := g.r.ReleaseIssue(g.ctx, testTree, "", authorized, nil); err != nil {
 		t.Fatalf("ReleaseIssue: %v", err)
 	}
 

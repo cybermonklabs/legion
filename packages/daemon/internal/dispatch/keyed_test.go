@@ -92,3 +92,34 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 		t.Fatalf("a replayed refusal = %#v; want ISSUE_CHANGED, echoed and replayed, refused", err)
 	}
 }
+
+// A status change under a key reads its echo as an acceptance write does: Dispatch's keyed layer
+// keys every POST (packages/envoy/internal/dispatch/api/request_keys.go, keyedMethod) and names
+// the key back on each answer, so a 2xx naming it is the change Dispatch made, and a 2xx naming
+// none is no answer of the keyed layer, an *Error whose verdict is Unsettled and which carries no
+// code, so the outbox sends the attempt again under its key.
+func TestChangeStatusUnderAKeyReadsItsEcho(t *testing.T) {
+	t.Parallel()
+	var echo bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if echo {
+			w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"issue":{"key":"LEGION-1","status":"backlog","last_seq":9},"changed":[]}`))
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	change := StatusChange{Status: "backlog", ExpectedSequence: 8, IdempotencyKey: "outbox-12-1"}
+
+	echo = true
+	if result, err := client.ChangeStatus(context.Background(), "LEGION-1", change); err != nil || result.Issue.Status != "backlog" {
+		t.Fatalf("the answer naming the key = %#v, %v; want LEGION-1 at backlog", result, err)
+	}
+	echo = false
+	_, err := client.ChangeStatus(context.Background(), "LEGION-1", change)
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusOK || refusal.Code != "" || VerdictOf(err) != Unsettled {
+		t.Fatalf("a 200 naming no key = %#v, verdict %d; want an *Error of the 200 with no code, unsettled", err, VerdictOf(err))
+	}
+}

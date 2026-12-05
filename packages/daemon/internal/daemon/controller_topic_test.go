@@ -89,13 +89,15 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
-	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
-	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
-	// runs now that a slot counts one issue at work, so a pass that saw the slot without it would
-	// take the tree out of the workflow and its architect would be told nothing. A tree whose
-	// architect the operator starts here holds its lifecycle under the operator's authority, which
-	// that start asks for; every other tree holds it under the workflow's. Slot indexes are unique
-	// across the shared database, so each tree takes the next free one.
+	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycles,
+	// the tree's and the issue's own, are written in one transaction, as promotion writes them. The
+	// lifecycle is what says the tree runs now that a slot counts one issue at work, so a pass that
+	// saw the slot without it would take the tree out of the workflow and its architect would be
+	// told nothing, and the issue's own is the one every claim of it binds, an operator's spawn on
+	// a recorded issue among them (store.Store.AdmitClaim). A tree whose architect the operator
+	// starts here holds its lifecycles under the operator's authority; every other tree holds them
+	// under the workflow's. Slot indexes are unique across the shared database, so each tree takes
+	// the next free one.
 	runningTree := func(issue string, authority treelifecycle.Authority) {
 		t.Helper()
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -105,6 +107,9 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			}); err != nil {
 				return err
 			}
+			// Its row of the copy, so the root stands on a known Dispatch chain and its notices
+			// route to its own architect (R16, R18 of dispatch://INFRA-3320).
+			seedCopyRow(t, tx, issue, "", "in_progress", 1)
 			taken, err := records.Slots(context.Background(), tx)
 			if err != nil {
 				return err
@@ -116,8 +121,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
-			return err
+			if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority); err != nil {
+				return err
+			}
+			return openIssueTx(ctx, tx, token, issue, authority)
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
 		}
@@ -157,6 +164,9 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
 		t.Fatalf("decode the architect's payload %q: %v", onArchitect[0].Payload, err)
 	}
+	// The run and the phase entry the copy names are its row's fence (record.Fence), which
+	// TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing reads; this case reads what it says.
+	payload.Generation, payload.Entry = 0, 0
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
 	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
@@ -206,6 +216,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
 		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
 	}
+	payload.Generation, payload.Entry = 0, 0
 	// The controller's copy of the tree architect's own worker-died carries the failure record, as
 	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
 	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the

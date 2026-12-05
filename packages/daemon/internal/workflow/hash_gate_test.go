@@ -960,7 +960,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			ApprovedMark: hashMark(10), EverOpened: true})
 		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2,
 			ApprovedVersion: new(2), ApprovedMark: hashMark(11), EverOpened: true})
-		seedTreeLifecycle(t, pool, gatedRoot)
+		seedIssueLifecycle(t, pool, gatedRoot)
 		took := map[record.DesignStep]int{record.DesignStepCriteria: 2, record.DesignStepSpec: 4}
 		seedTold(t, pool, gatedRoot, record.AudienceHolder, took)
 		seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)

@@ -413,6 +413,8 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 	t.Helper()
 	ancestor := r.create(asSession, "Warehouse inventory audit", r.resting(map[string]any{"labels": []string{"legion"},
 		"spec": requirementsMarkdown("Inventory", "q1", "q2")}))
+	// Dispatch will not link an in-work child under a parent outside work.
+	r.setStatus(ancestor.Key, "in_progress")
 	ask := r.requestApproval(ancestor.PrimaryArtifactID, "The inventory audit is ready for review.")
 	root := r.create(asSession, "Tidal gauge calibration", map[string]any{"labels": []string{"legion"}})
 	r.admit(root.Key)
@@ -471,7 +473,7 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 		"spec": requirementsMarkdown("Uplink", "u1", "u2")}))
 	r.setStatus(ancestor.Key, "in_progress")
 	approved := r.approve(ancestor.PrimaryArtifactID).Version
-	client := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil))
+	client := dispatch.New(r.baseURL, dispatch.BearerTransport(r.dispatch.token, nil))
 	read, err := client.IssueRow(t.Context(), ancestor.Key)
 	if err != nil {
 		t.Fatalf("read %s before its acceptance: %v", ancestor.Key, err)

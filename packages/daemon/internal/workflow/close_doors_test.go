@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Each door that writes done, one case for each row of the plan's table of doors (D16), by the
@@ -28,8 +29,7 @@ func TestEachDoorToDone(t *testing.T) {
 		{"3/the last child leaves, and the root closes", TestTheLastChildsLeaveQueuesARead},
 		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
 		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
-		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
-		{"5/TestAMemberOfALingeringTreeClosesOnItsChecks", TestAMemberOfALingeringTreeClosesOnItsChecks},
+		{"5/TestAMergeUnderAParkedParentWaitsForItsChecks", TestAMergeUnderAParkedParentWaitsForItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
 		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
 		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
@@ -60,16 +60,17 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A merge in a tree a person parked stands its member in verifying: the member has not closed, so
-// nobody is told child-closed, and its checks are read as in a running tree.
-func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
+// A merge under a parent a person parked stands the child in verifying: each issue acts on its own
+// status, so the parent's backlog takes only the parent out of Legion's work, the child has not
+// closed, nobody is told child-closed, and its checks are read as under a parent at work.
+func TestAMergeUnderAParkedParentWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-	if !rig.issue(waitRoot).Lingers() {
-		t.Fatalf("the parked root does not linger")
+	if root := rig.issue(waitRoot); record.InLegionsWork(root) || root.Status != "backlog" {
+		t.Fatalf("the parked root stands in %s with status %s, want it out of Legion's work in backlog", root.Phase, root.Status)
 	}
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")
@@ -94,10 +95,8 @@ func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	// The record's status is admission's to write (its recordObservation), which this rig stubs.
-	if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
-		t.Fatalf("%s stands at %s after a person's done, want done", waitRoot, got)
-	}
+	// A person's done leaves the issue's phase in place; the status ends its work.
+	leftIn(t, rig.pool, waitRoot, "done", phase.Verifying)
 	messages := messageBodies(t, rig.pool)
 	if len(messages) != 1 || !strings.Contains(messages[0], "c-after") || !strings.Contains(messages[0], "production check") {
 		t.Fatalf("messages = %q, want one naming the check and the production check the close waited for", messages)
@@ -123,9 +122,7 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	personsDone := func(rig *waitRig) {
 		rig.t.Helper()
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
-		if got := issueAt(rig.t, rig.pool, waitChild); got != phase.Done {
-			rig.t.Fatalf("%s stands at %s after a person's done, want done", waitChild, got)
-		}
+		leftIn(rig.t, rig.pool, waitChild, "done", phase.Verifying)
 	}
 	merged := func(t *testing.T) *waitRig {
 		t.Helper()
@@ -171,7 +168,7 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
-	seedArchitectClaim(t, rig.pool, waitRoot)
+	rig.seedStatusArchitect()
 	childArchitect, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
 	if err != nil {
 		t.Fatalf("the architect token of %s: %v", waitChild, err)
@@ -203,12 +200,10 @@ func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
-	seedArchitectClaim(t, rig.pool, waitRoot)
+	rig.seedStatusArchitect()
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 		ActorSession: "session-architect"})
-	if got := rig.issue(waitChild).Phase; got != phase.Done {
-		t.Fatalf("the unmerged child stands at %s, want done", got)
-	}
+	leftIn(t, rig.pool, waitChild, "done", phase.Implementing)
 }
 
 // A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no
@@ -226,12 +221,10 @@ func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
 			Base: "main", Repo: waitRepo, MergedAt: waitMergedAt.Add(-time.Hour)})
 		return err
 	})
-	seedArchitectClaim(t, rig.pool, waitRoot)
+	rig.seedStatusArchitect()
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 		ActorSession: "session-architect"})
-	if got := rig.issue(waitChild).Phase; got != phase.Done {
-		t.Fatalf("the child run again stands at %s, want done: its own generation's work has not merged", got)
-	}
+	leftIn(t, rig.pool, waitChild, "done", phase.Implementing)
 	if notices := noticesOfKind(t, rig.pool, waitChild, "close-waits"); len(notices) != 0 {
 		t.Fatalf("close-waits notices = %+v, want none: nothing of its generation merged", notices)
 	}
@@ -298,5 +291,20 @@ func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	}
 	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
 		t.Fatalf("the repair's done writes = %d, want none", got)
+	}
+}
+
+// seedStatusArchitect gives the root's architect its session attribution as the claim store does.
+// An architect's status write is authorized only while its claim holds that session
+// (record.Store.RoleHoldersAt); a claims row without the claim_sessions hold is not an owner.
+func (r *waitRig) seedStatusArchitect() {
+	r.t.Helper()
+	seedArchitectClaim(r.t, r.pool, waitRoot)
+	for _, hold := range supervise.RecordedHolds("session-architect", "") {
+		if _, err := r.pool.Exec(r.t.Context(), `insert into claim_sessions (project, kind, name, claim)
+			select project, $1, $2, token from claims where issue = $3 and role = 'architect'`,
+			string(hold.Kind), hold.Name, waitRoot); err != nil {
+			r.t.Fatalf("attribute the root architect's session: %v", err)
+		}
 	}
 }

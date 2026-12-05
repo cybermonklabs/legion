@@ -206,7 +206,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or to retro where the acceptance is its last step) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing. | implement App |
 | `merging` | merger | Reads the pull request and merges it itself, at the head it read and under a message it writes, which GitHub completes under the base branch's own rules. The merge closes nothing by itself: once the daemon reads it, the issue moves to `verifying`. | implement App |
-| `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. | none |
+| `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it and each of its Dispatch children to be `done`, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. | none |
 
 A failed test or a review that requests changes sends the issue back to `implementing` from
 testing or review, and the change goes through the issue's steps after the implementer again: in
@@ -255,7 +255,7 @@ so does an issue whose work started before its owner gave it a plan, until the o
 task with `stop_task` and gives a plan whose one task replaces it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
+An issue whose owner changes, as it does when Dispatch moves it under another parent, takes no plan
 its earlier owner gave: at its first step Legion deletes that plan, logs
 `workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
 `plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
@@ -338,8 +338,8 @@ the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
-opened, whose architect is writing the design; and a root that arrived from another tree
-carrying the row it held there, which the line starts whatever its links say.
+opened, whose architect is writing the design; and a root that the release before this one
+carried in by a hand-over, holding the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
 a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
 Legion tree or by none, or an open child the daemon has released into the tree and runs.
@@ -364,41 +364,31 @@ a start of `retro` or `merging` takes no slot and runs at once.
 never under `admission.active`, which is how you tell it from an issue a person parked, which is
 in none of the three.
 
-The line is ordered by Dispatch priority first, and `legion state` prints it in the order the
-daemon promotes it: P0, then P1, P2 and P3, and then issues with no priority.
-An issue waits at the priority Dispatch resolves for it (its own, or the nearest ancestor's on its
-Dispatch parent chain that has one), and after P3 when Dispatch resolves none.
-With an older Dispatch release that sends no `resolved_priority`, an issue waits at its own
-priority, else at its tree root's, for the order of the line alone, and that fallback never makes
-an issue P0.
-Within one priority, the line has two parts.
-First stand the issues whose work came back, oldest first by the moment it came back.
-Next stand the issues that have not started, ordered by the Dispatch rank of each issue's tree
-root and then its own.
-An issue whose work came back goes ahead of every issue of its priority that has not started, and
-never ahead of an issue of a higher priority.
-A re-rank on the board moves an issue inside its priority's second part, and never ahead of an
-issue of its priority whose work came back.
-A priority change in Dispatch moves the issue to its new priority at the next admission pass.
-A P0 start needs no free regular slot.
-Priority takes no slot back from work that runs.
-An issue that still waits on another issue stands at its priority and is passed over while that
-wait lasts.
-An issue that already holds its slot stands at its priority and resumes whatever the cap says.
-The members of a re-admitted tree stay out of the line until their root's promotion, whatever
-their own priority.
-Every issue the workflow records carries `priority` in `legion state --json`, its own Dispatch
-priority (0 for P0 to 3 for P3, or null for none).
-It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
-when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
-priority is its own or none).
-Each waiting issue carries `waitingLine` there: its `place` and the line's `length`, its
-`priority` (the priority that placed it, 0 for P0 to 3 for P3, or null for an issue that waits
-after P3), its `part` (`returned` or `starting`) and `kind`, its `partPlace` and `partLength`
-within its priority and part, `holdsSlot` where it already holds its admission slot and so resumes
-whatever the cap says, the key that placed it within its part (`since` when work came back, or
-`rootRank`, `ownRank` and `rootKey` for an issue that has not started), and `reason`, the daemon's
-own sentence for that place.
+The line starts with Dispatch priority: P0, P1, P2, P3, then issues without a priority.
+An issue waits at the priority Dispatch resolves for it: its own, or the nearest ancestor's on its
+Dispatch parent chain that has one, and after P3 when Dispatch resolves none.
+With an older Dispatch release that sends no `resolved_priority`, an issue uses its own priority
+first. Otherwise it uses the priority of its top issue: the highest issue in Legion's work on its
+Dispatch chain, or the issue itself. That fallback orders the line alone and never makes an issue
+P0, and an unknown chain supplies it no inherited priority. An unknown chain holds work that cannot
+start.
+
+Within each priority, work that came back goes first, oldest first. Work that has not started
+follows, by the board rank of its top issue and then its own rank. A priority change affects
+the next admission pass. A P0 start needs no free regular slot. A priority change does not take
+a slot away. The daemon still skips issues waiting on other issues. An issue that already holds
+a slot resumes without taking another.
+
+In `legion state --json`, each recorded issue has its own `priority`: 0 for P0 through 3 for P3,
+or null. It also has `resolvedPriority`, the priority Dispatch resolves for it (0 to 3 or null,
+absent when Dispatch sent none), and `priorityFrom`, the issue key it inherits from (absent when
+the priority is its own or none). Each waiting issue also has `waitingLine.priority`, the
+priority that placed it.
+`place` and `length` refer to the full line. `partPlace` and `partLength` count only within the
+issue's priority and `part` (`returned` or `starting`). `holdsSlot` says whether it already
+has a slot. `since` gives the time work came back. `rootKey`, `rootRank` and `ownRank` give
+the top issue and ranks for a first start. `reason` explains the placement.
+
 Every issue that is not working now carries
 `why` beside that: a `state`, one of `claim_stopped` (a claim nothing will wake), `waiting`,
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
@@ -422,10 +412,12 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue under a parent of its own project needs no label: it runs under its tree once the
-root is admitted. An issue under a parent of another project is the top of a tree of its own, and
-runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
+A child issue under a parent of its own project needs no label: it starts once its parent is in Legion's work and the issue is `todo`, written by the architect's release or by you.
+A label on that child changes nothing.
+An issue under a parent of another project is a root in its own project's admission line and runs only with its own `legion` label.
+The ancestor chain ends there without a `chain_unknown` hold.
+An open Dispatch child of another project still holds its parent's first or later phase.
+Taking the label off a waiting root takes it out of line; taking it off a running root does not stop its work.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -479,8 +471,8 @@ decision: it stays on the ask for the person who asked, and nothing wakes.
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
 hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked, by contrast, starts a new run when you set it to
-`todo`.
+no new run of the tree. A root you parked comes back too when you set it to `todo`: it stands in
+the line among the work that came back and resumes the phase it stood in at a new phase entry.
 
 ## The design gate
 
@@ -590,7 +582,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   its merge forward now (below), and never re-implements. The reviewer reads the
   head's checks on GitHub itself before it approves, and the architect before it accepts; those
   reads are the ones that decide anything. Two settlements of the same head that name the same
-  checks tell nobody twice, and a lingering tree is told nothing at all.
+  checks tell nobody twice, and an issue out of Legion's work is told nothing at all.
 - **A head that conflicts with its base** moves no phase. GitHub computes no merge ref for such a
   head and runs no check on it. The daemon reads the pull request's mergeability twice, at least a
   minute apart, since a read made while GitHub is still computing can be stale. It acts only on a
@@ -886,9 +878,8 @@ one.
 A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.
-In such a project the close of a child retires every claim of the child and releases its pod, and
-the close of a root suspends every claim of its tree for the linger, whose end retires them, but for
-the agent of a [retro after the close](#the-retro-after-a-close).
+In such a project a close retires every claim of the issue and releases its pod, but for the agent
+of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
@@ -956,25 +947,23 @@ After that, each result recorded for a check without a pass opens one more look.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
-A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
-with it.
-Where a merged child closes while its production check is still to open or open, the pod and its
-disk go when each look of the check ends, the next look's wake makes them again, and the check's
-close takes them for good; a retro after the close holds the pod until it ends.
-A root's close releases any admission
-slot its issues still held, which happens once no other issue of its tree is still in the
-workflow, and the finished tree **lingers** for
-`linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
-database.
-Its Sandboxes are deleted at the root's close, except a member's whose retro after a close is
-still open, which goes when that retro ends; a production check's next look makes its issue's
-Sandbox again for that look.
-Closing a root yourself
-from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
-that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
+A close deletes the issue's pod, or the end of its retro after the close does, and the disk goes
+with it, and the close frees its admission slot. Where a merged issue closes while its production check is still to open or open, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends. A stop
+does the same for an issue Dispatch shows in `triage`, `icebox` or `backlog`, or `done` by your own
+move: the daemon suspends its claims, or at a close retires them after any production check the
+issue owes, and keeps its phase, its sessions, its branch and its pull request. Each issue stops
+on its own status alone: a move of a parent moves its children only where the move says so.
+Dispatch keeps a parent `done` only when each child is `done`, so when you close a root that has
+open children, the dashboard asks whether to close them with it or to unlink them. What a stop
+keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
-from that branch. Setting a done root back to `todo` runs it again as a new generation, starting
-from its architect.
+from that branch. When Dispatch shows the issue in work again, it stands in the line among the
+work that came back and resumes the phase it stood in at a new phase entry. A parent that waited
+in `awaiting_children` comes back to that wait at a new phase entry, holding the start it held,
+and goes back to that start once no child under it is open. Three returns start a
+new run from the issue's first phase instead: a `todo` on an issue the daemon closed, a reopen of
+an issue its merge closed, and the architect's `rerun_child` on a child Dispatch shows in
+`backlog` or `icebox`.
 
 ## The retro after a close
 
@@ -994,20 +983,25 @@ its retro resumes the kept session in a new pod.
 
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
 of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
-of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
-root, which puts it to you as one decision. A requirement that another open child of the same
+of a closed issue. A requirement that the retro finds unmet goes to the architect of the gate root
+the issue stands under on the Dispatch chain (the nearest issue above it that the daemon records as
+holding its own design gate, whatever the status of the issues between them, so a closed issue
+between them that never held a gate is passed over, or the issue itself where none above it holds
+one), which puts it to you as one decision. A requirement that another open child of the same
 parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
-sends its findings in the same way.
+sends its findings to its gate root in the same way, the issue itself where it holds its own gate.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
 as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
 step.
 
-The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
-with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
-retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
-closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
+The retro holds no other issue, and no other issue waits for it. Only the retro's agent and the
+issue's pod stay while it runs: the issue's other claims retire at the close, after any production
+check, as they do with no retro. A message to the architect of that gate root wakes it, even when
+its own issue is out of Legion's work, while a retro after the close of an issue under it is open,
+and for one hour after the last such retro ends, so that a finding the retro sent at its end still
+wakes it.
 
 ## Supervision
 
@@ -1016,8 +1010,9 @@ outstanding, prompts it acknowledged without taking a turn, and the times it was
 that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
 the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
-architect that runs out goes to the controller, which restarts a running tree when it finds no
-cause or the cause is gone, and otherwise asks a person whether to park it. A child's architect
+architect that runs out goes to the controller, which sets the root to `todo` when it finds no
+cause or the cause is gone, and otherwise asks a person whether to park it. That `todo` starts the
+architect's claim again in its session with fresh budgets and moves no issue under the root. A child's architect
 that runs out holds nothing: the architect above it is told and takes the child's notices, and
 the daemon starts the child's architect again, with fresh budgets, at the child's next phase
 start.
@@ -1031,34 +1026,37 @@ architect that owns the issue reads it on the claim, the controller reads it wit
 beside it, and the notice of the hold carries it as well, so the first reader of a hold already
 knows what ran out. The held issue names the phase the hold took it out of.
 
-Four moves release a held issue. The architect's own retry puts it back in that phase. Setting a
+Three moves release a held issue. The architect's own retry puts it back in that phase. Setting a
 held root to `todo` releases the hold the same way, whether you move it in the Dispatch
 dashboard, the controller sets it, or an operator runs `legion issue status`: the issue returns to
 that phase and its worker starts again at the same generation, in the same pod and at the same place
 in the admission line. Where the pull request's head is red, the issue goes on to implementing
 instead, and a held review whose round is already decided goes where that decision sends it; the
 board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session. A restart, the root set to `backlog` and then to
-`todo` by a person or an operator, runs the whole tree over as a new generation where its work never
-merged, which is the move for a tree that must start from its architect. Where its work merged, the
-same pair starts one next change of the root ([the close](#the-close)).
+does the same at the cost of that session. A `backlog` and then a `todo` of an issue, a person's
+or an operator's, stops it and brings it back to the phase it stood in at the same generation,
+with its count of returns raised, rather than running it over.
+An issue whose work merged and that waits in `verifying` comes back to `verifying` at the same
+phase entry, where its close waits as it did, and no next change starts.
+A `todo` on an issue at `done` opens a new run of it, from its first phase.
 
 **The Dispatch claim of a session the daemon leaves behind.** A fresh session leaves the claim's
 old session behind, and so does a retry or any other start of the claim in a new session. The
 daemon then releases the Dispatch claim that the old session holds on the claim's issue, so the
-new session can claim the issue. It leaves that claim where the operator holds the issue's tree
-(an operator's root spawn opened the tree under its root's key, and the tree's cleanup is not yet
-confirmed), and the issue's record says why (`operator-tree`). It also leaves the claim, and writes
-nothing, where the workflow does not record the issue: an operator can put a claim on such an
-issue with `legion claims spawn`. A move of an issue out of the workflow, to `backlog`, `icebox` or
-`triage`, releases the Dispatch claim that a session of the issue's tree holds: the current
-session of a claim of the tree, or a session that such a claim left behind. Dispatch keeps a claim
-while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`. The daemon
-tries again for up to an hour. A release that leaves the claim of an issue the workflow records
-writes why into the issue's record, and the `legion` tool's `read_record` returns it as
+new session can claim the issue. It leaves that claim where the operator holds the issue (an
+operator's spawn opened a lifetime under the issue's key, and its cleanup is not yet confirmed),
+and the issue's record says why (`operator-tree`). It also leaves the claim, and writes nothing,
+where the workflow does not record the issue: an operator can put a claim on such an issue with
+`legion claims spawn`. A move of an issue out of the workflow, to `backlog`, `icebox` or `triage`,
+releases the Dispatch claim that a session of the issue holds, or a session of the tree of the
+gate root it stands under (the nearest issue above it that holds its own design gate): the current
+session of a claim of one of those issues, or a session that such a claim left behind. Dispatch
+keeps a claim while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`.
+The daemon tries again for up to an hour. A release that leaves the claim of an issue the workflow
+records writes why into the issue's record, and the `legion` tool's `read_record` returns it as
 `claimLeft`: the holder, the reason and the time. The reason is one word, such as `person` (a
-person holds the claim), `other-tree` (a session of another tree holds it) or `held-an-hour`
-(Dispatch refused the release for an hour).
+person holds the claim), `other-tree` (a session under another gate root holds it) or
+`held-an-hour` (Dispatch refused the release for an hour).
 [Contract entry 20261127202231 (claim-left)](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/api/contract_20261127202231_claim-left.go)
 lists all eleven reasons.
 

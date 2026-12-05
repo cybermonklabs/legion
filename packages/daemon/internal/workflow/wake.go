@@ -33,10 +33,10 @@ import (
 // because a delivery to a suspended claim already resumes it (supervise's deliverResuming) and
 // the delivery is its own account of why the pod came back.
 //
-// Every wake acts only on a claim that is still `released`, of an issue still in the workflow
-// whose tree is live, and a role comes back once while its pod is on its way: the role's one open
-// resume is what says so, so one head that settles again as each of its checks finishes wakes the
-// pod once.
+// Every wake acts only on a claim that is still `released`, of an issue that has not left the
+// workflow by its own standing, and a role comes back once while its pod is on its way: the role's
+// one open resume is what says so, so one head that settles again as each of its checks finishes
+// wakes the pod once.
 //
 // The listener's report of a message is also a mark on the claim it names, whatever that claim's
 // state (listenerWake, dispatch://INFRA-5682 R1): a wake of that claim that waits in the daemon's
@@ -341,8 +341,8 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // Every other wake answers "": a message wake's message reaches the session anyway, so the
 // resume needs none of its text. The text of a message wake for a session a release stopped also
 // says that the message came "while your pod was gone", which the cancel makes false. The one
-// resume that carries a message wake's task is that of a root architect a retro's finding woke,
-// whose builder takes the task from TakenOverWakeTask instead.
+// resume that carries a message wake's task is that of a gate root's architect a retro's finding
+// woke, whose builder takes the task from TakenOverWakeTask instead.
 func CancelledWakeTask(kind, detail, task string) string {
 	if kind != pods.WakeChecks && kind != pods.WakeBackstop {
 		return ""
@@ -390,11 +390,11 @@ func ReleasedWakeTask(kind, detail, task string) string {
 
 // TakenOverWakeTask is the task of a wake's start that a cancel of an idle release keeps, paused
 // or not, for a role that release stopped and no cancel resumes (store.CancelIssueRelease,
-// store.ReleaseCancelPause.TakenOverWakeTask): a role whose claim a close, a linger or an operator
+// store.ReleaseCancelPause.TakenOverWakeTask): a role whose claim a close, a stop or an operator
 // took over after the wake, and a role whose stop suspended its claim as `released` without the
 // record of that on the release's mark. kind and detail are the wake's, as its start records them,
 // and task is the task the start carries. That start brings the role back: it finishes without
-// acting under a close or a linger, it runs when an operator resumes the claim, and it resumes a
+// acting under a close or a stop, it runs when an operator resumes the claim, and it resumes a
 // claim that is still `released` in the pod that stayed. WakeTask wrote its task for a session an
 // idle release stopped (StoppedByRelease), and it says that the pod was released. The cancel made
 // that false: the release did not finish, and the pod never went away. So the answer is the same
@@ -403,10 +403,11 @@ func ReleasedWakeTask(kind, detail, task string) string {
 // when it comes back. The review round's sentences that the queue appended stay too. A task that
 // does not begin with WakeTask of the wake for a session a release stopped is answered as it is.
 //
-// The cancel's resume of a tree root's architect that a retro's finding woke (the daemon's
+// The cancel's resume of a gate root's architect that a retro's finding woke (the daemon's
 // releaseResume, record.SuperviseRequest.RetroWake) carries the task of the wake's start it
 // dropped in the same words, a message wake's included: that task is what makes the architect's
-// delivery a retro wake's, which retroWakeOwed reads as the wake still owed.
+// delivery a retro wake's (supervise.RetroWakeTaskID), which the send drops once its issue takes
+// the wake no more.
 func TakenOverWakeTask(kind, detail, task string) string {
 	told, _ := retellWakeTask(kind, detail, task, StoppedByRelease, stoppedByCancelledRelease)
 	return told
@@ -684,13 +685,16 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 // request on a branch no one task holds reach every step of issue (task ""). An issue of one task
 // in accepting has no step that takes work, so it wakes its architect alone.
 func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
+	if !record.InLegionsWork(issue) {
+		return nil
+	}
 	var roles []claim.Role
 	for _, step := range ownSteps(OpenStepsOf(reached), task) {
 		if !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}
-	if taskAtAcceptance(reached, task) && record.InWorkflow(issue) {
+	if taskAtAcceptance(reached, task) {
 		roles = append(roles, claim.RoleArchitect)
 	}
 	return roles
@@ -721,10 +725,9 @@ func settledOn(detail string) string {
 }
 
 // acceptanceSettled is the detail of the task of an architect a settlement woke
-// (settlementWakeRoles).
-// It names first the pull request and the issue the settlement is of (acceptanceHead), since an
-// architect can own the acceptance of an issue beneath its own; then what the settlement came to,
-// as settlementDetail says it but with each check name and each commit status context quoted
+// (settlementWakeRoles). It names first the pull request and the issue the settlement is of
+// (acceptanceHead), then what the settlement came to, as settlementDetail says it but with each
+// check name and each commit status context quoted
 // (strconv.Quote), since an architect's task has no older wording to keep; then the acceptance the
 // architect owes, in the words of its catch-up (TreeCatchUp), with the issue named again, so that
 // the sentence does not read as a skipped check's or a commit status's.
@@ -918,15 +921,16 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // wakeReleased is the one act every wake of this file performs. issue is the issue of released,
 // which the caller read and hands in. It reads every gate of a wake, on that one issue: the claim
 // the caller read is released, its issue is one this daemon records (the caller reads no record of
-// another project's issue, and then does not call this), its tree is live — neither the issue nor
-// its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the role
-// is not already coming back on a start the outbox holds (Pods.StartQueued). A pod in any other
-// state is a close's to stop or an operator's to resume, never a wake's — but one: a retro after a
-// close holds the pod of its own agent, released once its turn ended, and of the tree root's
-// architect while its tree takes the wake of a retro's finding (RetroWakeOf: a retro after a close
-// of the tree open, or the last one ended within the hour). Such a wake's start is marked as the
-// retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for the architect), which the
-// outbox fences on the retro's record rather than on the issue's standing.
+// another project's issue, and then does not call this), the issue itself has not left the
+// workflow (pods.Standing.InWorkflow), whatever stands above it (R20 of dispatch://INFRA-3320),
+// and the role is not already coming back on a start the outbox holds (Pods.StartQueued). A pod
+// in any other state is a close's to stop or an operator's to resume, never a wake's — but one: a
+// retro after a close holds the pod of its own agent, released once its turn ended, and of the
+// architect of an issue that is the gate root, on the Dispatch chain, of an issue whose retro
+// after a close is open or ended within the hour (RetroWakeOf, TakesRetroWake). Such a wake's
+// start is marked as the retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for
+// the architect), which the outbox fences on the retro's record rather than on the issue's
+// standing.
 //
 // The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement
 // and a backstop. A cancelled release queues a start for each claim it suspended, and the claim
@@ -994,13 +998,10 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // since such a resume was itself written after every release there is, or dated to the give-up of
 // the release it was taken under.
 func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim, kind, detail string) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return false, err
-	}
 	var retroRun uint64
 	var retroWake bool
-	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	if !issue.Standing().InWorkflow(record.OutOfWorkflow) {
+		var err error
 		if retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now()); err != nil || retroRun == 0 && !retroWake {
 			return false, err
 		}
@@ -1091,25 +1092,20 @@ func IssueAtStep(issue record.Issue, step record.RunningStep) record.Issue {
 	return issue
 }
 
-// PromotedOwners is the roles a promotion brings back on a member's own work (admit's
-// startMidPhaseMembers): the role of each of its steps that take work (OpenStepsOf), in task id
-// order, each once. A held member and one at an architect's step (accepting) have none, and so
-// has one that stands at no step.
-func PromotedOwners(member record.Issue) []claim.Role {
-	return OpenWorkers(member)
-}
-
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is
 // the run of the issue's open retro after its close where token is that retro's agent, and
-// architect is true where issue is its tree's root, token is that root's own architect and the tree
-// takes the wake of a retro's finding (record.Store.TreeTakesRetroWake: a retro after a close of an
-// issue of the tree is open, or the last one ended within the hour Envoy keeps the finding's
-// message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
-// neither where the claim serves no such retro. It is the one rule of which claims a retro after a
-// close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
-// wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back.
+// architect is true where token is issue's own architect and issue takes the wake of a retro's
+// finding (TakesRetroWake: it is the gate root, on the Dispatch chain, of an issue whose retro
+// after a close is open, or ended within the hour Envoy keeps the finding's message,
+// pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes; for a retro's
+// issue out of Legion's work, the nearest issue above it that the daemon records as holding its
+// own gate, whatever the status of the issues between them, so a closed issue between them that
+// never held a gate takes no such wake); neither where the claim serves no such retro. It is the
+// one rule of which claims a retro after a close holds the pod for (pods.Standing.RetroHolds),
+// which the workflow's wake of a released claim (wakeReleased), its wake of a gate root's
+// architect a role message names (retroWake) and the outbox's wake for a delivery it holds
+// (internal/daemon's retroHoldsClaim) each read in their own transaction, so they bring the same
+// claims back. Its callers read it only for an issue out of Legion's work.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -1118,13 +1114,10 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	if open != nil && open.Agent == token {
 		return open.Generation, false, nil
 	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
-	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
 		return 0, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	architect, _, err = TakesRetroWake(ctx, records, tx, issue, now)
 	return 0, architect, err
 }

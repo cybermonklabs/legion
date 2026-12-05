@@ -546,8 +546,11 @@ func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *fleetHandoffs) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
+	return dispatch.StatusChangeResult{}, errors.New("fleetHandoffs takes no status change")
+}
 func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
+	return dispatch.Issue{}, errors.New("fleetHandoffs takes no acceptance")
 }
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }

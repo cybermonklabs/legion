@@ -1151,28 +1151,21 @@ var thisRelease = map[int]bool{
 	20261114232555: true, 20261115060739: true, 20261115121838: true, 20261115194357: true,
 	20261116144907: true, 20261116165926: true, 20261117000528: true, 20261117004117: true,
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
-	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
-	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261128145833: true, 20261128211638: true,
-	20261129041016: true,
+	20261119203047: true, 20261122154643: true, 20261122154645: true, 20261123212127: true,
+	20261124022547: true, 20261124033010: true, 20261125171320: true, 20261126110259: true,
+	20261126163320: true, 20261126164240: true, 20261128145833: true,
+	20261128211638: true, 20261129041016: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
-	// plan_tasks and plan_steps: applied as one outside the list, before those tables exist, it
-	// fails on the missing table.
-	20261130141611:        true,
-	20261201022639:        true,
-	20261201022640:        true,
-	20261201070351:        true,
-	20261201223437:        true,
-	20261201223438:        true,
-	migrations.TaskCopies: true,
-	// The branch refusals (20261202160500) write no kind list.
-	20261202160500:         true,
-	20261203030000:         true,
-	migrations.OutboxKinds: true,
+	// plan_tasks and plan_steps. Applied alone before those tables exist, it fails.
+	20261130141611: true,
+	20261201022639: true, 20261201022640: true, designNewsAgentsVersion: true,
+	doneByChecksVersion: true, mergedNewWorkVersion: true,
+	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, branchRefusalsVersion: true,
+	mergedIntoIssueBaseVersion: true, migrations.OutboxKinds: true,
 }
 
-// inThisRelease says whether version is this release's: one thisRelease names, or one above the
-// outbox kinds' migrations.OutboxKinds, for which the list holds no line.
+// inThisRelease includes the migrations above OutboxKinds because the earlier database shapes
+// lack the table that later kind migrations insert into.
 func inThisRelease(version int) bool {
 	return thisRelease[version] || version > migrations.OutboxKinds
 }
@@ -1196,26 +1189,10 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // order. Migrations from 0039 on ship only in binaries that carry 0030, and Migrate applies in
 // ascending order, so none can run before it: 0043 sets the list after every kind it names. On a
 // fresh database the rewrite with the highest version is the last word, so a kind that only a
-// lower one names is refused there: design_changes would be, had its 20261119203047 stood below
-// the role-holders kind's 20261116165926 or the merge forward's 20261119003157, whose lists leave
-// it out, the three state kinds would be, had the state events' 20261126163320 stood below
-// 20261126110259, whose list leaves them out, retro_bound would be, had the run retros'
-// 20261126164240 stood below 20261126163320, and task_branch would be, had the task copies'
-// 20261202072600 stood below the close wait's 20261201223437 or 20261201223438, controller
-// publication's 20261201022639 or the merge holds' removal 20261129041016. step_record,
-// plan_record, conflict_confirm, merge_forward, design_changes, the two basis seeds of
-// 20261122154643 (pending_basis_seed, reparent_seed), the three state kinds of 20261126163320
-// (state_change, state_admission, state_boot), retro_bound of 20261126164240 and
-// project_controller_publish of 20261201022639 are refused too, unless the task copies' list
-// (20261202072600), which runs after each list that names them, preserves them beside its own
-// task_branch, as it preserves the three kinds of the close wait's two migrations, which no lane
-// runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
-// outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437 and above
-// 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
-// The outbox kinds' 20261203030347, above it, puts its list in the table outbox_kinds and replaces
-// the check with a foreign key to that table, which is the schema's check of a row's kind from
-// then on: so that list is the last word on every database, and a kind added after it is one row a
-// later migration inserts into the table.
+// lower one names is refused there. Task copies' 20261202072600 writes the last list, which
+// keeps the state, plan, controller and verifying kinds and adds task_branch. Main's
+// 20261203030347 puts that list in outbox_kinds and replaces the check with a foreign key.
+// This branch adds retention_end as a row; neither migration brings back merge_holds_changed.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

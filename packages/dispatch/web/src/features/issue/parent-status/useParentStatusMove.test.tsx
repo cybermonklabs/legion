@@ -721,6 +721,48 @@ test("writing: answered 409 PARENT_STATUS_CONFLICT with what changed, the questi
   }
 });
 
+test("writing: answered 409 ISSUE_CHANGED midway, the question names the issue and keeps the committed steps", async () => {
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": refuse(fixtureRefusal("issue-changed-midway")),
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  const invalidated = spyOn(surface.client, "invalidateQueries");
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    expect(await within(question()).findByRole("alert")).toHaveTextContent(
+      "ACME-5 changed while Dispatch was making this status change. Review the issue and try again."
+    );
+    const made = within(question()).getByRole("list", { name: "Changes already made" });
+    expect(
+      within(made)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["ACME-6: Done, under ACME-5"]);
+    expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+      ["issue", "ACME-6"],
+      ["issue", "ACME-5"],
+      ["issues"],
+    ]);
+    expect(choice("Move them with it")).toBeDisabled();
+    expect(requests(statusChanges)).toEqual([
+      "dry run of done with no option",
+      "dry run of done with include_children",
+      "dry run of done with unlink_children",
+      "write of done with include_children",
+    ]);
+    await user.click(choice("Cancel"));
+    expect(await ended).toEqual({ kind: "kept" });
+  } finally {
+    invalidated.mockRestore();
+    surface.unmount();
+  }
+});
+
 test("writing: answered another refusal, the question shows it, writes nothing more, and Cancel closes it", async () => {
   const refusal = fixtureRefusal("browser-only");
   const statusChanges = answerBy({

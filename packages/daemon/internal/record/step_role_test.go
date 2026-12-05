@@ -22,14 +22,10 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// An issue reads the running step its task stands at, from its plan rows, with the issue: the
-// plan `implementer checker` at its second step reads checker at step through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike, and RunningAt(step) answers it. An issue held from
-// that step, its task running under the issue's hold, reads it too, held, so RunningAt of the phase
-// its hold left answers checker while RunningAt(held) answers none. An issue with no plan rows of
-// its run reads none at step, and so does one whose rows are of another generation. An issue at
-// implementing whose task stands at the checker's step reads the checker's step too, whatever its
-// phase. An issue at step keeps its slot and is at work.
+// Every issue reader reads its running steps from the plan rows of its own generation. The
+// second step of `implementer checker` reads as checker even when the issue phase differs.
+// Held from step, RunningAt(step) still finds it and RunningAt(held) finds none. Plan rows of
+// another generation do not contribute. An issue at step keeps its slot and is at work.
 //
 // Each write of an issue records in issues.observed_step_role the role of the step it stands at,
 // read from the plan rows as the write finds them: written again after its task moved, as the
@@ -102,16 +98,12 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 				}
 				return issues, nil
 			},
-			"TreeIssues": func() ([]Issue, error) {
-				var issues []Issue
+			"IssuesOf": func() ([]Issue, error) {
+				keys := make([]string, 0, len(want))
 				for key := range want {
-					tree, err := records.TreeIssues(ctx, tx, key)
-					if err != nil {
-						return nil, err
-					}
-					issues = append(issues, tree...)
+					keys = append(keys, key)
 				}
-				return issues, nil
+				return records.IssuesOf(ctx, tx, running.Project, keys)
 			},
 		}
 		for name, read := range reads {
@@ -139,8 +131,8 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); len(got) != 0 {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want none: its task stands at step 2", running.Key, got)
 		}
-		if !KeepsSlot(*read) || !AtWork(*read, TreeGate{}) {
-			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, TreeGate{}))
+		if !KeepsSlot(*read) || !AtWork(*read, true, TreeGate{}) {
+			t.Errorf("an issue at step keeps its slot %t and is at work %t, want both", KeepsSlot(*read), AtWork(*read, true, TreeGate{}))
 		}
 		heldRead, err := records.Issue(ctx, tx, held.Key)
 		must(t, err)

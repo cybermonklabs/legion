@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
@@ -198,24 +197,15 @@ type Options struct {
 	// caller here writes a second copy of it. Nil serves a recorded repository under its own name,
 	// which a test that configures no rename and a daemon with no GitHub Apps both want.
 	Serving func(recorded ghrepo.Repository) ghrepo.Repository
-	// Releaser releases what the runtime holds for a tree whose operator close reserved and
-	// finished its cleanup: the daemon's runtime.
-	Releaser store.TreeReleaser
-	// Trees is the store's durable tree barrier, which the operator routes open a root's tree
-	// through and reserve and finish a closed tree's cleanup through.
+	// Releaser releases what the runtime holds for an issue whose operator close reserved and
+	// finished its cleanup: the daemon's runtime (runtime.Runtime.CleanupIssue).
+	Releaser store.IssueReleaser
+	// Trees is the store's durable lifecycle barrier, which the operator routes open a root's tree
+	// and each issue through, and reserve and finish a closed issue's cleanup through.
 	Trees TreeLifecycles
-	// Experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
-	// of which the operator's spawn draws every tree-unit one for a tree it opens for the first
-	// time (drawExperiments). Every project the loader reads declares the memory experiment, at
-	// mode off where the file writes no `memory` block, and a draw at mode off records the tree
-	// at no variant; the empty list, which draws nothing, is a caller that declared none.
-	// ExperimentSource is the random source a `random` mode is drawn with; nil is
-	// experiment.CryptoSource, and a test pins it. Now is the clock a draw's instant is read
-	// from, and the clock that spaces the state route's warning for a `view` other than exactly
-	// one `observed` (otherViewWarnings); nil is time.Now, and a test pins it.
-	Experiments      []config.Experiment
-	ExperimentSource func(uint64) (uint64, error)
-	Now              func() time.Time
+	// Now is the clock that spaces the state route's warning for a `view` other than exactly one
+	// `observed` (otherViewWarnings); nil is time.Now, and a test pins it.
+	Now func() time.Time
 	// GitHubAPI is GitHub's REST root, which the daemon's own reads of a pull request and its
 	// compares go under; empty, in production, is https://api.github.com, and a
 	// test points it at a stand-in.
@@ -303,37 +293,28 @@ type Options struct {
 	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
 	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
 	GateRegistrationRead func(ctx context.Context, issue string)
-	// AfterSignOffStatusWrite is told of each sign_off once its status write in Dispatch has
-	// landed and before its fact is applied: the issue it signs off, on the route's own context and
-	// goroutine, so the sign-off waits for it to return, and holding the issue's lock
-	// (Options.IssueLocks), so a second sign_off or close_root of the issue and each of its status
-	// rows on this daemon wait for it too. It is a test's seam alone, to act on Dispatch and on
-	// another daemon while Dispatch shows the issue accepted and this daemon does not record it so
-	// yet; nil, the daemon's, tells no one.
+	// CallJudged is told of each call the route judges before the workflow judges it again where
+	// its fact commits (decision 5 of dispatch://INFRA-4730): an architect's call and a worker's
+	// completion, once the route has judged it and before its fact is applied, with the call's
+	// operation and the issues it names, on the route's own context and goroutine, so the call
+	// waits for it to return. A route judged by the ownership rule (judgeOnChain) tells it once
+	// that rule allowed the call; a status call (rerun_child, release_children) once its reads of
+	// Dispatch are made; a completion (handoff_complete) once it passed the route's checks of its
+	// run and its phase entry. It is a test's seam alone, to move a Dispatch chain or stop an
+	// issue between a call's decision and its commit; nil, the daemon's, tells no one.
+	CallJudged func(ctx context.Context, op string, issues []string)
+	// AfterSignOffStatusWrite runs after retro is written and before the acceptance fact commits.
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
-	// AcceptanceRetryWait is how long sign_off and close_root wait before they send their keyed
-	// Dispatch write again under the same key, while Dispatch's answer settles nothing
-	// (dispatch.Unsettled): a key still in flight, whose 409 asks for a second, an outage or a lost
-	// answer. Zero is a second, the daemon's; a test sets less.
-	AcceptanceRetryWait time.Duration
-	// Acceptance judges sign_off and close_root as the workflow records the issue (workflow.Engine),
-	// in a read-only transaction before either route writes its status in Dispatch, so a sign-off
-	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
-	// judges nothing before the write, and the fact's own handlers decide.
-	Acceptance AcceptanceJudge
-	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
-	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
-	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
-	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
-	// serializes this server's acceptances alone.
-	IssueLocks *issuelock.Locks
-	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
-	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
-	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
-	// context and goroutine, so the write waits for it to return. set_status's reading is the
-	// request's own expectedSequence; each architect route's is its own read of the issue in the
-	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
-	// write; nil, the daemon's, tells no one.
+	AcceptanceRetryWait     time.Duration
+	Acceptance              AcceptanceJudge
+	IssueLocks              *issuelock.Locks
+	// StatusWriteRead is told of each status write a route queues for its caller (set_status,
+	// release_children, rerun_child: applyStatusCall) once the route holds the reading it writes
+	// at and before its status call is applied: the route's name and the issue, once for each issue
+	// the call names, on the route's own context and goroutine, so the call waits for it to
+	// return. set_status's reading is the request's own expectedSequence; each architect route's is
+	// its own read of the issue in the request. It is a test's seam alone, to act on Dispatch
+	// between a route's reading and the queued write; nil, the daemon's, tells no one.
 	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
@@ -346,16 +327,17 @@ type Options struct {
 	P0BoundConfigured *int
 }
 
-// TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
-// an operator root opens its tree's lifecycle before its claim is stored, and the tree's close
-// reserves the tree's cleanup, then finishes it once every claim of the tree has retired. The
-// open's created runs in the open's own transaction where it created the tree's row, and is where
-// the tree's experiments are drawn (store.Store.OpenOperatorTreeLifecycle).
+// TreeLifecycles is the store's durable lifecycle barrier (store.Store) as the operator routes use
+// it: an operator root opens its tree's lifecycle before its claim is stored, and a spawn of an
+// issue the workflow does not hold opens its issue's own lifecycle under the operator's authority,
+// which each claim of the issue binds. A close of what the operator holds reserves the cleanup of
+// each issue it closes, then finishes each once every claim of that issue has retired, by the
+// issue's own identity (R17 of dispatch://INFRA-3320): nothing of a tree is deleted whole.
 type TreeLifecycles interface {
-	OpenOperatorTreeLifecycle(ctx context.Context, project, tree string,
-		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
-	ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
-	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
+	OpenTreeLifecycle(ctx context.Context, project, tree string, authority treelifecycle.Authority) (treelifecycle.Lifecycle, error)
+	OpenIssueLifecycle(ctx context.Context, project, issue string, authority treelifecycle.Authority) (treelifecycle.Lifecycle, error)
+	ReserveOperatorIssueCleanup(ctx context.Context, project, issue string) (treelifecycle.Lifecycle, bool, error)
+	CleanupReservedIssue(ctx context.Context, project, issue string, epoch uint64, releaser store.IssueReleaser) error
 }
 
 // ReleaseRecordStore is the store's idle-release records (store.Store) as the claim route reads
@@ -438,22 +420,18 @@ type server struct {
 	serving   func(recorded ghrepo.Repository) ghrepo.Repository
 	githubAPI string
 	grants    *credential.Grants
-	releaser  store.TreeReleaser
+	releaser  store.IssueReleaser
 	trees     TreeLifecycles
-	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
-	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
-	// (drawExperiments).
-	experiments []config.Experiment
-	source      func(uint64) (uint64, error)
-	now         func() time.Time
-	pool        *store.Pool
-	handlers    []intake.Handler
-	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread      func(resolved string) bool
-	await       func(repo, tree, child, parent string) bool
-	records     record.Store
-	dispatch    dispatch.Client
-	claimReady  func(c supervise.Claim)
+	// now is Options.Now.
+	now        func() time.Time
+	pool       *store.Pool
+	handlers   []intake.Handler
+	prepare    func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread     func(resolved string) bool
+	await      func(repo, tree, child, parent string) bool
+	records    record.Store
+	dispatch   dispatch.Client
+	claimReady func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted func(issue, task string)
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
@@ -469,6 +447,7 @@ type server struct {
 	gateRead        func(ctx context.Context, issue string)
 	signOffWritten  func(ctx context.Context, issue string)
 	statusWriteRead func(ctx context.Context, route, issue string)
+	callJudged      func(ctx context.Context, op string, issues []string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
@@ -550,8 +529,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		githubAPI:           opts.GitHubAPI,
 		releaser:            opts.Releaser,
 		trees:               opts.Trees,
-		experiments:         opts.Experiments,
-		source:              opts.ExperimentSource,
 		now:                 opts.Now,
 		grants:              opts.Grants,
 		pool:                opts.Pool,
@@ -569,6 +546,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		releaseRecordStore:  opts.ReleaseRecords,
 		claimActivity:       opts.ClaimActivity,
 		gateRead:            opts.GateRegistrationRead,
+		callJudged:          opts.CallJudged,
 		signOffWritten:      opts.AfterSignOffStatusWrite,
 		statusWriteRead:     opts.StatusWriteRead,
 		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
@@ -587,9 +565,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if s.stateBound == 0 {
 		s.stateBound = stateReadBound
-	}
-	if s.source == nil {
-		s.source = experiment.CryptoSource
 	}
 	if s.now == nil {
 		s.now = time.Now

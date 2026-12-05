@@ -226,19 +226,25 @@ func handoffEngine() *workflow.Engine {
 }
 
 // seedIssueAt records key as a root at the given phase, on acme/widgets, which is where the handoff
-// route reads the phase a completion finishes.
+// route reads the phase a completion finishes, with its row of the copy of Dispatch's issues.
 func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names.
+// seedIssueOn records key as a root at the given phase on repo, the repository its record names,
+// and writes its row of the copy of Dispatch's issues, with no parent: the daemon reads who acts
+// on an issue from the Dispatch chain (R15 of dispatch://INFRA-3320), so a root with no copy row
+// stands on an unknown chain.
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		if err := record.NewStore().PutIssue(context.Background(), tx, record.Issue{
 			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
-		})
+		}); err != nil {
+			return err
+		}
+		return seedCopy(tx, key, "", "in_progress")
 	})
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", key, at, err)
@@ -1304,8 +1310,8 @@ func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
 	}
 }
 
-// A second production check of the same issue — a rerun's, after the first closed (a child set
-// back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
+// A second production check of the same issue — a rerun's, after the first closed (a done child or
+// root set back to todo opens a new run) and its merge opened another — counts its looks
 // from one again, so its implementer's report on look 1 is a new fact, not the first check's
 // report of the same look and verdict: the event a report is recorded under must tell the two
 // checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The
@@ -1546,35 +1552,6 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented again", Commit: "ccddee", HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}), http.StatusForbidden, "GRANT_REVOKED")
 	if got := facts.recorded(); len(got) != 1 {
 		t.Fatalf("handoff facts = %#v, want only the completion made before the claim was replaced", got)
-	}
-}
-
-// A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
-// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
-// completion there belongs to the new generation, so the key names the tree's run and the
-// completion is applied rather than answered already received.
-func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
-	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
-	seedTree(t, h, "LEGION-208", "LEGION-209")
-	// A worker's task carries its issue's run, and a claim serving no run is refused before the
-	// workflow sees the completion, so the tree is at a run of its own.
-	for _, key := range []string{"LEGION-208", "LEGION-209"} {
-		setIssue(t, h, key, func(issue *record.Issue) { issue.Generation = 1 })
-	}
-	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
-	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", HandoffID: planner.writeHandoff("plan", 1), HandoffVersion: 1}
-	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
-
-	facts.mu.Lock()
-	facts.refusal = nil
-	facts.mu.Unlock()
-	readmitRoot(t, h, "LEGION-208")
-	request.GrantID = planner.grant(t)
-	completion(t, h.complete(request))
-	if got := facts.recorded(); len(got) != 2 {
-		t.Fatalf("handoff facts = %#v, want the refused completion and the new generation's", got)
 	}
 }
 

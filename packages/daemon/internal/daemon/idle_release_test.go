@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -249,8 +250,9 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 
 // newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
 // implementing phase's task unless the issue waits on its children, as newIdleRigIn's does, with
-// each of above recorded before it: where issue is a child, its tree's root. The rig admits
-// issue's tree as admission admits one (outboxTreeStore).
+// each of above recorded before it: where issue is a child, the root above it on the Dispatch
+// chain. The rig admits the tree issue's record stores and issue's own lifecycle as admission
+// opens them (outboxTreeStore, openIssue): every issue has a lifecycle of its own.
 func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -261,6 +263,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Tree)
+	openIssue(t, st, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
 	// The store of a daemon with a workflow, which an idle release needs: its claim writes queue
 	// the role-holder publication (store.PublishRoleHolders), so the seeded idle implementer
 	// leaves one queued row of that kind before any release is decided, and a test reads what a
@@ -286,8 +289,10 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	rt.sandboxName = sandbox.SandboxName(token)
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
+	// The claim is bound as admission binds one: to its tree's epoch and to its issue's, both the
+	// epoch one outboxTreeStore opened (store.Store.AdmitClaim).
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
+		Role: claim.RoleImplementer, TreeEpoch: 1, IssueEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
 	waits := issue.Phase == phase.AwaitingChildren
@@ -335,7 +340,8 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of
 	// the rule for a pod no claim owns reads issues.project (dispatchProject), everything else
-	// reads the claims' (projectID).
+	// reads the claims' (projectID). A release's rows are fenced by the issue's record
+	// (record.NewFencedRow), read through records.
 	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
 		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
 	// The repository hold reads what the daemon's own attach wires it to read

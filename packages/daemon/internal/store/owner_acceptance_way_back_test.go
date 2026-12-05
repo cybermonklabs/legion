@@ -103,14 +103,18 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 		if err != nil {
 			t.Fatalf("the token of %s's architect: %v", key, err)
 		}
+		// Each row names the run and the phase entry of its issue it is queued for (record.Fence), as
+		// this release queues every notice and every supervise row.
 		return []queued{
-			{name: "an owner-step", deletes: true, payload: record.Notice{Kind: record.OwnerStepNotice, Role: "acceptance",
+			{name: "an owner-step", deletes: true, payload: record.Fenced(record.Notice{Kind: record.OwnerStepNotice, Role: "acceptance",
 				Phase: phase.Accepting, Reason: "Continue root. Issue: " + key + ". Phase: accepting.",
-				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}},
-			{name: "a task-stopped notice", payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
-				StoppedBy: token, Reason: "task a of " + key + " was stopped by its owner"}},
-			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}, record.FirstFence)},
+			{name: "a task-stopped notice", payload: record.Fenced(record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+				StoppedBy: token, Reason: "task a of " + key + " was stopped by its owner"}, record.FirstFence)},
+			{name: "a phase-finished notice", payload: record.Fenced(record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer,
+				Phase: phase.Reviewing}, record.FirstFence)},
+			{name: "a suspend", payload: record.Fenced(record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1},
+				record.FirstFence)},
 		}
 	}
 	scoped := ownerDoesAStepWayBack(t)

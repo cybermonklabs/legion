@@ -406,7 +406,7 @@ func TestTheMoveWritesInProgressOverAnotherStatus(t *testing.T) {
 	cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerTesterPassed, phase.Reviewing,
 		record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "")
 
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}; !slices.Equal(statusWrites(t, pool, cwParent), want) {
+	if want := []record.StatusWrite{countedStatusWrite("in_progress", "testing")}; !slices.Equal(statusWrites(t, pool, cwParent), want) {
 		t.Fatalf("status writes = %+v, want %+v", statusWrites(t, pool, cwParent), want)
 	}
 }
@@ -458,7 +458,7 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return cwAt },
 		Hooks: []Hook{{Name: "back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the failing check first."}},
 	}, nil)
@@ -631,11 +631,11 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 		{name: "the architect's retry", at: phase.Held, change: heldFrom(phase.Testing),
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
 			start: phase.Testing, reason: "the runner is back",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
+			status: []record.StatusWrite{countedStatusWrite("in_progress", "testing")}},
 		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
 			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
 			start: phase.Reviewing, reason: "the operator retried this phase's worker",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
+			status: []record.StatusWrite{countedStatusWrite("in_progress", "needs_review")}},
 		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
 			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 				Title: "parent", Rank: "U", HandedOver: true},
@@ -907,7 +907,7 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 		want  []record.StatusWrite
 	}{
 		{name: "the parent waits over another task's held start", waits: true, at: phase.AwaitingChildren},
-		{name: "the twin: no child", at: phase.Testing, want: []record.StatusWrite{record.OrdinaryStatusWrite("testing", "in_progress", "")}},
+		{name: "the twin: no child", at: phase.Testing, want: []record.StatusWrite{countedStatusWrite("testing", "in_progress")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

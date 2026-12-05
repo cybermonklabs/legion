@@ -156,7 +156,8 @@ func TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 		drop      func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error
 	}{
 		{name: "the taken close drops it", key: "LEGION-804", drop: func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
-			return records.DropStatusWrites(ctx, tx, row.Issue)
+			_, err := records.DropStatusWrites(ctx, tx, row.Issue)
+			return err
 		}},
 		{name: "the route deletes it once nothing is left to undo", key: "LEGION-805", drop: func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 			return records.DropOutboxRows(ctx, tx, []int64{row.ID})
@@ -284,19 +285,19 @@ func TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission(t *testing.T) {
 		}
 		got := recordOf(t, pool, record.NewStore(), "LEGION-1")
 		if !daemonWrote {
-			if record.InWorkflow(got) {
+			if record.InLegionsWork(got) {
 				t.Fatalf("after a person's done, LEGION-1 = phase %s status %s, want it out of the workflow", got.Phase, got.Status)
 			}
 			continue
 		}
-		if !record.InWorkflow(got) || got.Status != "in_progress" || got.DispatchStatus != "done" || got.LastDispatchSeq != 2 {
+		if !record.InLegionsWork(got) || got.Status != "in_progress" || got.DispatchStatus != "done" || got.LastDispatchSeq != 2 {
 			t.Fatalf("after the close's own done event, LEGION-1 = phase %s status %s, Dispatch %s at %d; want it in the workflow at in_progress with done observed at 2",
 				got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq)
 		}
-		if result, err := intake.ApplyFact(ctx, pool, "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot"}, w.handlers...); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, pool, "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot", Written: 2}, w.handlers...); err != nil || result.Refusal != nil {
 			t.Fatalf("the close = %+v, %v; want it taken", result.Refusal, err)
 		}
-		if got := recordOf(t, pool, record.NewStore(), "LEGION-1"); record.InWorkflow(got) {
+		if got := recordOf(t, pool, record.NewStore(), "LEGION-1"); record.InLegionsWork(got) {
 			t.Fatalf("after the close's fact, LEGION-1 = phase %s status %s, want it out of the workflow", got.Phase, got.Status)
 		}
 	}

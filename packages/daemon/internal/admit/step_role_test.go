@@ -79,7 +79,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {
 		pool := migratedPool(t)
 		const root, key = "LEGION-740", "LEGION-741"
-		seedTreeAndMember(t, pool, root, key, phase.Step, 1, false)
+		seedTreeAndMember(t, pool, root, key, phase.Step, 1)
 		takeSlot(t, pool, key)
 		runAtCheckerStep(t, pool, key, 1)
 		project, err := claim.ProjectToken(testProject)

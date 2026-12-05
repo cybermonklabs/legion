@@ -228,7 +228,8 @@ type earlierReleaseRig struct {
 // resumed in the sessions the earlier daemon recorded.
 func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
 	st, dsn, version := storeOfTheEarlierRelease(t)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
@@ -242,7 +243,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
+	r := &earlierReleaseRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
 		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, migrationVersion: version}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)

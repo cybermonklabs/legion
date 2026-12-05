@@ -88,7 +88,7 @@ func newAcceptanceHarnessOn(t *testing.T, judge AcceptanceJudge, written func(co
 // newest Dispatch event the record has taken (DispatchStatus, LastDispatchSeq).
 func recordSaw(t *testing.T, h *harness, key, own, shown string, seq int64) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(t.Context(), "update issues set status = $2, dispatch_status = $3, last_dispatch_seq = $4 where key = $1",
+	if _, err := h.store.Pool().Exec(t.Context(), "update issues set status = $2, dispatch_status = $3, last_dispatch_seq = $4, generation = greatest(generation, 1) where key = $1",
 		key, own, shown, seq); err != nil {
 		t.Fatalf("set what the record of %s saw: %v", key, err)
 	}
@@ -151,7 +151,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if want := []string{"LEGION-208 retro with "}; !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the seam saw %q, want Dispatch at retro and no fact applied yet: %q", seen, want)
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token}) {
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: 1, Written: 8}) {
 		t.Fatalf("facts = %#v, want the sign-off", got)
 	}
 
@@ -317,7 +317,7 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
 		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project",
-			Issues: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
+			ForeignChildren: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
@@ -458,8 +458,8 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
-	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, generation = 1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
-		string(phase.Accepting)); err != nil {
+	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, project = $2, generation = 1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
+		string(phase.Accepting), testDispatchProject); err != nil {
 		t.Fatalf("put LEGION-208 in accepting: %v", err)
 	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -521,8 +521,11 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
 		parent := "LEGION-208"
 		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := seedCopy(tx, "LEGION-209", parent, "in_progress"); err != nil {
+				return err
+			}
 			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Planning, Status: "in_progress"})
+				Project: testDispatchProject, Title: "LEGION-209", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
 		}); err != nil {
 			t.Fatalf("record LEGION-209 beneath LEGION-208: %v", err)
 		}

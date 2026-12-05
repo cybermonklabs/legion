@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -50,12 +49,11 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// The holder of a member's phase is named from the member's record (record.NewsClaims.Member). A caller
-// that read none of the tree's issues hands none over (record.NewNewsClaims), and a member is then read
-// from the record with the rest of the tree, so the tester's claim is named for a member in
-// testing, and that claim is told by a task now. Without that read the member would be the zero
-// issue, in no phase, which names no holder and reads as told at its next start. A key the record
-// holds no issue of in the tree is an error, never a member told at its next start.
+// The holder of a member's phase is named from the member's record as the caller's reading of the
+// Dispatch chains holds it (newsClaims.member), so the tester's claim is named for a member in
+// testing, and that claim is told by a task now. Without that record the member would be the zero
+// issue, in no phase, which names no holder and reads as told at its next start. A key the reading
+// holds no record of is an error, never a member told at its next start.
 func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -66,8 +64,11 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 
 	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
-		var err error
-		holders, err = record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, nil), []record.ToldKey{child})
+		chains, err := record.ReadChains(r.ctx, tx, r.records, "LEGION", []string{reconcileRoot})
+		if err != nil {
+			return err
+		}
+		holders, err = record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, chains), []record.ToldKey{child})
 		return err
 	})
 	holder, held := holders[child]
@@ -81,7 +82,11 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 
 	const unknown = "LEGION-699"
 	err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(root, nil),
+		chains, err := record.ReadChains(ctx, tx, r.records, "LEGION", []string{reconcileRoot})
+		if err != nil {
+			return err
+		}
+		_, err = record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(root, chains),
 			[]record.ToldKey{{Issue: unknown, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}})
 		return err
 	})
@@ -90,11 +95,10 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	}
 }
 
-// The owner walk of a member in accepting reads every issue of the tree (record.NewsClaims' owner walk),
-// since a caller hands over the facts it read of the tree, whole, or nothing (record.NewNewsClaims). So a
-// member in accepting whose parent's own architect holds its role is held by that architect, never
-// by the root's, whether the walk reads the tree itself, asked first with nothing handed over, or
-// reads the facts its caller handed over.
+// The owner walk of a member in accepting runs over the Dispatch chain (newsClaims.owningIssue,
+// record.OwningIssue), whatever issue the caller's reading started from. So a member in accepting
+// whose parent's own architect holds its role is held by that architect, never by the root's,
+// whether the reading started from the gate root or from the member itself.
 func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -104,25 +108,20 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
 	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
 
-	for _, handed := range []bool{false, true} {
+	for _, from := range []string{reconcileRoot, reconcileGrandchild} {
 		var holder record.NewsHolder
 		var held bool
 		r.inTx(func(tx pgx.Tx) error {
-			var facts *record.NewsFacts
-			if handed {
-				read, err := record.TreeNewsFacts(r.ctx, r.records, tx, config.DesignGateRootIssues.Steps(), reconcileRoot)
-				if err != nil {
-					return err
-				}
-				facts = &read
+			chains, err := record.ReadChains(r.ctx, tx, r.records, "LEGION", []string{from})
+			if err != nil {
+				return err
 			}
-			var err error
-			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
+			holder, held, err = record.NewNewsClaims(root, chains).HolderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
 		if !held || holder.Token != own || holder.Issue.Key != reconcileChild || holder.Role != claim.RoleArchitect {
-			t.Fatalf("the holder of %s in accepting, the facts handed over %t = %+v (held %t), want its parent's architect %s",
-				reconcileGrandchild, handed, holder, held, own)
+			t.Fatalf("the holder of %s in accepting, the chains read from %s = %+v (held %t), want its parent's architect %s",
+				reconcileGrandchild, from, holder, held, own)
 		}
 	}
 }
@@ -141,11 +140,8 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
-		root, err := r.records.Issue(r.ctx, tx, reconcileRoot)
-		if err != nil {
-			return err
-		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+		var err error
+		drafts, err = r.treeMembers(tx)
 		return err
 	})
 	for _, draft := range drafts {

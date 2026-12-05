@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,51 +21,138 @@ import (
 // because every handler decides inside the fact's transaction and performs no I/O; the mirror
 // handler writes the rows there, ahead of the two handlers that judge from them. So a blocker
 // whose closing event the daemon never consumed is caught within one wake interval instead of
-// standing until the next boot's listing. The turn then queues a seed for each step resting on an
-// issue of another project (queueBasisSeedsOfOtherProjects), whose events the daemon never hears.
+// standing until the next boot's listing. The tick also lists each parent's children in every
+// project and queues a seed for each step resting on an issue of another project.
+//
+// Foreign reads are logged after the fact so the line records what the copy took from Dispatch.
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	fact := intake.ControllerTick{Observed: w.observeWaitedOn(ctx)}
-	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
+	observed, foreign := w.observeWaitedOn(ctx)
+	fact := intake.ControllerTick{Observed: observed}
+	result, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...)
+	if err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
+	}
+	for _, read := range foreign {
+		w.logForeignRead(read, err == nil, slices.Contains(result.CopyChanged, read.key))
 	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
 }
 
+// foreignRead is one turn's read of a key of another project and what the turn knew of the key
+// before it, for the one line the turn writes of that read (logForeignRead).
+type foreignRead struct {
+	key string
+	// waiting is the issues of this project that wait on key, sorted, as the judgement waitedOn
+	// reads names them (blockers.Blocked); empty for a key the turn reads for another reason.
+	waiting []string
+	// copied is the copy's row of key before the turn, nil where the copy held none.
+	copied *record.DispatchIssueRow
+	// reading is what Dispatch served, where err is nil; err is why the read failed (readBlocker).
+	reading intake.IssueStatus
+	err     error
+}
+
+// logForeignRead writes, at info, the one line of a turn's read of a key of another project, once
+// the tick carrying the reading is applied (written) or its apply failed: the key, the issues
+// waiting on it, what Dispatch served (the reading's status and sequence, the issue's own
+// last_seq) or why the read failed, and copy, what the copy did with the reading as the mirror
+// reported it (changed, intake.Result.CopyChanged): applied where the reading changed the copy's
+// row, kept where it changed nothing of it, read failed, or not written where the apply failed.
+// With kept and read failed the line names the row the copy held before the turn, left out where
+// it held no row.
+func (w *workflowRuntime) logForeignRead(read foreignRead, written, changed bool) {
+	attrs := []any{"blocker", read.key, "waiting", read.waiting}
+	if read.err != nil {
+		attrs = append(attrs, "error", read.err, "copy", "read failed")
+		if read.copied != nil {
+			attrs = append(attrs, "copy_status", read.copied.Status, "copy_seq", read.copied.Seq)
+		}
+	} else {
+		attrs = append(attrs, "served_status", read.reading.Status, "served_seq", read.reading.Seq)
+		switch {
+		case !written:
+			attrs = append(attrs, "copy", "not written")
+		case !changed:
+			attrs = append(attrs, "copy", "kept")
+			if read.copied != nil {
+				attrs = append(attrs, "copy_status", read.copied.Status, "copy_seq", read.copied.Seq)
+			}
+		default:
+			attrs = append(attrs, "copy", "applied")
+		}
+	}
+	w.log.Info("the controller tick re-read a blocker of another project", attrs...)
+}
+
 // observeWaitedOn is what Dispatch says now about the issues this daemon is holding something
-// back for, and about the children of every issue whose phases have started or whose first phase
-// waits on its children. It is empty on a turn where nothing waits and no such issue stands —
-// nothing read from Dispatch at all — and empty is the tick exactly as it has always been.
+// back for and about the children of parents in Legion's work. The returned foreign reads
+// carry the details the tick logs after it applies the fact.
 //
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
-func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueStatus {
-	keys, parents, err := w.waitedOn(ctx)
+func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueStatus, []foreignRead) {
+	waiting, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
-		return nil
+		return nil, nil
 	}
-	if len(keys) == 0 && len(parents) == 0 {
-		return nil
+	if len(waiting.keys) == 0 && len(waiting.parents) == 0 {
+		return nil, nil
 	}
-	return w.readObserved(ctx, keys, parents)
+	return w.readObserved(ctx, waiting)
 }
 
-// waitedOn is the distinct keys of everything this daemon holds something back for, in one short
-// read-only transaction: blockers.WaitedOn's selection of the keys and of the parents whose
-// Dispatch children the turn reads, among them every issue whose own first phase the
-// children-first rule can hold (record.ChildrenFirstCandidates). It judges under the daemon's own
-// rule, and the clock it hands over decides nothing there; it is the runtime's own (clockNow), the
-// one every other judgement of this runtime reads.
-func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, error) {
-	var keys, parents []string
+type waitingSet struct {
+	keys, parents []string
+	foreign       map[string]foreignRead
+}
+
+// waitedOn reads the admission judgement and the foreign blocker log's context in one transaction.
+func (w *workflowRuntime) waitedOn(ctx context.Context) (waitingSet, error) {
+	var waiting waitingSet
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		keys, parents, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
+		keys, parents, blocked, err := blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps)
+		if err != nil {
+			return err
+		}
+		waiting.keys, waiting.parents = keys, parents
+		waiting.foreign, err = w.foreignReads(ctx, tx, keys, blocked)
 		return err
 	})
-	return keys, parents, err
+	return waiting, err
+}
+
+// foreignReads records which issues wait on each foreign key and what the copy held before the tick.
+func (w *workflowRuntime) foreignReads(ctx context.Context, tx pgx.Tx, keys []string, blocked []record.BlockedIssue) (map[string]foreignRead, error) {
+	foreignKeys := blockers.ForeignKeys(w.dispatchProject, keys)
+	if len(foreignKeys) == 0 {
+		return nil, nil
+	}
+	reads := make(map[string]foreignRead, len(foreignKeys))
+	for _, key := range foreignKeys {
+		reads[key] = foreignRead{key: key, waiting: []string{}}
+	}
+	for _, wait := range blocked {
+		for _, blocker := range wait.BlockedBy {
+			if read, named := reads[blocker]; named {
+				read.waiting = append(read.waiting, wait.Issue)
+				reads[blocker] = read
+			}
+		}
+	}
+	rows, err := w.records.DispatchIssuesOf(ctx, tx, foreignKeys)
+	if err != nil {
+		return nil, fmt.Errorf("read the copy's rows of the keys of other projects: %w", err)
+	}
+	for _, row := range rows {
+		if read, asked := reads[row.Key]; asked {
+			read.copied = &row
+			reads[row.Key] = read
+		}
+	}
+	return reads, nil
 }
 
 // readObserved is Dispatch's answer for keys and for the children of parents, in every project:
@@ -84,17 +173,17 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 // A list that fails is logged, one warning for each parent it names, and leaves out what it would
 // have read: the rest of the turn goes on, and the row of a child left out keeps the last thing
 // Dispatch said about it.
-func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []string) []intake.IssueStatus {
-	observed := w.readWaited(ctx, keys, parents)
-	if len(parents) == 0 {
-		return observed
+func (w *workflowRuntime) readObserved(ctx context.Context, waiting waitingSet) ([]intake.IssueStatus, []foreignRead) {
+	observed, reads := w.readWaited(ctx, waiting)
+	if len(waiting.parents) == 0 {
+		return observed, reads
 	}
 	read := make(map[string]struct{}, len(observed))
 	for _, status := range observed {
 		read[status.Key] = struct{}{}
 	}
 	var listed []dispatch.IssueSummary
-	for _, parent := range parents {
+	for _, parent := range waiting.parents {
 		children, err := w.dispatch.ListChildren(ctx, parent)
 		if err != nil {
 			w.log.Warn("the controller tick's read of an issue's children in every project failed", "parent", parent, "error", err)
@@ -113,11 +202,13 @@ func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []stri
 		if _, held := closed[child.Key]; held {
 			continue
 		}
-		if status, ok := w.readBlocker(ctx, child.Key); ok {
+		status, err := w.readBlocker(ctx, child.Key)
+		reads = append(reads, foreignRead{key: child.Key, waiting: []string{}, reading: status, err: err})
+		if err == nil {
 			observed = append(observed, status)
 		}
 	}
-	return observed
+	return observed, reads
 }
 
 // closedInMirror is each of listed that the list shows closed, done or in icebox, under the same
@@ -187,92 +278,119 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // most one interval after it, and a link to a foreign issue already done counts as unfinished
 // until that turn too (blockers.Unfinished). The cost is one request per
 // foreign key, sequential, on the wake path and outside the tick's transaction: it is zero for a
-// project waiting on its own issues alone, and begins with the first foreign link.
+// project waiting on its own issues alone, and begins with the first foreign link. So each read
+// of a foreign key leaves one line at info, failed or not (logForeignRead): no event of such a key
+// reaches the daemon, so that line is the one record of the read, of what Dispatch served and of
+// what the copy did with it. A key of this project has its events besides, and its read logs only
+// where it fails.
 //
-// A key whose read fails is logged and left out, and so is one Dispatch no longer serves, which
-// is no error at all: the rest of the turn goes on with what was read, and the row of a key left
-// out keeps the last thing Dispatch said about it. A listing that fails is logged and leaves out
-// what it would have read: above the bound the turn goes on with nothing read, and where a parent
-// stands it leaves out the children of parents, and the turn reads this project's keys one at a
-// time instead, as it reads them where no parent stands.
-func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string) []intake.IssueStatus {
-	listProject, all, single := blockers.ReadPlan(w.dispatchProject, keys, parents)
-	if all {
-		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
-		if err != nil {
-			w.log.Warn("the controller tick's re-read of the project's issues failed", "blockers", len(keys), "error", err)
-			return nil
+// A key whose read fails is left out, and so is one Dispatch no longer serves, which is no error
+// at all: the rest of the turn goes on with what was read, and the row of a key left out keeps
+// the last thing Dispatch said about it. Such a read of a key of this project is logged here
+// (logBlockerFailure); every read of a key of another project, one of foreign (waitedOn), is
+// returned instead, failed or not, in the order the turn made them, for its line. A listing that
+// fails is logged and leaves out what it would have read: above the bound the turn goes on with
+// nothing read, and where a parent stands it leaves out the children of parents, and the turn
+// reads this project's keys one at a time instead, as it reads them where no parent stands.
+func (w *workflowRuntime) readWaited(ctx context.Context, waiting waitingSet) ([]intake.IssueStatus, []foreignRead) {
+	var observed []intake.IssueStatus
+	var reads []foreignRead
+	// readSingly is one key read alone (readBlocker): Dispatch's answer joins observed, the read of
+	// a key of another project joins reads with the answer or the failure, and a failed read of a
+	// key of this project is logged.
+	readSingly := func(key string) {
+		status, err := w.readBlocker(ctx, key)
+		if read, other := waiting.foreign[key]; other {
+			read.reading, read.err = status, err
+			reads = append(reads, read)
+		} else if err != nil {
+			w.logBlockerFailure(key, err)
 		}
-		observed := make([]intake.IssueStatus, 0, len(summaries)+len(single))
-		for _, summary := range summaries {
-			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
-		}
-		return w.readSingly(ctx, observed, single)
-	}
-	observed := w.readSingly(ctx, make([]intake.IssueStatus, 0, len(keys)), single)
-	if !listProject {
-		return observed
-	}
-	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
-	if err != nil {
-		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(parents), "error", err)
-		var own []string
-		for _, key := range keys {
-			if blockers.OwnKey(w.dispatchProject, key) {
-				own = append(own, key)
-			}
-		}
-		return w.readSingly(ctx, observed, own)
-	}
-	for _, summary := range summaries {
-		if blockers.Taken(w.dispatchProject, summary, keys, parents) {
-			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
-		}
-	}
-	return observed
-}
-
-// readSingly is observed with the answer of each of keys read one at a time (readBlocker) after
-// it, a key whose read fails or that Dispatch no longer serves left out.
-func (w *workflowRuntime) readSingly(ctx context.Context, observed []intake.IssueStatus, keys []string) []intake.IssueStatus {
-	for _, key := range keys {
-		if status, read := w.readBlocker(ctx, key); read {
+		if err == nil {
 			observed = append(observed, status)
 		}
 	}
-	return observed
+	list, all, single := blockers.ReadPlan(w.dispatchProject, waiting.keys, waiting.parents)
+	if all {
+		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+		if err != nil {
+			w.log.Warn("the controller tick's re-read of the project's issues failed", "blockers", len(waiting.keys), "error", err)
+			return nil, nil
+		}
+		observed = make([]intake.IssueStatus, 0, len(summaries)+len(single))
+		for _, summary := range summaries {
+			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
+		}
+		for _, key := range single {
+			readSingly(key)
+		}
+		return observed, reads
+	}
+	for _, key := range single {
+		readSingly(key)
+	}
+	if !list {
+		return observed, reads
+	}
+	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	if err != nil {
+		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(waiting.parents), "error", err)
+		for _, key := range waiting.keys {
+			if blockers.OwnKey(w.dispatchProject, key) {
+				readSingly(key)
+			}
+		}
+		return observed, reads
+	}
+	for _, summary := range summaries {
+		if blockers.Taken(w.dispatchProject, summary, waiting.keys, waiting.parents) {
+			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
+		}
+	}
+	return observed, reads
 }
 
-// readBlocker is one key read singly, and whether Dispatch answered for it. The observation
-// carries all five values the copy holds of an issue — its status, its parent, its blockers, its
-// labels and its rank — and the project Dispatch names on the issue, the one read that answers
-// it, so the row of a blocker outside this project is that project's rather than this daemon's
-// (blockers.Mirror.put).
+// readBlocker is one key read singly: Dispatch's answer for it, or why there is none. The
+// observation carries all five values the copy holds of an issue — its status, its parent, its
+// blockers, its labels and its rank — and the project Dispatch names on the issue, the one read
+// that answers it, so the row of a blocker outside this project is that project's rather than this
+// daemon's (blockers.Mirror.put).
 //
-// An answer that names no project at all is left out as a failed read is, and logged the same
-// way: its row would be written under the empty project, which drops it out of every project's
-// read, and leaving it out keeps the row as the last answer that named one left it. The key's
-// own prefix decides which keys the turn reads singly (blockers.ReadPlan, blockers.OwnKey); the
-// project a mirror row carries is the one this read saw on the issue.
-func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, bool) {
+// Why there is none is the request's error, which for a key Dispatch no longer serves says so and
+// still answers dispatch.Missing, or errNoProject for an answer that names no project at all: its
+// row would be written under the empty project, which drops it out of every project's read, and
+// leaving it out as a failed read is keeps the row as the last answer that named one left it. The
+// caller logs the reason (logBlockerFailure, logForeignRead). The key's own prefix decides which
+// keys the turn reads singly (blockers.ReadPlan and blockers.OwnKey); the project a mirror row carries is the one this
+// read saw on the issue.
+func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, error) {
 	issue, err := w.dispatch.IssueRow(ctx, key)
+	if dispatch.Missing(err) {
+		return intake.IssueStatus{}, fmt.Errorf("Dispatch no longer serves it: %w", err)
+	}
 	if err != nil {
-		if dispatch.Missing(err) {
-			w.log.Info("the controller tick re-read a blocker Dispatch no longer serves", "issue", key)
-			return intake.IssueStatus{}, false
-		}
-		w.log.Warn("the controller tick's re-read of a blocker failed", "issue", key, "error", err)
-		return intake.IssueStatus{}, false
+		return intake.IssueStatus{}, err
 	}
-	parent := ""
-	if issue.Parent != nil {
-		parent = *issue.Parent
+	reading, ok := intake.ReadingOf(key, issue)
+	if !ok {
+		return intake.IssueStatus{}, errNoProject
 	}
-	if issue.Project == "" {
+	return reading, nil
+}
+
+// errNoProject is readBlocker's reason for an answer that names no project.
+var errNoProject = errors.New("Dispatch's answer names no project")
+
+// logBlockerFailure logs a failed read of a key of this project: a key Dispatch no longer serves
+// at info, since that is no error at all, and a failed request or an answer that names no project
+// as a warning.
+func (w *workflowRuntime) logBlockerFailure(key string, err error) {
+	switch {
+	case dispatch.Missing(err):
+		w.log.Info("the controller tick re-read a blocker Dispatch no longer serves", "issue", key)
+	case errors.Is(err, errNoProject):
 		w.log.Warn("the controller tick re-read a blocker whose answer names no project", "issue", key)
-		return intake.IssueStatus{}, false
+	default:
+		w.log.Warn("the controller tick's re-read of a blocker failed", "issue", key, "error", err)
 	}
-	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Blockers: issue.BlockedBy,
-		Seq: issue.LastSeq, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
-		Labels: issue.Labels, Rank: issue.Rank}, true
 }

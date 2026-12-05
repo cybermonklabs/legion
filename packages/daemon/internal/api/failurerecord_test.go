@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -19,14 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
 	// failureHeldIssue is the held root whose implementer failed and whose tree still runs, and
-	// failureLingeringIssue the held root of a tree that lingers, whose implementer an operator
-	// retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
+	// failureLingeringIssue a held root whose implementer an operator retired after it failed,
+	// served with no hold reason. The two part on `holdReason` and agree on `heldFrom`.
 	failureHeldIssue      = "LEGION-220"
 	failureLingeringIssue = "LEGION-221"
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
@@ -99,10 +103,10 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 	return SettingsOf(cfg)
 }
 
-// failureRecordState is the state internal/projection builds from those two claims and their two
-// held issues: the running tree's root carries both the reason and the phase it is held from, and
-// the lingering tree's root carries the phase alone, which is R4's deliberate difference
-// (internal/projection's own row holds the producer to it).
+// failureRecordState is a state of those two claims and their two held issues: the running tree's
+// root carries both the reason and the phase it is held from, and the other root the phase alone,
+// so the route's proof reads the two keys apart. What the producer serves for each held issue is
+// internal/projection's own row's (TestProjectShowsTheFailureRecordAndTheHeldPhase).
 func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits supervise.Limits) State {
 	t.Helper()
 	return State{
@@ -179,13 +183,22 @@ func decodeFailureState(t *testing.T, body []byte) servedFailureState {
 }
 
 // heldForRetry records a child of failureRetryRoot held from implementing, as the hold its
-// implementer's failure wrote leaves it: the issue its architect's retry_or_escalate answers.
+// implementer's failure wrote leaves it: the issue its architect's retry_or_escalate answers. The
+// copy of Dispatch's issues holds the child under the root, the chain the retry is judged on.
 func heldForRetry(t *testing.T, h *harness, issue string) {
 	t.Helper()
 	root := failureRetryRoot
 	h.recordIssue(record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: root, Parent: &root, Project: testProject, Title: issue, Phase: phase.Held,
 		Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "V"})
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := seedCopy(tx, root, "", "in_progress"); err != nil {
+			return err
+		}
+		return seedCopy(tx, issue, root, "in_progress")
+	}); err != nil {
+		t.Fatalf("seed the copy rows of %s: %v", issue, err)
+	}
 }
 
 // startedTask is the task the start of issue's role carries, read from the outbox row the
@@ -256,8 +269,8 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				served.Settings, limits)
 		}
 
-		// The lingering tree's root: the phase it is held from is served, the reason is not, and
-		// its implementer carries the record still although an operator retired it.
+		// The other root: the phase it is held from is served, the reason its state carries none
+		// of is not, and its implementer carries the record still although an operator retired it.
 		lingering := served.Issues[failureLingeringIssue]
 		if lingering.HeldFrom != string(phase.Implementing) || lingering.HoldReason != "" {
 			t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s for no reason served",

@@ -454,9 +454,12 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		}
 		c := build(i, token)
 		c.Token, c.Project, c.Tree, c.Issue, c.Role = token, project, issue, issue, role
+		// A claim on its tree's root holds its gate, as an operator's spawn and the store's migration mark it.
+		c.HoldsGate = claim.IsTreeRoot(c.Issue, c.Tree)
 		if _, err := st.OpenTreeLifecycle(ctx, project, issue, treelifecycle.AuthorityOperator); err != nil {
 			t.Fatalf("admit the tree of %s: %v", token, err)
 		}
+		openIssue(t, st, project, issue, treelifecycle.AuthorityOperator)
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
 		}
@@ -1410,8 +1413,8 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 
 // An operator's close of a tree that holds a waiting worker retires both claims of that tree and
 // takes both of their waiting wakes, and moves no other wake: the route closes the root and then
-// stops every other claim of the tree it has not already retired (api's closeTree, over what
-// treeOthers names), and each retirement drops the wake the pacing held for that claim
+// stops every other claim of the tree it has not already retired (api's closeTree, over what its
+// closeScope's others names), and each retirement drops the wake the pacing held for that claim
 // (supervise's letGo). Both go while the rest of the wave still waits, and every wake left in the
 // queue is due at the moment it already held.
 //

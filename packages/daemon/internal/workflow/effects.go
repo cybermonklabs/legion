@@ -160,16 +160,10 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its phases row names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about.
+// of one of the issue's steps that take work (OpenStepsOf). Ready and idle both show a process
+// that can take a prompt. A stop or queued start that will act rules it out, as does a task it
+// still works. If admission's owed-entry repair and silence both select the role, whichever
+// queues its start first leaves a row the other sees and passes over.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
@@ -177,7 +171,10 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	// root is issue's gate root (admit's phaseWorkerOf), so the issue holds its own gate exactly
+	// where it is its own gate root; a phase a worker role works is never admitted, so AtWork
+	// reads no gate for it.
+	if !record.AtWork(issue, root.Key == issue.Key, gate) || !record.InLegionsWork(issue) {
 		return false
 	}
 	c := run.Claim
@@ -190,8 +187,8 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, issue.Phase, c.State) {
 		return false
 	}
-	stop := actingStop(run, root)
-	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, issue.Phase)
+	stop := actingStop(run)
+	return stop == 0 && !queuedStartActs(run, stop, issue.Phase)
 }
 
 // PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
@@ -216,22 +213,24 @@ func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload r
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
 
-// enqueueAt enqueues payload for issue due at at: a deadline row (a linger's close, a production
+// enqueueAt enqueues payload for issue due at at: a deadline row (a production
 // check's bounds), where enqueue's rows are due now.
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
-	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
+	return enqueueQueued(ctx, tx, e.store, issue, payload, at)
+}
+
+func enqueueQueued(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) error {
+	row, err := queuedRow(ctx, tx, store, issue, payload, at)
 	if err != nil {
 		return err
 	}
-	return e.store.Enqueue(ctx, tx, row)
+	return store.Enqueue(ctx, tx, row)
 }
 
-// queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
-// startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer, name the review round in its task when the text does not already name it.
-// The reviewer's task ends with the daemon's two sentences of the review round
-// (namingTheReviewRound) in each phase, so a kind of task added later cannot be queued
-// without them.
+// queuedRow builds a fenced outbox row (record.NewFencedRow). A worker start passes through
+// startRowOnPlan here or through startOrOwe, which already has the started task's plan. Both paths
+// give the worker its branch and, for the reviewer, name the review round in its task when the
+// text does not already name it.
 //
 // Only a start of the reviewer that carries a task and does not hold the sentences already is
 // named, so no other row reads the record for them. Such a start reads the phase its issue stands
@@ -249,7 +248,7 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
 	if !ok {
-		return record.NewOutboxRow(issue, payload, at)
+		return record.NewFencedRow(ctx, tx, store, issue, payload, at)
 	}
 	return StartRow(ctx, tx, store, issue, start, at)
 }
@@ -262,7 +261,7 @@ func StartRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, 
 // startRowOnPlan uses the caller's plan when it already read the scope of this start.
 func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time, stored *record.StoredPlan) (record.OutboxRow, error) {
 	if start.Op != "start" || (start.Task == "" && !start.News) {
-		return record.NewOutboxRow(issue, start, at)
+		return record.NewFencedRow(ctx, tx, store, issue, start, at)
 	}
 	if start.Phase != "" && start.Role != claim.RoleArchitect && start.RetroRun == 0 {
 		if err := nameStartBranch(ctx, tx, store, issue, &start, stored); err != nil {
@@ -276,7 +275,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 		start.Task, start.RoundNamed = named, true
 	}
-	return record.NewOutboxRow(issue, start, at)
+	return record.NewFencedRow(ctx, tx, store, issue, start, at)
 }
 
 // ReviewerTask is task as the reviewer of issue is given it now: task followed by the daemon's two
@@ -316,7 +315,12 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 // (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
 // is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
 // issue open in Dispatch for good.
-func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
+// An ordinary write gives the next issue write its count owner (queueStatusCount).
+func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string) error {
+	return e.statusAfter(ctx, tx, issue, status, reason, 0)
+}
+
+func (e *Engine) statusAfter(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string, after int64) error {
 	if status == "" || issue.Status == status {
 		if reason == "" {
 			return nil
@@ -326,7 +330,23 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 	if record.OutOfWorkflow(status) {
 		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
+	write := record.OrdinaryStatusWrite(status, issue.Status, reason)
+	write.After = after
+	return e.queueStatusCount(ctx, tx, issue, write)
+}
+
+// ReturnOptions names the queued return that a resumed phase write must follow.
+// The zero value is a return already observed in Dispatch.
+type ReturnOptions struct {
+	after int64
+}
+
+// queueStatusCount queues a counted phase status and gives the next issue write its owner.
+func (e *Engine) queueStatusCount(ctx context.Context, tx pgx.Tx, issue *record.Issue, write record.StatusWrite) error {
+	var err error
+	issue.StatusOwner, err = record.EnqueueCountedStatus(ctx, tx, e.store, issue.Key, write, e.now())
+	issue.StatusUnlink, issue.CountsStatus = false, true
+	return err
 }
 
 // moveReason is what a move's status write posts on the issue, for the one move nothing else on
@@ -392,9 +412,9 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 // failing never sends the architect the same notice again. Two notices are told this way, each one
 // the controller acts on: the architect's escalation of a hold, which hands the held issue to the
 // controller, and a claim write the store refused, which the controller files as a defect of the
-// daemon (retryOrEscalate, claimWriteRefused). The tree architect's own failed claim reaches both
-// too while its root is not done, since every notice of the tree that no child's own architect
-// takes reaches that architect, but in two rows that differ, which claimFailed writes itself.
+// daemon (retryOrEscalate, claimWriteRefused). When an architect of an issue that holds its
+// own design gate fails while that issue is in Legion's work, claimFailed writes the two
+// different notices itself.
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -417,12 +437,6 @@ func (e *Engine) warnOnCommit(ctx context.Context, msg string, args ...any) {
 // refused is a committed 409: the fact changed nothing, and the caller is told why.
 func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
-}
-
-// refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
-// member where it stood (record.TreeLingers), so the request changed nothing.
-func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
 // clearHandoff empties the handoff a role reported for its previous phase — its commit, the
@@ -532,13 +546,13 @@ const testerVerdictLabel = "Tester's verdict"
 // accepting is told the whole task a worker's start is given.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
-// architect again when its claim has failed (reviveArchitect). This function is the one place in
-// the workflow that does this, since its six callers above are the only phase starts. Outside the
-// workflow, a re-admission brings a mid-phase child's failed architect back with the member's
-// other roles (admit's startMidPhaseMembers), and so does an operator's retry. A restart of a held
-// phase (restart), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a
-// resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
-// sweep runs every minute, so none of them revives the architect.
+// architect again when its claim has failed (reviveArchitect). The phase starts are the one place
+// in the workflow that does this, since the transitions and the return out of awaiting_children
+// (ReturnFromChildren) are the only phase starts. Beside them, a child's return to work starts its
+// architect again with its other roles (ReturnToWork's reviveClaims), and so does an operator's
+// retry. A restart of a held phase (restart), a promoted start (StartPromotedWorker), an owed
+// entry (SendOwedEntry) and a resume task each hand a role the work of a phase the issue already
+// stands in, and the owed-entry sweep runs every minute, so none of them revives the architect.
 //
 // begun composes the start's task from where the work stands (standingPart), which start reads
 // only for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and
@@ -575,7 +589,14 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if waits {
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
-	at, err := e.standingPart(ctx, tx, s, nil)
+	in := standingInputs{}
+	if s.issue.Phase == phase.Retro {
+		in.pullRequest, err = e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+	}
+	at, err := e.standingPart(ctx, tx, s.issue, s.walk, in)
 	if err != nil {
 		return err
 	}
@@ -764,11 +785,12 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // ownArchitectRun is the run of issue's own architect at issue's generation, its queued rows and
 // its claim (record.Store.RoleRun), and false for an issue with no architect of its own to start:
-// a tree root, whose architect is admission's, started with its tree, and an issue whose key makes
-// no claim token. reviveArchitect reads it.
+// an issue that holds its own design gate on the Dispatch chain (record.Chains.HoldsOwnGate), whose
+// architect is admission's, started with its run, and an issue whose key makes no claim token.
+// reviveArchitect reads it.
 func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.RoleRun, bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return record.RoleRun{}, false, nil
+	if holds, err := e.holdsOwnGate(ctx, tx, issue); err != nil || holds {
+		return record.RoleRun{}, false, err
 	}
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
@@ -784,8 +806,8 @@ func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // architectStartQueued is whether run, an issue's own architect's, holds a queued start the outbox
 // will act on for the issue standing in current: one of no phase, as a phase start queues
-// (childArchitectStart), or of current, as a re-admission brings a mid-phase child's architect
-// back (admit's startMidPhaseMembers). The outbox finishes, without acting, a start of a phase the
+// (childArchitectStart), or of current, as a return to work brings a child's architect back
+// (ReturnToWork's reviveClaims). The outbox finishes, without acting, a start of a phase the
 // issue has left, so a start of another phase does not count. It is queuedStartActs with no stop
 // weighed against it (a stop of 0, which every row's id is above): every such start counts,
 // whatever stop is queued beside it.
@@ -824,17 +846,19 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // whose turn then ended holds that entry as its given one and no pending delivery, so the entry
 // test alone would decline the retry's task and relaunch the worker with no prompt
 // (supervise.Machine.queue). Its task is told as start's is, from the standing it reads only for
-// a worker it starts.
+// a worker it starts, with pr the pull request that task names.
 //
-// It is marked decided as well (record.SuperviseRequest.Decided), the one phase worker's start
-// that is: every road into it is a person's or the issue's architect's own request — the
-// architect's retry_or_escalate, the operator's `legion claims retry` of a phase worker
-// (intake.RestartPhase or the held phase's retry), a person's todo on a held root
-// (releaseHeldRoot). So it is the one start of a phase worker that launches again the agent of a
-// claim held for OpenAI's cyber-policy refusal, which it starts in a new session whether or not
-// freshSession asks for one (supervise's freshSession), since the recorded session would send the
-// refused content to OpenAI again. The other start so marked is a promoted root's architect's
-// (StartPromotedArchitect).
+// It is marked decided as well (record.SuperviseRequest.Decided) where decided says someone
+// decided on it, the one phase worker's start that can be: the architect's retry_or_escalate, the
+// operator's `legion claims retry` of a phase worker (intake.RestartPhase or the held phase's
+// retry), and a todo on a held root that is a decision (releaseHeldRoot, decides): a person's, or
+// the daemon's own write of a call to its API. So it is the one start of a phase worker that
+// launches again the agent of a claim held for OpenAI's cyber-policy refusal, which it starts in a
+// new session whether or not freshSession asks for one (supervise's freshSession), since the
+// recorded session would send the refused content to OpenAI again. A todo a session wrote decides
+// nothing, so its restart is not marked and launches no such agent. The other starts so marked
+// are a promoted root's architect's (StartPromotedArchitect) and a failed root architect's that a
+// todo on its root asks for (retryFailedArchitect), where that todo is a decision.
 //
 // The retry's task is written on that row first, as the task the role was given for that entry in
 // the issue's generation, as it was composed (record.PhaseRow.Given, record.GivenTask), beside the
@@ -855,7 +879,9 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
 // standing's text (standingText, which a step's text reads them for) and the role's row, since
 // nothing between the two writes.
-func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, told func(Standing) string, freshSession bool) error {
+func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, told func(Standing) string, pr *record.PullRequest,
+	freshSession, decided bool,
+) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
@@ -864,7 +890,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr, workers: &stepWorkers{rows: rows}})
 	if err != nil {
 		return err
 	}
@@ -878,7 +904,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
+	return e.started(ctx, tx, s, role, sent, row.Entry, startMarks{resend: true, decided: decided, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for a claim
@@ -892,10 +918,10 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // goes to works (WorkingCopyAtSend).
 //
 // A row carrying no task is sent the phase's resume task instead (ResumeTask), which says to
-// carry the work on rather than beginning it. Two rows are in that state: one the upgrade to the
-// entry left with no task, since the release before it recorded none, and one a re-admission
-// reset (Engine.ClearGeneration). The reviewer's resume task names its round from row
-// (namingTheReviewRound), so the queue reads the phases rows no second time.
+// carry the work on rather than beginning it. Three rows are in that state: one the upgrade to the
+// entry left with no task, one a new run's clear of its generation, and one a return raised with
+// no start (raiseReturnEntry). The reviewer's resume task names its round from row, so the queue
+// reads the phases rows no second time.
 //
 // It is exported for admission, which repairs a slot whose worker has no task with it
 // (resumeSlottedWorkers) and sweeps the claims left behind their role's entry: every other way
@@ -997,41 +1023,20 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 	return resumeText(issue, at)
 }
 
-// StartPromotedWorker starts the phase worker of a mid-phase member a re-admitted tree's first run
-// brings back — its promotion, or the admission pass that finds the tree running when its design
-// gate opened first (admit's startMidPhaseMembers, returnMembersOfRunningTrees) — on the resume
-// task of the phase it stands in (resumeTaskOn), on s, the scope of the task of the role's step
-// (PromotedScope), and the entry it raises, which the start ends, for the tester of a parent, with
-// the sentence that asks it to test the head merged with its base's tip (enter). Both are the
-// promotion's start here: the pass's return is the one the promotion would have made. Its start
-// names the plan task of the step (startRequest), as every start of a run with plan rows does.
-//
-// It raises the entry, where the promotion's other role starts raise none: the promotion is
-// handing that role its work again, and the re-admission cleared the task its entry named with
-// the rest of the generation (Engine.ClearTreeGeneration), so the entry the record now
-// holds names work nothing would send. The start is marked a resume task, so the outbox still
-// hands no second prompt to a claim that holds its phase's task
-// (record.SuperviseRequest.ResumeTask), and it sends the task enter stored, which holds the
-// round's sentences already (startMarks.roundNamed). The entry it raises is of no move back: the
-// promotion hands the role the phase it already stands in, and moves the issue nowhere.
-//
-// R9 holds this start as it holds other starts of planning through accepting. It returns held
-// when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (holdPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
-func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool) (held bool, err error) {
+// StartPromotedWorker starts the phase worker of a root a hand-over of the release before carried
+// in, at its promotion (StartCarriedRun). It raises the entry on the scope of the task whose step
+// the worker owns (PromotedScope). R9 has already held the start if an open Dispatch child blocks it.
+// The start sends the task enter stored, with the review round already named for the reviewer.
+func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) error {
 	task, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
-		return false, err
-	}
-	if held, err := e.holdPromotedStart(ctx, tx, s, role, task, carriedSlot); err != nil || held {
-		return held, err
+		return err
 	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
+	return e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
@@ -1052,8 +1057,9 @@ type startMarks struct {
 	// (record.SuperviseRequest.Decided), which makes it a start that launches again the agent of a
 	// claim held for OpenAI's cyber-policy refusal (supervise.RequestRetry.Decided). Of the phase
 	// workers' starts, restart alone sets it, the held phase's retry, which every such request
-	// comes through; no start the daemon makes by itself may, or it would send the refused content
-	// to OpenAI again.
+	// comes through, and only where its caller says someone decided on the retry; no start the
+	// daemon makes by itself may, nor one a session's todo causes, or it would send the refused
+	// content to OpenAI again.
 	decided bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -1152,9 +1158,12 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	start := startRequest(s, role, task, entry, marks)
-	start.StartAt = startAtOf(s)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, start, e.now(), move, s.plan)
+	request, err := startRequest(s, role, task, entry, marks)
+	if err != nil {
+		return err
+	}
+	request.StartAt = startAtOf(s)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, request, e.now(), move, s.plan)
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
@@ -1186,12 +1195,34 @@ func startAtOf(s TaskScope) *record.StartAt {
 // and none for a run with none (the task pullRequestTask answers), which is what
 // Store.EnqueueStart matches a pending start by, and the generation its start serves
 // (record.Issue.GenerationOf), as every writer of a start reads it.
-func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
+func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) (record.SuperviseRequest, error) {
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
+	token, err := scopedWorkerClaim(s, role)
+	if err != nil {
+		return record.SuperviseRequest{}, err
+	}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: token, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession}
+		FreshSession: marks.freshSession}, nil
+}
+
+// scopedWorkerClaim returns the claim a start must name explicitly. The role's own claim
+// is represented by an empty field (record.SuperviseRequest.ClaimOf).
+func scopedWorkerClaim(s TaskScope, role claim.Role) (claim.Token, error) {
+	place, ok := s.walk.placeIn(record.StandsAt(s.issue))
+	if !s.walk.Stored || !ok || !recordsSteps(s.issue) {
+		return "", nil
+	}
+	agent := agentOf(s.walk, place)
+	if agent == "" || agent == claim.Agent(role) {
+		return "", nil
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return claim.AgentToken(project, s.issue.Key, agent)
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1226,7 +1257,7 @@ const (
 // entry a start hands and each of its marks are set, so production code adds no caller here: a
 // request composed at this call would carry no entry and no mark. Admission's start of a
 // mid-phase worker goes through started too, by way of Engine.StartPromotedWorker (admit's
-// startMidPhaseMembers).
+// promotion).
 //
 // A start whose phase holds one of the cap's slots is marked for it, and the outbox holds such
 // a row unclaimable while the issue holds no slot (store.go's outboxInOrder). The cap counts
@@ -1262,9 +1293,9 @@ const (
 // need not: the mark is read from the phase, so two such rows never name the same phase, the
 // issue stands in the newer one's, and the phase fence ends the older. What keeping them apart
 // keeps is the waiting line, whose place belongs to the row that waits and is not a past-review
-// row's to hand over, and the lane's own order behind a row that waits, a close's suspend among
-// it (admit's promotion of a re-admitted tree queues its start behind that suspend, so the
-// worker comes back after the stop rather than before it).
+// row's to hand over, and the lane's own order behind a row that waits, a stop's suspend among it
+// (a return to work after a stop queues its starts behind that suspend, so the worker comes back
+// after the stop rather than before it).
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
@@ -1298,7 +1329,7 @@ const (
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
 // the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
+// beside a member's phase worker (admit's promotion) and the phase's resume task a
 // ready worker level with the entry its phases row names is given (catch_up.go's
 // readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
 // a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
@@ -1353,7 +1384,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// happened, and the work is not new to the record. The fact that made it so is the one that
 	// raised the entry, and that fact marked the issue where it raised it: a transition's phase
 	// write (Engine.transition) and its start, which comes through here as news, and a
-	// promotion's (admit's promoteHolds and readmit) with its start of a mid-phase member. It is
+	// promotion's (admit's promoteHolds) with its start of a mid-phase member. It is
 	// the case of the pod wake (wake.go's wakeRow), whose start brings a woken role back to work
 	// it already holds and is enqueued directly, so it marks nothing either. The reason is what
 	// the mark is for: the quiet time measures a tree that has stopped, and these sends are the
@@ -1363,6 +1394,21 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// the daemon kept sending. When a send works, the worker's own claim steps move the tree
 	// through the quiet measure (record.QuietTrees), which is where a recovery is read.
 	if move == newsOfTheIssue {
+		project, provisional, err := store.ProvisionalGateProject(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if provisional {
+			chains, err := record.ReadChainsOf(ctx, tx, store, project, []string{issue})
+			if err != nil {
+				return err
+			}
+			if chains.IsRoot(issue) {
+				if err := store.MarkHoldsGate(ctx, tx, []string{issue}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := store.MarkIssueMoved(ctx, tx, issue, at); err != nil {
 			return err
 		}
@@ -1378,14 +1424,14 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // delivery while one is pending), and the row already names this one.
 //
 // Three starts raise one, each handing its role work it was not already on: a transition's start
-// of the phase the issue has moved into (start), the promotion's start of a mid-phase worker a
-// re-admitted tree brings back (StartPromotedWorker), and a root architect's start of work it was
-// not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other start carries the
-// entry its role's phases row already names — the send of an owed entry (SendOwedEntry), the
-// sweep's start of a root architect behind its entry (SendArchitectStart), the held phase's retry
-// (restart) — or is a start of no entry (record.SuperviseRequest.Entry), so none of them moves
-// the row's entry and a worker's in-flight completion is never refused for an entry it was never
-// given.
+// of the phase the issue has moved into (start), the promotion's start of the phase worker of a
+// root a hand-over of the release before carried in (StartPromotedWorker), and a root architect's
+// start of work it was not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other
+// start carries the entry its role's phases row already names — the send of an owed entry
+// (SendOwedEntry), the sweep's start of a root architect behind its entry (SendArchitectStart),
+// the held phase's retry (restart) — or is a start of no entry (record.SuperviseRequest.Entry), so
+// none of them moves the row's entry and a worker's in-flight completion is never refused for an
+// entry it was never given.
 //
 // The number counts the entries this role has been handed on this issue, which is why it is raised
 // here: this is the one place a role is handed work it was not on. It needs to be unique among
@@ -1416,12 +1462,13 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). Its one
-// reader is the entry fence (intake.EntryFence), which the completion route judges and the
-// workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
-// at the head the record holds and refuses it whatever head it names when the entry standing now
-// was raised by a move back, since such an entry asks for the phase's work to be done again
-// (record.PhaseRow.EntryMovedBack). It is written here rather than counted anywhere
+// the same head, the restart of a stopped task at its first step (startAtFirstStep), and a return
+// to work after a stop (ReturnToWork, R20 of dispatch://INFRA-3320). Its reader is the entry fence
+// (intake.EntryFence), which the completion route judges and the workflow's handoff judges again
+// under the fact lock: it takes a completion of an earlier entry at the head the record holds
+// and refuses it whatever head it names when the entry standing now was raised by a move back,
+// since such an entry asks for the phase's work to be done again (record.PhaseRow.EntryMovedBack).
+// It is written here rather than counted anywhere
 // (record.PhaseRow.EntryMovedBack says why no count answers it).
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
@@ -1485,14 +1532,26 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	now := record.PhaseRowOf(rows, role)
 	row := now
 	worker := role != claim.RoleArchitect
+	var token claim.Token
 	if worker {
 		if row, err = e.stepRunRow(ctx, tx, issue, s.walk, rows, now, role); err != nil {
 			return 0, "", err
 		}
+		token, err = scopedWorkerClaim(*s, role)
+		if err != nil {
+			return 0, "", err
+		}
+		if token != "" {
+			row.Claim = token
+		} else if recordsSteps(issue) {
+			if token, err = stepClaim(issue, issue.Key, role); err != nil {
+				return 0, "", err
+			}
+		}
 	}
 	row.Issue, row.Role = issue.Key, role
-	row.Entry = now.Entry + 1
-	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, e.now(), movedBack, from
+	row.Entry = now.Entry
+	raiseEntry(&row, e.now(), from, movedBack, awaiting)
 	sent := work
 	if worker {
 		if sent, err = e.withBaseMergeRun(ctx, tx, issue, work); err != nil {
@@ -1513,13 +1572,6 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return row.Entry, row.EntryTask, nil
 	}
 	w := s.walk
-	// The claim of the step's agent, which a record key that is no issue key names none of.
-	var token claim.Token
-	if recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
-			return 0, "", err
-		}
-	}
 	agent := claim.Agent(role)
 	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
 		agent = agentOf(w, place)
@@ -1536,6 +1588,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		}
 	}
 	return row.Entry, row.EntryTask, nil
+}
+
+// raiseEntry increments row's entry and stamps the move and wait that raised it. When an entry
+// starts a step, enter first sets the number to the role's highest entry across all its rows.
+func raiseEntry(row *record.PhaseRow, now time.Time, from phase.Phase, movedBack bool, awaiting *record.Awaiting) {
+	row.Entry++
+	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, now, movedBack, from
 }
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
@@ -1642,10 +1701,11 @@ const (
 //
 // The retro of an issue whose own pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
-// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
-// of the issue and adds no such clause. A record key that makes no claim token, which only a test
-// writes, names no architect.
+// already, so a requirement it finds unmet goes to the architect of the issue's gate root on its
+// Dispatch chain (Standing.findingsTopic, which standingPart reads for such a task alone,
+// namesFindings) rather than back to a step. A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and adds no such clause. A
+// standing that names no such topic names no architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1663,6 +1723,9 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 // startTaskOf), is told what the start that waited would have been.
 func taskReported(issue record.Issue, at Standing, report, reason string) string {
 	text := taskOpening(issue, at) + at.lines + report
+	if at.findingsTopic != "" {
+		text += findingsClause(at.findingsTopic)
+	}
 	if reason != "" {
 		text += " " + reasonLabel + ": " + sentence(reason)
 	}
@@ -1699,11 +1762,6 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	}
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
-	}
-	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
-		if topic, err := rootArchitectTopic(issue); err == nil {
-			text += findingsClause(topic)
-		}
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
@@ -1815,17 +1873,15 @@ func resumeText(issue record.Issue, at Standing) string {
 // with its base's tip, and the resume task is no exception, since each of those starts hands it to
 // a session that may have read none of the task that first asked. It reads the phase issue stands
 // in and not the role that works it: the architect's phases, admitted and accepting, are not
-// testing, so their resume task takes no sentence. A re-admitted tree's promotion
-// (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its start decorates it
-// (enter), and the admission pass's hold of a phase whose row holds no task it can keep
-// (entryWork) composes it alone too (resumeText), which the return decorates once.
+// testing, so their resume task takes no sentence. The promotion of a root a hand-over of the
+// release before carried in (StartPromotedWorker) composes the resume task alone (resumeTaskOn)
+// and its start decorates it (enter), and the admission pass's hold of a phase whose row holds no
+// task it can keep (entryWork) composes it alone too (resumeText), which the return decorates
+// once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
-// StartOrOwe is for the rows they queue, so that what those cases expect is the text production
-// composes. Production code outside this package adds no caller. It reads the issue's phases rows
-// itself where a step's reports need them (standingPart); a caller that has read them in this fact
-// hands them over instead (resumeTaskFrom).
+// (internal/admit's moved-issue, parent-wait and waiting-slot cases, internal/daemon's resume,
+// silence and upgrade cases), so what those cases expect is the text production composes.
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	return e.resumeTaskFrom(ctx, tx, s, nil)
 }
@@ -1845,7 +1901,7 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, wor
 // of a send's decorations. workers is the issue's phases rows where the caller read them, nil for
 // none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (string, error) {
-	at, err := e.standingPart(ctx, tx, s, workers)
+	at, err := e.standingPart(ctx, tx, s.issue, s.walk, standingInputs{workers: workers})
 	if err != nil {
 		return "", err
 	}
@@ -1904,15 +1960,6 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	return record.Notice{Kind: "held", Role: role, Phase: issue.Hold.From, Reason: string(issue.Hold.Reason)}, err
 }
 
-// ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path
-// re-enters it: reenterChild for a live tree's reopened child, or admission's
-// reenterStrandedChildren for one a reopen declined to re-enter for want of the label until its
-// tree's first run made the tree live: its root's promotion, or the admission pass that finds a
-// re-admitted tree running first.
-func ChildReenteredNotice(child, root string) record.Notice {
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is todo; it runs again under %s", child, root)}
-}
-
 // ChildStartedNotice is the notice the architect above a child is told whenever the child starts
 // its first phase (Engine.StartFirstPhase), its reason naming that phase, first, the first step of
 // the child's plan (planning on today's default steps), saying why it starts now and that the
@@ -1950,5 +1997,3 @@ func ChildStartedNotice(child, root string, first phase.Phase, waited []string) 
 		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
 }
-
-func (e *Engine) lingerAt() time.Time { return e.now().Add(e.cfg.Linger) }

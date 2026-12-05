@@ -27,7 +27,7 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 }
 
 func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(issue) || !classify.ConflictRound(*pr) {
+	if pr == nil || pr.State != record.PullRequestOpen || !record.InLegionsWork(issue) || !classify.ConflictRound(*pr) {
 		return false
 	}
 	_, asked := record.OwedMergeForward(*pr, record.StandsAt(issue))
@@ -44,9 +44,6 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	at := record.StandsAt(issue)
 	if state != nil && (state.Delivered || state.Phase == at) {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	role, owner := RoleFor(at), issue.Key
 	if role == "" || role == claim.RoleArchitect {
@@ -86,14 +83,11 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 // merge is judged against its own task's pull request.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
+	if err != nil || issue == nil || !record.InLegionsWork(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
 		return nil, nil, err
 	}
 	pr, err := mergeForwardPullRequest(ctx, tx, records.TaskPullRequestRows, key, notice.Number)
 	if err != nil || !conflictNoticeOwed(*issue, pr) || !matchesConflictNotice(pr, notice, token) {
-		return nil, nil, err
-	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
 		return nil, nil, err
 	}
 	return issue, pr, nil
@@ -131,7 +125,7 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
 	token claim.Token, workers *stepWorkers,
 ) error {
-	if fact.Launch == 0 || !record.InWorkflow(owner) {
+	if fact.Launch == 0 || !record.InLegionsWork(owner) {
 		return nil
 	}
 	if token == "" {
@@ -153,31 +147,25 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if !conflictNoticeOwed(owner, pr) {
 			return nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
-			return err
-		}
-		return tellConflictAgain(ctx, e.store, tx, owner, pr, token, fact.Launch, e.now())
+		return tellConflictAgain(ctx, workers.fenceStore(e.store), tx, owner, pr, token, fact.Launch, e.now())
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
-		return err
-	}
-	// The claim can own notices about other issues in its tree. Read their pull requests together.
-	members, err := e.store.TreeIssues(ctx, tx, owner.Tree)
+	// The claim can own notices about itself or other issues beneath it on the Dispatch chain.
+	// Read their pull requests together.
+	chains, err := record.ReadChains(ctx, tx, e.store, owner.Project, []string{owner.Key})
 	if err != nil {
 		return err
 	}
-	keys := make([]string, 0, len(members))
-	for _, issue := range members {
-		if record.InWorkflow(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
+	keys := append([]string{owner.Key}, chains.Under(owner.Key)...)
 	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
-	for _, issue := range members {
-		if pr, ok := pulls[issue.Key]; ok && conflictNoticeOwed(issue, &pr) {
+	for _, key := range keys {
+		issue, recorded := chains.Record(key)
+		if !recorded {
+			continue
+		}
+		if pr, ok := pulls[key]; ok && conflictNoticeOwed(issue, &pr) {
 			if err := tellConflictAgain(ctx, e.store, tx, issue, &pr, token, fact.Launch, e.now()); err != nil {
 				return err
 			}
@@ -218,9 +206,6 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	}
 	if current == 0 || !conflictNoticeOwed(*issue, pr) {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	return tellConflictAgain(ctx, records, tx, *issue, pr, token, current, now)
 }

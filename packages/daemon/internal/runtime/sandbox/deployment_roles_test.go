@@ -356,7 +356,7 @@ func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
-	g.spawn(childSpec(t))
+	loc := g.spawn(childSpec(t))
 	name := SandboxName(childToken)
 	secrets := []string{secretName(name)}
 	for _, role := range append(slices.Clone(claim.Roles), "checker", "critic") {
@@ -367,7 +367,7 @@ func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
 			t.Fatalf("the running pod's Sandbox has no Secret %s", secret)
 		}
 	}
-	if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
+	if released, err := g.r.ReleaseIssue(g.ctx, childIssue, loc.Sandbox.PodUID, authorized, nil); err != nil || !released {
 		t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
 	}
 	if s := g.sandbox(name); s == nil || !ownsKeptVolume(s) {
@@ -394,7 +394,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
-	g.spawn(childSpec(t))
+	loc := g.spawn(childSpec(t))
 	name := SandboxName(childToken)
 	checker := roleSecretName(name, "checker")
 	if g.secret(checker) == nil {
@@ -408,7 +408,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 		t.Fatalf("the restarted runtime's issue roles %v hold the checker, want it gone with the setting", restarted.issueRoles)
 	}
 
-	if released, err := restarted.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
+	if released, err := restarted.ReleaseIssue(g.ctx, childIssue, loc.Sandbox.PodUID, authorized, nil); err != nil || !released {
 		t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
 	}
 

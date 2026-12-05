@@ -36,9 +36,9 @@ const projectIssues = `issue in (select key from issues where project = $1)`
 // does not reset again over rows this release wrote since. Where it resets, it does this to the
 // rows of the project's issues:
 //
-//   - It clears carried on each row and marks the copies again as the migration does
-//     (carriedCopies), so a copy an earlier release carried is marked and a row it wrote over a
-//     copy of its own document is no longer one.
+//   - It clears carried on each row and marks the copies again (carriedCopies), from this
+//     release's own record of each carry, so a copy a hand-over carried is marked and a row
+//     written over a copy of its own document is no longer one.
 //   - It puts each row in version mode and clears every other column the hash gate added: the
 //     verdict, its digests and its mark, the approved digest, the told standing and the basis's
 //     root version. It ends no basis and tells nothing: the columns cannot show what the earlier
@@ -47,8 +47,8 @@ const projectIssues = `issue in (select key from issues where project = $1)`
 //     in version mode, since its root version is below the latest version, and a pending one
 //     waits as the earlier release left it.
 //   - It queues the gate seed of each registered step the deployment takes (TakesStep) of each
-//     tree in the workflow (InWorkflow), open or closed, so each row's read of Dispatch gives it
-//     its verdict again and tells each change from the standing version mode reads
+//     issue in Legion's work (InLegionsWork), open or closed, so each row's read of Dispatch gives
+//     it its verdict again and tells each change from the standing version mode reads
 //     (EnqueueGateSeeds, the rule the boot's seed of each closed step follows, which queues none
 //     beside a seed still pending).
 //
@@ -94,7 +94,7 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	for _, gate := range gates {
 		keys = append(keys, gate.Issue)
 	}
-	issues, err := ReadIssuesAndTreeRoots(ctx, tx, store, project, keys)
+	issues, err := ReadIssuesOf(ctx, tx, store, project, keys)
 	if err != nil {
 		return GateReset{}, err
 	}
@@ -104,16 +104,19 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	return reset, nil
 }
 
-// carriedCopies is the statement of migration 20261127204213_design_gate_verdict that marks each
-// copy of a gate a hand-over carried, restricted to the rows of the issues of the project $1: a
-// row whose issue holds a hand-over (handed_over_roots) that carried a gate at the issue's current
-// generation, on a document a row of another issue names.
+// carriedCopies marks each copy of a gate a hand-over carried, restricted to the rows of the
+// issues of the project $1, as migration 20261127204213_design_gate_verdict marks one, on this
+// release's own record of the carry: a row whose issue's record says a hand-over carried its old
+// root's gate into it at its current generation (Issue.CarriedGeneration and CarriedGate, CarriedIn,
+// R17 of dispatch://INFRA-3320), which the first boot's conversion copied off the release before's
+// handed_over_roots and writes for each hand-over it finishes, on a document a row of another issue
+// names. No decision reads the release before's own table (R22).
 const carriedCopies = `update design_gates set carried = true
-	from handed_over_roots, issues
-	where handed_over_roots.issue = design_gates.issue
-	  and issues.key = design_gates.issue
+	from issues
+	where issues.key = design_gates.issue
 	  and issues.project = $1
-	  and handed_over_roots.generation = issues.generation
-	  and handed_over_roots.gate_carried
+	  and issues.carried_generation <> 0
+	  and issues.carried_generation = issues.generation
+	  and issues.carried_gate
 	  and exists (select 1 from design_gates other
 	              where other.artifact_id = design_gates.artifact_id and other.issue <> design_gates.issue)`

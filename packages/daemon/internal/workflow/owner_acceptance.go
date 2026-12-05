@@ -33,7 +33,8 @@ import (
 //     (tellOwedAfterCatchUp, toldThisSession): the catch-up at each ready of its claim
 //     (claimReady), where a fresh session, a launch that does not resume the session the last
 //     owner-step reached and the launch the operator's retry make are told, and the catch-up that
-//     no launch wrote, a hand-over of what the tree keeps among them (CatchUpTheTreesOwed);
+//     no launch wrote, a hand-over of a person's decision kept for a gate root among them
+//     (CatchUpTheTreesOwed);
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
@@ -51,11 +52,12 @@ import (
 // record.IssueStepRun.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
 
 // ownersAcceptance is the owner's acceptance issue stands in on w, the walk of its run: the step
-// of accepting (standingStep), unheld, of an issue in the workflow. Every acceptance a plan this
-// release takes holds is the owner's (plan.Supported refuses an acceptance with no key or another
-// key), and a run with no plan rows walks the default steps, whose acceptance is the owner's too.
+// of accepting (standingStep), unheld, of an issue in Legion's work (record.InLegionsWork). Every
+// acceptance a plan this release takes holds is the owner's (plan.Supported refuses an acceptance
+// with no key or another key), and a run with no plan rows walks the default steps, whose
+// acceptance is the owner's too.
 func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
-	if issue.Phase != phase.Accepting || issue.Hold != nil || !record.InWorkflow(issue) {
+	if issue.Phase != phase.Accepting || issue.Hold != nil || !record.InLegionsWork(issue) {
 		return standing{}, false
 	}
 	step, ok := standingStep(w, issue)
@@ -80,7 +82,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, s, nil)
+	at, err := e.standingPart(ctx, tx, issue, s.walk, standingInputs{})
 	if err != nil {
 		return err
 	}
@@ -129,7 +131,7 @@ type owedStep struct {
 // owner-step can commit between the two reads, and the run the first read returned then lacks
 // the end of its notice that finish wrote, so the owner would be told again at once.
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
-	if !record.InWorkflow(issue) {
+	if !record.InLegionsWork(issue) {
 		return owedStep{}, false, nil
 	}
 	s, err := e.standingScope(ctx, tx, issue)
@@ -385,7 +387,7 @@ func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue rec
 type ownerRestart int
 
 const (
-	// ownerLeft is an issue out of the workflow or in a tree that lingers: nothing of its
+	// ownerLeft is an issue out of Legion's work (record.InLegionsWork): nothing of its
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
@@ -422,11 +424,8 @@ const (
 // A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing. A caller reads noStartOfItsOwn first: a
 // failure whose cause starts nothing by itself is not restarted.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
-	if !record.InWorkflow(issue) {
+	if !record.InLegionsWork(issue) {
 		return ownerLeft, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return ownerLeft, err
 	}
 	if stoppedAtAcceptance(issue) {
 		return ownerStopped, nil
@@ -508,8 +507,8 @@ const (
 
 // ownersAcceptanceRepair is the repair, at each boot after its boot fact (intake.DaemonBooted), of
 // each acceptance of an owner that a release before this one left with no owner at work
-// (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
-// at its owner's acceptance (ownersAcceptance), outside a lingering tree:
+// (intake.OwnersAcceptanceRepair). It reads each issue of the project in Legion's work
+// (record.InLegionsWork) that stands at its owner's acceptance (ownersAcceptance):
 //
 //   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
 //     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
@@ -532,7 +531,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, issue := range issues {
-		if !record.InWorkflow(issue) {
+		if !record.InLegionsWork(issue) {
 			continue
 		}
 		s, err := e.standingScope(ctx, tx, issue)
@@ -541,12 +540,6 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		}
 		step, ok := ownersAcceptance(s.walk, issue)
 		if !ok {
-			continue
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			if err != nil {
-				return err
-			}
 			continue
 		}
 		owner, err := record.OwnerClaim(issue)

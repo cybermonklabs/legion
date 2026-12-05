@@ -691,9 +691,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // told once, and a task where no step works names no worker of a step (addressRoles). told is what
 // the settlement standing for the head said before this one (settledView), so a second settlement
 // of the same head that leaves the same conclusions tells nobody again, and so does a settlement
-// that stands for no head. Linger holds a member of a closed tree where it stood
-// (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
+// that stands for no head. An issue out of Legion's work (record.InLegionsWork) stands where
+// its stop left it, so the settlement is recorded and nobody is told. A parent waiting in
+// awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
@@ -754,8 +754,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || issue.Phase == phase.AwaitingChildren {
 		return err
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
+	if !record.InLegionsWork(*recorded) || issue.Phase == phase.Done {
+		return nil
 	}
 	// Acceptance stays with the issue's own architect, even with no claim.
 	// In other phases the ordinary owner walk selects the architect. If this
@@ -806,23 +806,21 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 }
 
 // owningArchitect is the key of the issue whose architect owns issue now: the end of the owner
-// walk from issue itself, as the outbox routes a notice of issue's phase, over the architect
-// claims of issue's tree this transaction reads (record.ReadOwnerWalk). That is issue's own
-// architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. A tree root is its own without a read.
+// walk from issue itself on the Dispatch chain, as the outbox routes a notice of issue's phase,
+// over the architect claims this transaction reads (record.ReadOwnerWalk, R18 of
+// dispatch://INFRA-3320). That is issue's own architect while its claim holds its role, else the
+// nearest one above it in Legion's work whose claim does, else its gate root's. Where the walk
+// meets a chain the copy cannot show to its top, it is issue's own, where the walk starts: the
+// issues above the gap are not known until the daemon reads Dispatch again.
 func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return issue.Tree, nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
+	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, issue.Project, []string{issue.Key})
 	if err != nil {
 		return "", err
 	}
-	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, issue.Tree)
-	if err != nil {
-		return "", err
+	if owner := walk.Owner(issue.Key, false); owner != "" {
+		return owner, nil
 	}
-	return walk.Owner(issue, false), nil
+	return issue.Key, nil
 }
 
 // answerSkew bounds how far GitHub's clock, which stamps a review's submission, and the daemon's,
@@ -1180,10 +1178,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 //
 // A review moves the commit only when it is of the entry that stands. The reviewer's row holds the
 // task of an entry, which a new generation's clear empties until the next entry is raised
-// (record.Store.ClearTreeGeneration, StartPromotedWorker), and the review's footer names that
+// (record.Store.ClearGeneration, StartPromotedWorker), and the review's footer names that
 // entry (intake.PullRequestReview.LegionEntry), the number every task the reviewer is given in
 // reviewing ends with (reviewround.EntryLabel). The number is never reset and each entry raises it, so a
-// review of an earlier entry - submitted before a re-admission and applied after it, however
+// review of an earlier entry - submitted before a new run and applied after it, however
 // late, or before a carried hand-over's promotion and applied after it - names a number the row
 // has left and moves nothing, and the first review of a new generation reads the whole change. No
 // time is compared here: a review's submission time is GitHub's clock and an entry's is the
@@ -1610,7 +1608,9 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 // moves on, its request for changes back to implementing; a stuck round is told to the architect,
 // in a notice whose summary is by, the fact that wrote it. A technical handoff can defer its
 // notice to a decisive read or the deadline (finishDeferredReview). Other undecided or
-// mismatched reviews use the prior round for deduplication (stuckAs).
+// mismatched reviews use the prior round for deduplication (stuckAs). An issue out of Legion's
+// work stands where its stop left it (record.InLegionsWork), and leaves no mark: nothing was told,
+// so the head is told when the issue returns to work.
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
@@ -1624,8 +1624,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	r := e.reviewRound(issue, row, pr)
 	switch r.outcome {
 	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
+		if !record.InLegionsWork(issue) {
+			return false, nil
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pr, row.Decision.Body)
 	case roundApproved:
@@ -1653,8 +1653,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.stuckAs(before) {
 			return false, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
+		if !record.InLegionsWork(issue) {
+			return false, nil
 		}
 		return false, e.tellStuckReview(ctx, tx, issue, r, by)
 	}
@@ -1671,8 +1671,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // It is deduped against the findings already told for the head (told, toldFindings), whose rule
 // record.ReviewDecision's ToldStuck states, and it appends its own finding to those, so a decision
 // an earlier release marked keeps the finding it told. The mark is written with the notice, so a
-// notice linger holds (record.TreeLingers) leaves none and the head is told when the tree runs
-// again.
+// notice held for an issue out of Legion's work (record.InLegionsWork) leaves none and the head is
+// told when the issue returns to work.
 //
 // The reviewer's own message is a role message (record.RoleMessage, the way the daemon reaches a
 // role holder with something to read): the reviewer approved that head and would otherwise watch
@@ -1683,8 +1683,8 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if told(row, r) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
+	if !record.InLegionsWork(issue) {
+		return nil
 	}
 	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
 	if err != nil {
@@ -1827,7 +1827,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		return false, nil, err
 	}
 	issue := &s.issue
-	if !record.InWorkflow(*issue) {
+	if !record.InLegionsWork(*issue) {
 		return false, issue, nil
 	}
 	if moved {

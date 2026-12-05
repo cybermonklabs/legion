@@ -57,11 +57,11 @@ var _ intake.Reader = (*Engine)(nil)
 // ReadFact reads, before fact's transaction, the totals of each live launch of the agents whose
 // steps fact can start or end (intake.Reader). It answers ctx carrying fact and those reads.
 //
-// The agents are the claims of the issue fact names, and the architects of its tree
-// (record.Store.StepAgentClaims). A fact of a pull request or a branch names the issue of its
-// pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
-// read-only transaction on pool. That transaction ends before the totals are read, so a read that
-// waits holds no connection. Without Config.ReadTotals nothing is read.
+// The agents are the claims of the issue fact names, and the architects of the issues on its
+// Dispatch chain (record.Store.StepAgentClaims). A fact of a pull request or a branch names the
+// issue of its pull request. A fact that names no issue reads nothing. The issue and its agents
+// are read in one read-only transaction on pool. That transaction ends before the totals are
+// read, so a read that waits holds no connection. Without Config.ReadTotals nothing is read.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {

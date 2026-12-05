@@ -272,7 +272,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	var view pods.IdleView
-	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
+	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(_ context.Context, _ pgx.Tx, read pods.IdleView) (store.IdleReleaseMark, error) {
 		view = read
 		return store.IdleReleaseMark{}, nil
 	}); err != nil {
@@ -313,7 +313,7 @@ type everyClaimRow struct {
 // for the tester's own token, the claim left out. Where the tester's row runs no step, the tester's
 // own claim is its worker, so leaving it out leaves out the row by role and `…-checker` still gets
 // its own row. The test proves which rows are queued. The executor acts on the claim each row
-// stands for, which the daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves (ClaimOf).
+// stands for, which the daemon's TestAnIssueStopActsOnTheNamedAgent proves (ClaimOf).
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")

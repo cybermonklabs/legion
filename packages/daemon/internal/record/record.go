@@ -143,7 +143,12 @@ const NoCommit = "0000000000000000000000000000000000000000"
 // session's write the daemon sets back (sessionStatusWrite), which leaves it. While a chain of
 // writes is queued, it can briefly hold an earlier write's echo.
 type Issue struct {
-	Key             string
+	Key string
+	// Tree is the gate root the issue stood under when the daemon first recorded it (R22 of
+	// dispatch://INFRA-3320): written by the record's insert alone, and kept by every later write
+	// (PutIssue keeps the stored value), so the release before reads the tree it stored after a
+	// rollback. A decision of this release reads the issue's chain from Dispatch's links instead
+	// (Chains), never this.
 	Tree            string
 	Project         string
 	Title           string
@@ -156,27 +161,20 @@ type Issue struct {
 	Hold            *Hold
 	LastDispatchSeq int64
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
-	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
+	// a root to Legion. An issue under a parent in Legion's work needs none (R19 of dispatch://INFRA-3320).
 	HandedOver bool
 	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
-	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
-	// belongs to. It is a fact about the run, not about the issue's history. Promotion reads it
-	// because the spec exempts a tree Legion takes back after it finished and lingered: both that the
-	// issue ran and that the tree coming back is its own, since re-admission leaves such a root at
-	// phase.Admitted carrying no run, the same shape as a waiting root that only left the line and
-	// returned, or a child handed over from a finished tree as a root of its own, both of which are
-	// checked (blockers.Exempt).
+	// (CarriesRun's rule: neither phase.Admitted nor phase.Done). It is a fact about the run, not
+	// about the issue's history (decision 19 of dispatch://INFRA-4730, R17 of dispatch://INFRA-3320):
+	// promotion reads it so that a run that came back starts again whatever its links say, though
+	// it waits at admitted (blockers.Exempt).
 	//
 	// The workflow's transition writes the mark as the issue moves into such a phase
-	// (workflow.Engine.transition), the only way an issue first leaves phase.Admitted for one. It
-	// lasts through that phase's end and its root's leave into a linger, and re-admission keeps it
-	// when the root's own tree comes back, the work that earned it. Every other path that opens a run
-	// starts the run clean: a child's re-entry into its tree records its new generation without it
-	// (workflow.Engine.enterChild), and re-admission clears it when another tree's work reaches a root
-	// of its own without its run (admit.Admission.readmit), what that child ran being its old tree's.
-	// An orphan that carries its run keeps the mark with it, the run being its new tree's from then
-	// on. So no issue is exempt from the blocker check unless the run it is exempt for is the run it
-	// arrived with. Nothing else writes it.
+	// (workflow.Engine.transition), the only way an issue first leaves phase.Admitted for one. A
+	// return to work keeps it, since it resumes the same run at a new entry, and a new run clears it
+	// (workflow.Engine.NewRun). The first boot's conversion sets it on a root a hand-over of the
+	// release before carried in with its run, and no change of parent writes it. So no issue is
+	// exempt from the blocker check unless the run it is exempt for is the run it stands in.
 	TakenBack bool
 	// DispatchStatus is the status Dispatch showed at the newest event or boot listing applied to the
 	// record (LastDispatchSeq's), whatever the daemon has queued since: every event carries the whole
@@ -194,21 +192,21 @@ type Issue struct {
 	Resolved Resolved
 	// Repo is the GitHub repository (owner/name) the issue targets, and DefaultBranch that
 	// repository's default branch: Dispatch's resolved repository and GitHub's default branch when
-	// the daemon first recorded the issue (a root's admission, a child's recording under its tree, an
-	// orphan's admission), and Dispatch's own correction of it from then on
+	// the daemon first recorded the issue (a root's admission, or the recording of an issue under a
+	// parent in Legion's work), and Dispatch's own correction of it from then on
 	// (Store.CorrectIssueRepository, the one writer that moves an issue onto another repository).
-	// No ordinary record of the issue moves them: a carried child, a re-admission, a hand-over and
-	// an observation prepared before a correction all keep what the record holds (Store.PutIssue
-	// names none of the three in its update). This release has one more writer, beside that one:
-	// its rename pass writes a configured rename's new name, in GitHub's spelling, over its old one
-	// on Repo and GitHubRepo once GitHub shows the transfer, while no pod of the issue is live,
-	// under tmux while no workspace directory of it is under the old name (RenameIssueRepository),
-	// and dispatch://INFRA-3532's own change removes that pass. It is no correction: a pair's two
-	// names are one repository (ghrepo.Renames.Same), so the issue stays where it is, and its
-	// statement matches the old name it replaces, never a copy read earlier, so it writes no stale
-	// repository back. Every repository-dependent action reads them. Repo is spelled as the issue's
-	// workspace and shared clone are, which can be a clone's spelling that differs from GitHub's in
-	// case.
+	// No ordinary record of the issue moves them: a return to work, a new run, a change of parent
+	// and an observation prepared before a correction all keep what the record holds
+	// (Store.PutIssue names none of the three in its update). This release has one more writer,
+	// beside that one: its rename pass writes a configured rename's new name, in GitHub's
+	// spelling, over its old one on Repo and GitHubRepo once GitHub shows the transfer, while no
+	// pod of the issue is live, under tmux while no workspace directory of it is under the old
+	// name (RenameIssueRepository), and dispatch://INFRA-3532's own change removes that pass. It
+	// is no correction: a pair's two names are one repository (ghrepo.Renames.Same), so the issue
+	// stays where it is, and its statement matches the old name it replaces, never a copy read
+	// earlier, so it writes no stale repository back. Every repository-dependent action reads
+	// them. Repo is spelled as the issue's workspace and shared clone are, which can be a clone's
+	// spelling that differs from GitHub's in case.
 	Repo          string
 	DefaultBranch string
 	// GitHubRepo is GitHub's own spelling of Repo, taken with it and changed only with it: by a
@@ -234,35 +232,25 @@ type Issue struct {
 	// and the correction that applies the change clears it (Store.CorrectIssueRepository), so what
 	// is here is always a change still to be made.
 	RepoChange *RepositoryChange
-	// Ancestry is the keys of a root's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the root, as the newest Dispatch observation
-	// applied to the record was prepared with (intake's DispatchIssue.Ancestry), or as the
-	// preparation of an event of an issue on that chain read it again (intake's
-	// DispatchIssue.Reread): kept for a labelled todo root under a parent unrecorded or recorded as
-	// a root, such as a child of a live tree that tree's architect has not released. Such a root
-	// is held under that unreleased child (the ancestry hold) and waits for no slot while any live
-	// root is on its chain (Waiting), exactly while that root's release would reach it; it is not
-	// the hold on Dispatch blocked-by links (blockers.WaitsOn). Empty for every other record, for a
-	// root that ran as a tree of its own (workflow's RanAsRoot), which no release adopts, and
-	// cleared when adoption takes the record into a tree.
+	// Ancestry is the keys of a root's Dispatch parent chain as the release before wrote them for
+	// its ancestry hold. This release writes it no more and decides nothing on it (R15 and R22 of
+	// dispatch://INFRA-3320): every chain is read from the copy of Dispatch's issues (Chains), and
+	// the release before writes the column again for each listed todo issue at its own boot after a
+	// rollback.
 	Ancestry []string
-	// HandedOverFrom is the key of the tree the issue left when it became a root of its own, while
-	// the tree of its own has still to be opened: re-admission (admit.Admission.readmit) writes it
-	// whenever it moves a member of another tree into a tree of its own, a child its finished tree
-	// handed over (carrying its run or not) or an orphan a person admitted, and the promotion that
-	// opens that tree clears it (admit's promoteHolds), because the run the record carries is this
-	// tree's own from then on and the waiting line reads the mark as a tree still to be opened
-	// (QueuedRoot, ran). Such a root stays its own tree whether or not the mark is still set
-	// (workflow's RanAsRoot, which reads the opened lifecycle too): no admission sweep or release
-	// of children adopts it, into the tree it left or any other, and no ancestry hold holds it.
+	// HandedOverFrom is the key of the tree a hand-over of the release before moved the issue out
+	// of, while the tree of its own had still to be opened: the release before decides on it, and
+	// this release reads it for no decision (decision 15 of dispatch://INFRA-4730). This release
+	// writes no new value, since it hands nothing over, and clears it at the promotion that opens
+	// an issue's run (admit's promoteHolds), as the release before does, so a promoted root never
+	// reads to that release as a tree still to be opened. The rollback step writes it for a root
+	// the first boot's conversion made of a hand-over that had landed (docs/kubernetes.md).
 	// Empty for every other record.
 	HandedOverFrom string
-	// ToldParent is the Dispatch parent the issue was last told it stays its own tree under: a root
-	// that ran as a tree of its own, which no release of children and no admission sweep adopts
-	// (workflow's RanAsRoot), that a person has made a child of a live tree. The telling is one
-	// message on the issue and one notice to that tree's architect, sent once per parent value
-	// (workflow's tellReparented), so every later event under the same parent repeats nothing while
-	// a move under another live tree is told anew. Empty for every other record and for one never
+	// ToldParent is the Dispatch parent the issue in Legion's work was last told of in R18's notice
+	// of a change of parent (dispatch://INFRA-3320; workflow's tellParentChange): the once-mark, so a
+	// listing or an event that repeats the same parent tells nobody again, while a move to another
+	// parent, or back to an earlier one, is told anew. Empty for every other record and for one never
 	// told.
 	ToldParent string
 	// Awaiting is what a root in phase awaiting_person waits on, nil in every other phase: the two
@@ -284,12 +272,10 @@ type Issue struct {
 	// first phase waits for — and nil for every other record. It is the mark that stands an issue
 	// whose row was taken away for a wait in the waiting line at the moment it lost that row
 	// (Waiting). The row and the mark are written together, so no pass reads a mark beside a row:
-	// only Store.ReleaseSlotForWait writes it, with the delete of the row in one statement. These
-	// writes clear it (Store.ClearReleasedForWait, Store.ReleaseTreeSlots), and this is the one
-	// list of them: the grant of a slot, the ordinary release of a row for good, the issue's
-	// departure from the workflow, which the release's own read of the live issues no longer
-	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
-	// tree (admit's releaseTreeSlots). PutIssue keeps the stored value.
+	// only Store.ReleaseSlotForWait writes it, with the delete of the row in one statement. Three
+	// writes clear it (Store.ClearReleasedForWait): the grant of a slot, the ordinary release of
+	// a row for good, and the issue's departure from the workflow, which the release's own read
+	// of the live issues no longer reaches (workflow's leave). PutIssue keeps the stored value.
 	ReleasedForWaitAt *time.Time
 	// MovedAt is when the daemon last saw the issue move: the time of the newest fact it recorded
 	// that meant the issue's own record changed — a Dispatch event of the issue, a GitHub event of
@@ -319,8 +305,8 @@ type Issue struct {
 	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
 	// fact of dispatch://INFRA-3320 R4): the nearest reviewed ancestor that marks requirement
 	// blocks, written at each registration of the issue's spec step, "" where there is none. It
-	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
-	// carries none.
+	// belongs to the issue whose documents were read, so a step a hand-over of the release before
+	// carried to a child carries none.
 	ViewOf string
 	// ChildrenWait is the phase start a parent held when it entered awaiting_children, nil in every
 	// other phase: the two change together, as Awaiting and awaiting_person do.
@@ -329,34 +315,71 @@ type Issue struct {
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
 	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
 	ChildrenWaitedAt *time.Time
-	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
-	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
-	// are still to be brought back (dispatch://INFRA-5471). admit's readmit sets it. It is cleared
-	// in three places. Two bring the members back in the same transaction (admit's
-	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
-	// that finds its tree running before any promotion while the root is still handed to Legion
-	// and its design gate has opened (admit's returnMembersOfRunningTrees, MembersReturnOwed). The
-	// third is that same pass meeting a root a daemon of an earlier release promoted, which brought
-	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
-	// that mark and starts nothing. A root whose label a person takes off while it waits stops
-	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow keeps
-	// its root queued whatever the gate says (ran).
-	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
-	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
-	// released_for_wait_at: every write site that records the root holds a copy read before its own
-	// fact, and a copy read before the clear would otherwise owe the members a second return.
-	MembersOwed bool
-	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
-	// A root's next change raises the root's Generation and leaves it, so the members and the
-	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
-	// record starts at its own generation where it gives none, and it is read through TreeRun,
-	// which says so for a record built and not read back. PutIssue writes it when it records the
-	// issue, and when a write moves the issue to another tree, at the issue's generation: a root a
-	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
-	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
-	// is the generation the child entered its tree at, and nothing reads it.
+	// HoldsGate is the mark that the issue has held its own design gate as a root (R15 of
+	// dispatch://INFRA-3320): the half of "holds its own gate" the Dispatch chain no longer shows,
+	// an issue that ran as a root and then got a parent in Legion's work, which keeps its gate.
+	// Chains.HoldsOwnGate reads it beside Chains.IsRoot, the other half. No gate row is this fact:
+	// a root's rows exist only once its architect registers a step, and a hand-over of an earlier
+	// release copied a root's rows onto its members. The daemon sets it when it first records an
+	// issue as a root and when a decision pass finds a recorded issue in Legion's work a root
+	// (Store.MarkHoldsGate). A mark that depends on a pending unlink carries GateMarkOwner
+	// and can be taken back; an ordinary PutIssue never clears a mark.
+	HoldsGate bool
+	// StatusOwner is the outbox row that counted Status, or zero for a status Dispatch shows.
+	StatusOwner int64
+	// GateMarkOwner is the unlink row on which a provisional HoldsGate mark depends.
+	// Zero means the mark is permanent or absent.
+	GateMarkOwner int64
+	// StatusUnlink says the row owning Status counted an unlink stop.
+	StatusUnlink bool
+	// CountsStatus is a PutIssue input, never set by a read. It replaces status ownership.
+	CountsStatus bool
+	// RetainedUntil is when a linger the release before converted ends for this issue (decision
+	// 17 of dispatch://INFRA-4730): the first boot's conversion copies a root's linger deadline
+	// still ahead onto the root and onto each issue of its stored tree out of Legion's work, and
+	// the `retention_end` row queued for that moment retires the issue's suspended claims and
+	// removes its tmux workspace, as the linger's expiry did, if the issue is still out of
+	// Legion's work then. Nil for every other record: an issue this release stops gets no
+	// deadline, and its claims stay until it returns or closes (R20).
+	RetainedUntil *time.Time
+	// CarriedGeneration and CarriedGate are what a hand-over of the release before carried into
+	// the root it made, copied off that release's handed_over_roots row by the first boot's
+	// conversion: the generation the root ran its carried run at, and whether its old root's gate
+	// came with it. The architect's start and catch-up read them (R17: how a run started is a
+	// fact of the issue). Zero and false for every record no hand-over made.
+	CarriedGeneration uint64
+	CarriedGate       bool
+	// PendingClose is a close of the issue the daemon queued and Dispatch has not yet shown done
+	// (R24 of dispatch://INFRA-3320): the close paths write it with the close row, Dispatch's
+	// refusal of that row because a child of the issue was not done marks it refused, and the
+	// decision pass writes a refused close again once Dispatch's copy shows each child the issue
+	// then has done. Nil for every other record; the close that lands clears it.
+	PendingClose *PendingClose
+	// SeenSeq is the newest Dispatch sequence of the issue whose event the daemon's consumer has
+	// handled or dropped, whatever its kind: a message moves it as an update does, where
+	// LastDispatchSeq moves only with the events a record applies. A queued write to Dispatch that
+	// read the issue at sequence S waits until it reaches S (decision 11 of
+	// dispatch://INFRA-4730). It never goes back: PutIssue keeps the greater of the stored value
+	// and the copy's.
+	SeenSeq int64
+	// HeldSessionWrites is the status writes of sessions the repair holds while the issue's
+	// Dispatch chain is unknown (R16 of dispatch://INFRA-3320; decision 24 of
+	// dispatch://INFRA-4730), in Dispatch's order: neither taken nor set back at their events, so
+	// none is dropped unjudged, and judged one by one at the first pass that knows the chain
+	// (workflow's Engine.JudgeHeldStatusWrites), which clears the list in the transaction it judges
+	// it in. A later session write is appended while the list holds any, a person's later status
+	// write clears it, and the daemon's own echo leaves it. Nil for every other record. It is no
+	// part of Store.PendingStatusWrites, which is the outbox's queued status writes.
+	HeldSessionWrites []HeldSessionWrite
+	// TreeGeneration is the run of the issue's design gate, issues.tree_generation: the generation
+	// the architect of an issue that holds its own gate runs on (ArchitectGeneration), and the run
+	// on which the design news of each issue under it as its gate root counts. The issue's next
+	// change raises its Generation and leaves it, so that architect and the news of the issues
+	// under it run on. Only a new run of the issue raises it, to its new generation (workflow's
+	// NewRun). A record starts at its own generation where it gives none, and it is read through
+	// TreeRun, which says so for a record built and not read back. PutIssue writes it forwards
+	// alone, so a copy read before a new run never writes the gate's run back. The release before
+	// reads it on a stored tree root as that tree's run.
 	TreeGeneration uint64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
@@ -425,10 +448,42 @@ type Issue struct {
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
-	// PutIssue keeps the stored value, as it does for members_owed: the release runs on a lane of
-	// its own, and every write site that records the issue holds a copy read before its own fact,
-	// which would otherwise write the entry away or write an older one back.
+	// PutIssue keeps the stored value, as it does for released_for_wait_at: the release runs on a
+	// lane of its own, and every write site that records the issue holds a copy read before its own
+	// fact, which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
+	// Returns is how many times the issue has come back into Legion's work after a stop
+	// (workflow's ReturnToWork and ReturnMemberToWork, R20 of dispatch://INFRA-3320), 0 for one
+	// that never has: the part of its fence (Fence.Returns) that every queued effect carries beside
+	// the run and the phase entry (OutboxRow.Returns), so an effect queued before a return does
+	// nothing after it (LateAt). Every return raises it before it queues anything, and nothing
+	// lowers it. Only Store.RaiseReturns writes it, and PutIssue keeps the stored value, as it does
+	// for ClaimLeft: a copy of the issue read before the raise would write it away.
+	Returns int64
+}
+
+// HeldSessionWrite is one status write of a session the repair holds (Issue.HeldSessionWrites):
+// the session the Dispatch event names, the status it wrote, the event's Dispatch sequence, and
+// when Dispatch recorded it (intake.DispatchIssue.At), zero where the event carried no time, at
+// which the judgment reads the role holders the daemon had published (RoleHolderAt.PublishedAt).
+type HeldSessionWrite struct {
+	Session string    `json:"session"`
+	Status  string    `json:"status"`
+	Seq     int64     `json:"seq"`
+	At      time.Time `json:"at,omitzero"`
+}
+
+// PendingClose is one close of an issue the daemon queued: the run (Generation) and the phase
+// entry (Entry) the close was decided at, which path decided it (Kind: the merge's close or
+// close_root), the reason the close writes with it, and whether Dispatch refused the row because
+// a child of the issue was not done (Refused). A pass that writes it again acts only at that same
+// run and entry.
+type PendingClose struct {
+	Generation uint64 `json:"generation"`
+	Entry      int64  `json:"entry"`
+	Kind       string `json:"kind"`
+	Reason     string `json:"reason"`
+	Refused    bool   `json:"refused,omitempty"`
 }
 
 // Merge is one merge of an issue's work as the record keeps it: the pull request's number, the
@@ -448,10 +503,10 @@ type Merge struct {
 // Merged says whether the snapshot records a merge at all: it names the pull request that merged.
 func (m Merge) Merged() bool { return m.Number > 0 }
 
-// TreeRun is the tree's run of the issue's record: TreeGeneration as the record holds it, and on a
+// TreeRun is the run of the issue's design gate as the record holds it (TreeGeneration), and on a
 // record that names none, one built and not read back, the issue's own generation, which is what
-// PutIssue's insert writes for it. Every reader of the tree's run reads it here, so a root built in
-// a transaction reads the run the record will hold.
+// PutIssue's insert writes for it. Every reader of the gate's run reads it here, so an issue built
+// in a transaction reads the run the record will hold.
 func (i Issue) TreeRun() uint64 {
 	if i.TreeGeneration == 0 {
 		return i.Generation
@@ -460,28 +515,32 @@ func (i Issue) TreeRun() uint64 {
 }
 
 // ArchitectGeneration is the generation the issue's architect runs on, and its design gate's
-// rows with it: the tree's run (TreeRun) on a tree root, whose architect is the tree's, and the
-// issue's own generation on a child, whose own architect runs on the child's run. A root's next
-// change raises its Generation alone, so it ends no run of its tree's architect.
+// rows with it: the gate's run (TreeRun) on an issue that holds its own gate (HoldsGate), and the
+// issue's own generation on any other, whose own architect runs on the issue's run. A next change
+// of a gate holder raises its Generation alone, so it ends no run of its architect.
 func (i Issue) ArchitectGeneration() uint64 {
-	return claim.StartGeneration(claim.RoleArchitect, i.Key, i.Tree, i.Generation, i.TreeGeneration)
+	return claim.StartGeneration(claim.RoleArchitect, i.HoldsGate, i.Generation, i.TreeGeneration)
 }
 
 // GenerationOf is the generation of the issue that a supervise row of op for role serves, the one
 // the outbox's fence holds the row to (internal/daemon's supervise): a start of the architect
-// serves the architect's run (ArchitectGeneration), which a tree root's next change leaves, and
+// serves the architect's run (ArchitectGeneration), which a gate holder's next change leaves, and
 // every other row serves the issue's own generation. The rule for a start is claim.StartGeneration,
 // which the store reads too; every writer of a start, the fence and every reader of a role's run
 // (RunKey) read it, so they agree.
 func (i Issue) GenerationOf(op SuperviseOp, role claim.Role) uint64 {
 	if op == "start" {
-		return claim.StartGeneration(role, i.Key, i.Tree, i.Generation, i.TreeGeneration)
+		return claim.StartGeneration(role, i.HoldsGate, i.Generation, i.TreeGeneration)
 	}
 	return i.Generation
 }
 
 // ClaimLeftReason is why a claim release left the issue's Dispatch claim where it stands: one word
-// for each arm of the release that leaves a claim on purpose. ClaimLeftReasons lists them all.
+// for each arm of the release that leaves a claim on purpose. ClaimLeftReasons lists them all. The
+// words are values of the daemon API (contract entry 20261127202231, claim-left), which deployed
+// plugins read, so each keeps the word it was served with although the daemon stores no tree: a
+// "tree" in a word is the issue and the gate root it stands under on the Dispatch chain
+// (Chains.StateTree, GateTree).
 type ClaimLeftReason string
 
 const (
@@ -493,18 +552,18 @@ const (
 	ClaimLeftDaemon ClaimLeftReason = "daemon"
 	// ClaimLeftController is a claim a session the project controller's claim recorded holds.
 	ClaimLeftController ClaimLeftReason = "controller"
-	// ClaimLeftOtherTree is a claim a session a claim of another tree recorded holds: that claim's
-	// current session, or one it left behind.
+	// ClaimLeftOtherTree is a claim a session a claim under another gate root recorded holds: that
+	// claim's current session, or one it left behind.
 	ClaimLeftOtherTree ClaimLeftReason = "other-tree"
 	// ClaimLeftUnattributed is a claim whose holder's name no claim of the daemon's project holds
 	// in claim_sessions (Store.SessionClaim finds none), so the daemon cannot attribute it.
 	ClaimLeftUnattributed ClaimLeftReason = "unattributed"
-	// ClaimLeftOperatorTree is a claim on an issue whose tree the operator holds.
+	// ClaimLeftOperatorTree is a claim on an issue the operator holds (OperatorHolds).
 	ClaimLeftOperatorTree ClaimLeftReason = "operator-tree"
 	// ClaimLeftIssueRuns is a move's row that ran after the issue was in the workflow again.
 	ClaimLeftIssueRuns ClaimLeftReason = "issue-runs"
-	// ClaimLeftWorksNow is a left session's row that found a claim of the issue's tree naming that
-	// session as its current session again.
+	// ClaimLeftWorksNow is a left session's row that found a claim of the issue, or of the gate
+	// root it stands under on the Dispatch chain, naming that session as its current session again.
 	ClaimLeftWorksNow ClaimLeftReason = "works-now"
 	// ClaimLeftHeldAnHour is a release Dispatch kept refusing (409 ISSUE_CLAIMED) for an hour.
 	ClaimLeftHeldAnHour ClaimLeftReason = "held-an-hour"
@@ -533,11 +592,11 @@ type ClaimLeft struct {
 
 // SessionClaim is the claim claim_sessions holds a session's name for (kind session), read with
 // that claim's row (Store.SessionClaim). Session tells whether the claim names that session now or
-// left it behind.
+// left it behind. It carries no tree: a caller holds Issue against the issues it reads from its
+// Chains, never the tree a claim stores (R18 of dispatch://INFRA-3320).
 type SessionClaim struct {
 	Token string
-	// Tree and Issue are "" for the project controller's claim, which stands on no issue.
-	Tree  string
+	// Issue is "" for the project controller's claim, which stands on no issue.
 	Issue string
 	Role  claim.Role
 	// Session is the claim's current session (claims.session): the asked name when the claim names
@@ -644,17 +703,18 @@ type Assignment struct {
 	// record.DesignStep), so an import of config here would close a cycle.
 	Unit string
 	// Variant is the arm drawn (config.Variant.Name), "" for no variant: an experiment at mode
-	// off, which gives every new unit no arm, and the answer a hand-over settles a child at for
-	// an experiment the tree it left held no row for.
+	// off, which gives every new unit no arm, and the answer a hand-over of the release before
+	// settled a child at for an experiment the tree it left held no row for.
 	Variant string
 	// Mode is the experiment's mode when the draw was made (a config.ExperimentMode word), "" where
-	// a hand-over settled the row and the old tree held none, so no draw was ever made under any
-	// mode.
+	// a hand-over of the release before settled the row with no draw under any mode.
 	Mode string
-	// DrawnAt is when the draw was made, nil where a hand-over settled the row with no draw.
+	// DrawnAt is when the draw was made, nil where a hand-over of the release before settled the
+	// row with no draw.
 	DrawnAt *time.Time
-	// Carried marks a row a hand-over wrote rather than a draw: the answer this unit took from the
-	// tree it left, whether that answer was an arm or no arm at all (Store.CarryAssignments).
+	// Carried marks a row copied rather than drawn: the answer this issue took at its first start
+	// from the nearest issue above it in Legion's work that held one (Store.CarryAssignments), or,
+	// in a row the release before wrote, from the tree a hand-over moved it out of.
 	Carried bool
 	// Plan is how the issue drawn is done, a config.PlanGroup word taken as a string for the
 	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
@@ -663,15 +723,6 @@ type Assignment struct {
 	// issue keeps it for its whole life, whatever the project's file says later
 	// (internal/experiment's GroupOf reads it).
 	Plan string
-}
-
-// DeclaredExperiment is one experiment a hand-over settles a child at: the name the project
-// declares it under and the unit it covers, which together are the whole of what the settling
-// write records (Store.CarryAssignments). A settled row carries no arm, no mode and no instant
-// by construction, so there is no field here to pass one in.
-type DeclaredExperiment struct {
-	Experiment string
-	Unit       string
 }
 
 // HandedOff is an issue whose implementer recorded its handoff, with the commit the handoff
@@ -1058,7 +1109,7 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 // start task or catch-up that claimed it (ClaimedBy, the outbox row whose payload names it:
 // workflow.Engine.ParkedDecisionTask names only rows nothing counting claims or holds) has told
 // an architect of its issue's tree, and is deleted then — by that catch-up's publish
-// (Store.ForgetKeptDecisions) or by the confirmation of the delivery that holds it (HeldBy). A
+// (Store.ForgetKeptDecisionsOf) or by the confirmation of the delivery that holds it (HeldBy). A
 // claiming row that reached no architect hands it over instead (workflow.Engine.HandOverKept): it goes
 // back to KEPT, and a fresh catch-up names it at once while its tree has an architect to tell, so
 // a release never leaves it kept with nobody to name it again. A design decision that is no
@@ -1532,9 +1583,9 @@ type PhaseRow struct {
 	// no entry, or another one, decides its round and leaves the commit where it stands, so the
 	// next round reads more: from an older commit, or the whole change. A new generation clears it
 	// (Store.ClearGeneration), and the clear empties the entry's task until the next start raises
-	// an entry, so the first review of a re-admitted root, of a child run again and of an adopted
-	// member reads the whole change, and a review of an entry before the clear moves nothing,
-	// however late it is applied; a carried hand-over keeps its rows, and the commit with them.
+	// an entry, so the first review of a new run reads the whole change, and a review of an entry
+	// before the clear moves nothing, however late it is applied; a root a hand-over of the release
+	// before carried in keeps its rows, and the commit with them.
 	// Empty until such a review, and on every row the release before the column wrote.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
@@ -1546,8 +1597,8 @@ type PhaseRow struct {
 	// notice.
 	CompletedAt time.Time
 	// Entry is the number of the phase entry this role's row is on: a transition's start of the
-	// phase the issue has moved into, the start of a mid-phase worker a re-admitted tree's first run
-	// brings back, and a root architect's start of work it was not on raise it by one and
+	// phase the issue has moved into, the promotion's start of a mid-phase worker a re-admitted
+	// tree brings back, and a root architect's start of work it was not on raise it by one and
 	// write the three fields below beside it, in their own transaction (workflow's start,
 	// StartPromotedWorker, StartArchitect and ResumeAwaitedRoot). It is the finer of the
 	// two numbers a completion is held to: the issue's generation is the same for every entry of
@@ -1612,8 +1663,8 @@ type PhaseRow struct {
 	// completion as the release before did (store migration
 	// 20261113090512_phase_entry_moved_back.up.sql), until the role's next entry writes what its
 	// own move was. A row PutPhase writes reads what it was given: false on one this release
-	// inserted before raising any entry on it, and after the start of a mid-phase worker a
-	// re-admitted tree's first run brings back, which moves no phase back.
+	// inserted before raising any entry on it, and after the promotion's start of a mid-phase
+	// worker, which moves no phase back.
 	//
 	// One rule of the daemon reads it and no other: the entry fence (intake.EntryFence), which
 	// the completion route judges and the workflow's handoff judges again under the fact's lock. It
@@ -2597,8 +2648,8 @@ const (
 // ProductionCheck is an issue's production check: the work after the close in which the role the
 // project's `production_check` named at the open, which Role records, drives the merged change in
 // production and reports what it saw. There is one record
-// per issue, opened at the merge; a later merge of the same issue — a rerun's, after a re-entry or
-// a reopen inside the linger closed the first — replaces it (workflow.openCheck) and counts its
+// per issue, opened at the merge; a later merge of the same issue — a new run's, after a reopen of
+// the issue the first merge closed — replaces it (workflow.openCheck) and counts its
 // looks from one again, so OpenedAt is the check instance's identity (ID): what tells the two
 // checks' looks apart in the events their rows and reports are recorded under. It copies the
 // repository, the pull request's number and the merge commit, and is fenced on itself (the issue,
@@ -2859,9 +2910,9 @@ type DesignGate struct {
 	// request clears ApprovedVersion, so a gate that opened and was sent back reads exactly like
 	// one that never opened. Under the children-first rule a root stays at admitted while its
 	// children run, which is the state the later rule must tell from a root still waiting for its
-	// first approval. It lives on the gate row rather than on the issue because a re-admission's
-	// clear deletes the gate (Store.ClearTreeGeneration), and a re-admitted root's architect
-	// writes its spec again: the mark belongs to the generation whose release it records.
+	// first approval. It lives on the gate row rather than on the issue because the clear of a new
+	// run deletes the gate (Store.ClearGeneration), and the architect of a new run writes its spec
+	// again: the mark belongs to the generation whose release it records.
 	EverOpened bool
 	// Basis is the ancestor's approval the step stands open on (OnBasis), or, while its Pending is
 	// set, the ancestor's approval request the step waits on with the step closed
@@ -3145,6 +3196,18 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// Returns is the count of returns of the row's issue (Issue.Returns) the row was queued at: the
+	// row's returns column, which the insert trigger of migration 20261122154645_issue_facts
+	// (outbox_returns) gives it from the inserting transaction's record of the issue, whoever
+	// inserts it, and a fact's settle sets again (Postgres.RefenceFactRows). Every insert leaves it
+	// to that trigger, so a row about to be queued carries 0 here; DecodeOutboxPayload hands it to
+	// the payload of each kind that carries it (FenceOf).
+	Returns int64
+	// refence is what NewFencedRow filled of the row's fence from its issue as the queueing
+	// transaction held it, which the settle of a fact that queues the row sets again to the fence
+	// the issue stands at when the fact commits (Postgres.RefenceFactRows). A row read back from
+	// the store carries none.
+	refence fenceStamp
 	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
 	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
@@ -3170,25 +3233,21 @@ type StatePublication struct {
 	StateID string
 }
 
-// Handover is a root linger's pending move of one child to an independent tree. It persists from
-// the decision until the daemon-authored Dispatch event consumes or rejects it.
-type Handover struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Cancelled  bool
+// OutboxAttempt is the attempt a status row with an option of Dispatch's status-change route last
+// sent (StatusWrite.HasOption; decision 6 of dispatch://INFRA-4730): Number, the attempt's number,
+// counted from 1 for the row, which the request key it went under is made of with the row's id,
+// and Body, the body it sent, expected_sequence included. Dispatch's request-key layer holds a key
+// to its first body, so the row sends the same key with the same body again, and with no read of
+// Dispatch first, while the attempt is open (Body set); once Dispatch's stored answer ends the
+// attempt, Body is nil and the row's next send is a new attempt under the next number. A row that
+// sent none has neither. No payload carries it (outbox.attempt_number, attempt_body).
+type OutboxAttempt struct {
+	Number int
+	Body   json.RawMessage
 }
 
-// HandOverHolds says whether a hand-over's status write (HandOverStatusRow, write) still holds its
-// fence over the records read in one transaction: the child issue still in the tree its hand-over
-// record names, that record (handover) uncancelled and of the tree and linger the write names, and
-// the tree's root lingering at that generation. A record the read found none of (nil) holds
-// nothing. The daemon's executor reads it before the write; intake enforces the durable fence
-// again when the write's event arrives.
-func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
-	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
-		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
-}
+// Open says whether the attempt is one the row sends again as it is.
+func (a OutboxAttempt) Open() bool { return a.Number > 0 && a.Body != nil }
 
 // ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
 // daemon yet. A changed Dispatch sequence begins a fresh bounded attempt.
@@ -3198,15 +3257,6 @@ type ReleaseRetry struct {
 	Attempts  int
 	NextAt    time.Time
 	Exhausted bool
-}
-
-// HandedOverRoot is a root a hand-over created: the generation at which the child became a root of
-// its own, carrying its phase, phase rows and pull request, and whether its old root's gate came
-// with them.
-type HandedOverRoot struct {
-	Issue       string
-	Generation  uint64
-	GateCarried bool
 }
 
 // DispatchIssueRow is one row of the daemon's copy of Dispatch's issues: what the readings of
@@ -3270,12 +3320,22 @@ type Store interface {
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
+	// RecordStatusCallWrite remembers which queued caller wrote a Dispatch sequence.
+	RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key string, seq, row int64) error
+	// StatusCallWritesAfter returns the sequences a row wrote on the issue after sequence, in ascending order.
+	StatusCallWritesAfter(ctx context.Context, tx pgx.Tx, key string, sequence int64) ([]int64, error)
+	// StatusForSend reads the record's status and its owner, without loading the rest of the issue.
+	StatusForSend(ctx context.Context, tx pgx.Tx, key string) (status string, owner int64, found bool, err error)
+	// OutboxRowHasCall reports whether an outbox row still exists and names a caller's operation.
+	OutboxRowHasCall(ctx context.Context, tx pgx.Tx, row int64) (bool, error)
+	// ProvisionalGateProject finds the project of an issue with a provisional gate mark.
+	ProvisionalGateProject(ctx context.Context, tx pgx.Tx, key string) (project string, found bool, err error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
-	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
+	// keeps; a done record is read only by key (Issue, IssuesOf, IssuesByKey).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
@@ -3283,16 +3343,6 @@ type Store interface {
 	// IssuesByKey is the record of each of keys, whatever its project, by key, leaving out a key
 	// with no record; no keys read nothing. It is Issue for many keys in one query.
 	IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]Issue, error)
-	// AncestorsOf is the record of each of keys and of every issue above it on the chain of
-	// recorded parents, by key, for the issues of project; it walks the chain in one query
-	// whatever its depth. It is what the waiting line's pass reads of the issues its live read
-	// leaves out, so the one chain walk (Ancestors) crosses a parent already done. No keys read
-	// nothing.
-	AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
-	// QueuedRootsUnder is every labelled todo root whose Ancestry holds key, by key: the roots the
-	// waiting line may hold under a live root on a chain key is on (Waiting), whose Ancestry an
-	// event of key reads again.
-	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
 	// QueuedMergeForwardAsk says whether the outbox still holds a merge-forward ask of head to role
 	// on issue (MergeForwardMessage, MergeForwardAsk): a row whose end has not landed, which the
 	// ready of a launch leaves the ask to, since that end tells a later launch the row did not
@@ -3355,6 +3405,21 @@ type Store interface {
 	// (admit's tellStalledTrees), so each write carries the row forwards anyway, and a key with
 	// no record matches no row and writes nothing.
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
+	// MarkHoldsGate gives each recorded key a permanent gate mark, including one whose
+	// previous mark was provisional. It writes nothing for a key already marked permanently.
+	MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error
+	// MarkProvisionalGates marks newly exposed roots. A nonzero owner ties their marks to a queued unlink.
+	MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
+	// ProvisionalGateKeys lists recorded issues whose gate marks depend on the row.
+	ProvisionalGateKeys(ctx context.Context, tx pgx.Tx, owner int64) ([]string, error)
+	// SettleGateMarks keeps marks on detached issues and releases the rest.
+	SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, detached []string) error
+	// SetStatusOwner records the outbox row that owns the issue's status. Zero clears ownership.
+	SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error
+	// SetStatusOwners records an option row as the owner of each issue it moved.
+	SetStatusOwners(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
+	// ClearStatusOwnersFromDrop clears the issue's owner only if one of rows owned it.
+	ClearStatusOwnersFromDrop(ctx context.Context, tx pgx.Tx, key string, rows []int64) error
 	// UnfilledIssues is every record of the Dispatch project key project written before the record
 	// carried its repository, by key; FillIssueRepository fills one such record, once.
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
@@ -3428,6 +3493,13 @@ type Store interface {
 	// Seq is zero — a fact the daemon minted from its own record, which Dispatch never said — writes
 	// nothing at all, and one that carries no value is refused, as a fault of its caller.
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	// PutDispatchReading is PutDispatchIssue answering whether reading changed the copy's row:
+	// true where it wrote a row the copy did not hold, or wrote a value of the row it holds, with the
+	// reading's sequence, an equal value included, or raised the row's applied sequence; false where
+	// it wrote nothing of the row, as for an older reading, one whose every value the row holds at
+	// that value's sequence or a later one, and one whose Seq is zero. The claim, fenced apart, is
+	// no part of the answer.
+	PutDispatchReading(ctx context.Context, tx pgx.Tx, reading DispatchReading) (bool, error)
 	// TakeDispatchRefill takes project's refill mark (a dispatch_issue_refills row whose
 	// refilled_at is null): it stamps refilled_at, deletes every dispatch_issues row of project, and
 	// answers the keys it deleted and true. With no mark it changes nothing and answers false.
@@ -3458,6 +3530,11 @@ type Store interface {
 	// parent is parent, of any status: one row's existence, read without the rows themselves
 	// (DispatchChildren reads them).
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
+	// ChainRows walks the copy from live records and todo issues in project, and from extra keys.
+	// It stops at the project's boundary and marks missing rows as not Present.
+	ChainRows(ctx context.Context, tx pgx.Tx, project string, extra []string) ([]ChainRow, error)
+	// ChainRowsOf walks only from the given keys.
+	ChainRowsOf(ctx context.Context, tx pgx.Tx, keys []string) ([]ChainRow, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is
@@ -3586,22 +3663,22 @@ type Store interface {
 	// one per issue.
 	ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	// OpenProductionChecks is every open check, oldest opened first, then by issue;
-	// OpenProductionChecksOfTree those of tree's issues, in the same order.
+	// OpenProductionChecks is every open check, oldest opened first, then by issue.
 	OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error)
-	OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error)
-	// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
-	// earliest start the row holds: the one write of RunRetro.StartedAt, made where an issue's
-	// first phase starts and for each issue above it. MarkRetroStarted records the start of a
-	// retro step of the run in the transaction that writes the step's start, keeping the first
+	// MarkRunStarted records that the run (issue, generation) started at at, keeping the earliest
+	// start the row holds: the one write of RunRetro.StartedAt, made where an issue's first phase
+	// starts and for each issue above it on its Dispatch chain. MarkRetroStarted records the start
+	// of a retro step of the run in the transaction that writes the step's start, keeping the first
 	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
+	// tree is the tree the issue's record stores (Issue.Tree), written for the release before.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
 	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
 	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
 	// running at the close), and refuses a run with no row or one whose retro after a close was
-	// opened already. EndRetroAfterClose ends it with an outcome and its cause, and answers the row
-	// and true, or the zero row and false where the retro is not open.
+	// opened already; tree is written for the release before, as MarkRunStarted writes it.
+	// EndRetroAfterClose ends it with an outcome and its cause, and answers the row and true, or the
+	// zero row and false where the retro is not open.
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
 		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
@@ -3612,53 +3689,62 @@ type Store interface {
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	// OpenRetroOfIssue is the issue's open retro after a close, nil for none; OpenRetrosOfTree
-	// those of tree's issues, by bound, then by issue.
+	// OpenRetroOfIssue is the issue's open retro after a close, nil for none.
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
-	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
-	// finding at now: a retro after a close of the tree is open, or the last one ended within
-	// pods.RetroWakeWindow of now, whatever the tree's linger. RetrosOfTreeEndedSince is every
-	// retro after a close of tree's issues that ended at since or later, by its end.
-	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
-	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
-	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
-	// of the same issue, in toTree, for an orphan carried into a tree of its own.
-	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
-	// SessionClaimsTree says whether the agent session holds a claim in the tree.
-	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
-	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
-	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
-	// Dispatch names that session.
-	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
-	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
-	// or as one it left behind, which claim_sessions still holds for that claim (kind session) while
-	// the claim names another. Every name a claim records as its session is held for it in
-	// claim_sessions first (supervise's holdRecorded), so the claim the hold names is the only claim
-	// that can name the session now. A name held for no claim (claim = '', a conflict the boot logs)
-	// is a session of the tree only where a claim of the tree names it as its session now: the
-	// statement reads that off claims, whatever claim_sessions holds, and a hold of no claim is no
-	// claim's left session. It reads a claim's hold under that claim's own project, so it takes no
-	// project, in one statement that reads by claims_tree, claim_sessions' primary key and claims'
-	// own. An empty session answers false.
+	// RetroWakes is every retro after a close of an issue of project, the Dispatch project key,
+	// that holds the architect of its issue's gate root to the wake of a retro's finding at now:
+	// open, or ended within pods.RetroWakeWindow of now, by issue. The caller reads each issue's
+	// gate root on the Dispatch chain (the workflow's TakesRetroWake).
+	RetroWakes(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]RetroWake, error)
+	// SessionClaimsOf says whether the agent session holds a claim of one of issues: the issues
+	// whose gate root is one issue's, which the caller reads from its Chains, never the tree a
+	// claim stores (R18 of dispatch://INFRA-3320). No issues reads false.
+	SessionClaimsOf(ctx context.Context, tx pgx.Tx, issues []string, session string) (bool, error)
+	// SessionOf says whether a claim of one of issues recorded the agent session: as its session
+	// now, or as one it left behind, which claim_sessions still holds for that claim (kind
+	// session) while the claim names another. issues are the ones a caller reads from its Chains,
+	// never the tree a claim stores (R18 of dispatch://INFRA-3320): the issue a claim release
+	// judges and the tree of the gate holder it stands under on the Dispatch chain
+	// (Chains.StateTree, GateTree), or a waiting root's gate tree (Chains.GateTree). Every name a
+	// claim records as its session is held for it in claim_sessions first (supervise's
+	// holdRecorded), so the claim the hold names is the only claim that can name the session now.
+	// A name held for no claim (claim = '', a conflict the boot logs) is a session of the issues
+	// only where a claim of one of them names it as its session now: the statement reads that off
+	// claims, whatever claim_sessions holds, and a hold of no claim is no claim's left session. It
+	// reads a claim's hold under that claim's own project, so it takes no project, in one
+	// statement that reads by claims_issue, claim_sessions' primary key and claims' own. An empty
+	// session, and no issues, answer false.
 	//
 	// It answers whose claim stands on an issue, and two readers ask that: the claim release
-	// executor, which may release a left session's claim as the tree's own leftover, and
-	// workflow.Unresumable, which keeps a waiting root whose claim such a session holds. A reader
-	// that asks whether an act carries the tree's authority (sessionStatusWrite,
-	// owningArchitectsMove, the ask mirror's dispatchAskOpened, closer and replyToAsk) reads
-	// SessionClaimsTree instead: a left session works no claim of the tree now, and the session that
-	// replaced it holds that authority, so a status write or an ask of a left session is an
-	// outsider's (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
-	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
+	// executor, which may release a left session's claim as the leftover of the issue or of its
+	// gate tree, and workflow.Unresumable, which keeps a waiting root whose claim such a session
+	// holds. A reader that asks whether an act carries the tree's authority (sessionStatusWrite's
+	// judgeSessionWrite, and the ask mirror's dispatchAskOpened, closer and replyToAsk through
+	// sessionOfGateTree) reads SessionClaimsOf instead: a left session works no claim of the tree
+	// now, and the session that replaced it holds that authority, so a status write or an ask of a
+	// left session is an outsider's (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
+	SessionOf(ctx context.Context, tx pgx.Tx, issues []string, session string) (bool, error)
+	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds
+	// among issues, which a caller names from the Dispatch chain (an issue and the issues above
+	// it), and false where session holds none of them. It reads the claims by claims_issue, never
+	// by the tree a claim stores.
+	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, issues []string, session string) (string, bool, error)
+	// HeldSessionWriteIssues is every issue of the Dispatch project whose record holds session
+	// writes the repair held on an unknown chain (Issue.HeldSessionWrites), by key: the issues the
+	// admission pass judges once their chains are known.
+	HeldSessionWriteIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// HeldForChildrenIssues is every issue of the Dispatch project held before its retro for the
+	// issues beneath it (HoldForChildren), by key: the parents a fact's settle asks whether their
+	// retro may start.
+	HeldForChildrenIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// SessionClaim is the claim of project that claim_sessions holds the agent session's name for
-	// (kind session), with that claim's tree, role and current session, and whether there is one:
-	// what tells the project controller's claim from another tree's, and a current session from a
-	// left one. project is the spelling claims.project holds, the claim project token, which the
-	// outbox carries as its project. A name held for no claim (claim = ''), a name not held, a hold
-	// whose claim has no row and an empty session answer false. It reads the hold by
-	// claim_sessions' primary key and the claim by claims' own.
+	// (kind session), with that claim's issue, role and current session, and whether there is one:
+	// what tells the project controller's claim (claim.IsController) from a claim of another issue,
+	// and a current session from a left one. It reads no stored tree: a caller holds the claim's
+	// issue against the issues it reads from its Chains. project is the spelling claims.project
+	// holds, the claim project token, which the outbox carries as its project. A name held for no
+	// claim (claim = ''), a name not held, a hold whose claim has no row and an empty session answer
+	// false. It reads the hold by claim_sessions' primary key and the claim by claims' own.
 	SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error)
 	// ProjectClaims is every claim of the project that stands on an issue, as the quiet measure
 	// reads one (TreeClaim): the issue, the claim's state and its two step times, in no order. It
@@ -3674,8 +3760,7 @@ type Store interface {
 	// one of them per issue would make a query per issue of the project.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
-	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the
-	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
+	// lowercased and alphanumeric, not the Dispatch project key the issue records carry, so the caller
 	// converts. A claim on no issue — the project's own controller holds one — is left out by the
 	// query, since it stands in no tree and the measure could place it nowhere.
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
@@ -3694,80 +3779,77 @@ type Store interface {
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
 	// person has since followed with an approval of the same spec is not what the start names.
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
-	// ParkedDecisions is every decision owed to tree — every row whose issue stands in tree now,
-	// in any state — newest first, ties by ref. It is what the close of a tree reads: the tree
-	// ends owing each of them (workflow's warnKeptDecisionsOfAClosedTree).
-	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
-	// UnclaimedKept is what a start or catch-up of tree may name: every row whose issue stands in
-	// tree now and that no counting claim or hold holds — a claim counts only while the claiming
-	// outbox row's issue stands in the same tree, and a hold only while the holding claim's tree
-	// is that tree — newest first, ties by ref, and tree's own readmitted approval on the same
-	// rule, the zero KeptApproval when there is none to name
-	// (workflow.Engine.ParkedDecisionTask).
-	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
-	// ClaimKeptDecisions claims for outbox row what kept names of what tree is owed and nothing
-	// counting claims or holds yet, in the transaction that enqueues row: from then on no other
-	// start or catch-up of that tree names it until that row settles what it named. A published
-	// catch-up tells it (ForgetKeptDecisions); a start whose task the claim queued leaves it to
-	// that delivery, which holds it until its confirmation tells it; either lets go of a kept
-	// approval that the told standing alone withholds from the text the architect is given, and
-	// leaves it KEPT (workflow.KeptApprovalWithheld, ReleaseKeptClaims, ReleaseHeldApproval); a
-	// start or catch-up that reached no architect hands it over (ReleaseKeptClaims,
+	// KeptIssues is every issue that holds a kept decision or a readmitted approval, by key: the
+	// issues KeptMembers reads the chain of to say which are owed to a root.
+	KeptIssues(ctx context.Context, tx pgx.Tx) ([]string, error)
+	// ParkedDecisionsOf is every decision of members, in any state, newest first, ties by ref.
+	// UnclaimedKeptOf is what a start or catch-up of root may name: every row of members that no
+	// counting claim or hold holds, newest first, ties by ref, and root's own readmitted approval
+	// on the same rule, the zero KeptApproval when there is none to name
+	// (workflow.Engine.ParkedDecisionTask). members are the issues whose decisions are owed to the
+	// architect of root, root itself among them (KeptMembers, R18 of dispatch://INFRA-3320), never
+	// the tree each row's issue stores. A claim of a row counts only while the claiming outbox row
+	// is root's own, and a hold only while the holding claim is of root.
+	ParkedDecisionsOf(ctx context.Context, tx pgx.Tx, members []string) ([]ParkedDecision, error)
+	UnclaimedKeptOf(ctx context.Context, tx pgx.Tx, root string, members []string) ([]ParkedDecision, KeptApproval, error)
+	// ClaimKeptDecisionsOf claims for outbox row what kept names of what root's members are owed
+	// and nothing counting claims or holds yet, in the transaction that enqueues row: from then on
+	// no other start or catch-up of root names it until that row settles what it named. A
+	// published catch-up tells it (ForgetKeptDecisionsOf); a start whose task the claim queued
+	// leaves it to that delivery, which holds it until its confirmation tells it; either lets go of
+	// a kept approval that the told standing alone withholds from the text the architect is given,
+	// and leaves it KEPT (workflow.KeptApprovalWithheld, ReleasedKeptIssues, ReleaseHeldApproval); a
+	// start or catch-up that reached no architect hands it over (ReleasedKeptIssues,
 	// workflow.Engine.HandOverKept), and a row's deletion releases it as a last resort (claimed_by
 	// is set null with the row), for the next start or catch-up to name.
-	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
+	ClaimKeptDecisionsOf(ctx context.Context, tx pgx.Tx, root string, members []string, kept KeptDecisions, row int64) error
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
 	// carries the claims of the row it copies, which then finishes.
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
-	// ReleaseKeptClaims unclaims every parked decision and readmitted approval outbox row holds,
-	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
-	// since the row told no architect what it named, and what says which trees' architects the
-	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
-	// step of the settle of a catch-up whose key is marked as withholding the kept approval
-	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
-	// approval, which the release leaves KEPT (the daemon's settleTold).
-	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
-	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
-	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
-	// what a held task names of another tree leaves those rows KEPT for that tree to name
-	// (workflow's RootTask). A retired delivery's holds go the same way, in the write that retires
-	// it (the claim store's RetireDelivery).
-	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
-	// ReleaseHeldApproval clears the hold the delivery of claim token holds on the approval tree
+	// ReleasedKeptIssues unclaims every parked decision and readmitted approval outbox row holds,
+	// and reports the issue of each released row, by key: the hand-over's first step, since the
+	// row told no architect what it named; the caller finds the gate root each is owed to now
+	// (KeptOwedTo) and writes its architect a fresh catch-up (workflow.Engine.HandOverKept). It is
+	// also the last step of the settle of a catch-up whose key is marked as withholding the kept
+	// approval (KeptApprovalWithheldSource): what the row still claims after the forget of the rest
+	// is that approval, which the release leaves KEPT (the daemon's settleTold).
+	ReleasedKeptIssues(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
+	// ReleasedHeldIssues clears the hold the delivery of claim token holds on the rows marks
+	// names, and reports the issue of each released row, by key, as ReleasedKeptIssues does: the
+	// send-time drop of what a held task names of an issue owed to another gate root leaves those
+	// rows KEPT for that root to name (the daemon's rootTask). A retired delivery's holds go the
+	// same way, in the write that retires it (the claim store's RetireDelivery).
+	ReleasedHeldIssues(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
+	// ReleaseHeldApproval clears the hold the delivery of claim token holds on the approval root
 	// keeps, the pair approval names, and leaves that row KEPT for the next start or ready of
-	// tree to name: the send-time drop of a kept approval that the told standing alone withholds
-	// from a held task (workflow.KeptApprovalWithheld, workflow's RootTask). It queues nothing,
-	// and a row that delivery does not hold is left as it is.
-	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
+	// root's architect to name: the send-time drop of a kept approval that the told standing alone
+	// withholds from a held task (workflow.KeptApprovalWithheld, the daemon's rootTask). It queues
+	// nothing, and a row that delivery does not hold is left as it is.
+	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, root string, approval KeptApproval) error
 	// HeldKeptRefs is the reference of every decision the delivery of claim token still holds: what
 	// a held task may still name when it is about to be sent (workflow's RootTask). A reference it
 	// named that is gone from here was told by something else, or replaced by a newer decision on
 	// the same reference, and this task names it no longer.
 	HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error)
-	// ArchitectLaunches is the launch each tree's root architect claim stands at now, by tree, for
-	// the trees that have one: what a catch-up queued to another tree's architect is written for
-	// (record.CatchUp.Launch), so a failed forward of an older one is not queued again behind it.
-	ArchitectLaunches(ctx context.Context, tx pgx.Tx, trees []string) (map[string]uint64, error)
-	// ArchitectServed is what the root architect claim of tree has served: the issue generation
-	// of the last confirmed delivery carrying one that the claim retired, and the phase entry of
-	// the last confirmed delivery carrying one (supervise.Claim.ServingGeneration and
-	// ServedEntry), each zero where the tree has no architect claim or its claim has retired no
-	// confirmed task carrying one. It is what tells a tree whose architect ran before
-	// (workflow.ArchitectStartTask's fourth rule). The launch ArchitectLaunches reads cannot tell
-	// it: claims.generation counts the claim's launches, and the claim is kept from one run to
-	// the next.
-	ArchitectServed(ctx context.Context, tx pgx.Tx, tree string) (uint64, int64, error)
-	// TreeMembersRun is whether an issue of tree other than its root stands past
-	// phase.Admitted in the workflow (InWorkflow): its status is none of OutOfWorkflowStatuses
-	// and its phase is neither admitted nor done. Those are the members a re-admitted tree's first
-	// run starts again, its promotion or the admission pass that finds it running first (admit's
-	// startMidPhaseMembers, which passes over a
-	// member at admitted and one out of the workflow), and a member a person set todo once its
-	// own first phase has started. It is what says a root architect's tree has work under way
-	// whatever its claim has served (workflow.ArchitectStart.MembersRun). It answers one bool
-	// from an exists over the tree's own issues (issues_tree), where TreeIssues would read every
-	// member's whole record, done ones included.
-	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
+	// ArchitectLaunchesOf is the launch each of issues' own architect claim stands at now, by
+	// issue, for the issues that have one: what a catch-up queued to another gate root's architect
+	// is written for (record.CatchUp.Launch), so a failed forward of an older one is not queued
+	// again behind it. ArchitectServedOf is what issue's own architect claim has served: the issue
+	// generation of the last confirmed delivery carrying one that the claim retired, and the phase
+	// entry of the last confirmed delivery carrying one (supervise.Claim.ServingGeneration and
+	// ServedEntry), each zero where the issue has no architect claim or its claim has retired no
+	// confirmed task carrying one. It is what tells a gate root whose architect ran before
+	// (workflow.ArchitectStartTask's fourth rule); the launch cannot tell it, since
+	// claims.generation counts the claim's launches and the claim is kept from one run to the
+	// next. Each keys on the issue's own architect claim, whatever tree the claim stores, so a
+	// gate holder under a parent reads its own architect (R18).
+	ArchitectLaunchesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]uint64, error)
+	ArchitectServedOf(ctx context.Context, tx pgx.Tx, issue string) (uint64, int64, error)
+	// MembersRunOf is whether one of members stands past phase.Admitted in Legion's work: its
+	// phase is neither admitted nor done and its status is one of the five in work
+	// (InLegionsWork). members are the issues whose gate root an architect's is, itself left out,
+	// as the caller's Chains gives them; no members reads false.
+	MembersRunOf(ctx context.Context, tx pgx.Tx, members []string) (bool, error)
 	// KeepReadmittedApproval keeps, for root's next architect start, the step whose document a
 	// person approved, that document, the version they approved and that document's latest
 	// version, which its re-admission found above the approved one before it cleared the old
@@ -3781,28 +3863,27 @@ type Store interface {
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	// ReadmittedApproval is the pair root keeps, in any state, zeros when it keeps none.
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
-	// TellChildrenFirst marks that the architect that owns issue has been told, for the run
-	// generation of tree, that the issue's own first phase waits for the Dispatch children under
-	// it, and reports whether this call is the telling. That architect is the root's own for a
-	// root. For a child it is the architect above it, since the child's own starts only with that
-	// first phase, unless a person set the child back to todo while it ran or was held: that
-	// re-entry starts and stops nothing (workflow's ReenterChild), so a child's own architect that
-	// held its role still holds it and is the one told. The wait itself is never stored, so that a
-	// stale mirror row costs one pass; the telling is, so that the next pass (the pass rule on
-	// admit's Admission.Apply, and the boot's) does not tell it again. A re-admission opens a new
-	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
-	// tree of its own.
-	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
+	// TellChildrenFirst marks that the architect that owns issue has been told, for the issue's run
+	// generation, that the issue's own first phase waits for the Dispatch children under it, and
+	// reports whether this call is the telling. That architect is the root's own for a root. For a
+	// child it is the architect above it, since the child's own starts only with that first phase,
+	// unless a person set the child back to todo while it ran or was held: that re-entry starts and
+	// stops nothing (workflow's backInWork), so a child's own architect that held its role still
+	// holds it and is the one told. The wait itself is never stored, so that a stale mirror row costs
+	// one pass; the telling is, so that the next pass (the pass rule on admit's Admission.Apply, and
+	// the boot's) does not tell it again. A new run of the issue opens a new generation and so tells
+	// it anew; a change of its Dispatch parent neither tells it again nor keeps it from being told.
+	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) (bool, error)
 	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
-	// for the run its generation names of its tree, and answers, at each index of stalls,
+	// for the run of its root its generation names, and answers, at each index of stalls,
 	// whether this call is the telling of that one: a stall already marked, or one an earlier
 	// index of the same call marked, answers false, so the one row decides who tells. Each arm has
 	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
 	// other. Each arm is told once, because the pass that raises them runs again and again (the
 	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
 	// controller's topic. A re-admission opens a new generation and tells it anew, as
-	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
-	// run within one tree alone. It is one statement however many stalls it marks, and none for no
+	// TellChildrenFirst does, and the key's tree is the root itself (ArchitectStall), as
+	// TellChildrenFirst's is. It is one statement however many stalls it marks, and none for no
 	// stall, since every pass of the project calls it
 	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
@@ -3811,14 +3892,15 @@ type Store interface {
 	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's
 	// OwesEntryWork), in one statement, and in none for no stall.
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
-	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
-	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
-	// standing at the reference and time it named — a newer decision on the same reference, kept
-	// since and unclaimed, survives — and the readmitted approval still standing at the pair of
-	// versions it named. One whose issue has left tree since the row was composed is told nothing:
-	// its claim and hold are cleared instead, so the tree it stands in now names it. A row whose
-	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
-	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
+	// ForgetKeptDecisionsOf tells what outbox row's published catch-up named of what root's
+	// members are owed (KeptDecisions), of the rows row claims or nothing claims: every parked
+	// decision still standing at the reference and time it named — a newer decision on the same
+	// reference, kept since and unclaimed, survives — and root's readmitted approval still
+	// standing at the pair of versions it named. A named row whose issue is no longer among
+	// members since the row was composed is told nothing: its claim is cleared instead, so the
+	// gate root it is owed to now names it. A row whose task reached no architect tells nothing
+	// and hands over instead (ReleasedKeptIssues).
+	ForgetKeptDecisionsOf(ctx context.Context, tx pgx.Tx, root string, members []string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token, "" and no error when the token holds
 	// no row. The workflow reads it for the claim of the worker on the reviewer's step (workflow's
 	// reviewersClaim), in the reviewer's first round as in every later one, to tell the reviewer's
@@ -3843,40 +3925,31 @@ type Store interface {
 	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
 	// tx holds it.
 	//
-	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
-	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
-	// stand, and forget deletes each one that is no longer the person's word. The clear deletes
-	// those gates, and a gate is the only record of what took a decision's place: a start or
-	// catch-up that names a kept decision after the clear, or the delivery of a queued request or
-	// the publish of its relay, asks a gate that is gone or new, and the decision would read as the
-	// person's word again. A person who requested changes and then approved the latest version as
-	// their hand-over would send the new architect, or the controller, to revise the spec they
-	// approved. Which rows forget deletes, and which it leaves, is the forget's own rule
-	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropOutboxRows). forget is required, so
-	// no clear can skip it: a nil forget is refused before anything is written. The workflow
-	// passes a forget that asks what every start, catch-up and delivery asks, through
-	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
+	// Before it clears, it runs forget over every decision kept on issue, and every changes request
+	// the outbox holds on it (QueuedChanges), while the issue's gates stand, and forget deletes each
+	// one that is no longer the person's word. The clear deletes those gates, and a gate is the only
+	// record of what took a decision's place: a start or catch-up that names a kept decision after
+	// the clear, or the delivery of a queued request or the publish of its relay, asks a gate that
+	// is gone or new, and the decision would read as the person's word again. A person who
+	// requested changes and then approved the latest version as their hand-over would send the new
+	// architect, or the controller, to revise the spec they approved. Which rows forget deletes,
+	// and which it leaves, is the forget's own rule (workflow.ForgetSuperseded,
+	// ForgetKeptDecisionsOf, DropQueuedChanges). forget is required, so no clear can skip it: a nil
+	// forget is refused before anything is written. The workflow passes a forget that asks what
+	// every start, catch-up and delivery asks, through workflow.Engine.ClearGeneration, the only
+	// caller, so the clear asks its one rule.
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
-	// ClearTreeGeneration empties them for every issue of tree, and runs forget over every
-	// decision the tree keeps and every changes request the outbox holds on its issues first, as
-	// ClearGeneration does, answering the issues whose gates it emptied in the same way
-	// (workflow.Engine.ClearTreeGeneration, the only caller). generation is the generation the
-	// root leaves, which a re-admission, writing the root's next one first, passes as the one
-	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
-	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
-	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
 	// statements but the gate's and what its holders took of it. The merged pull request goes,
 	// with its clock kept in cleared_pull_requests and its merge saved as the issue's snapshot, and
 	// each role's handoff, review rounds, verdict and summary go, with the step each of its phases
 	// rows ran, the rows of a role folded first into its row now (PhaseRowOf), as ClearGeneration
-	// folds them. For a tree root the tree's architect's phases rows stay whole as well, each with
-	// its step, since the tree's architect runs on the tree's generation, which a next change does
-	// not raise. No other issue's row is touched, nothing of the gate is published, and no forget
-	// runs: the clear drops nothing of the person's word, so it empties no gate and answers no
-	// issue.
+	// folds them. For an issue that holds its own design gate its architect's phases rows stay
+	// whole as well, each with its step, since that architect runs on the gate's run
+	// (Issue.TreeGeneration), which a next change does not raise. No other issue's row is touched,
+	// nothing of the gate is published, and no forget runs: the clear drops nothing of the
+	// person's word, so it empties no gate and answers no issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
 	// is the one writer of the snapshot, save a missing head, which FillMergeHead fills. Where one
@@ -3967,7 +4040,7 @@ type Store interface {
 	// the write of that start's record, which run builds from the count with that start in it:
 	// the start of a step's record raises it in its own transaction (workflow's startStep), and
 	// the row keeps the agent, the moment and the identity that write carries. ClearGeneration
-	// and ClearTreeGeneration leave the count: the generation is part of the record's id already,
+	// leaves the count: the generation is part of the record's id already,
 	// and the count only rises.
 	RaiseStepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (StepRecord, error)
 	// StepStarts is the count of starts of place on issue with the agent, the moment, the run and
@@ -4023,7 +4096,8 @@ type Store interface {
 	// launch with no row gets its row.
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
-	// step of: the issue's own claims and the architect of its tree.
+	// step of: the issue's own claims and the architect claims of the issues on its Dispatch
+	// chain, among which the owner walk finds the architect that owns it.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it
 	// gives and their steps. The same version given twice is refused, and so is a step of a task
@@ -4041,8 +4115,8 @@ type Store interface {
 	PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
-	// the store their caller hands (GivenByOwner).
+	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each on the
+	// issue's Dispatch chain as the store their caller hands reads it (PlanOwners, GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
@@ -4156,13 +4230,14 @@ type Store interface {
 	// ancestor's document and version and the daemon's time of the registration, and a pending
 	// one its request, or the write is refused.
 	PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error
-	// TreeTold is every told row of the issues of tree (DesignTold), by issue, audience and agent,
-	// as each audience took it, the credit of every confirmed delivery not yet final counted on the
-	// record of the agent it names (Postgres.TreeTold).
-	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
-	// BaselineTold writes the record the architect's entry starts from: the architect's row at the
-	// approved versions root's gate rows hold in this transaction, when issue holds no such row
-	// (Postgres.BaselineTold).
+	// DeleteGate removes the issue's gate row for step. The caller publishes the change.
+	DeleteGate(ctx context.Context, tx pgx.Tx, issue string, step DesignStep) error
+	// TreeTold reads the members' records by issue, audience and agent, including standing
+	// credits rendered under root.
+	TreeTold(ctx context.Context, tx pgx.Tx, root string, members []string) ([]DesignTold, error)
+	// ForgetTold deletes all holder records when the issue leaves their gate root.
+	ForgetTold(ctx context.Context, tx pgx.Tx, issue string) error
+	// BaselineTold takes the architect's first approved-design baseline.
 	BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error
 	// BaselineAgentTold writes the record a holder agent's entry starts from, by the fresh agent's
 	// rule, from the agent before it on its task, where the agent has no record or its record was
@@ -4178,9 +4253,8 @@ type Store interface {
 	// opened role message; the record takes its next opening number either way
 	// (Postgres.SettleOpening).
 	SettleOpening(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, owed bool) error
-	// CloseOpenings settles the gate's close on every told row of tree's issues: none owes an
-	// opening, and each takes its next opening number (Postgres.CloseOpenings).
-	CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error
+	// CloseOpenings clears each member's owed openings and advances each record's mark.
+	CloseOpenings(ctx context.Context, tx pgx.Tx, members []string) error
 	// FillTold writes each step of versions on the record of agent of issue's audience where the
 	// record knows no version of that step, and leaves every step it knows as it stands
 	// (Postgres.FillTold).
@@ -4246,23 +4320,12 @@ type Store interface {
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
 	// an issue the daemon holds no record of — an operator's spawn — takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
-	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
-	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,
-	// its mode and the instant it was drawn — and then each experiment of settled, the experiments
-	// declared at the hand-over, written at no variant, no mode and no instant for the experiments
-	// the copy left unwritten. Every row is marked carried, and every write is the write-once one,
-	// so an experiment the old tree held a tree row for keeps the copy, one it held none for is
-	// settled at no variant and is never drawn for later, and a row key already holds stands. It
-	// reports how many rows it wrote.
-	//
-	// An issue-unit row of the old root is left where it is: it is that one issue's own answer,
-	// shown to no other issue of the tree and read back under its own key alone, so the child
-	// ran in no arm of that experiment before the hand-over and is settled at none by it.
-	//
-	// project is the normalized runtime token tree_lifecycles is keyed by, whose row for from is
-	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
-	// carries nothing, and its own first draw answers for it.
-	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// CarryAssignments gives key, an issue at its first start, the tree-unit assignment of each
+	// experiment from the nearest issue of above (the issues above it in Legion's work, nearest
+	// first: Chains.Above) that holds one, copied verbatim and marked carried, under the
+	// write-once insert, so a row key already holds stands. It reports how many rows it wrote; an
+	// experiment none of above holds is left for key's own draw.
+	CarryAssignments(ctx context.Context, tx pgx.Tx, key string, above []string) (int, error)
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -4289,21 +4352,15 @@ type Store interface {
 	// ClearReleasedForWait sets Issue.ReleasedForWaitAt back to null: the issue holds a slot
 	// again, or holds none for a reason that is not a wait.
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
-	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt
-	// from every issue of it, and answers the issues whose slot it freed, in slot order: the
-	// re-admission of the tree's own root, which ends the generation those rows and marks were of
-	// (admit's releaseTreeSlots).
-	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
-	// OweMembers sets Issue.MembersOwed on the root key: its re-admission has started a generation
-	// whose members are still to be brought back (admit's readmit).
-	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
-	// ClearMembersOwed sets Issue.MembersOwed back to false on the root key: its members came back
-	// with its promotion, or with the pass that found its tree running first.
-	ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) error
 	// RecordClaimLeft writes Issue.ClaimLeft of key, nil clearing it: a claim release's entry of why
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
+	// RaiseReturns raises Issue.Returns of key by one, its only writer: a return to Legion's work
+	// raises it before it queues anything (workflow's ReturnToWork), so every row the return
+	// queues carries the raised count and each queued before it is late (LateAt). A key with no
+	// record writes nothing and is no error.
+	RaiseReturns(ctx context.Context, tx pgx.Tx, key string) error
 	// MarkBranchStarted records generation as the newest generation of issue whose start of the
 	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
 	// the supervisor marks it once the shim has started the working copy there, before the task
@@ -4315,15 +4372,21 @@ type Store interface {
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.
 	OpenTreeLifecycle(ctx context.Context, tx pgx.Tx, project, tree string, authority treelifecycle.Authority) (treelifecycle.Lifecycle, error)
-	// TreeLifecycle is the tree's lifecycle under the project token, and whether it has one, read
-	// without opening anything (treelifecycle.Read).
-	TreeLifecycle(ctx context.Context, tx pgx.Tx, project, tree string) (treelifecycle.Lifecycle, bool, error)
-	// TreeLifecycles is the lifecycle of each of trees, by tree, in one read, opening nothing: the
-	// lifecycles a single look over many trees needs, rather than a read per tree under the fact
-	// lock. A tree with no row has no entry, and no trees reads nothing. project is the claim
-	// project token the tree_lifecycles table is keyed by, the value OpenTreeLifecycle takes, not
-	// the Dispatch project key.
-	TreeLifecycles(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]treelifecycle.Lifecycle, error)
+	// OpenIssueLifecycle binds an admission fact's start of one issue to a durable epoch of that
+	// issue's own lifecycle (treelifecycle.Issues) before the fact commits, as OpenTreeLifecycle
+	// does for a tree. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
+	// admitting work. project is the claim project token.
+	OpenIssueLifecycle(ctx context.Context, tx pgx.Tx, project, issue string, authority treelifecycle.Authority) (treelifecycle.Lifecycle, error)
+	// IssueLifecycles is the lifecycle of each of issues, by issue, in one read, opening nothing.
+	// An issue with no row has no entry, and no issues reads nothing. project is the claim
+	// project token.
+	IssueLifecycles(ctx context.Context, tx pgx.Tx, project string, issues []string) (map[string]treelifecycle.Lifecycle, error)
+	// KeepTreeLifecyclesOpen keeps one open tree_lifecycles row with a bound epoch for each value
+	// issues.tree stores while an issue of the Dispatch project key project that stores it is in
+	// Legion's work and has started (holds its own issue lifecycle), in one statement, and reserves
+	// none; it answers each value whose row it left as it stands, and why
+	// (Postgres.KeepTreeLifecyclesOpen). TreeKeeper is how a decision pass runs it.
+	KeepTreeLifecyclesOpen(ctx context.Context, tx pgx.Tx, project string) ([]UnkeptTree, error)
 	// ControllerSession is the session that holds the current controller registration of the
 	// Dispatch project key project (controller.Record.Session, which controller.Record.Registered
 	// tests), read from the controllers table under the project token (claim.ProjectToken) `legion
@@ -4382,6 +4445,11 @@ type Store interface {
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
+	// RoleHoldersAt is each claim of issue, in any state, whose session it holds by RoleHolders'
+	// rule, with its state and the times it last began and stopped holding its role, so a write in
+	// Dispatch is judged by the holders published when Dispatch recorded it
+	// (RoleHolderAt.PublishedAt).
+	RoleHoldersAt(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolderAt, error)
 	// RecentClaimIssues is every issue of the Dispatch project with a claim that holds its role, or
 	// a claim that changed at or after since, in key order: the issues the boot publishes.
 	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
@@ -4399,9 +4467,11 @@ type Store interface {
 	// queues nothing. It answers whether it queued the event. Its caller reads StatePublished
 	// first: a call while the state events are off is refused.
 	QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project string, block AdmissionBlock) (bool, error)
+	// Enqueue queues row. A row NewFencedRow filled a phase entry of, queued in a ctx that keeps
+	// its fact's fenced rows (WithFencedRows), is kept for that fact's settle (RefenceFactRows).
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
-	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.
+	// (ClaimKeptDecisionsOf). It refuses a ready_merge row, whose insert may update another.
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// EnqueueStart writes a phase worker's start as a row of its own, taking out the issue's
 	// oldest pending start of a phase worker — the supervise start that names a phase and
@@ -4419,6 +4489,18 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	// RefenceFactRows sets the fence of every row the fact of ctx queued with the fence its issue
+	// stood at then (WithFencedRows, NewFencedRow) to the fence that issue stands at in tx: a
+	// fact's own moves raise an issue's phase entry after rows of it are queued, and every row a
+	// fact queues is the entry's the fact leaves the issue at. Only the parts the stamp filled
+	// are set again: a writer that named its run keeps it. The fact's settle runs it once, after
+	// every handler (workflow.Engine.SettleFact).
+	RefenceFactRows(ctx context.Context, tx pgx.Tx) error
+	// IssuePodUID is the pod issue's claims run in (Fence.PodUID): the one pod the issue's claims
+	// that may run a process record a Sandbox locator of, or, where none of them records one, the
+	// one pod every claim of it that records one names; "" where its claims record none or name
+	// more than one, which fences no pod.
+	IssuePodUID(ctx context.Context, tx pgx.Tx, issue string) (string, error)
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
 	// them, oldest first by creation time and then id — the waiting line's own ordering key for
@@ -4440,13 +4522,6 @@ type Store interface {
 	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
 	// false is none. Kinds nil is every kind.
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
-	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
-	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
-	// OutboxQueued of that kind.
-	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
-	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
-	// or its next_at, the row a lane runs now among them.
-	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
 	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
 	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
 	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
@@ -4504,31 +4579,47 @@ type Store interface {
 	// now less window, due after now, and under no live lease. A row a post already tried is no
 	// open window, though it is held for its retry, since that retry may find the post made and
 	// add nothing it carries. Joining appends paragraph to the row's data and renders its body
-	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
-	// join it opens one: a new row made at now and due window after now.
+	// again (UndeliveredHookPrompts.Message), leaving when it is due and its fence as they are.
+	// With no window to join it opens one: a new row made at now, due window after now, and fenced
+	// at the fence issue stands at (NewFencedRow).
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// RetryOutboxAfterCheck is RetryOutbox for a row that waits on issue's open production check
+	// until at: it reads the check under a share lock on its row and retries the row at at while
+	// the check stands open, and at otherwise once it has closed or is gone, in tx. A close of the
+	// check writes its row, so it waits for tx, and what it does to the row after the close (the
+	// workflow's rearmRetentionEnd) comes after this retry; a close that committed first is read
+	// here, and the row does not wait for the check's bound.
+	RetryOutboxAfterCheck(ctx context.Context, tx pgx.Tx, id int64, leaseToken, issue string, at, otherwise time.Time, lastErr string) error
+	// OutboxAttempt is the attempt row id last sent on Dispatch's status-change route, the zero one
+	// for a row that sent none, and false for a row the outbox no longer holds.
+	OutboxAttempt(ctx context.Context, tx pgx.Tx, id int64) (OutboxAttempt, bool, error)
+	// PutOutboxAttempt records the attempt row id sends while leaseToken holds it, and is
+	// ErrOutboxLeaseLost once the lease is another's.
+	PutOutboxAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, attempt OutboxAttempt) error
+	// OutboxRowQueued says whether the outbox still holds row id.
+	OutboxRowQueued(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
+	// QueuedStatusWrite is the Dispatch status write of issue that outbox row id still holds,
+	// whatever its lease or its next_at, and false where the outbox holds no such row: one finished,
+	// or dropped with the issue's other status writes (DropStatusWrites). Workflow's movedSettled
+	// reads the write Dispatch refused for good from it.
+	// If attempt is not nil, the same read fills it with the row's last status attempt.
+	QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string, attempt *OutboxAttempt) (StatusWrite, bool, error)
+	// AdvanceSeenSeq moves the cursor of the Dispatch events key's record has seen up to seq,
+	// forward only and for a recorded issue alone (Issue.SeenSeq).
+	AdvanceSeenSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.
 	StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error)
-	Handover(ctx context.Context, tx pgx.Tx, issue string) (*Handover, error)
-	PutHandover(ctx context.Context, tx pgx.Tx, handover Handover) error
-	CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error
-	DeleteHandover(ctx context.Context, tx pgx.Tx, issue string) error
-	// DeleteHandoverAt deletes issue's fence only while it is the one tree and linger generation
-	// name: a newer linger's fence on the same issue belongs to its own outbox row.
-	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
-	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
-	// PutHandedOverRoot records it.
-	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
-	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	// WaitingNotices is every notice row of project's issues not yet due at now, oldest first.
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
+	// WaitingRetentionEnds is every retention_end row of issue not yet due at now, oldest first.
+	WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error)
 	// ExpediteOutbox makes row due at now if it was due later, returning whether it moved the row.
 	// It takes the row, not its id, so a caller that wakes the row's lane has its issue and kind.
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
@@ -4544,14 +4635,14 @@ type Store interface {
 	// architect that already has the publish in its hands a person's decision twice. Such a row is
 	// left for its own ending to settle what it claims (and a row a dead run left claimed waits for
 	// the sweep to claim and settle it after its lease lapses): its publish forgets exactly what it
-	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
-	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
-	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
-	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
-	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
-	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
-	// commits before the drop reads the tokens, and is seen, or it waits for the drop and claims
-	// nothing when the drop deleted its row (TestDroppingCatchUpsLeavesTheRowALaneIsLeasing,
+	// named (ForgetKeptDecisionsOf), but for a kept approval that the told standing alone withheld
+	// from a text published under its key before the telling (KeptApprovalWithheldSource), which it
+	// leaves KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those
+	// rows over (workflow.Engine.HandOverKept), and every other ending leaves them to the row's
+	// deletion, for the architect's next ready to name. A claim of one of the issue's catch-ups and
+	// this drop are serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a
+	// claim either commits before the drop reads the tokens, and is seen, or it waits for the drop
+	// and claims nothing when the drop deleted its row (TestDroppingCatchUpsLeavesTheRowALaneIsLeasing,
 	// TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued). The drop locks no outbox row before
 	// its delete, since a lane finishing a catch-up waits on the decisions its caller holds
 	// (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting). A leased row with no decisions is
@@ -4563,23 +4654,23 @@ type Store interface {
 	// so that a caller whose wake pacing holds one of them gives up that row's place in its queue
 	// (the daemon's projectRecords.DropCatchUps).
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
-	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
-	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
-	// finds nothing to delete.
-	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-	// DropSetBacksOver deletes every set-back of issue (ReassertStatusRow) that undoes status, a
-	// row the runner has leased included: a sign-off that is taken drops, in its own transaction,
-	// the set-back of retro its route queued before its write, and any other set-back of a retro,
-	// which the acceptance now stands for. A runner mid-attempt reads the record under the issue's
-	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
-	// overAcceptance).
+	// DropStatusWrites deletes every status row for issue, including leased rows, and
+	// returns those rows in queue order so the caller can undo the counts they still own.
+	// A runner must check its lease again before sending; a request Dispatch already
+	// received may still complete, and its events describe what it wrote.
+	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
+	// DropSetBacksOver drops uncounted rollback rows superseded by a committed acceptance.
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
-	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
-	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
-	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds
-	// nothing to delete. Every other executor runs its payload and fences only at its finish, so a
-	// row of another kind deleted under its lease would still act.
+	// DropOutboxRows retires particular rows, including a rollback that is no longer needed.
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
+	StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*StatusReplay, error)
+	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
+	StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key string, before int64) (map[int64]StatusObservation, error)
+	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string, seq int64) (bool, error)
+	// CountedStatusWriteQueued reports whether a queued write backs the status the record
+	// already counted or kept: an ordinary write (including one from before rows named owners)
+	// or a set-back. A close or a person's handover does not back the record's current status.
+	CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
 	// which checkWakeDue cannot fence by the wake the check records. The workflow drops them where it
@@ -4589,19 +4680,16 @@ type Store interface {
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
-	// TreeIssues is every issue of tree, the root included, by key.
-	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
-	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
-	// first: the rows the fence reads, from which the daemon keeps those that go to the same
-	// architect as the later one (its earlierNoticeFor), since a child's own architect and the
-	// root's each take notices of the one tree.
+	// EarlierNotices is every unfinished notice row of the issues of Dispatch project project
+	// written before row id, oldest first: the rows the fence reads, from which the daemon keeps
+	// those that go to the same architect as the later one (its earlierNoticeFor). Which
+	// architect a notice goes to is read on the Dispatch chain when it is delivered (R18 of
+	// dispatch://INFRA-3320), and a change of parent can move it, so the read is the project's and
+	// not one tree's.
 	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
 	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
 	// fence waits with wait.Until for a catch-up the wake pacing holds).
-	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
-	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
-	// issue that still stands in tree, oldest first.
-	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
+	EarlierNotices(ctx context.Context, tx pgx.Tx, project string, id int64) ([]OutboxRow, error)
 	// RoleRun reads one role's run of issue as its record stands (RunKey): its queued supervise
 	// rows and the claim with token.
 	RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error)
@@ -4672,6 +4760,9 @@ func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
 // Token is the claim token whose run the key reads.
 func (k RoleRunKey) Token() claim.Token { return k.token }
 
+// Role is the role whose run the key reads.
+func (k RoleRunKey) Role() claim.Role { return k.role }
+
 // RoleRun is what the store holds of one role's run of an issue (RoleRunKey): the role's supervise
 // rows of the run still queued, oldest first (finishing deletes a row, so each is one the outbox
 // has not run), and this daemon's claim on the role, nil when it has none.
@@ -4718,8 +4809,8 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
-// newest start the outbox ran against it (last_start_row), the update round it is in
+// last failed it (failure_cause), who suspended it while it is suspended, the newest start the
+// outbox ran against it (last_start_row), the update round it is in
 // (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
@@ -4745,7 +4836,6 @@ type RoleClaim struct {
 	// retry). Its reader is the admission pass's repair, which passes over a claim held for
 	// OpenAI's cyber-policy refusal (HeldForCyberPolicy).
 	FailureCause supervise.FailureCause
-	Tree         string
 	SuspendedBy  supervise.SuspendSource
 	LastStartRow int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
@@ -4834,119 +4924,6 @@ type RoleClaim struct {
 // itself launches its agent again.
 func (c RoleClaim) HeldForCyberPolicy() bool {
 	return supervise.CyberPolicyHolds(c.State, c.FailureCause)
-}
-
-// TreeLingers says whether tree lingers after its close: its root is recorded with a linger
-// deadline, which re-admission clears. Linger holds every member where it stood, so nothing in such
-// a tree transitions, starts a worker, or records a completion.
-func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
-	root, err := store.Issue(ctx, tx, tree)
-	return root != nil && root.Lingers(), err
-}
-
-// ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
-// tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
-// the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
-// recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
-// tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
-// architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
-// longer, whatever tree its claim was registered in. A claim that ends in no architect role is
-// none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree
-// root's architect, the owner of most issues, is answered from issue alone; only another
-// architect costs the read of the tree.
-func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
-}
-
-// ArchitectOfTreeIn is ArchitectOfTree over members, the records of issue's tree that the caller
-// read already (Store.TreeIssues), so a request that judges more of the tree than its owner reads
-// the tree once (api's childOfTree).
-func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
-}
-
-// architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
-// only where the architect is not the tree root's.
-func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
-		return false, nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return false, fmt.Errorf("the architects of the tree of %s: %w", issue.Key, err)
-	}
-	architectOf := func(key string) bool {
-		token, err := claim.NewToken(project, key, claim.RoleArchitect)
-		return err == nil && token == architect
-	}
-	if architectOf(issue.Tree) {
-		return true, nil
-	}
-	tree, err := members()
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(tree, func(member Issue) bool { return architectOf(member.Key) }), nil
-}
-
-// OwnerRule is which architects own an issue for an architect's request on it, the rule the
-// request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
-// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
-// stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
-// register_gate.
-type OwnerRule int
-
-const (
-	OwnerOfTree OwnerRule = iota
-	OwnerAbove
-)
-
-// ArchitectAbove says whether architect owns issue for a request that only the issue's own
-// architect or one above it in its tree makes: architect is the architect of issue, or of an issue
-// above it through its recorded parents in its tree, and the tree root's architect owns every
-// issue of the tree. So a sub-architect, which holds a grant for the whole tree and can name any
-// issue of it, owns its own issue and those under it, never the root or a sibling. A chain that
-// leaves the tree before it reaches architect's issue (no parent on a child, a parent not recorded
-// or recorded in another tree, a cycle) ends at the tree root, whose architect owns the issue: a
-// human's re-parent in Dispatch leaves an issue's tree as it was (admit's recordObservation),
-// except a root that never ran, which joins its parent's live tree (workflow/adopt.go), and the
-// notice router ends the same walk at the same place (OwningArchitect), so the architect the
-// reviewer's phase-finished notice reaches is the one that may accept the issue. An architect this
-// answers true for is an architect of the issue's tree (ArchitectOfTree), since the
-// walk stays in that tree. The route judges it on its own read and the fact again under the lock,
-// so the two never judge different rules.
-func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
-		return false, nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return false, fmt.Errorf("the architects above %s: %w", issue.Key, err)
-	}
-	architectOf := func(key string) bool {
-		token, err := claim.NewToken(project, key, claim.RoleArchitect)
-		return err == nil && token == architect
-	}
-	seen := map[string]bool{}
-	for current := &issue; ; {
-		if architectOf(current.Key) {
-			return true, nil
-		}
-		if current.Parent == nil || claim.IsTreeRoot(current.Key, current.Tree) || seen[current.Key] {
-			return architectOf(issue.Tree), nil
-		}
-		seen[current.Key] = true
-		parent, err := store.Issue(ctx, tx, *current.Parent)
-		if err != nil {
-			return false, err
-		}
-		if parent == nil || parent.Tree != issue.Tree {
-			return architectOf(issue.Tree), nil
-		}
-		current = parent
-	}
 }
 
 // PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
@@ -5127,90 +5104,16 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 	return nil
 }
 
-// Lingers says whether the root lingers after its close: its linger deadline is set, and
-// re-admission clears it.
-func (i Issue) Lingers() bool { return i.LingerUntil != nil }
-
-// Lingering says whether the root's linger is still running at now: its deadline is set and now
-// is before it. It is not Lingers, which answers whether a deadline was ever armed and stays
-// true for ever after: nothing clears LingerUntil but a re-admission (admit's readmit), so a
-// tree whose linger expired long ago, and a root a person parked, each still answer Lingers.
-// Where a rule asks whether the tree is being torn down now, rather than whether it ever left
-// the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
-// parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed tree's member into a live tree (workflow's AdoptionRefusal), which C4 of
-// dispatch://INFRA-3107 opens only once no linger is left to run.
-//
-// The zero moment reads every armed linger as still running, which is the conservative answer: a
-// reader with no clock of its own leaves the member where it stands rather than reading its tree
-// as torn down already.
-func Lingering(issue Issue, now time.Time) bool {
-	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
-}
-
-// NextLingerEnd is the earliest linger deadline after now among issues and roots, the zero time
-// where none lies ahead: the next moment Lingering answers false for a record it answers true for
-// at now. An admission block is judged from a pass's live records and the tree roots that read
-// leaves out (LineFacts.Roots, where a lingering root stands, since its phase is done), and the
-// held list's tree_closed word reads such a root's linger against the pass's clock (HeldReasonOf),
-// so this is the next moment the block can change with no write: the daemon runs an admission pass
-// then (admit's queueAdmissionBlock tells it, internal/daemon's wakeAtLingerDeadlines). A record
-// whose linger is not a tree root's is read too, which can only add a wake whose pass finds nothing
-// changed.
-func NextLingerEnd(issues []Issue, roots map[string]Issue, now time.Time) time.Time {
-	var next time.Time
-	earlier := func(issue Issue) {
-		if Lingering(issue, now) && (next.IsZero() || issue.LingerUntil.Before(next)) {
-			next = *issue.LingerUntil
-		}
-	}
-	for _, issue := range issues {
-		earlier(issue)
-	}
-	for _, root := range roots {
-		earlier(root)
-	}
-	return next
-}
-
-// LingersAt says whether the root lingers after the close of its generation: it lingers, and
-// re-admission has not moved it to a later generation. A row a linger's expiry wrote acts in that
-// linger only, not in the tree's next run nor in a later linger of it.
-func (i Issue) LingersAt(generation uint64) bool {
-	return i.Lingers() && i.Generation == generation
-}
-
-// Readmittable says whether a todo on this record starts a new generation of its tree: it is a
-// root whose tree lingers after its close (Lingers), or a root that is done. A child's done is
-// only the child's.
-//
-// It is the one definition of that question, because two readers decide opposite ways on it and
-// neither may fire where the other does: admission re-admits such a todo at a new generation
-// (admit's readmit), and the workflow releases a held root's hold on a todo that is not this one
-// (workflow's releaseHeldRoot, whose branch reads `!issue.Readmittable()`). A case added to one
-// expression and not to the other would let one todo do both.
-func (i Issue) Readmittable() bool {
-	return claim.IsTreeRoot(i.Key, i.Tree) && (i.Lingers() || i.Phase == phase.Done)
-}
-
 // Standing is where the issue stands for the gate every path that acts on an idle or released
-// pod reads (pods.InWorkflowNotLingering).
+// pod reads (pods.Standing.InWorkflow): the issue's own, whatever stands above it.
 func (i Issue) Standing() pods.Standing {
-	return pods.Standing{Phase: i.Phase, Status: i.Status, Lingers: i.Lingers()}
+	return pods.Standing{Phase: i.Phase, Status: i.Status}
 }
 
-// CarriesRun says whether the issue carries a run: it started a phase, and its tree neither left
-// it admitted nor finished or parked it (phase done). It is one reading with two uses, and the
-// only definition of it.
-//
-// A child moving to a root of its own carries its run there when it has one: a child still
-// admitted never started under its old tree's gate, and a finished one (set back to todo during
-// its tree's linger, say) has no run to carry — carried at done, its new root would take a slot
-// and start an architect with nothing to run. Every path that moves a child to a tree of its own
-// asks it: a hand-over's event, the outbox's direct consumption, and a person's labelling of an
-// orphan. And the promotion never holds a candidate that carries a run by its links, whatever
-// they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
-// other issue's.
+// CarriesRun says whether the issue carries a run: it started a phase, and it is neither admitted
+// nor finished (phase done). The promotion never holds a candidate that carries a run by its
+// links, whatever they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its
+// links like any other issue's.
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
 
 // HoldsStart says whether the outbox's start row start is the work of the place the issue stands

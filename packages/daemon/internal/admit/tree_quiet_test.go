@@ -50,7 +50,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: quietDone, Tree: quietRoot, Project: testProject, Title: quietDone,
 		Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if record.InWorkflow(issue(t, pool, quietDone)) {
+	if record.InLegionsWork(issue(t, pool, quietDone)) {
 		t.Fatalf("%s is in the workflow: the fixture's third issue must be one the record shows as done, or it proves nothing about a tree's membership", quietDone)
 	}
 
@@ -96,11 +96,19 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 		t.Helper()
 		var trees map[string]record.TreeQuiet
 		inTx(t, pool, func(tx pgx.Tx) {
-			issues, err := record.NewStore().TreeIssues(ctx, tx, quietRoot)
+			issues, err := record.NewStore().IssuesByKey(ctx, tx, []string{quietRoot, quietChild, quietDone})
 			if err != nil {
 				t.Fatalf("read the issues of %s after %s: %v", quietRoot, what, err)
 			}
-			if trees, _, err = admission.quietTrees(ctx, tx, issues, admission.now()); err != nil {
+			keys := make([]string, len(issues))
+			for i, issue := range issues {
+				keys[i] = issue.Key
+			}
+			chains, err := record.ReadChains(ctx, tx, record.NewStore(), testProject, keys)
+			if err != nil {
+				t.Fatalf("read the chains after %s: %v", what, err)
+			}
+			if trees, _, err = admission.quietTrees(ctx, tx, issues, chains, admission.now()); err != nil {
 				t.Fatalf("measure the trees after %s: %v", what, err)
 			}
 		})

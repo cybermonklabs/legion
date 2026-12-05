@@ -302,8 +302,10 @@ func gateSeeds(t *testing.T, st *Store) int {
 // daemon_boot row alone (RecordBoot). A boot after an earlier release's boot of the same project (a
 // daemon_boot row with no such row), in the transaction that records it, puts that project's rows
 // in version mode and clears every column the hash gate adds, so a changes request the earlier
-// release wrote over a verdict closes the gate; it ends no basis and tells nothing; it keeps a
-// carried copy marked and marks one the earlier release carried; it touches no row of another
+// release wrote over a verdict closes the gate; it ends no basis and tells nothing; it keeps each
+// carried copy marked, read from this release's own record of the carry, which the first boot's
+// conversion copies off the earlier release's hand-overs (record.CarryHandedOverRoots), never from
+// the earlier release's own table; it touches no row of another
 // project; and it queues a gate seed for each registered step. A boot after a boot of this release
 // without the workflow does the same. A boot after its own release's boot, a boot after another
 // project's earlier release's boot, and a boot after one that failed after its record reset
@@ -549,7 +551,9 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	// A release before the hash gate boots on this schema after this release wrote rows of LEGION
 	// in hash mode: its daemon_boot row has no row of design_gate_verdict_boots. It applies a
 	// person's changes request over a verdict, which it leaves standing, and carries a gate at a
-	// re-admission, a copy it leaves carried false. Then this release boots.
+	// re-admission, a copy it leaves carried false, which this release's conversion has copied onto
+	// the issue's record (record.CarryHandedOverRoots, the carried columns the reset reads). Then
+	// this release boots.
 	t.Run("a boot after an earlier release's boot puts its own project's rows in version mode in the transaction that records it", func(t *testing.T) {
 		for key, project := range map[string]string{"LEGION-701": "LEGION", "LEGION-702": "LEGION", "LEGION-703": "LEGION",
 			"LEGION-704": "LEGION", "LEGION-705": "LEGION", "LEGION-706": "LEGION", "ACME-801": "ACME"} {
@@ -575,6 +579,12 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		writeAsTheReleaseBefore(t, st, changed)
 		must(t, `insert into handed_over_roots (issue, generation, gate_carried) values ('LEGION-706', 1, true)`)
 		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-706", ArtifactID: "doc-205", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := record.CarryHandedOverRoots(ctx, tx, "LEGION")
+			return err
+		}); err != nil {
+			t.Fatalf("copy the earlier release's hand-overs onto the records of LEGION, as the conversion does: %v", err)
+		}
 		moves := map[string]int{}
 		for _, key := range []string{"LEGION-702", "LEGION-703", "LEGION-704"} {
 			moves[key] = gatesOf(t, st, key)[record.DesignStepSpec].BasisMoves
@@ -635,7 +645,7 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			why         string
 		}{
 			{"LEGION-206", "spec", true, "the copy the migration marked stays marked"},
-			{"LEGION-706", "spec", true, "the copy the release before carried is marked, as the migration marks one"},
+			{"LEGION-706", "spec", true, "the copy the release before carried, which the conversion copied onto its record, is marked"},
 			{"LEGION-206", "criteria", false, "a document of its own"},
 			{"LEGION-205", "spec", false, "the old root's own row"},
 			{"LEGION-207", "spec", false, "a copy whose hand-over was of an earlier generation than the root's current one"},
@@ -890,17 +900,4 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			t.Fatalf("the rows of LEGION with no gate seed after the roll forward's reset = %q, want a seed of each registered step", unseeded)
 		}
 	})
-}
-
-// jsonEqual says whether a and b are the same JSON value.
-func jsonEqual(t *testing.T, a, b []byte) bool {
-	t.Helper()
-	var left, right any
-	if err := json.Unmarshal(a, &left); err != nil {
-		t.Fatalf("read %s: %v", a, err)
-	}
-	if err := json.Unmarshal(b, &right); err != nil {
-		t.Fatalf("read %s: %v", b, err)
-	}
-	return reflect.DeepEqual(left, right)
 }

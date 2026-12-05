@@ -1,9 +1,9 @@
 package api
 
 import (
-	"context"
+	"maps"
 	"net/http"
-	"sync"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -12,50 +12,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// preparedWrites keeps each fact a route gives its own status write, as the daemon's preparation
-// of it receives it (Options.PrepareRepository), and gives it on unchanged.
-type preparedWrites struct {
-	mu    sync.Mutex
-	facts []intake.DispatchIssue
-}
-
-func (p *preparedWrites) prepare(_ context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.facts = append(p.facts, fact)
-	return fact, nil
-}
-
-// of is the event of the one fact the routes gave for key's own write.
-func (p *preparedWrites) of(t *testing.T, key string) intake.DispatchIssue {
+// askerOf is who asked for a route's own status write of key, as the event of that write names it:
+// every status write of the daemon's is a queued status row (decision 5 of dispatch://INFRA-4730),
+// and the outbox's status executor puts on the write's event the asker the row's call names
+// (intake.StatusRowAsker, intake.OwnWriteFact). It reads the newest status row a call queued for
+// key.
+func askerOf(t *testing.T, h *harness, key string) intake.DispatchIssue {
 	t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var found []intake.DispatchIssue
-	for _, fact := range p.facts {
-		if fact.Key == key && fact.Delivered != nil {
-			found = append(found, *fact.Delivered)
+	rows := statusRows(t, h, key)
+	ids := slices.Sorted(maps.Keys(rows))
+	for i := len(ids) - 1; i >= 0; i-- {
+		if write := rows[ids[i]]; write.Call != "" {
+			requester, person := intake.StatusRowAsker(write)
+			return intake.DispatchIssue{Key: key, Requester: requester, PersonActor: person}
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("the routes gave %d own writes of %s, want one: %+v", len(found), key, p.facts)
-	}
-	return found[0]
+	t.Fatalf("no status row a call queued for %s: %+v", key, rows)
+	return intake.DispatchIssue{}
 }
 
-// A route's own status write says who asked for it on the fact it gives the write
+// A route's own status write says who asked for it on the event of the write
 // (intake.DispatchIssue.Requester): the controller's set_status is the controller's, the same
 // route with the operator's grant (`legion issue status`) is a person's, and rerun_child and
 // release_children are an architect's. Only the operator's names the person who asked
 // (PersonActor): Dispatch records every such write as the daemon's own.
 func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
-	harnessWith := func(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *preparedWrites) {
-		t.Helper()
-		writes := &preparedWrites{}
-		h, handlers, statuses := statusHarness(t, func(opts *Options) { opts.PrepareRepository = writes.prepare })
-		return h, handlers, statuses, writes
-	}
 	asked := func(t *testing.T, got intake.DispatchIssue, requester claim.Role, person string) {
 		t.Helper()
 		if got.Requester != requester || got.PersonActor != person {
@@ -65,7 +47,7 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 
 	t.Run("set_status with a controller session's grant is the controller's", func(t *testing.T) {
 		t.Parallel()
-		h, _, _, writes := harnessWith(t)
+		h, _, _ := statusHarness(t)
 		registration := h.registeredController(h.mintedSecret(), "ses_controller")
 		recorder := h.controllerSessionGrant("ses_controller", registration.Secret)
 		if recorder.Code != http.StatusOK {
@@ -78,34 +60,34 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		if status := h.request(http.MethodPost, "/legion/v1/issues/status", request, nil); status.Code != http.StatusOK {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)
 		}
-		asked(t, writes.of(t, statusChild), claim.RoleController, "")
+		asked(t, askerOf(t, h, statusChild), claim.RoleController, "")
 	})
 
 	t.Run("set_status with the operator's grant is a person's", func(t *testing.T) {
 		t.Parallel()
-		h, _, _, writes := harnessWith(t)
+		h, _, _ := statusHarness(t)
 		grant := controllerGrant(t, h)
 		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}
 		if status := h.request(http.MethodPost, "/legion/v1/issues/status", request, nil); status.Code != http.StatusOK {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)
 		}
-		asked(t, writes.of(t, statusChild), record.RequesterPerson, "operator")
+		asked(t, askerOf(t, h, statusChild), record.RequesterPerson, "operator")
 	})
 
 	t.Run("rerun_child is an architect's", func(t *testing.T) {
 		t.Parallel()
-		h, handlers, statuses, writes := harnessWith(t)
+		h, handlers, statuses := statusHarness(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
 		if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 		}
-		asked(t, writes.of(t, statusChild), claim.RoleArchitect, "")
+		asked(t, askerOf(t, h, statusChild), claim.RoleArchitect, "")
 	})
 
 	t.Run("release_children is an architect's", func(t *testing.T) {
 		t.Parallel()
-		h, _, statuses, writes := harnessWith(t)
+		h, _, statuses := statusHarness(t)
 		const released = "LEGION-210"
 		root := statusRoot
 		statuses.issues[released] = dispatch.Issue{Key: released, ResolvedRepo: "acme/widgets", Title: "a released child", Status: "backlog", Parent: &root, Rank: "C", LastSeq: 2}
@@ -113,6 +95,6 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{released}}, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("wave release = %d %s, want 200", recorder.Code, recorder.Body)
 		}
-		asked(t, writes.of(t, released), claim.RoleArchitect, "")
+		asked(t, askerOf(t, h, released), claim.RoleArchitect, "")
 	})
 }

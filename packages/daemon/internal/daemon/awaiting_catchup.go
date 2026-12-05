@@ -115,10 +115,14 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	chains, err := record.ReadChains(ctx, tx, w.records, w.dispatchProject, nil)
+	if err != nil {
+		return err
+	}
 	var keys []string
 	for _, issue := range issues {
 		_, holds := slotted[issue.Key]
-		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, gates[issue.Key], holds) && !done {
+		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, chains, gates[issue.Key], holds) && !done {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -126,13 +130,13 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// rootGates is the design gate of every tree root among issues, by key, in one read: what the
-// predicate above asks of each of them, and what the catch-up itself reads the root's registered
-// steps from. Every root has an entry, carrying the steps the deployment gates and whatever rows
-// that root holds, so a root whose architect has still to write its design reads as the gate it
-// is (record.TreeGate).
+// rootGates is the design gate of every issue among issues, by key, in one read: what the
+// predicate above asks of each root among them, and what the catch-up itself reads the root's
+// registered steps from. Every issue has an entry, carrying the steps the deployment gates and
+// whatever rows that issue holds, so a root whose architect has still to write its design reads as
+// the gate it is (record.TreeGate).
 func (w *workflowRuntime) rootGates(ctx context.Context, tx pgx.Tx, issues []record.Issue) (map[string]record.TreeGate, error) {
-	gates, err := record.ReadTreeGates(ctx, tx, w.records, issues, w.gatedSteps)
+	gates, err := record.ReadGates(ctx, tx, w.records, issues, w.gatedSteps)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates of the roots to catch up: %w", err)
 	}
@@ -180,8 +184,12 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		chains, err := record.ReadChains(ctx, tx, w.records, w.dispatchProject, nil)
+		if err != nil {
+			return err
+		}
 		for _, issue := range issues {
-			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, gates[issue.Key], holds) {
+			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, chains, gates[issue.Key], holds) {
 				continue
 			}
 			root := catchUpRoot{issue: issue, mirrored: map[string]bool{}}

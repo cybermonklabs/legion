@@ -244,12 +244,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the tester's promotion", func() {
 			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleTester)
-				if err != nil {
-					return err
-				}
-				_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false)
-				return err
+				return engine.startPromotedOn(ctx, tx, issue, claim.RoleTester)
 			})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleReviewer, stepPlace(3), "the tester's pass", func() {

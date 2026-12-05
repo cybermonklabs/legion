@@ -535,7 +535,7 @@ func (r *leftSessionClaimsLive) movedToBacklog(key string) {
 	r.setStatus(key, "backlog")
 	r.within("", "the daemon to record "+key+" out of the workflow", func() (string, bool) {
 		recorded := r.record(key)
-		return fmt.Sprintf("phase %s, status %s, Dispatch status %s", recorded.Phase, recorded.Status, recorded.DispatchStatus), record.Stopped(recorded)
+		return fmt.Sprintf("phase %s, status %s, Dispatch status %s", recorded.Phase, recorded.Status, recorded.DispatchStatus), !record.InLegionsWork(recorded)
 	})
 	r.note("the person moved %s to backlog, and the daemon records it out of the workflow", key)
 }
