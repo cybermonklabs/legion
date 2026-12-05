@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A watcher given WithKeys reads and follows only the keys its pattern matches: its first read
 // delivers those the bucket holds and no other, a later put of another key never reaches the
 // cache, and the read names the stream it reads (Read.Stream), the bucket's creation time.
 func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	for _, key := range []string{"watched.one", "other.one"} {
@@ -22,13 +24,13 @@ func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithKeys("watched.*"))
 	w.Start()
 	t.Cleanup(w.Stop)
-	if err := w.WaitComplete(testContext(t)); err != nil {
+	if err := w.WaitComplete(testwait.Context(t)); err != nil {
 		t.Fatalf("the first read did not complete: %v", err)
 	}
 	if !into.has("watched.one") || into.has("other.one") {
 		t.Fatalf("after the first read the cache holds watched.one %v and other.one %v, want only watched.one", into.has("watched.one"), into.has("other.one"))
 	}
-	state, err := kv.ReadStreamState(testContext(t))
+	state, err := kv.ReadStreamState(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}

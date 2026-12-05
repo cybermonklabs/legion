@@ -145,9 +145,10 @@ type Watcher struct {
 	first bus.KeyValue
 
 	// after arms the wait between a stop nobody asked for and the ERROR that says no repair came,
-	// the wait before a read is read again, the wait before a scheduled read and the wait before the
-	// next stream probe: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits
-	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
+	// the wait before a read is read again, the wait before a scheduled read, the wait before the
+	// next stream probe and the bound on draining a discarded watcher: time.AfterFunc unless
+	// WithAfterFunc replaced it, so a test fires those waits itself. idleAfter arms the scan's idle
+	// wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
 
@@ -535,7 +536,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		// run ended while the create was in flight, and cancelled the watcher's context.
 		if err == nil {
 			sub := &subscription{watcher: watcher, cancel: cancel}
-			sub.retireWithin(run, abandonedDrain)
+			sub.retireWithin(run, w.after)
 		}
 		cancel()
 		return fmt.Errorf("create the %s watcher: %w", w.name, run.Err())
@@ -580,7 +581,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if older || (expect != 0 && w.generation != expect) {
 		w.mu.Unlock()
 		w.applyMu.Unlock()
-		sub.retireWithin(run, abandonedDrain)
+		sub.retireWithin(run, w.after)
 		return nil
 	}
 	previous := w.watcher
@@ -791,12 +792,17 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 // else; a signal already pending is enough.
 func (w *Watcher) armIdle(d time.Duration, idle chan<- struct{}) {
 	w.clearIdleArm()
-	w.idleTimer = w.idleAfter(d, func() {
+	w.idleTimer = w.idleAfter(d, notify(idle))
+}
+
+// notify returns a callback that signals ch without blocking. A pending signal is enough.
+func notify(ch chan<- struct{}) func() {
+	return func() {
 		select {
-		case idle <- struct{}{}:
+		case ch <- struct{}{}:
 		default:
 		}
-	})
+	}
 }
 
 // idleExpired reports whether generation's scan, whose last entry consume took at last, has gone
