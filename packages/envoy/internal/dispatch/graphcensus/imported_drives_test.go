@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,7 +38,7 @@ import (
 // test binary starts.
 func init() {
 	graphcensus.ImportedDrives = func(t *testing.T) []graphcensus.StoreDrive {
-		return slices.Concat(importedDrives(t), mentionClaimDrives(t))
+		return slices.Concat(importedDrives(t), mentionClaimDrives(t), roleHolderDrives(t))
 	}
 }
 
@@ -51,6 +53,13 @@ const (
 	refusedSession = "ses_refused"
 	messageSession = "ses_messaged"
 )
+
+// unkeptRole is the role the stand-in listener resolves to messageSession and keeps nothing for:
+// it answers every send marked with it 404 role_not_kept (listenerwire.CodeRoleNotKept), as the
+// listener does when no session holds the role live by the time the send arrives and the send
+// names no source session, so the sender gives its claim back for the delivery sweep (api's
+// awaitRoleHolder and awaitMentionRoleHolder).
+const unkeptRole = "unkept"
 
 // writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
 // database of its own and the document service beside it (docs.New), with a stand-in Envoy
@@ -128,6 +137,11 @@ func newStoppableWritersRig(t *testing.T, stopping *func()) *writersRig {
 				records = append(records, record(session))
 			}
 			_ = json.NewEncoder(w).Encode(records)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+unkeptRole:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"role": unkeptRole, "holder": messageSession, "holder_state": envoy.StateLive, "title": messageSession,
+				"capabilities": []string{"btw", "steer"}, "last_seen": clock.Now().UnixMilli(),
+			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 			if session == heldSession {
@@ -153,9 +167,16 @@ func newStoppableWritersRig(t *testing.T, stopping *func()) *writersRig {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var send struct {
 				TargetSession string `json:"target_session"`
+				Role          string `json:"role"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if send.Role == unkeptRole {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"role_not_kept","error":"no holder for role ` + unkeptRole +
+					`; nothing was kept, because the send names no source_session","reason":"unclaimed","claim_revision":0}`))
 				return
 			}
 			switch send.TargetSession {
@@ -201,12 +222,21 @@ func newStoppableWritersRig(t *testing.T, stopping *func()) *writersRig {
 	if err != nil {
 		t.Fatalf("parse the agent token: %v", err)
 	}
+	// Dispatch's own identity at the listener (cmd/dispatch's ENVOY_ACCOUNT_TOKEN_FILE), which a
+	// send for a role is marked under and refused without (envoy.ErrNoListenerIdentity). The
+	// stand-in reads no credential.
+	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
+	if err := os.WriteFile(accountToken, []byte("sizing-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch's account token: %v", err)
+	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:       rig.database,
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   writersServerURL,
 		EnvoyURL:    listener.URL,
+		// A send for a role (unkeptRole) is marked, as cmd/dispatch's is.
+		EnvoyAccountTokenFile: accountToken,
 		// The API's timers and the listener client's window run on a held fake clock whose
 		// timers never fire on their own, so the held send waits on the test for as long as the
 		// test holds it. The refused session's stand-in answers 500, which a sender does not
@@ -1232,6 +1262,92 @@ func mentionClaimDrives(t *testing.T) []graphcensus.StoreDrive {
 		// settles sent: that attempt's facts, its delivered_to, and the session's node.
 		Counts: merged(sessionNodeCounted, attemptDelivered("delivery"), attemptCounted(graphstore.AttemptClaimedAt,
 			graphstore.AttemptState, graphstore.AttemptEnvelopeID, graphstore.TupleOwedTo)),
+	}}
+}
+
+// roleHolderDrives are the drives of the two releases of a claim whose send the listener refused
+// for a role no session holds live, keeping nothing (api's awaitRoleHolder, through
+// releaseMessageDeliveryClaim, and awaitMentionRoleHolder), over a rig of their own, so the
+// delivery sweep each drive runs sends their attempts alone. A message targeted at the role the
+// stand-in keeps nothing for (unkeptRole), and a comment mentioning it, each leave their first
+// attempt pending and unclaimed as they are written: the request's send of the message and the
+// mention sender's send of the comment are refused, and each gives its claim back. Each drive's
+// Ready then puts its attempt past the claim's lease (owe), so the sweep owes it, and the drive
+// runs one pass of the sweep, which claims the attempt, sends it, is refused again and gives the
+// claim back: the claim asserted and retracted, and nothing else.
+func roleHolderDrives(t *testing.T) []graphcensus.StoreDrive {
+	t.Helper()
+	r := newWritersRig(t)
+	ctx := context.Background()
+	var issue, message, mentioned string
+	// owe moves the first attempt of the post id, of kind, two minutes back: past the claim's
+	// lease, which the sweep owes an attempt after, and inside the hour a refused send to the role
+	// gives its claim back within (api's roleHolderWait).
+	owe := func(t *testing.T, kind refs.ItemKind, id string) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, `
+			update `+string(kind)+`_deliveries set created_at = created_at - interval '2 minutes'
+			where `+string(kind)+`_id = $1::uuid and attempt = 1
+		`, id); err != nil {
+			t.Fatalf("put the first attempt of %s past the claim's lease: %v", id, err)
+		}
+	}
+	givenBack := func(t *testing.T, kind refs.ItemKind, id string) {
+		t.Helper()
+		r.awaitTrue(t, "the first attempt of "+id+" pending and its claim given back", `
+			select exists (
+				select 1 from `+string(kind)+`_deliveries
+				where `+string(kind)+`_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at is null
+			)
+		`, id)
+	}
+	sweep := func(t *testing.T) {
+		t.Helper()
+		if err := r.resume(ctx); err != nil {
+			t.Fatalf("run a pass of the delivery sweep: %v", err)
+		}
+	}
+	return []graphcensus.StoreDrive{{
+		Name: "api/message_delivery.go#releaseMessageDeliveryClaim", Database: r.database,
+		Sites: []string{"api/message_delivery.go#releaseMessageDeliveryClaim", "api/message_delivery.go#recordPendingMessageDelivery",
+			"api/message_delivery.go#claimAttempt"},
+		Ready: func(t *testing.T) {
+			issue = decoded[struct {
+				Key string `json:"key"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "SIZE", "title": "What a role nobody holds live is owed",
+			}, "alice", http.StatusCreated)).Key
+			message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+				"body": "Over to whoever holds the role.", "target": "role:" + unkeptRole, "delivery": "steer",
+			}, "alice", http.StatusCreated)).ID
+			givenBack(t, refs.ItemMessage, message)
+			owe(t, refs.ItemMessage, message)
+		},
+		Drive: func(t *testing.T) {
+			sweep(t)
+			givenBack(t, refs.ItemMessage, message)
+		},
+		// The sweep's claim of the owed attempt and the release that gives it back.
+		Counts: attemptCounted(graphstore.AttemptClaimedAt),
+	}, {
+		Name: "api/comment_delivery.go#awaitMentionRoleHolder", Database: r.database,
+		Sites: []string{"api/comment_delivery.go#awaitMentionRoleHolder", "api/comment_delivery.go#take",
+			"api/comment_delivery.go#recordCommentDeliveryResolution", "api/comment_delivery.go#holdCommentDeliveryClaim"},
+		Ready: func(t *testing.T) {
+			mentioned = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "Who holds this?", "mentions": []map[string]any{{"target": "role:" + unkeptRole}},
+			}, "alice", http.StatusCreated)).ID
+			givenBack(t, refs.ItemComment, mentioned)
+			owe(t, refs.ItemComment, mentioned)
+		},
+		Drive: func(t *testing.T) {
+			sweep(t)
+			givenBack(t, refs.ItemComment, mentioned)
+		},
+		// The sweep's claim of the owed attempt, renewed as the send records its resolution and
+		// re-checks it, and the release that gives it back; the message's attempt, still owed, is
+		// claimed and given back again in the same pass, which states the same kind.
+		Counts: attemptCounted(graphstore.AttemptClaimedAt),
 	}}
 }
 

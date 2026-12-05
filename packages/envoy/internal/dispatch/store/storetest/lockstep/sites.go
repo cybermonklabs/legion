@@ -77,6 +77,7 @@ var storeWriteCallSites = map[string]string{
 	// whose foreign key names it. No lock-step test drives these sites: api's
 	// TestMentionsAreTuplesAndEveryAttemptIsANode runs each one's real code and reads what it
 	// states of its attempt.
+	"api/comment_delivery.go#awaitMentionRoleHolder":          "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/comment_delivery.go#holdCommentDeliveryClaim":        "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/comment_delivery.go#openCommentDeliveryAttempt":      "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/comment_delivery.go#recordCommentDeliveryResolution": "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
@@ -91,6 +92,7 @@ var storeWriteCallSites = map[string]string{
 	"api/message_delivery.go#insertMessageDeliveryAttempt":    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#claimAttempt":                    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#recordPendingMessageDelivery":    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
+	"api/message_delivery.go#releaseMessageDeliveryClaim":     "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#answerMessageDelivery":           "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	// The mention rule's settle of an abandoned attempt before it publishes that session's copy,
 	// which states it through QueueAttempted as the attempt writes above do. No lock-step test

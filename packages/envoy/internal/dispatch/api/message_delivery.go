@@ -1116,9 +1116,12 @@ func (s *server) awaitRoleHolder(
 	return s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
 }
 
-// releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt.
-// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate. If the
-// claim or age no longer matches, it returns released=false and no error.
+// releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt, and
+// states what the row then holds in the same batch, at the sentinel (graphstore.QueueAttempted,
+// graphstore.AttemptWriter), as claimAttempt states the claim: the attempt node's claimed_at is
+// retracted in the write that clears the row's. maxAge bounds the role-holder wait; zero leaves
+// age to the sweep's own predicate. If the claim or age no longer matches, it returns
+// released=false and no error, and its transaction commits nothing.
 func (s *server) releaseMessageDeliveryClaim(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, maxAge time.Duration,
 ) (model.MessageDelivery, bool, error) {
@@ -1127,13 +1130,22 @@ func (s *server) releaseMessageDeliveryClaim(
 		return model.MessageDelivery{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set claimed_at = null
-		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		  and ($4::float8 = 0 or created_at > now() - make_interval(secs => $4))
-		returning `+messageDeliveryColumns,
-		message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
-	))
+	var waiting model.MessageDelivery
+	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("", `
+			update message_deliveries set claimed_at = null
+			where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
+			  and ($4::float8 = 0 or created_at > now() - make_interval(secs => $4))
+			returning `+messageDeliveryColumns,
+			message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
+		).QueryRow(func(row pgx.Row) error {
+			var err error
+			waiting, err = scanMessageDelivery(row)
+			return err
+		})
+		graphstore.QueueAttempted(b, graphstore.AttemptWriter, graphstore.NoEvent, graphstore.MessageAttempt(message.ID, pending.attempt))
+		return nil
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.MessageDelivery{}, false, nil
 	}

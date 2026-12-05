@@ -51,6 +51,7 @@ func TestMentionsAreTuplesAndEveryAttemptIsANode(t *testing.T) {
 		t.Run("the delivery sweep settles a mention its comment no longer holds", attemptTheSweepSettles)
 		t.Run("the outbox settles an abandoned mention before it publishes the session's copy", attemptTheOutboxAbandons)
 		t.Run("a targeted message is opened, claimed, sent, reported failed and answered", attemptOfATargetedMessage)
+		t.Run("a mention and a message to a role no session holds live give their claims back for the sweep", attemptsAwaitingARoleHolder)
 		t.Run("a send in another mode settles a stranded attempt and opens one that is renewed, queued and answered", attemptsOfAModeChange)
 		t.Run("a session accepts a direct message as its turn", attemptAccepted)
 		t.Run("a broadcast opens one attempt for each copy", attemptsOfABroadcast)
@@ -351,6 +352,47 @@ func attemptOfATargetedMessage(t *testing.T) {
 		opener: "message.created", settler: "message.delivery", answerer: "message.answered",
 		replyKind: graphstore.KindMessage, reply: replyID(t, answer.Body.Bytes()),
 	})
+	rig.requireEveryAttemptRowIsANode()
+}
+
+// A targeted message to a role and a mention of that role, each sent while the listener keeps
+// nothing for the role - no session holds it live and the send names no source session, so it
+// answers 404 role_not_kept (dispatchenvoy.ErrRoleNotKept, sendOutcome.roleNotKept) - leave their
+// attempts pending and unclaimed for the delivery sweep to send again: the request's own send of
+// the message gives its claim back through awaitRoleHolder (releaseMessageDeliveryClaim), and the
+// mention's send, made as the sweep or a lane makes it, bound to the attempt the stopped sender
+// gave back, through awaitMentionRoleHolder. Each release states the attempt's facts in the write
+// that clears its row's claim, so the node's claimed_at ends in the release's retraction.
+func attemptsAwaitingARoleHolder(t *testing.T) {
+	rig := newAttemptRig(t)
+	issue := createInteractionIssue(t, rig.handler, "TEST", "A role nobody holds live", "before")
+	rig.listener.keepNothingFor("reviewer")
+	givenBack := func(key graphstore.AttemptKey, step string) {
+		t.Helper()
+		row := rig.requireProjects(key, step)
+		if row.state != model.DeliveryStatePending || row.values[graphstore.AttemptClaimedAt] != "" {
+			t.Fatalf("after %s, the attempt is %s with claimed_at %q, want it pending and unclaimed", step, row.state, row.values[graphstore.AttemptClaimedAt])
+		}
+		if claims := rig.history(key, graphstore.AttemptClaimedAt); len(claims) < 2 || !claims[len(claims)-2].Asserted || claims[len(claims)-1].Asserted {
+			t.Fatalf("after %s, the claimed_at history of %s is %+v, want it to end in the claim the send held and its release", step, key.ID(), claims)
+		}
+	}
+
+	message := createIssueMessage(t, rig.handler, issue.Key, map[string]any{
+		"body": "Reviewers, take this.", "target": "role:reviewer", "delivery": "steer",
+	}, "alice")
+	givenBack(graphstore.MessageAttempt(message.ID, 1), "the message's send gave its claim back for the role's next holder")
+
+	rig.stop()
+	created := rig.mention(issue.Key, "Who reviews this?", "role:reviewer")
+	comment, createdEvent := rig.comment(created.ID)
+	waiting, held, err := rig.direct.deliverResolvedCommentMention(context.Background(), comment, createdEvent,
+		ResolvedMention{Target: "role:reviewer", Delivery: rig.mentionMode(created.ID, "role:reviewer")},
+		comment.Author, attemptClaim{attempt: 1}, rig.direct.newTakeoverRetry())
+	if err != nil || held != nil || waiting.State != model.DeliveryStatePending {
+		t.Fatalf("the mention's send to a role nobody holds live = %+v (held %+v), %v; want its attempt pending", waiting, held, err)
+	}
+	givenBack(graphstore.CommentAttempt(created.ID, "role:reviewer", 1), "the mention's send gave its claim back for the role's next holder")
 	rig.requireEveryAttemptRowIsANode()
 }
 

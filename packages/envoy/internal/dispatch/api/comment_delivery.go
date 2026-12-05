@@ -1039,22 +1039,37 @@ func (s *server) deliverResolvedCommentMention(
 	return settled, nil, nil
 }
 
-// awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
-// retries the same attempt under the mention's original key, with no extra receipt or copy.
+// awaitMentionRoleHolder gives back this sender's claim on a refused role mention, in one statement
+// scoped to that claim while the attempt opened less than roleHolderWait ago, and states what the
+// row then holds in the same batch, at the sentinel (graphstore.QueueAttempted), as standDown does:
+// the attempt node's claimed_at is retracted in the write that clears the row's. The sweep retries
+// the same attempt under the mention's original key, with no extra receipt or copy. A claim or an
+// age that no longer matches answers released=false and no error, and its transaction commits
+// nothing.
 func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.CommentDelivery{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	waiting, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = null
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and state = 'pending' and claimed_at = $4
-		  and created_at > now() - make_interval(secs => $5)
-		returning `+commentDeliveryColumns,
-		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
-	))
+	var waiting model.CommentDelivery
+	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("", `
+			update comment_deliveries set claimed_at = null
+			where comment_id = $1 and target = $2 and attempt = $3
+			  and state = 'pending' and claimed_at = $4
+			  and created_at > now() - make_interval(secs => $5)
+			returning `+commentDeliveryColumns,
+			attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+		).QueryRow(func(row pgx.Row) error {
+			var err error
+			waiting, err = scanCommentDelivery(row)
+			return err
+		})
+		graphstore.QueueAttempted(b, graphstore.AttemptWriter, graphstore.NoEvent,
+			graphstore.CommentAttempt(attempt.CommentID, attempt.Target, claim.attempt))
+		return nil
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{}, false, nil
 	}
