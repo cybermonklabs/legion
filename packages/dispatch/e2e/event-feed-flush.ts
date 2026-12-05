@@ -19,11 +19,11 @@ import type { Page, Request } from "@playwright/test";
 
 /** How long `awaitEventFeedFlush` waits for the event, its 100 ms batch flush, and the flush's
  *  reads to finish before it gives up on them (`found: false`) and v38's end falls there. */
-export const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
+const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
 
 /** How often `awaitEventFeedFlush` polls the browser watcher while waiting for the batch flush or
  *  an in-flight read to finish. */
-export const EVENT_FEED_FLUSH_POLL_MS = 15;
+const EVENT_FEED_FLUSH_POLL_MS = 15;
 
 /** One completed 100 ms event-feed batch observed by the browser watcher. `pendingTimers` is how
  *  many of the refresh scheduler's deferred drives the flush owes still wait to fire: a query the
@@ -46,7 +46,7 @@ export interface CompletedFlushBatch {
 /** One drive the flush deferred (`driveAfter`): when the flush scheduled it, its delay, when it
  *  fired, and the reads it started, by path and query. The read names the query it drives: the
  *  bundle is untouched, so the scheduler's own query key is not visible. */
-export interface FlushDrive {
+interface FlushDrive {
   readonly scheduledAt: number;
   readonly delay: number;
   readonly firedAt: number | null;
@@ -55,7 +55,7 @@ export interface FlushDrive {
 
 /** One `/ws/live` event that arrived when neither an existing batch nor a newly scheduled 100 ms
  *  flush timer held it. */
-export interface MissedLiveEvent {
+interface MissedLiveEvent {
   readonly id: string;
   readonly at: number;
 }
@@ -210,7 +210,7 @@ function flushDrives(
 
 /** The refresh scheduler's interval (`MIN_REFETCH_INTERVAL_MS` in
  *  `web/src/api/query-refresh.ts`): a flush within it of a query's last fetch defers that read. */
-export const SCHEDULER_INTERVAL_MS = 1_000;
+const SCHEDULER_INTERVAL_MS = 1_000;
 
 /** The floor of today's request window, in ms after the click (Verification v39, c-page): the
  *  window ends no earlier, whenever v38's end comes. A query the act's first refresh fetched is
@@ -219,20 +219,20 @@ export const SCHEDULER_INTERVAL_MS = 1_000;
  *  of v38's end. The floor lies past that step, so a read the scheduler sends on it is counted in
  *  every run on both servers rather than only in the runs whose flush ended after it
  *  (dispatch://INFRA-6776/comment/cbca8446-8985-4255-af15-9e7222cf657e). */
-export const REQUEST_WINDOW_FLOOR_MS = 2_000;
+const REQUEST_WINDOW_FLOOR_MS = 2_000;
 
 /** How far before the window's end a request starts for the record to name it (`late_requests`,
  *  Verification v39): the run counts it, and a window that ended a little earlier would not. */
-export const LATE_REQUEST_MS = 100;
+const LATE_REQUEST_MS = 100;
 
 /** How long `awaitEventFeedFlush` keeps tracing past the window's end (`after_requests`): the
  *  scheduler can step again at about 2,033 to 2,104 ms after the click, so the record names a
  *  request that starts within this of the window's end, which no run counts
  *  (dispatch://INFRA-6776/comment/8721c8fe-9c72-465c-ba14-c134e8de6e7d). */
-export const AFTER_WINDOW_TRACE_MS = 150;
+const AFTER_WINDOW_TRACE_MS = 150;
 
 /** How long `awaitPreparationQuiet` waits for the page's preparation to fall quiet. */
-export const PREPARATION_QUIET_TIMEOUT_MS = 10_000;
+const PREPARATION_QUIET_TIMEOUT_MS = 10_000;
 
 /** The preparation's last fetch before the click, as each run's line records it. */
 export interface PreparationQuiet {

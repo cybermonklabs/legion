@@ -37,7 +37,7 @@ export function connect(route: WebSocketRoute): void {
  *  (its index in `LiveSockets.received`), and its `count` member as Dispatch sent it - on a
  *  subscription's first frame the reader's stored count, a number, or null where none is stored,
  *  and on a notice no member (`undefined`). */
-export interface BacklinkCountFrame {
+interface BacklinkCountFrame {
   readonly at: number;
   readonly count: number | null | undefined;
 }

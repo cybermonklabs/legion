@@ -87,7 +87,7 @@ export interface DrawnTarget {
 
 /** What a part's elements must be, by the Playwright expect it stands for. Each one but `count`
  *  wants one element, as a locator with no `first` is strict. */
-export type DrawnTest =
+type DrawnTest =
   | { readonly is: "count"; readonly count: number }
   | { readonly is: "hidden" }
   | { readonly is: "text"; readonly contains: string }
