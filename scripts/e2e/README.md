@@ -1251,9 +1251,9 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
 | Check | Real-process requirement |
 | --- | --- |
 | `claude-bridge-live` | Head bridge and head plugin. Browser Send starts an intended 35-second foreground tool. Stop withdraws the next Send, ends aborted within two seconds, marks it Not run and permits a reply from the same native process/session. Also checks early Stop, a stale turn ID, and two queued messages behind a running first message. |
-| `claude-tmux-live` | The same lifecycle in interactive tmux, three fresh positive runs. The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement. Its first real model request must contain the withdrawal note. |
+| `claude-tmux-live` | The same lifecycle in interactive tmux, three fresh positive runs. The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement. Its first conversation model request after Stop must contain the withdrawal note. |
 | `claude-tmux-command-after-stop` | A separate interactive tmux session. Chromium stops a real foreground turn, then sends `/cost`. The reply must contain the native command's cost or usage output, not the printed-nothing fallback. The same native process/session must remain, and both the live page and its reloaded replay must show the command once without its echo. |
-| `claude-tmux-note-control` | Three fresh runs with only the note append removed from an archived scratch copy. Saves the exact mutation diff and each marker/token outcome. It requires the next request to lack the note. It records, rather than hides or presupposes, whether the model acted on the withdrawn request. |
+| `claude-tmux-note-control` | Three fresh runs with only the note append removed from an archived scratch copy. Saves the exact mutation diff and each marker/token outcome. It requires the first conversation request after Stop to lack the note. It records, rather than hides or presupposes, whether the model acted on the withdrawn request. |
 | `claude-no-bridge-cannot-stop` | Real noninteractive Claude with no bridge or tmux. The page shows its reason without Stop. The route answers `cannot_stop` with that same reason. |
 | `claude-base-bridge-cannot-stop` | Head plugin behind the actual pre-change bridge, with matching page and route refusal. Delivery and the tool still complete. |
 | `claude-base-plugin-bridge` | Actual pre-change plugin behind the head bridge delivers and finishes without Stop. This is the bridge negative control for `c-claude-live`. |
@@ -1273,7 +1273,13 @@ Compatibility and delayed-Stop checks use the same native-answer and page-token 
 Ordinary Sends do not create stored Dispatch replies.
 Only slash-command reply assertions wait for those records.
 
-The delayed-Stop barrier matches only the literal Send that arms it.
+The withdrawal-note check matches the last user message's exact text string or text block to the native Send.
+It must be the first conversation request after Stop, classified against text blocks from observed native user rows.
+Auxiliary title requests wrap that input in other text and do not match.
+Selection never depends on the withdrawal note, and a later request cannot replace a selected request whose note is missing.
+Evidence keeps the Stop boundary, original request indices and skipped auxiliary requests beside the selected conversation request.
+
+The delayed-Stop barrier uses the same exact native user-text match and excludes auxiliary title requests.
 It buffers that Send's model responses and holds only a complete final answer containing its unique token.
 Tool-call responses continue with their original bytes, so the real native operation can reach its final answer.
 All unarmed requests keep the normal streaming pipe.
@@ -1303,7 +1309,7 @@ The existing launch record captures native, parent and group-leader executable p
 Its tmux fields include the server PID, session/window/pane IDs, pane PID, current command, terminal, dead state and copy-mode state.
 It also records the pane process's identity and groups.
 Process evidence contains no environment values or command arguments other than `argv0`.
-Per-launch `verdicts.jsonl` records browser timing, withdrawal IDs, stored receipts, exact literal input and first next model request.
+Per-launch `verdicts.jsonl` records browser timing, withdrawal IDs, stored receipts, exact literal input and first next conversation model request.
 `model-requests.jsonl` contains real forwarded request bodies, never authentication headers.
 The forwarding proxy alone reads the mounted real key.
 Claude receives a local placeholder, and build, browser, Oh My Pi and service children receive no real model key.

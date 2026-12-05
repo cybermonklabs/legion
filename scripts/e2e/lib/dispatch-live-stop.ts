@@ -25,7 +25,13 @@ import {
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
-import { ClaudeHost, type ClaudeInputs, type ClaudeKind, contentText } from "./live-stop-claude";
+import {
+  ClaudeHost,
+  type ClaudeInputs,
+  type ClaudeKind,
+  contentText,
+  modelRequestUserTexts,
+} from "./live-stop-claude";
 import { StandIn } from "./live-stop-stand-in";
 import {
   begin,
@@ -1381,7 +1387,8 @@ async function claudeReply(
   proof: Proof,
   host: ClaudeHost,
   prompt: string,
-  requireNote?: boolean
+  requireNote?: boolean,
+  stop?: ClaudeStopBoundary
 ): Promise<void> {
   const token = claudeToken("REPLY");
   const literal = `${prompt}\nInclude the token ${token} in your answer.`;
@@ -1395,27 +1402,42 @@ async function claudeReply(
   await claudeIdle(proof, host, from);
   await claudeAck(proof, host, sent.id);
   if (requireNote !== undefined) {
-    const first = await until(
-      "the first actual model request of the next Send",
+    const boundary = stop ?? fail("The next model request check has no Stop boundary");
+    const selected = await until(
+      "the first conversation model request of the next Send",
       CLAUDE_MS,
-      () => host.requests[requests]
+      () => {
+        const index = host.requests.findIndex(
+          (request, index) => index >= requests && modelRequestUserTexts(request).includes(literal)
+        );
+        const request = host.requests[index];
+        return request ? { index, request } : undefined;
+      }
     );
-    const last = first.body.messages?.at(-1);
+    const firstConversationIndex = host.firstConversationRequestIndex(boundary.requests);
+    recordClaude(host, "first-next-request", {
+      sent: sent.id,
+      stop: boundary,
+      beforeSend: requests,
+      index: selected.index,
+      request: selected.request,
+      firstConversationIndex,
+      skippedRequests: host.requests
+        .slice(boundary.requests, selected.index)
+        .map((request, index) => ({ index: boundary.requests + index, request })),
+      requireNote,
+    });
     expect(
-      typeof last === "object" &&
-        last !== null &&
-        "content" in last &&
-        contentText(last.content).includes(literal),
-      "The first next model request does not contain the exact literal Send"
+      selected.index === firstConversationIndex,
+      "The selected next Send request is not the first conversation model request after Stop"
     );
-    const body = JSON.stringify(first.body.messages);
+    const body = JSON.stringify(selected.request.body.messages);
     expect(
       body.includes("The person withdrew") === requireNote,
       requireNote
         ? "The first next model request lacks the withdrawal note"
         : "The note-only control still sent the withdrawal note"
     );
-    recordClaude(host, "first-next-request", { sent: sent.id, request: first, requireNote });
   }
   recordClaude(host, "same-process-reply", {
     sent: sent.id,
@@ -1486,12 +1508,17 @@ async function claudeStart(
   }
 }
 
+interface ClaudeStopBoundary {
+  clickedAt: number;
+  requests: number;
+}
+
 async function claudeStop(
   proof: Proof,
   host: ClaudeHost,
   turn: ClaudeTurn,
   messages: StoredMessage[]
-): Promise<number> {
+): Promise<ClaudeStopBoundary> {
   const press = await proof.clickStop({
     caller_kind: "person",
     outcome: "stopped",
@@ -1501,6 +1528,11 @@ async function claudeStop(
     turn_id: turn.id,
     withdrawn_recorded: messages.length,
   });
+  const firstAfterClick = host.requests.findIndex((request) => request.at >= press.clickedAt);
+  const boundary = {
+    clickedAt: press.clickedAt,
+    requests: firstAfterClick < 0 ? host.requests.length : firstAfterClick,
+  };
   const endedAt = await host.aborted(turn.id, turn.events, turn.startedAt);
   const elapsed = endedAt - press.clickedAt;
   expect(elapsed >= 0 && elapsed <= STOP_LIMIT_MS, `Claude's real aborted end took ${elapsed} ms`);
@@ -1533,6 +1565,7 @@ async function claudeStop(
   }
   recordClaude(host, "stopped", {
     clickedAt: press.clickedAt,
+    requests: boundary.requests,
     endedAt,
     elapsed,
     answer,
@@ -1542,7 +1575,7 @@ async function claudeStop(
     early: turn.early,
   });
   note(`${host.label}: browser Stop ${elapsed} ms, withdrew ${ids.join(", ") || "none"}`);
-  return press.clickedAt;
+  return boundary;
 }
 
 async function claudeCapture(
@@ -1713,7 +1746,8 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
             : undefined
         );
       }
-      const clickedAt = await claudeStop(proof, host, turn, [held]);
+      const stopped = await claudeStop(proof, host, turn, [held]);
+      const { clickedAt } = stopped;
       expect(
         !host.requests.some(
           (request) =>
@@ -1724,7 +1758,7 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
       const afterStop = host.rows().length;
       // This does not prohibit the withdrawn file, token or tool. Only the product note can do so.
       const literal = `@literal-${crypto.randomUUID()}\n# Literal Dispatch input\nWhat should you do next?`;
-      await claudeReply(proof, host, literal, kind === "tmux" ? !control : undefined);
+      await claudeReply(proof, host, literal, kind === "tmux" ? !control : undefined, stopped);
       await claudeCapture(proof, host, [held.id], clickedAt);
       const outcome = {
         run,
@@ -1806,7 +1840,7 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         proof,
         host,
         queued.map((message) => message.id),
-        tripleStop
+        tripleStop.clickedAt
       );
       expect(
         tokens.every((token) => !host.assistantText(tripleRows).includes(token)) &&

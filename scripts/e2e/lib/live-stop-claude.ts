@@ -70,6 +70,31 @@ export function contentText(value: unknown): string {
   return value.map((block) => (block?.type === "text" ? block.text : "")).join("\n");
 }
 
+function textBlocks(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((block) =>
+    block?.type === "text" && typeof block.text === "string" ? [block.text] : []
+  );
+}
+
+/** Exact text blocks from the last user message, without joining or unwrapping them. */
+export function modelRequestUserTexts(request: ModelRequest): string[] {
+  const messages = request.body.messages;
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const message = messages?.[index];
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "user"
+    ) {
+      return "content" in message ? textBlocks(message.content) : [];
+    }
+  }
+  return [];
+}
+
 function startTime(pid: number): string {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? fail(`No start time for ${pid}`);
@@ -201,6 +226,18 @@ export class ClaudeHost {
       this.#transcriptBytes = bytes;
     }
     return this.#rows;
+  }
+
+  firstConversationRequestIndex(from: number): number {
+    const nativeUserTexts = new Set(
+      this.rows()
+        .filter((row) => row.type === "user" && row.sessionId === this.id)
+        .flatMap((row) => textBlocks(row.message?.content))
+    );
+    return this.requests.findIndex(
+      (request, index) =>
+        index >= from && modelRequestUserTexts(request).some((text) => nativeUserTexts.has(text))
+    );
   }
 
   assistantText(from: number): string {
@@ -395,20 +432,7 @@ export class ClaudeHost {
           };
           this.requests.push(seen);
           appendFileSync(join(this.evidence, "model-requests.jsonl"), `${JSON.stringify(seen)}\n`);
-          if (
-            gate &&
-            seen.body.messages?.some(
-              (message) =>
-                typeof message === "object" &&
-                message !== null &&
-                "role" in message &&
-                message.role === "user" &&
-                "content" in message &&
-                contentText(message.content).includes(gate.literal)
-            )
-          ) {
-            gated = true;
-          }
+          gated = gate !== undefined && modelRequestUserTexts(seen).includes(gate.literal);
         }
         const headers: http.OutgoingHttpHeaders = { ...request.headers, host: upstream.host };
         if (headers["x-api-key"]) headers["x-api-key"] = key;
