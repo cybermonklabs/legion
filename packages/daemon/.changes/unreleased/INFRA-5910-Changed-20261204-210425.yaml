@@ -33,7 +33,12 @@ body: |-
     the linked pull request only where GitHub shows it open: a merge or a close of the earlier run
     does not come back, at that read or
     at any later one, the boot's included, until a read finds the pull request open, opens no check
-    and holds no close of the next run. The merge of a linked pull request, into
+    and holds no close of the next run. The merge a clear keeps as the issue's merge is the newest
+    merge of its pull requests by GitHub's merge time, the task's own breaking a tie only, and a clear
+    never moves it back to an earlier merge, so a next change starts from the merge its checks read;
+    the merge a next change follows is recorded by its repository beside its number (migration
+    20261204192929 adds `issues.next_change_follows_repo`), so the change's own pull request is not
+    taken for a linked merge of another repository that has its number. The merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
     request, linked or not, is the task's own, in a run with no plan rows too, and its merge into
     another issue's branch is a stacked merge. A pull request closed without a merge while another

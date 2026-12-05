@@ -698,7 +698,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if !madeInRun(pr, true, *issue, run) {
 			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 				"pull request %s merged at %s, before this run of %s began at %s: it is a merge of an earlier run, so it moves %s nowhere and opens no production check of this run",
-				prName(pr.Repo, pr.Number), mergeMadeAt(pr).UTC().Format(time.RFC3339), issue.Key, run.StartedAt.UTC().Format(time.RFC3339), issue.Key)}); err != nil {
+				prName(pr.Repo, pr.Number), record.MergeMadeAt(pr).UTC().Format(time.RFC3339), issue.Key, run.StartedAt.UTC().Format(time.RFC3339), issue.Key)}); err != nil {
 				return intake.Result{}, err
 			}
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {

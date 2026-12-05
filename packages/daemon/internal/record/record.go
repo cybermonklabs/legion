@@ -384,10 +384,18 @@ type Issue struct {
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
-	// started. It tells the change's own pull request from the merge it follows: Merge moves to
-	// the change's pull request when that merges, whichever phase the change stands in, and this
-	// does not.
+	// started. With NextChangeFollowsRepo beside it, it tells the change's own pull request from
+	// the merge it follows: Merge moves to the change's pull request when that merges, whichever
+	// phase the change stands in, and these two do not.
 	NextChangeFollows int
+	// NextChangeFollowsRepo is the repository of the merge the newest next change follows
+	// (NextChangeFollows): Merge's repository at that start, "" where none started. A pull request
+	// is named by its repository and its number (dispatch://INFRA-5910 D1), and the merge a change
+	// follows can be one of a pull request the issue links in another repository, whose number the
+	// change's own pull request can carry too, so the two are read together and the repository is
+	// compared without case (workflow's changeOpenedNoPullRequest). The rename pass writes a
+	// configured rename's new name over it as it does over Merge's (RenameIssueRepository).
+	NextChangeFollowsRepo string
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
 	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
 	// start of a phase worker on a next change names that branch until it stands at the issue's
@@ -2189,6 +2197,29 @@ type PullRequest struct {
 // (a pull request with none the oldest), or, at the same moment, pr's number is the higher.
 func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {
 	return pr.HeadUpdatedAt.After(other.HeadUpdatedAt) || pr.HeadUpdatedAt.Equal(other.HeadUpdatedAt) && pr.Number > other.Number
+}
+
+// MergeMadeAt is when GitHub made the merge of pr, by which the merges of an issue's set are
+// ordered (CompareMergeTimes) and placed in a run (workflow's madeInRun): GitHub's merge time
+// (MergedAt), which a merge event and a read of a link carry alike, and for a row that holds none,
+// one an earlier release's read of a link wrote, the moment GitHub last changed the pull request as
+// the record holds it (HeadUpdatedAt); zero where it holds neither.
+func MergeMadeAt(pr *PullRequest) time.Time {
+	if pr.MergedAt.IsZero() {
+		return pr.HeadUpdatedAt
+	}
+	return pr.MergedAt
+}
+
+// CompareMergeTimes orders the merges of two pull requests of an issue's set by the moments GitHub
+// made them (MergeMadeAt), the one rule of the newest merge of the set (dispatch://INFRA-5910 D6):
+// negative where a merged before b, positive where a merged after b, and 0 at one moment, which
+// each reader breaks by a rule of its own and only then. The leave of an issue takes by it the
+// merge whose production check it opens (workflow's checkMergeAtLeave), a tie going to the merge
+// the daemon applied last, and a clear the merge it keeps as the issue's snapshot (clearedMerge), a
+// tie going to the task's own pull request.
+func CompareMergeTimes(a, b *PullRequest) int {
+	return MergeMadeAt(a).Compare(MergeMadeAt(b))
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and

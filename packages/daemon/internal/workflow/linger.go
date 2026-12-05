@@ -601,9 +601,9 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 // (checkMergeAtLeave), own saying whether pr is the issue's own merge
 // (record.Store.MergePullRequestRow), and run being the start the record holds of the run
 // (record.Store.RunRetro, nil for none): whether GitHub made it in the run (changedInRun), at its
-// merge time (mergeMadeAt).
+// merge time (record.MergeMadeAt).
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
-	return changedInRun(mergeMadeAt(pr), own, issue, run)
+	return changedInRun(record.MergeMadeAt(pr), own, issue, run)
 }
 
 // changedInRun is the one rule of whether a change GitHub made to a pull request of issue's set at
@@ -629,27 +629,16 @@ func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunR
 	return made.IsZero() || !made.Before(run.StartedAt)
 }
 
-// mergeMadeAt is when GitHub made the merge of pr, by which a leave orders the merges of an issue's
-// set (mergedAfter) and places each in a run (madeInRun): GitHub's merge time
-// (record.PullRequest.MergedAt), which a merge event and a read of a link carry alike, and for a
-// row that holds none, one an earlier release's read of a link wrote, the moment GitHub last
-// changed the pull request as the record holds it (HeadUpdatedAt); zero where it holds neither.
-func mergeMadeAt(pr *record.PullRequest) time.Time {
-	if pr.MergedAt.IsZero() {
-		return pr.HeadUpdatedAt
-	}
-	return pr.MergedAt
-}
-
 // mergedAfter says whether pr merged after other, the order checkMergeAtLeave takes the newest
 // merge of an issue's set by (dispatch://INFRA-5910 D6): the later of the times GitHub made the two
-// (mergeMadeAt), whatever order the daemon applied them in, since GitHub's merge time is the fact
-// and the order in which webhooks and reads arrive is chance. At one time, applied, the merge the
-// close happens at, is the later, as the one the daemon applied last; of two others, the one GitHub
-// changed last (record.PullRequest.ChangedAfter).
+// (record.CompareMergeTimes, the rule a clear keeps the newest merge as the snapshot by too),
+// whatever order the daemon applied them in, since GitHub's merge time is the fact and the order
+// in which webhooks and reads arrive is chance. At one time, applied, the merge the close happens
+// at, is the later, as the one the daemon applied last; of two others, the one GitHub changed last
+// (record.PullRequest.ChangedAfter).
 func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
-	if made, otherMade := mergeMadeAt(pr), mergeMadeAt(other); !made.Equal(otherMade) {
-		return made.After(otherMade)
+	if order := record.CompareMergeTimes(pr, other); order != 0 {
+		return order > 0
 	}
 	if applied != nil && (e.samePullRequest(*applied, *pr) || e.samePullRequest(*applied, *other)) {
 		return e.samePullRequest(*applied, *pr)

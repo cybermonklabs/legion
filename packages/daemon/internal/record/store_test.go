@@ -609,7 +609,9 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// The close's new columns: close_wait_since and closed_on_checks_at are two neighbouring
 	// timestamps, next_change_follows and next_changes two neighbouring integers, so each pair is
 	// given values apart from the other's, and the wait (close_wait) its own stored object. A swap
-	// of either pair in issueColumns or scanIssue reads this record back wrong.
+	// of either pair in issueColumns or scanIssue reads this record back wrong. The repository of
+	// the merge a next change follows is another repository than the issue's, as a linked pull
+	// request's is, so a write that took the issue's own repository for it reads back wrong too.
 	waitSince := updatedAt.Add(-time.Hour)
 	closedOnChecks := updatedAt.Add(-30 * time.Minute)
 	standingTold := updatedAt.Add(-15 * time.Minute)
@@ -622,6 +624,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue.ClosedOnChecksAt = &closedOnChecks
 	issue.NextChange = 5
 	issue.NextChangeFollows = 11
+	issue.NextChangeFollowsRepo = "acme/deploy"
 	issue.NextChanges = 13
 	issue.MergerCompletionOwed = true
 	issue.StandingToldAt = &standingTold
@@ -3081,7 +3084,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
 			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
 			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
-			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
+			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "next_change_follows_repo", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
 			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after", "review_decision"},
