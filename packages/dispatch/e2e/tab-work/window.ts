@@ -85,8 +85,13 @@ export const SETTLE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1;
 
 /** The most flush steps a window takes after its settle before it is UNKNOWN for not settling: a
  *  flush step starts a read that another read's answer asked for, and a chain of reads longer than
- *  this is no refresh of one event. */
-export const MAX_FLUSH_STEPS = 3;
+ *  this is no refresh of one event. A page that writes its own read state answers the event with a
+ *  write of its own, whose `user_state.updated` frame reaches it in real time and asks for a refetch
+ *  at the next step: the issue page does it twice, so one round of that chain can take two flush
+ *  steps of its own. `production` runs of 2026-12-05 left `comment.answered`, `comment.resolved`
+ *  and `suggestion.accepted` unsettled at 3 steps on the issue page's two `PUT` of its state, so
+ *  the bound is 6: room for both rounds, and still under every poll's period (the window test). */
+export const MAX_FLUSH_STEPS = 6;
 
 /** The grid steps a window's span may cover from the point it opens at: the opening step, the
  *  settle, and every flush step it may take. */

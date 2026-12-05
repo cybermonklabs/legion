@@ -1301,7 +1301,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const from = log.length;
       await stepOn(`${what}'s flush`);
       flushSteps += 1;
-      if (startedSince(from).length === 0) return flushSteps;
+      const started = startedSince(from);
+      // A chain past three steps is rare; the run says what each such step started.
+      if (flushSteps > 3 && started.length > 0) {
+        diagnose(
+          `${what}: flush step ${flushSteps} started ${started.map((item) => `${item.page} ${item.key}`).join(", ")}`
+        );
+      }
+      if (started.length === 0) return flushSteps;
       if (flushSteps === MAX_FLUSH_STEPS) return flushSteps + 1;
     }
   };
