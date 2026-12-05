@@ -515,6 +515,9 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 					eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
 				}
 				checks = s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p), tree)
+				if len(eligible) == 0 {
+					return checks // The run runs the fault in no stage, so it observes nothing for it.
+				}
 			}
 			// A primary detection, simulated or not, settles no observation: each runs.
 			for _, c := range f.Checks {
