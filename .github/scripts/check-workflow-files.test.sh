@@ -30,7 +30,6 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
-# fixture <name>: an empty tree with the script linked in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -50,10 +49,8 @@ run_check() {
   set -e
 }
 
-# errors <text>: how many annotations the run printed.
 errors() { grep -c '^::error file=' <<<"$1" || true; }
 
-# workflow <file>: the smallest workflow every case starts from.
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
@@ -66,7 +63,6 @@ jobs:
 YAML
 }
 
-# reusable <file>: a workflow another one may call.
 reusable() {
   cat > "$1" <<'YAML'
 name: Reusable
@@ -79,8 +75,6 @@ jobs:
 YAML
 }
 
-# caller <file> <count> <first>: a workflow whose <count> jobs each call one local reusable
-# workflow, numbered from <first>.
 caller() {
   local file=$1 count=$2 first=$3 index name
   printf 'name: Caller\non: push\njobs:\n' > "$file"
@@ -90,7 +84,6 @@ caller() {
   done
 }
 
-# callees <dir> <count> <first>: the reusable workflows a caller of those numbers calls.
 callees() {
   local dir=$1 count=$2 first=$3 index name
   for ((index = 0; index < count; index++)); do
@@ -99,7 +92,6 @@ callees() {
   done
 }
 
-# pad_to <file> <bytes>: append one comment line so the file is exactly <bytes> long.
 pad_to() {
   local file=$1 want=$2 have gap
   have=$(wc -c < "$file")
@@ -970,11 +962,8 @@ YAML
 run_check "$root"
 check "exits 0 while the three texts are one" "$(is "$status" 0)"
 
-# has_text <text> <fixed string>: whether the text holds the string, read as text, not a regex.
 has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
-# held_file <root> <name: value> <if: line, or empty for none>: a workflow whose job `held` is
-# named for a required check, beside a job that waits for it.
 held_file() {
   {
     printf 'name: Lanes\non: pull_request_review\njobs:\n  held:\n    name: %s\n' "$2"
@@ -985,8 +974,6 @@ held_file() {
 }
 named_trust="\${{ $trust && 'ci-ok' || 'lanes (not run)' }}"
 if_trust="\${{ $trust }}"
-# held_drift <label> <name> <if, or empty> [<check>]: a job named for a required check whose name
-# and `if:` differ; the refusal names the check and both conditions.
 held_drift() {
   local label=$1 name=$2 if_line=$3 check_name=${4:-ci-ok} wanted own
   echo "case: the name and the if: of a job named for a required check differ: $label"
@@ -1011,8 +998,6 @@ held_drift if-deleted "$named_trust" ""
 held_drift other-branch-quote "\${{ $trust && 'ci-ok' || 'lanes (didn''t run)' }}" "\${{ github.repository == 'o/r' && $trust }}"
 held_drift pr-title "\${{ $trust && 'pr-title' || 'title (not run)' }}" "\${{ github.repository == 'o/r' && $trust }}" pr-title
 
-# The selection itself changed: a job named by its id, a name in a form the rule does not read: no
-# last arm, a required check in an arm between the first and the last, or in the first of four.
 middle_arm="\${{ $trust && 'lanes' || github.event_name == 'schedule' && 'ci-ok' || 'lanes (not run)' }}"
 four_arms="\${{ $trust && 'ci-ok' || github.event_name == 'schedule' && 'lanes (schedule)' || github.event_name == 'workflow_dispatch' && 'lanes (dispatch)' || 'lanes (not run)' }}"
 unread="which can evaluate to ci-ok, a check main's ruleset requires, in a form this rule does not read"
@@ -1235,7 +1220,6 @@ for drift in widened merge-group-only; do
 done
 
 echo "case: a job of another workflow that can carry the private-names name"
-# posting_file <root> <file> <job lines>: a pull-request workflow beside an otherwise sound tree.
 posting_file() {
   printf 'name: Names\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' "$3" \
     > "$1/.github/workflows/$2"
@@ -1325,7 +1309,6 @@ new_text='  The calling step runs after the job'"'"'s go test step with an `if:`
   `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a tag:
   under a step'"'"'s default `if: success()`, a go test step whose test failed skips this one.'
 
-# described_action <file> <paragraph>: a composite action whose description ends with <paragraph>.
 described_action() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<YAML
