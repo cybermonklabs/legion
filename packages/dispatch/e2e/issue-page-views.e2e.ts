@@ -5748,24 +5748,43 @@ test("A28 the reader's Retry of a failed read brings its counts in one frame and
 // the first frame only until 2 s after the navigation's start (`performance.timeOrigin`). Root R43
 // asks for the first screen within 2.5 s of it, and a wait with no bound breaks that on any slow
 // network: with the file held 15 s on the preview, the head drew no control of the view row and
-// no row until 16.4 s, where `main` drew both at 0.95 s in the fallback face. On the views seed,
-// at 1440×900 with a mouse and 390×844 by touch, the row loads each view cold three times with
-// the typeface's file let through and three times with it held in the page until the page's own
-// clock reads 6 s and the load has drawn its first frame (`holdTypeface`), in one context, and
-// reads the view row's recorder (`recordViewRow`, `e2e/issue-page-views.ts`), each frame with its
-// time from the navigation's start (`RowFrame.time`). Clause 2 compares medians of three loads on
-// each side: one held load against one unheld load compared two first renders whose own spread
-// on this seed is up to 0.4 s, and the first render after the page's last read is A30's to hold
-// against `main`, not this row's (the first clause 2 measured it, 0.4 to 0.8 s on this seed, Job
-// e2e-rows-8nvtw). The row times cold loads, so it runs only in a builds Job alone on its node,
-// which sets `VIEWS_A31_ALONE_ON_NODE` (the architect's ruling,
+// no row until 16.4 s, where `main` drew both at 0.95 s in the fallback face. The row has two
+// forms (check `c-layout`, Verification version 30,
+// dispatch://INFRA-6968/artifact/verification-md@v30, and version 31 for the untimed form's hold,
+// dispatch://INFRA-6968/artifact/verification-md@v31, on
+// dispatch://INFRA-6968/comment/54bd4b4c-5239-4df5-b77b-7e277d99bfab). Each loads each view cold
+// on the views seed, at 1440×900 with a mouse and 390×844 by touch, in one context, with the
+// typeface's file held in the page (`holdTypeface`), and reads the view row's recorder
+// (`recordViewRow`, `e2e/issue-page-views.ts`), each frame with its time from the navigation's
+// start (`RowFrame.time`).
+//
+// The untimed form runs wherever the other `@views` rows run, in the shared Job and in CI's
+// browser suite, and holds no time that a machine's speed moves: it lets the file through at the
+// load's first frame with the view row's controls and the view's rows (`RELEASE_AT_FIRST_FRAME`),
+// and holds that this frame is in the fallback face and came before the file went on, and that
+// the typeface comes in a later frame. It fails where no such frame has drawn 60 s after the
+// navigation's start with the file still held.
+//
+// The timed form adds clause 2, on three cold loads of each view with the file let through and
+// three with it held until the page's own clock reads 6 s and the load has drawn its first frame
+// (`RELEASE_PAST_BOUND`). Clause 2 compares medians of three loads on each side: one held load
+// against one unheld load compared two first renders whose own spread on this seed is up to
+// 0.4 s, and the first render after the page's last read is A30's to hold against `main`, not
+// this row's (the first clause 2 measured it, 0.4 to 0.8 s on this seed, Job e2e-rows-8nvtw).
+// The timed form times cold loads, so it runs only in a builds Job alone on its node, which sets
+// `VIEWS_A31_ALONE_ON_NODE` (the architect's ruling,
 // dispatch://INFRA-6968/comment/20908f84-f33d-4bf8-a9fc-d273a4be0b46): on a shared node the
 // unheld loads took 3.7 to 7.2 s and the row measured the node (Job e2e-rows-pf7rr). Elsewhere,
 // in CI's browser suite and in the shared `@views` Job, it skips, as A30 skips without its base.
-// Its negative control is the head before this change, which draws nothing until the file
-// arrives.
+// The lone Job's grep takes both forms.
+//
+// The negative control of both is the commit before the bound (`94e7b2dd`), whose first frame
+// waits for the typeface with no bound: no row draws while the file is held, so the untimed
+// form's hold lets the file go at 60 s and the form fails, and the timed form's held loads draw
+// their first frame only once the file is let through, in the typeface.
 
-/** Whether this run is the builds Job alone on its node that row A31 times its loads in. */
+/** Whether this run is the builds Job alone on its node that A31's timed form times its loads
+ *  in. */
 const A31_ALONE_ON_NODE = (process.env.VIEWS_A31_ALONE_ON_NODE ?? "") !== "";
 
 /** The typeface's file, which the build emits from `styles.css`'s `@font-face` for "Dispatch
@@ -5775,58 +5794,189 @@ const TYPEFACE_FILE = "**/InterVariable-subset*.woff2";
 /** How long after the navigation's start the first frame waits for the typeface at most, in ms. */
 const TYPEFACE_BOUND_MS = 2_000;
 
-/** The earliest the row lets the typeface's file through, in ms from the navigation's start on
- *  the page's own clock: well past the bound. */
-const TYPEFACE_HELD_MS = 6_000;
+/** When `holdTypeface` lets a held request of the typeface's file go on to the server, in ms from
+ *  the navigation's start on the page's own clock (`performance.now()`): once the clock reads
+ *  `floor` and the view row's recorder holds a frame with the view row's controls and the view's
+ *  rows in the fallback face, or at `cap` whatever the page drew. A release before that frame
+ *  would let the typeface arrive first, and on a slow machine a correct build would draw that
+ *  frame in the typeface (design version 90, A31). */
+interface TypefaceRelease {
+  /** The earliest the file goes on. */
+  readonly floor: number;
+  /** The latest: a load that has drawn no such frame by then (the commit before the bound, which
+   *  waits for the typeface) has its file let through, so it ends and the row reads a first frame
+   *  drawn after the file went on. */
+  readonly cap: number;
+}
 
-/** The latest the row holds the file, in ms from the navigation's start, where the held load
- *  draws no first frame while the file is held (the head before the bound, which waits for the
- *  typeface): it then lets the file through, so the load ends and the row reads a first frame in
- *  the typeface. */
-const TYPEFACE_HELD_CAP_MS = 20_000;
+/** The untimed form's rule (Verification version 31): the file goes on at the load's first frame
+ *  with the view row's controls and the view's rows in the fallback face, whenever the machine
+ *  draws it, and at 60 s at the latest, where the row fails. */
+const RELEASE_AT_FIRST_FRAME: TypefaceRelease = { cap: 60_000, floor: 0 };
+
+/** The timed form's rule: the file goes on once the page's clock reads 6 s, well past the bound,
+ *  and the load has drawn its first frame, and at 20 s at the latest. */
+const RELEASE_PAST_BOUND: TypefaceRelease = { cap: 20_000, floor: 6_000 };
 
 /** How long after the later of the bound and the unheld loads' median first frame the held loads'
  *  median first frame may come, in ms. */
 const FIRST_FRAME_WITHIN_MS = 200;
 
-/** How many cold loads A31 takes of each view at each size, with the typeface's file let through
- *  and with it held. */
+/** How many cold loads A31's timed form takes of each view at each size, with the typeface's file
+ *  let through and with it held. */
 const LOADS_EACH_WAY = 3;
 
-/** Holds each request of the typeface's file, while `holding` is on, until the page that asked
- *  for it reads `TYPEFACE_HELD_MS` on its own clock (`performance.now()`) and the view row's
- *  recorder holds the load's first frame with the view row's controls and the view's rows, then
- *  lets it go on to the server: a release before that frame would let the typeface arrive first,
- *  and on a slow machine a correct build would draw that frame in the typeface (design version 90,
- *  A31). At `TYPEFACE_HELD_CAP_MS` it lets the file go on whatever the page drew. With `holding`
- *  off it lets each request go on at once. `held` counts the requests it held, so the row knows
- *  each held load asked for the file and had it held. */
-async function holdTypeface(page: Page): Promise<{ holding: boolean; held: () => number }> {
+/** A route that holds the typeface's file (`holdTypeface`). */
+interface TypefaceHold {
+  /** Whether it holds the file's requests now: with it off, each goes on at once. */
+  holding: boolean;
+  /** How many requests it has held, so a row knows a held load asked for the file and had it
+   *  held. */
+  held(): number;
+  /** When it let each held request go on, in ms on the requesting page's clock, rounded as
+   *  `RowFrame.time` is, in the order they went. */
+  readonly letThrough: readonly number[];
+}
+
+/** Holds each request of the typeface's file, while `holding` is on, until `release` lets it go
+ *  on to the server, and keeps the time it went at. */
+async function holdTypeface(page: Page, release: TypefaceRelease): Promise<TypefaceHold> {
   let held = 0;
-  const hold = { holding: false, held: () => held };
+  const letThrough: number[] = [];
+  const hold: TypefaceHold = { held: () => held, holding: false, letThrough };
   await page.route(TYPEFACE_FILE, async (route) => {
     if (hold.holding) {
       held += 1;
-      await route
+      const went = await route
         .request()
         .frame()
         .waitForFunction(
-          ([floor, cap]) => {
-            const now = performance.now();
-            if (now >= cap) return true;
-            if (now < floor) return false;
-            return (
-              window.__rowRecord?.frames.some(
-                (frame) => frame.controls.length > 0 && frame.rows > 0
-              ) === true
-            );
+          ({ cap, floor }) => {
+            // The time the file goes on at, rounded as the recorder rounds a frame's, or 0,
+            // which is falsy and keeps the wait polling.
+            const now = Math.round(performance.now() * 100) / 100;
+            if (now >= cap) return now;
+            if (now < floor) return 0;
+            return window.__rowRecord?.frames.some(
+              (frame) => !frame.fonts && frame.controls.length > 0 && frame.rows > 0
+            ) === true
+              ? now
+              : 0;
           },
-          [TYPEFACE_HELD_MS, TYPEFACE_HELD_CAP_MS] as const
+          release,
+          // The page's clock ends the wait at `cap`; the context's 45 s for an action would end
+          // the untimed form's 60 s hold before it.
+          { timeout: 2 * release.cap }
         );
+      letThrough.push(await went.jsonValue());
     }
     await route.fallback();
   });
   return hold;
+}
+
+/** What a cold load of a view drew (`typefaceLoad`), read once the typeface had arrived. */
+interface TypefaceLoad {
+  /** The first frame that took the typeface. */
+  readonly arrived: RowFrame | undefined;
+  /** The first frame that held both the view row's controls and the view's rows. */
+  readonly both: RowFrame | undefined;
+  /** The first frame that held either. */
+  readonly either: RowFrame | undefined;
+}
+
+/** One cold load of `view` for A31, its frames read once the typeface has arrived. */
+async function typefaceLoad(
+  page: Page,
+  seed: ViewsSeed,
+  view: View,
+  where: string
+): Promise<TypefaceLoad> {
+  await openView(page, seed, view);
+  await expect
+    .poll(() => page.evaluate((family) => document.fonts.check(`1em "${family}"`), TYPEFACE), {
+      message: `${where}: document.fonts.check('1em "${TYPEFACE}"') never answered true once the file was let through`,
+    })
+    .toBe(true);
+  const { frames } = await viewRowRecord(page);
+  return {
+    arrived: frames.find((frame) => frame.fonts),
+    both: frames.find((frame) => frame.controls.length > 0 && frame.rows > 0),
+    either: frames.find((frame) => frame.controls.length > 0 || frame.rows > 0),
+  };
+}
+
+/** A cold load with the typeface's file held (`heldLoad`). */
+interface HeldLoad extends TypefaceLoad {
+  /** Whether the load asked for the file and the route held it. */
+  readonly held: boolean;
+  /** When the route let the load's first held request go on, in ms on the page's clock. */
+  readonly letThrough: number | undefined;
+}
+
+/** One cold load of `view` while `hold` holds the typeface's file. */
+async function heldLoad(
+  page: Page,
+  seed: ViewsSeed,
+  view: View,
+  hold: TypefaceHold,
+  where: string
+): Promise<HeldLoad> {
+  const heldBefore = hold.held();
+  const wentBefore = hold.letThrough.length;
+  const load = await typefaceLoad(page, seed, view, where);
+  return { ...load, held: hold.held() > heldBefore, letThrough: hold.letThrough[wentBefore] };
+}
+
+/** A31's clauses 1, 3 and 4 on a held load under `release`: a frame holds both the view row's
+ *  controls and the view's rows, and none holds either before it; that frame is in the fallback
+ *  face and came before the file was let through; the typeface comes in a later frame, after the
+ *  file went on. */
+function heldLoadFailures(load: HeldLoad, release: TypefaceRelease, where: string): string[] {
+  const { arrived, both, either, letThrough } = load;
+  if (!load.held) {
+    return [
+      `${where}: the load asked for no file the row could hold (${TYPEFACE_FILE}), so the typeface was never held back`,
+    ];
+  }
+  if (both === undefined) {
+    return [
+      `${where}: no frame held both the view row's controls and the view's rows; the first that held either was frame ${either?.at} at ${either?.time} ms, with ${either?.controls.length ?? 0} controls and ${either?.rows ?? 0} rows`,
+    ];
+  }
+  if (letThrough === undefined) {
+    return [`${where}: the typeface arrived, though the row let no held request of its file go on`];
+  }
+  const failures: string[] = [];
+  if (either !== undefined && either.at < both.at) {
+    failures.push(
+      `${where}: frame ${either.at} at ${either.time} ms held ${either.controls.length} of the view row's controls and ${either.rows} of the view's rows, before frame ${both.at} at ${both.time} ms held both`
+    );
+  }
+  const face = both.fonts ? "the typeface" : "the fallback face";
+  if (both.time > letThrough && letThrough >= release.cap) {
+    failures.push(
+      `${where}: no frame held the view row's controls and the view's rows in the fallback face within ${release.cap} ms of the navigation's start, with the typeface's file held; the row let the file go at ${letThrough} ms, and frame ${both.at} drew both at ${both.time} ms in ${face}`
+    );
+  } else if (both.time > letThrough) {
+    failures.push(
+      `${where}: frame ${both.at} drew the view row's controls and the view's rows at ${both.time} ms in ${face}, after the row let the typeface's file go at ${letThrough} ms`
+    );
+  } else if (both.fonts) {
+    failures.push(
+      `${where}: frame ${both.at} at ${both.time} ms drew the view row's controls and the view's rows in the typeface, not in the fallback face, though its file was held until ${letThrough} ms`
+    );
+  }
+  if (arrived === undefined || arrived.at <= both.at) {
+    failures.push(
+      `${where}: no frame after frame ${both.at} at ${both.time} ms took the typeface; it arrived in frame ${arrived?.at} at ${arrived?.time} ms`
+    );
+  } else if (arrived.time < letThrough) {
+    failures.push(
+      `${where}: the typeface arrived in frame ${arrived.at} at ${arrived.time} ms, before the row let its file go at ${letThrough} ms`
+    );
+  }
+  return failures;
 }
 
 /** The middle of `values` once sorted, the mean of the two middle ones for an even count. */
@@ -5838,15 +5988,47 @@ function median(values: readonly number[]): number {
     : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
 }
 
+// SLOW(>=2s): the views seed, then at two sizes a cold load of each of five views with the
+// typeface's file held until the load's first frame with the view row's controls and the view's
+// rows, each load ending soon after that frame, the row read frame by frame.
+test("A31 untimed: with the typeface's file held until the view row's controls and the view's rows have drawn, a cold load of Conversation or a filter draws them in one frame in the fallback face before the file is let through, and the page draws in the typeface after it @views", async ({
+  browser,
+}) => {
+  // Ten loads, each up to 60 s with its file held where the page draws nothing without it.
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [DESKTOP, PHONE]) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const hold = await holdTypeface(page, RELEASE_AT_FIRST_FRAME);
+      hold.holding = true;
+      try {
+        for (const view of VIEWS) {
+          const where = `${view} at ${sizeName(size)}`;
+          const load = await heldLoad(page, seed, view, hold, where);
+          failures.push(...heldLoadFailures(load, RELEASE_AT_FIRST_FRAME, where));
+        }
+      } finally {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
+    });
+  }
+  expect(
+    failures,
+    `a cold load with the typeface's file held whose first frame draws the view row's controls and the view's rows apart, or in the typeface, or only once the file was let through, or that never takes the typeface:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
 // SLOW(>=2s): the views seed, then at two sizes six cold loads of each of five views, three with
 // the typeface's file held until 6 s after the navigation's start and the load's first frame, the
 // row read frame by frame.
-test("A31 with the typeface's file held well past 2 s after the navigation's start, a cold load of Conversation or a filter draws the view row's controls and the view's rows in one frame in the fallback face, then the typeface, the held loads' median first frame within 200 ms of the later of that bound and the unheld loads' median @views", async ({
+test("A31 timed: with the typeface's file held well past 2 s after the navigation's start, a cold load of Conversation or a filter draws the view row's controls and the view's rows in one frame in the fallback face, then the typeface, the held loads' median first frame within 200 ms of the later of that bound and the unheld loads' median @views", async ({
   browser,
 }) => {
   test.skip(
     !A31_ALONE_ON_NODE,
-    "VIEWS_A31_ALONE_ON_NODE is not set: A31 times cold loads and runs only in a builds Job alone on its node, and a skip is no pass"
+    "VIEWS_A31_ALONE_ON_NODE is not set: A31's timed form times cold loads and runs only in a builds Job alone on its node, and a skip is no pass"
   );
   test.setTimeout(1_800_000);
   const seed = seeded();
@@ -5854,26 +6036,7 @@ test("A31 with the typeface's file held well past 2 s after the navigation's sta
   for (const size of [DESKTOP, PHONE]) {
     await withViews(browser, seed, size, async (page) => {
       await recordViewRow(page);
-      const hold = await holdTypeface(page);
-      /** One cold load of `view`: its first frame that holds the view row's controls and the
-       *  view's rows, once the typeface has arrived, with the frames before it. */
-      const load = async (view: View, where: string) => {
-        await openView(page, seed, view);
-        await expect
-          .poll(
-            () => page.evaluate((family) => document.fonts.check(`1em "${family}"`), TYPEFACE),
-            {
-              message: `${where}: document.fonts.check('1em "${TYPEFACE}"') never answered true once the file was let through`,
-            }
-          )
-          .toBe(true);
-        const record = await viewRowRecord(page);
-        return {
-          both: record.frames.find((frame) => frame.controls.length > 0 && frame.rows > 0),
-          either: record.frames.find((frame) => frame.controls.length > 0 || frame.rows > 0),
-          record,
-        };
-      };
+      const hold = await holdTypeface(page, RELEASE_PAST_BOUND);
       try {
         for (const view of VIEWS) {
           const unheld: number[] = [];
@@ -5881,7 +6044,7 @@ test("A31 with the typeface's file held well past 2 s after the navigation's sta
           hold.holding = false;
           for (let at = 1; at <= LOADS_EACH_WAY; at += 1) {
             const where = `${view} at ${sizeName(size)}, unheld load ${at}`;
-            const { both } = await load(view, where);
+            const { both } = await typefaceLoad(page, seed, view, where);
             if (both === undefined) {
               failures.push(
                 `${where}: no frame held both the view row's controls and the view's rows`
@@ -5891,41 +6054,9 @@ test("A31 with the typeface's file held well past 2 s after the navigation's sta
           hold.holding = true;
           for (let at = 1; at <= LOADS_EACH_WAY; at += 1) {
             const where = `${view} at ${sizeName(size)}, held load ${at}`;
-            const heldBefore = hold.held();
-            const { both, either, record } = await load(view, where);
-            if (hold.held() === heldBefore) {
-              failures.push(
-                `${where}: the load asked for no file the row could hold (${TYPEFACE_FILE}), so the typeface was never held back`
-              );
-              continue;
-            }
-            if (both === undefined) {
-              failures.push(
-                `${where}: no frame held both the view row's controls and the view's rows; the first that held either was frame ${either?.at} at ${either?.time} ms, with ${either?.controls.length ?? 0} controls and ${either?.rows ?? 0} rows`
-              );
-              continue;
-            }
-            held.push(both.time);
-            if (either !== undefined && either.at < both.at) {
-              failures.push(
-                `${where}: frame ${either.at} at ${either.time} ms held ${either.controls.length} of the view row's controls and ${either.rows} of the view's rows, before frame ${both.at} at ${both.time} ms held both`
-              );
-            }
-            if (both.fonts) {
-              failures.push(
-                `${where}: frame ${both.at} at ${both.time} ms drew the view row's controls and the view's rows in the typeface, not in the fallback face, though its file was held until at least ${TYPEFACE_HELD_MS} ms and that load's first frame`
-              );
-            }
-            const arrived = record.frames.find((frame) => frame.fonts);
-            if (arrived === undefined || arrived.at <= both.at) {
-              failures.push(
-                `${where}: no frame after frame ${both.at} at ${both.time} ms took the typeface; it arrived in frame ${arrived?.at} at ${arrived?.time} ms`
-              );
-            } else if (arrived.time < TYPEFACE_HELD_MS) {
-              failures.push(
-                `${where}: the typeface arrived in frame ${arrived.at} at ${arrived.time} ms, before the row let its file through at ${TYPEFACE_HELD_MS} ms`
-              );
-            }
+            const load = await heldLoad(page, seed, view, hold, where);
+            failures.push(...heldLoadFailures(load, RELEASE_PAST_BOUND, where));
+            if (load.held && load.both !== undefined) held.push(load.both.time);
           }
           const where = `${view} at ${sizeName(size)}`;
           // Each view's first frames, for the record of the row's spread on this seed.
