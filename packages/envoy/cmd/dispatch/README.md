@@ -7892,8 +7892,8 @@ Each item below names a path with its method and identity, then its purpose.
     Quote matching reads the text runs in order, one space between textblocks and every run of whitespace as one space, so a quote can span paragraphs.
     The quote, prefix and suffix use that same reading (`pmdoc.FindPlace`); up to 32 characters of prefix and suffix each is recommended.
 
-  - With `version`, `place` may name the block ids a version read with blocks serves (`include=blocks` on `/api/v2`, `blocks=true` on `/api/v1`).
-    A block whose id the version's text names is found by that id in the current text; any other block is found by its whole text, as the occurrence form finds it.
+  - With `version` and `place`, the place must stand in that version: each id it names must be a typed block's id, which the version's stored text names and a version read with blocks lists (`include=blocks` on `/api/v2`, `blocks=true` on `/api/v1`; it lists no untyped block).
+    The current text is then searched with the reader's place: a typed block by its id, an endpoint the place names by no id in any block.
     With `occurrence`, the server selects the quote in that version and takes all the text around it in its endpoint blocks (`pmdoc.WholeBlockPlace`).
     An endpoint with no surviving id must have exactly one current top-level block with that whole text, whatever its marks, attributes or node type.
     A missing version is `404 VERSION_NOT_FOUND`; no selected quote or an id that version cannot prove is `409 QUOTE_NOT_IN_VERSION`, and several matches in that version are `409 QUOTE_PLACE_AMBIGUOUS`.
