@@ -923,6 +923,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	// The one path that queues a role-holder publication and wakes its board lane on commit: the
+	// engine's entry that moves a step's worker reaches it (Config.PublishRoleHolders), as the ready
+	// route and the boot do (roleHoldersChanged, queueRoleHoldersPublish).
+	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
 	// runtime's passes read too (dispatch://INFRA-3759).
 	engineCfg.Clock = clock

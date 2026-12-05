@@ -38,37 +38,26 @@ func returnEngine() *Engine {
 // role, waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
-		role, key, _ := strings.Cut(word, ":")
-		steps = append(steps, record.PlanStep{Issue: v.Issue, Generation: generation, Task: "a", Position: i + 1, Role: role,
-			AgentKey: key, Type: roles[role].Type})
+		role, agentKey, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
+			AgentKey: agentKey, Type: roles[role].Type})
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
-	})
+	seedPlanSteps(t, pool, key, generation, steps)
 }
 
-// seedStepsPlanAt writes version 2 of key's owner plan for its run generation — one task a whose
-// steps are the ones given — and moves that task to running at place, as a run standing at a step of
-// it holds it. The numbered-step seeds (numberedStepIssue, movedWorkerIssue and the merger's)
-// differ only in those steps, that place and the phases row each writes after, so each builds its
-// steps and calls this for the plan and the move.
-func seedStepsPlanAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.TaskPlace, steps []record.PlanStep) {
+// seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at
+// no act, whose steps are the ones given. Its callers build the steps, by words or by hand, and move
+// the task where the run stands with forgeTaskPlace.
+func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return records.MoveTask(t.Context(), tx, key, generation, "a", place, record.TaskRunning)
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
 }
 

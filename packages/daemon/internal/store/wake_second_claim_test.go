@@ -141,7 +141,7 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 }
 
 // A wake cancels the role's one backstop only where the woken claim is the step's worker
-// (OwnsBackstop, TakePodWake).
+// (OwnsBackstop, TakePodWake). The implementer's step is worked by a numbered agent
 // `…-implementer-2`, the backstop's claim; the role's own claim is a second released claim of the
 // role. A wake of the role's own claim leaves the numbered agent's backstop, and a wake of the
 // numbered agent, the step's worker, drops it. The two wakes are each other's control: the dropped

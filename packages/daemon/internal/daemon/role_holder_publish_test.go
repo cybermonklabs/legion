@@ -324,11 +324,14 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 
 // The ready route queues the publication of its claim's issue (roleHoldersChanged) in a
 // transaction of its own, and a second ready of the same issue queues no second row: the one row
-// is made due again.
+// is made due again. The queue wakes the issue's board lane on commit (enqueueRoleHolders), the one
+// path the engine's entry that moves a step's worker reaches too (Config.PublishRoleHolders); the
+// control, that commit wake dropped, leaves the lane unwoken.
 func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: quietLogger()}
+	woke := recordWakes(w, record.LaneKey{Issue: "LEGION-208", Lane: record.LaneOf(record.OutboxKindRoleHoldersPublish)})[0]
 	tester := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester}
 	for range 2 {
 		if err := w.roleHoldersChanged(context.Background(), tester); err != nil {
@@ -337,6 +340,9 @@ func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	}
 	if issues, rows := queuedRoleHolders(t, pool); rows != 1 || issues[0] != "LEGION-208" {
 		t.Fatalf("the outbox holds %d role-holder publications for %v, want the one of LEGION-208", rows, issues)
+	}
+	if woke() == 0 {
+		t.Fatalf("the board lane of LEGION-208 was not woken, want it woken on commit: the ready route queues through workflowRuntime.enqueueRoleHolders, which wakes the lane")
 	}
 }
 

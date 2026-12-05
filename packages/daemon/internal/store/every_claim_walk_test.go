@@ -279,13 +279,14 @@ func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
 	}
 }
 
-// endTakenPodHoldReachesSecondClaim seeds two claims of the implementer role — the role's own and a
-// numbered agent's — each with the start of a wake (wakeStartRow), and an open pod_resume of the
-// second claim alone. The finish of an act that took the issue's held pod (FinishPodReplacement
-// through endTakenPodHold) retells the start of each wake still coming back, read by the start's own
-// claim (startNamesClaim over the resume's claim): so it retells the second claim's start, whose
-// resume is open, and leaves the own claim's, whose is not. The role join — a resume read by the
-// start's role, every claim of the role — would retell the own start too, on the second claim's resume.
+// endTakenPodHoldReachesSecondClaim seeds the implementer role's own claim (servingReleasedClaim)
+// and, for a numbered agent of the role, a token alone — no claims row, only a queued start of a
+// wake (wakeStartRow) and an open pod_resume. The own claim gets a queued start and no open resume.
+// The finish of an act that took the issue's held pod (FinishPodReplacement through endTakenPodHold)
+// retells the start of each wake still coming back, read by the start's own claim (startNamesClaim
+// over the resume's claim): so it retells the second claim's start, whose resume is open, and leaves
+// the own claim's, whose is not. The role join — a resume read by the start's role, every claim of
+// the role — would retell the own start too, on the second claim's resume.
 func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -320,8 +321,7 @@ func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 
 // queueClaimWakeStart queues the outbox start of a wake of the implementer (wakeStartRow) for the
 // root issue, carrying task, and naming token where it is not empty (record.SuperviseRequest.Claim);
-// an empty token queues a start that names no claim, the role's own. queueWakeStart queues one of
-// the role naming no claim with a fixed task; this one names a second claim and takes the task.
+// an empty token queues a start that names no claim, the role's own.
 func queueClaimWakeStart(t *testing.T, st *Store, token claim.Token, task string) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
@@ -338,15 +338,9 @@ func queueClaimWakeStart(t *testing.T, st *Store, token claim.Token, task string
 func wakeStartTaskOf(t *testing.T, st *Store, token claim.Token) string {
 	t.Helper()
 	var task string
-	var err error
-	if token == "" {
-		err = st.Pool().QueryRow(context.Background(), `select payload->>'task' from outbox where issue = $1
-			and kind = 'supervise' and payload->>'op' = 'start' and payload->>'claim' is null`, rootIssue).Scan(&task)
-	} else {
-		err = st.Pool().QueryRow(context.Background(), `select payload->>'task' from outbox where issue = $1
-			and kind = 'supervise' and payload->>'op' = 'start' and payload->>'claim' = $2`, rootIssue, string(token)).Scan(&task)
-	}
-	if err != nil {
+	if err := st.Pool().QueryRow(context.Background(), `select payload->>'task' from outbox where issue = $1
+		and kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'claim', '') = $2`,
+		rootIssue, string(token)).Scan(&task); err != nil {
 		t.Fatalf("read the wake start of %s naming %q: %v", rootIssue, token, err)
 	}
 	return task

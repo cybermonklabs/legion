@@ -4227,21 +4227,6 @@ func (s projectRecords) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publi
 	return nil
 }
 
-// EnqueueRoleHolders wakes the issue's board lane on commit as EnqueueDesignGates does. The entry
-// of a phase worker that moves a step's worker queues the republication through here (workflow's
-// enter), so Dispatch's fold reaches the claim that works the step now rather than wait for the
-// next outbox sweep.
-func (s projectRecords) EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error {
-	if !s.ownsKey(record.OutboxKindRoleHoldersPublish, issue) {
-		return nil
-	}
-	if err := s.Store.EnqueueRoleHolders(ctx, tx, issue, nextAt); err != nil {
-		return err
-	}
-	s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindRoleHoldersPublish})
-	return nil
-}
-
 // EnqueueGatedSteps's row is keyed by the bare project key, not by an issue
 // (record.Postgres.EnqueueGatedSteps), so that key is the one the rule reads.
 func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish record.GatedStepsPublish, nextAt time.Time) error {
