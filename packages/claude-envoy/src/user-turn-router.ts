@@ -36,7 +36,6 @@ import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
   handledAttemptKey,
-  slashCommandFrom,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
@@ -229,8 +228,7 @@ export interface UserTurnRouterOptions {
 export type PreparedUserTurn =
   | {
       readonly acceptedKind: "command"
-      /** Accepted mode only when the stored body has a command token eligible for outcomes. */
-      readonly acceptedMode?: AcceptedUserTurn["mode"]
+      readonly acceptedMode: AcceptedUserTurn["mode"]
       readonly handoff: () => void
     }
   | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
@@ -482,13 +480,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
     const effort = name === "effort" ? pickedEffort(value) : undefined
-    const commandSessionId = typed !== null ? acceptingSessionId : undefined
     if (!session.connected()) {
       await answer(
         delivery,
         typedInputReply(body, { error: "this session has no link to Claude Code" }),
-        commandSessionId,
-        commandSessionId === undefined ? undefined : "refused",
+        acceptingSessionId,
+        "refused",
       )
       return
     }
@@ -533,12 +530,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A pick has run by now: the header shows its new value before the reply that names it
     // reaches the page.
     options.refreshSettings()
-    await answer(
-      delivery,
-      said,
-      commandSessionId,
-      commandSessionId === undefined ? undefined : outcome,
-    )
+    await answer(delivery, said, acceptingSessionId, outcome)
   }
 
   /** A BTW: one question of the model with the conversation as its context, answered on Dispatch.
@@ -580,7 +572,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // The command starts in order but does not hold the queue until its reply.
         return {
           acceptedKind: "command",
-          ...(slashCommandFrom(turn.body) === undefined ? {} : { acceptedMode: turn.mode }),
+          acceptedMode: turn.mode,
           handoff: () => {
             void runTyped(delivery, turn, acceptingSessionId).catch((error: unknown) => {
               warn(`a command from Dispatch failed — ${messageFor(error)}`)

@@ -620,20 +620,28 @@ describe("the Codex router of a person's messages", () => {
     ["steer", ""],
     ["aside", " when accepted as an Aside"],
   ] as const) {
-    test(`a / message is answered that it was not run${suffix}`, async () => {
-      const { delivered, replies, router } = await harness("/model gpt-y", { acceptedMode: mode })
-      const write = await router.prepare(
-        frame("steer", "/model gpt-y"),
-        () => undefined,
-        () => undefined,
-      )
-      expect(write).toMatchObject({ acceptedKind: "command", acceptedMode: mode })
-      expect(replies).toEqual([])
-      await write?.handoff()
-      await waitFor(async () => replies.length === 1, "the Codex command refusal")
-      expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
-      expect(delivered).toEqual([])
-    })
+    for (const [body, command, bodySuffix] of [
+      ["/model gpt-y", "/model", ""],
+      ["/", "This message", " for a bare slash"],
+      ["/ reply with one word", "This message", " for words after a nameless slash"],
+      ["/ ", "This message", " for a space-only slash suffix"],
+      ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
+    ] as const) {
+      test(`a / message is answered that it was not run${suffix}${bodySuffix}`, async () => {
+        const { delivered, replies, router } = await harness(body, { acceptedMode: mode })
+        const write = await router.prepare(
+          frame("steer", "/model gpt-y"),
+          () => undefined,
+          () => undefined,
+        )
+        expect(write).toMatchObject({ acceptedKind: "command", acceptedMode: mode })
+        expect(replies).toEqual([])
+        await write?.handoff()
+        await waitFor(async () => replies.length === 1, "the Codex command refusal")
+        expect(replies).toEqual([{ body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}` }])
+        expect(delivered).toEqual([])
+      })
+    }
   }
 
   // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The answers API marks a person's direct `/` or `!` line as a command, whether sent as a Send or an Aside.
+  This includes lines with no command name.
+  The session can report a terminal outcome with its existing reply, including a follow-up after a waiting notice.
+  Dispatch records the first outcome on the accepted attempt and recognizes known reply formats when an older client omits it.
+  An accepted command with a terminal failed receipt can be listed even when its delivery is no longer sent or queued.
+  A forward migration permits Aside outcomes without scanning stored rows.
+  Other answers are unchanged.
+time: 2026-12-03T21:43:43Z
+custom:
+    Issue: pr6972

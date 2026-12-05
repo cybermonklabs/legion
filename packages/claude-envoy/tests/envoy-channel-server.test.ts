@@ -373,21 +373,6 @@ async function paneSendHarness(
         if (request.method === "POST" && repliedTo !== undefined) {
           const body = z.record(z.string(), z.unknown()).parse(await request.json())
           replies.push({ messageId: repliedTo, query: search, request: body })
-          // Dispatch rejects the entire reply if its stored slash message has no command token.
-          if (
-            body["command_outcome"] !== undefined &&
-            options.acceptedBody?.startsWith("/") &&
-            !/^\/\S+/.test(options.acceptedBody)
-          ) {
-            return Response.json(
-              {
-                code: "REPLY_FORBIDDEN",
-                error:
-                  "command_outcome requires the original session of an accepted direct command Send or Aside",
-              },
-              { status: 403 },
-            )
-          }
           await options.replyGate
           return Response.json({})
         }
@@ -409,7 +394,7 @@ async function paneSendHarness(
           delivery: options.acceptedMode ?? "steer",
         })
       },
-      { judged: (response) => response.ok || response.status === 403 },
+      { judged: (response) => response.ok },
     ),
   })
   try {
@@ -786,12 +771,17 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
-  for (const [body, mode, suffix, outcome] of [
-    ["/compact", "steer", "", "not_sent"],
-    ["/compact", "aside", " accepted as an Aside", "not_sent"],
-    ["/", "steer", " for a bare slash", undefined],
-    ["/ ", "steer", " for a space-only slash suffix", undefined],
-    ["/ \t\r\n\u00a0", "steer", " for a whitespace-only slash suffix", undefined],
+  for (const [body, mode, suffix] of [
+    ["/compact", "steer", ""],
+    ["/compact", "aside", " accepted as an Aside"],
+    ["/", "steer", " for a bare slash"],
+    ["/", "aside", " for a bare slash accepted as an Aside"],
+    ["/ reply with one word", "steer", " for words after a nameless slash"],
+    ["/ reply with one word", "aside", " for words after a nameless slash accepted as an Aside"],
+    ["/ ", "steer", " for a space-only slash suffix"],
+    ["/ ", "aside", " for a space-only slash suffix accepted as an Aside"],
+    ["/ \t\r\n\u00a0", "steer", " for a whitespace-only slash suffix"],
+    ["/ \t\r\n\u00a0", "aside", " for a whitespace-only slash suffix accepted as an Aside"],
   ] as const) {
     test(`a closed ${host} relay refuses an accepted slash command before settling it${suffix}`, async () => {
       const reply = Promise.withResolvers<void>()
@@ -816,7 +806,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const recipient = "ses_claude"
       const key = handledAttemptKey(FIRST_SEND, 1)
       const file = userTurnStateFile(stateDirectory, recipient)
-      // Only Dispatch's stored body decides whether the refusal can report an outcome.
+      // Dispatch's stored body decides whether the message is a command, not the frame.
       const command = listenerSend("command", {
         messageId: FIRST_SEND,
         recipient,
@@ -845,7 +835,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
           FIRST_SEND,
           recipient,
           "The message was not sent: this session closed before the command ran.",
-          outcome,
+          "not_sent",
         )
         expect(replies).toEqual([refusal])
         expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -880,9 +870,27 @@ for (const host of ["Claude Code", "Codex"] as const) {
     ["started", "steer", "", "/compact"],
     ["queued", "aside", " accepted as an Aside", "/compact"],
     ["queued", undefined, " from an older receipt", "/compact"],
-    ["queued", undefined, " for a bare slash", "/"],
-    ["queued", undefined, " for a space-only slash suffix", "/ "],
-    ["queued", undefined, " for a whitespace-only slash suffix", "/ \t\r\n\u00a0"],
+    ["queued", "steer", " for a bare slash", "/"],
+    ["queued", "aside", " for a bare slash accepted as an Aside", "/"],
+    ["queued", "steer", " for words after a nameless slash", "/ reply with one word"],
+    [
+      "queued",
+      "aside",
+      " for words after a nameless slash accepted as an Aside",
+      "/ reply with one word",
+    ],
+    ["queued", "steer", " for a space-only slash suffix", "/ "],
+    ["queued", "aside", " for a space-only slash suffix accepted as an Aside", "/ "],
+    ["queued", "steer", " for a whitespace-only slash suffix", "/ \t\r\n\u00a0"],
+    [
+      "queued",
+      "aside",
+      " for a whitespace-only slash suffix accepted as an Aside",
+      "/ \t\r\n\u00a0",
+    ],
+    ["queued", undefined, " from an older bare-slash receipt", "/"],
+    ["queued", undefined, " from an older space-only slash receipt", "/ "],
+    ["queued", undefined, " from an older whitespace-only slash receipt", "/ \t\r\n\u00a0"],
   ] as const) {
     test(`a ${host} restart settles a ${status} slash command without running or showing it${suffix}`, async () => {
       const recipient = "ses_claude"
@@ -931,12 +939,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(snapshot).toEqual({
           handled: [key],
           commands: [[key, status]],
-          ...(body === "/compact" ? { command_modes: [[key, mode ?? "steer"]] } : {}),
+          command_modes: [[key, mode ?? "steer"]],
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         // An older release keeps the command tuple but has no accepted-mode record.
-        if (body === "/compact" && mode === undefined) delete snapshot.command_modes
+        if (mode === undefined) delete snapshot.command_modes
         await writeFile(restoredFile, JSON.stringify(snapshot))
       } finally {
         await live.stop()

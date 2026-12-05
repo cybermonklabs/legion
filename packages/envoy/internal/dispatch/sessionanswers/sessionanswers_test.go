@@ -81,6 +81,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	// These are literal examples of what the hosts store, not output produced by the reader.
 	const hardStop = "The message was not sent: this session closed before the command ran."
 	const waiting = "/cost is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply."
+	const tokenlessRefusal = "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
 	cases := []struct {
 		name, line, reply string
 		mode, failure     string
@@ -126,6 +127,22 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "Claude command printed nothing", line: "/cost", reply: "/cost ran in this session and printed nothing.", want: "ran"},
 		{name: "terminal-only slash", line: "/new", reply: "/new runs only in the session's own terminal; nothing was sent.", want: "refused"},
 		{name: "typed-input refusal", line: "/unlisted", reply: "/unlisted was not run: unknown command", want: "refused"},
+		{name: "Claude refuses a bare slash", line: "/", reply: tokenlessRefusal, want: "refused"},
+		{name: "Claude refuses words after a nameless slash", line: "/ reply with one word", reply: tokenlessRefusal, want: "refused"},
+		{name: "Claude refuses Unicode whitespace after a nameless slash", line: "/\ufeff\t", reply: tokenlessRefusal, want: "refused"},
+		{name: "Claude refuses a nameless Aside", line: "/ reply with one word", mode: "aside", reply: tokenlessRefusal, want: "refused"},
+		{name: "nameless refusal words for a named command are not evidence", line: "/cost", reply: tokenlessRefusal, want: "not_known"},
+		{name: "named slash token ends at Unicode whitespace", line: "/unlisted\ufeffargument",
+			reply: "/unlisted was not run: unknown command", want: "refused"},
+		{name: "Oh My Pi bare slash has no reported outcome", line: "/", want: "not_known"},
+		{name: "Oh My Pi nameless Aside has no reported outcome", line: "/ reply with one word", mode: "aside", want: "not_known"},
+		{name: "nameless slash prompt refusal is not a command outcome", line: "/ reply with one word",
+			reply: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it", want: "not_known"},
+		{name: "nameless slash unframed reply is not evidence", line: "/ ", reply: "banana", want: "not_known"},
+		{name: "Claude bare bang has no reported outcome", line: "!", want: "not_known"},
+		{name: "Claude blank bang Aside has no reported outcome", line: "!\u00a0\t", mode: "aside", want: "not_known"},
+		{name: "Claude bang prompt refusal is not a command outcome", line: "!",
+			reply: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it", want: "not_known"},
 		{name: "Oh My Pi hard-stop reply", line: "/cost", reply: hardStop, want: "not_sent"},
 		{name: "Claude failed-attempt hard stop", line: "/cost", failure: hardStop, want: "not_sent"},
 		{name: "Oh My Pi moved before handoff", line: "/cost",
@@ -154,8 +171,8 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "generic failure stays out", line: "/cost", failure: "listener unreachable", notListed: true},
 		{name: "a failed ordinary Send stays out even with the same failure text", line: "Please wait.", failure: hardStop, notListed: true},
 		{name: "ordinary Send text is unmarked", line: "Please run /model later.", reply: hardStop},
-		{name: "no slash token", line: "/\u00a0not a command", reply: hardStop},
-		{name: "no shell command", line: "!\u00a0\t", reply: hardStop},
+		{name: "nameless slash stopped before handoff", line: "/\u00a0not a command", reply: hardStop, want: "not_sent"},
+		{name: "blank bang stopped before handoff", line: "!\u00a0\t", reply: hardStop, want: "not_sent"},
 		{name: "indented command-like text", line: " /model", reply: hardStop},
 		{name: "BTW stays unmarked", line: "/cost", reply: hardStop, mode: "btw", unaccepted: true},
 		{name: "issue message stays unmarked", line: "/cost", scope: "issue", unaccepted: true},

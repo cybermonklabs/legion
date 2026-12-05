@@ -142,6 +142,27 @@ func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
 			requireCommandAnswer(t, items, refused, "refused")
 			requireCommandAnswer(t, items, stopped, "not_sent")
 			requireCommandAnswer(t, items, deferred, "ran")
+
+			for _, mode := range []string{"steer", "aside"} {
+				for _, tc := range []struct {
+					name, body string
+				}{
+					{"bare slash", "/"},
+					{"slash before words", "/ reply with one word"},
+					{"slash before whitespace", "/ \t\r\n\u00a0\ufeff"},
+					{"bare bang", "!"},
+					{"bang before whitespace", "! \t\r\n\u00a0\ufeff"},
+				} {
+					t.Run("nameless/"+mode+"/"+tc.name, func(t *testing.T) {
+						command := f.send(tc.body, mode, true)
+						const result = "A reported refusal."
+						if reply := f.body(command.ID, result, "refused", false, http.StatusCreated); reply.Body != result {
+							t.Fatalf("reply body was changed: %q", reply.Body)
+						}
+						requireCommandAnswer(t, f.answers(), command, "refused")
+					})
+				}
+			}
 		})
 	}
 }
@@ -168,7 +189,7 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 				accept     bool
 			}{
 				{"Please run /cost.", "steer", true},
-				{"!\u00a0\t", "steer", true},
+				{" !\u00a0\t", "steer", true},
 				{"/cost", "aside", false},
 				{"/cost", "btw", false},
 				{"/cost", "steer", false},

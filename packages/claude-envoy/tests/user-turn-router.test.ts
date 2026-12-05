@@ -406,8 +406,10 @@ test("a message taken while no row could exist is never recorded as shown, so it
 for (const [name, body, mode = "steer"] of [
   ["plain text", "ship it"],
   ["a bang line", "!printf hi"],
+  ["a bare bang line", "!"],
   ["a blank bang line", "! \t"],
   ["a bang line accepted as an Aside", "!printf hi", "aside"],
+  ["a blank bang line accepted as an Aside", "! \t", "aside"],
 ] as const) {
   test(`answers a dropped prompt as an ordinary reply: ${name}`, async () => {
     // A prompt the session refused is the person's to be told about: their own words were
@@ -532,10 +534,9 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
   }
 })
 
-for (const [name, body, mode, outcome] of [
-  ["as Send", "/compact keep the plan", "steer", "ran"],
-  ["as Aside", "/compact keep the plan", "aside", "ran"],
-  ["without a command name", "/", "steer", undefined],
+for (const [name, body, mode] of [
+  ["as Send", "/compact keep the plan", "steer"],
+  ["as Aside", "/compact keep the plan", "aside"],
 ] as const) {
   test(`a slash message runs and posts the mod's output ${name}`, async () => {
     const output = "Done: 42 entries."
@@ -546,16 +547,65 @@ for (const [name, body, mode, outcome] of [
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-      if (body !== "/") {
-        expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
-      }
+      expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
       expect(session.replies[0]?.body).toBe(output)
-      if (outcome === undefined) expect(session.replies[0]).not.toHaveProperty("command_outcome")
-      else expect(session.replies[0]?.command_outcome).toBe(outcome)
+      expect(session.replies[0]?.command_outcome).toBe("ran")
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
   })
+}
+
+for (const [mode, name] of [
+  ["steer", "Send"],
+  ["aside", "Aside"],
+] as const) {
+  for (const [body, suffix] of [
+    ["/", "a bare slash"],
+    ["/ reply with one word", "words after the slash"],
+    ["/ ", "a space-only slash suffix"],
+    ["/ \t\r\n\u00a0\ufeff", "a whitespace-only slash suffix"],
+  ] as const) {
+    test(`a nameless slash ${name} reports Claude Code's refusal with ${suffix}`, async () => {
+      let live = SESSION
+      const refusal =
+        "the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
+      const mod = fakeMod({
+        "command.run": () => {
+          live = "ses_after_refusal"
+          throw new Error(refusal)
+        },
+      })
+      const session = await harness({
+        link: mod.link,
+        accept: () => accepted(body, mode),
+        sessionId: () => live,
+      })
+      try {
+        const write = await session.router.prepare(
+          frame(personSends("/compact")),
+          () => undefined,
+          () => undefined,
+        )
+        expect(write).toMatchObject({ acceptedKind: "command", acceptedMode: mode })
+        expect(mod.calls).toEqual([])
+        expect(session.replies).toEqual([])
+        await write?.handoff()
+        await waitFor(async () => session.replies.length === 1, "the nameless command's refusal")
+        expect(mod.calls).toEqual([
+          { call: "command.run", args: { command: "", args: body.trim() } },
+        ])
+        expect(session.replies[0]).toMatchObject({
+          body: `This message was not run: ${refusal}`,
+          command_outcome: "refused",
+          followUp: false,
+        })
+        expect(session.replySessions).toEqual([SESSION])
+      } finally {
+        await rm(session.directory, { recursive: true, force: true })
+      }
+    })
+  }
 }
 
 for (const [name, mode] of [

@@ -90,8 +90,7 @@ export interface UserTurnState {
   handle(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
-  /** The accepted mode for outcome-eligible commands; undefined for tokenless slash messages
-   *  and receipts written before modes were recorded. */
+  /** The accepted mode; undefined for receipts written before their modes were recorded. */
   commandMode(key: string): CommandMode | undefined
   /** Records a confirmed command before the channel releases the next accept. */
   queueCommand(key: string, mode?: CommandMode): Promise<void>

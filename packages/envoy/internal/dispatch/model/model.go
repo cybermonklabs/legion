@@ -3298,13 +3298,13 @@ func (o SessionAnswerCommandOutcome) Terminal() bool {
 	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
 }
 
-// CommandHeadSQL reads a slash token or the sigil of a nonblank shell command in body, a SQL
-// expression. The hosts require the sigil in the first character and use JavaScript's \s.
+// CommandHeadSQL reads a first-character / or ! line in body, a SQL expression, retaining
+// a named slash command's exact token. Whitespace follows JavaScript's \s.
 // The cheap prefix check keeps the regex off ordinary messages.
 func CommandHeadSQL(body string) string {
 	const space = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
 	return `case when left(` + body + `, 1) in ('/', '!')
-		then substring(` + body + ` from U&'^(/[^` + space + `]+|!(?=[` + space + `]*[^` + space + `]))') end`
+		then substring(` + body + ` from U&'^(/[^` + space + `]*|!)') end`
 }
 
 // SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
