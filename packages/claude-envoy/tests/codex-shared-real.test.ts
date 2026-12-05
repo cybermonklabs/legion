@@ -215,7 +215,12 @@ async function modelResponse(request: Request, number: number): Promise<Response
   } = (await request.json()) as {
     tools?: unknown
     input?: Item[]
-    text?: unknown
+    text?: {
+      format?: {
+        type?: string
+        schema?: { properties?: { title?: { type?: string } } }
+      }
+    }
   }
   const at = Date.now()
   const thread = request.headers.get("thread-id")
@@ -252,10 +257,22 @@ async function modelResponse(request: Request, number: number): Promise<Response
   )
   const plan = [...plans].find(([key]) => latestUser.includes(key))?.[1]
   if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
-  if (plan?.waitForRegistration === true && thread !== null) {
+  const answer = modelAnswer(input, tools, number)
+  // A structured title prompt can copy a tool marker without exposing the tool.
+  if (plan?.waitForRegistration === true && thread !== null && answer["type"] === "function_call") {
     await listenerRegistration(thread, at + bound, "the standalone tool turn")
   }
-  return responseEvents(number, modelAnswer(input, tools, number))
+  if (
+    answer["type"] === "message" &&
+    text?.format?.type === "json_schema" &&
+    text.format.schema?.properties?.title?.type === "string"
+  ) {
+    return responseEvents(
+      number,
+      modelMessage(number, JSON.stringify({ title: "Check shared Codex delivery" })),
+    )
+  }
+  return responseEvents(number, answer)
 }
 
 function spawn(argv: string[], home: Home | undefined, piping: "pipe" | "ignore" = "ignore") {
