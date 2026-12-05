@@ -51,8 +51,8 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 // before and after each item but a self-contained batch's begin and commit (contained) and a
 // conflict the attempt's fault put in an item's place. In a pipeline the server can be running item
 // i+1 when the client reads item i's result, so no sample taken from outside the pipeline could
-// tell their locks apart; one item to a round trip, each sample falls between two items, while the
-// server runs neither.
+// tell their locks apart. With one item to a round trip, the server runs no item while a sample
+// reads it.
 //
 // The items run in the transaction the pipeline would have run them in, and the batch answers as
 // pgx's pipeline does. Each result comes in order. From the first error on, a read answers that
