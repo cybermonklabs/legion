@@ -4,6 +4,7 @@ go_library(
     name = "testwait",
     srcs = [
         "deadline.go",
+        "flock.go",
         "passed_deadline.go",
         "remaining.go",
         "teardown.go",

@@ -69,6 +69,7 @@ go_test(
     name = "supervise_test",
     srcs = [
         "abandonedsession_test.go",
+        "adopt_branch_test.go",
         "adoption_refusal_test.go",
         "adoption_retry_test.go",
         "agedsession_test.go",
