@@ -2191,9 +2191,22 @@ def cmd_retries(args: argparse.Namespace) -> int:
                 found.append(("gh_read", rel, line_no, cmd, bool(TEST_COMMAND_RE.search(cmd))))
                 continue
 
-            if path.suffix != ".py" and _LOOP_SH_RE.match(line) and _sh_loop_starts(lines, idx):
-                body = _extract_sh_loop_body(lines, idx)
-                is_attempt = bool(_FOR_ATTEMPT_SH_RE.match(line))
+            # A step's `run:` written on its key's line, not as a block scalar (`|`, `>`), is one line of shell: its
+            # loop is read from the value as YAML reads it (a quoted one unquoted), and listed at the key's line.
+            shell, at = lines, idx
+            inline = re.match(r"\s*(?:-\s+)?run:\s+([^\s|>].*)$", line) if covered is not None else None
+            if inline:
+                try:
+                    value = yaml.load(inline.group(1), Loader=YAML_LOADER)
+                except yaml.YAMLError:
+                    continue
+                if not isinstance(value, str):
+                    continue
+                stripped = value.strip()
+                shell, at = [stripped], 0
+            if path.suffix != ".py" and _LOOP_SH_RE.match(stripped) and _sh_loop_starts(shell, at):
+                body = _extract_sh_loop_body(shell, at)
+                is_attempt = bool(_FOR_ATTEMPT_SH_RE.match(stripped))
             elif path.suffix == ".py" and _LOOP_PY_RE.match(line):
                 body = _extract_py_loop_body(lines, idx)
                 is_attempt = bool(_FOR_ATTEMPT_PY_RE.match(line))
