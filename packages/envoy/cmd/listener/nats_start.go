@@ -161,7 +161,8 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 		}
 		w.Header().Set("Content-Type", "application/json")
 		writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
-			Status: listenerwire.HealthUnhealthy,
+			// F1: deliberate fault (healthy beside 503); reverted next commit.
+			Status: listenerwire.HealthHealthy,
 			Error:  "nats credential refused: " + *refusal,
 		}}, issuers)
 	})
