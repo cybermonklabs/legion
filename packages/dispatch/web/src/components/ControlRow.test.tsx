@@ -345,6 +345,54 @@ test("with the narrow display rule, an open display menu closes as the bar narro
   }
 });
 
+/** The Inbox's bar, with the narrow display rule, whose display menu stands open from the start,
+ *  until the reader shuts it, and holds the one pick `sort`, as a live update leaves it. */
+function OpenDisplayBar({ sort }: { sort: DisplayMenuSection }): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <Bar
+      actions={[pressAction("Mark all read", { more: true })]}
+      display={{ label: "View", onOpenChange: setOpen, open, sections: [sort] }}
+      narrowDisplayInMore
+    />
+  );
+}
+
+/** `SORT` as a live update leaves it once **Newest** is no longer one of its choices. */
+const OLDEST_ONLY: DisplayMenuSection = {
+  ...SORT,
+  options: SORT.options.filter((option) => option.value === "oldest"),
+  value: "oldest",
+};
+
+// With the narrow display rule, the display menu that moves into More hands it the focus only
+// where the focus was in the menu as the bar narrowed (INFRA-5611). A live update that takes the
+// open menu's focused choice away leaves the focus on the page's body, and the narrowing that
+// then moves the menu into More closes the menu and leaves the focus there.
+test("with the narrow display rule, a focus a live update took out of the open display menu stays on the page's body as the bar narrows and the menu closes", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<OpenDisplayBar sort={SORT} />);
+  try {
+    const panel = screen.getByRole("dialog", { name: "View" });
+    act(() => within(panel).getByRole("radio", { name: "Newest" }).focus());
+    view.rerender(<OpenDisplayBar sort={OLDEST_ONLY} />);
+    expect(within(panel).queryByRole("radio", { name: "Newest" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    bar.width = 639;
+    sizes.resize();
+    // The menu's trigger moved into More, and the menu closed with it.
+    expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("below 640 px Filter, the display menu, More and the main action show their glyphs alone and keep their names, and the switch keeps its labels", () => {
   const restore = layOutBar({ width: 390 });
   const view = render(<Bar />);
@@ -818,6 +866,62 @@ test("an action that moves into More while it holds the focus hands it to More",
     restore();
     sizes.restore();
   }
+});
+
+/** `Bar` with **Save view** and **New document** in its line, beside a link of the page outside
+ *  the bar, as a live update leaves them: **New document** is drawn while `newDocument` holds, as
+ *  an action another session's change can take away, and the link while `link` holds, as a row
+ *  another session's change can take off the page. */
+function LiveBar({ link, newDocument }: { link: boolean; newDocument: boolean }): ReactNode {
+  return (
+    <>
+      <Bar actions={newDocument ? [saveView(), pressAction("New document")] : [saveView()]} />
+      {link ? <a href="#next-row">The next row</a> : null}
+    </>
+  );
+}
+
+// The hand-off to More follows an action the focus is on as the bar narrows, and moves no focus a
+// live update left on the page's body (INFRA-5611): neither one that had left New document for a
+// link outside the bar that the update then took away, nor one the update left there by taking
+// New document itself away while the bar kept its width.
+test("a focus a live update left on the page's body stays there as the bar narrows, whether it had left the action for a link the update took away or the update took the action away", () => {
+  const landed: Record<string, string | null> = {};
+  for (const update of ["takes the link away", "takes the action away"] as const) {
+    const sizes = installResizeObserver();
+    const bar = { width: 1280 };
+    const restore = layOutBar(bar);
+    const view = render(<LiveBar link newDocument />);
+    try {
+      act(() => within(row()).getByRole("button", { name: "New document" }).focus());
+      if (update === "takes the link away") {
+        // The reader moves the focus off the bar, to the link, which the update then takes away.
+        act(() => screen.getByRole("link", { name: "The next row" }).focus());
+        view.rerender(<LiveBar link={false} newDocument />);
+      } else {
+        view.rerender(<LiveBar link newDocument={false} />);
+      }
+      expect(document.activeElement).toBe(document.body);
+      bar.width = 390;
+      sizes.resize();
+      // The bar narrowed: its actions are More's now.
+      expect(within(row()).queryByRole("button", { name: "Save view" })).toBeNull();
+      expect(within(row()).getByRole("button", { name: "More" })).toBeTruthy();
+      const focused = document.activeElement;
+      landed[update] =
+        focused === document.body
+          ? "the page's body"
+          : (focused?.getAttribute("aria-label") ?? focused?.textContent ?? null);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+  expect(landed).toEqual({
+    "takes the action away": "the page's body",
+    "takes the link away": "the page's body",
+  });
 });
 
 test("a narrow bar with no trigger keeps one +N more that lists its chips", async () => {
