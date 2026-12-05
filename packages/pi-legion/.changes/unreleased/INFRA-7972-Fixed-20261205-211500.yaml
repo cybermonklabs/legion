@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `legion` tool's description of `CHILD_UNDER_ACCEPTED_PARENT` no longer says to wait for the
+  ancestor to close. That was no remedy where the ancestor is the tree's root. The description now
+  says to do what the refusal names: the daemon's refusal names the remedy the ancestor's record
+  allows, such as asking the implementer or the merger that works its retro or merge to move it
+  back with `request_backward_move`.
+time: 2026-12-05T21:15:00Z
+custom:
+  Issue: INFRA-7972
