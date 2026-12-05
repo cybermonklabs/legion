@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,9 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // closeWaitBoard is outboxDispatch holding the issue's close-wait.md as Dispatch holds a
@@ -126,9 +129,10 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 // it read. It renders the wait the issue's row holds when the row runs, not the one it held when
 // the row was queued, so a row that stands while the wait changes writes the newest wait. A
 // person's edit between the read and the write is refused with the token that stands, and the row
-// writes once more over it, replacing the edit and logging that it did. No write replaces the
-// document unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each
-// logged, and an outage fails it, so the row runs again.
+// writes once more over it, replacing the edit and logging that it did. A token refused twice, the
+// document moved again between the two writes, fails the run, so the row runs again and reads the
+// token afresh. No write replaces the document unguarded. A permanent refusal and a closed issue's
+// ISSUE_CLOSED finish the row, each logged, and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -219,9 +223,19 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	if err := runner.execute(context.Background(), queued); err == nil || permanentRefusal(queued, err) {
 		t.Fatalf("an outage = %v, want a failure the row runs again on", err)
 	}
+	logs.Reset()
+	board.uploadErr = &dispatch.StaleDocument{Current: closeWaitToken(9),
+		Err: &dispatch.Error{Status: http.StatusConflict, Code: "PRECONDITION_FAILED", Message: "document upload precondition failed"}}
+	uploads := len(board.uploads)
+	err := runner.execute(context.Background(), queued)
+	var stale *dispatch.StaleDocument
+	if !errors.As(err, &stale) || len(board.uploads) != uploads+2 || len(loggedLines(t, logs.String(), closeWaitRefused)) != 0 {
+		t.Fatalf("a token refused twice = %v after %d uploads, want the second refusal failing the run after two uploads, and no refusal logged:\n%s",
+			err, len(board.uploads)-uploads, logs.String())
+	}
 	board.uploadErr = nil
 	board.tokenErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	uploads := len(board.uploads)
+	uploads = len(board.uploads)
 	if err := runner.execute(context.Background(), queued); err == nil || len(board.uploads) != uploads {
 		t.Fatalf("a failed token read = %v after %d uploads, want a failure and no upload", err, len(board.uploads)-uploads)
 	}
@@ -359,5 +373,60 @@ func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 	}
 	if got := withdrawnNow(); len(got) != 0 {
 		t.Fatalf("withdrawals after the second write = %v, want none", got)
+	}
+}
+
+// dispatchShapedFailure answers DispatchResponse as Dispatch's refusal does, but is no
+// *dispatch.Error, so it carries no answer of Dispatch's own.
+type dispatchShapedFailure struct {
+	status        int
+	code, message string
+}
+
+func (e *dispatchShapedFailure) Error() string { return e.code + ": " + e.message }
+
+func (e *dispatchShapedFailure) DispatchResponse() (int, string, string) {
+	return e.status, e.code, e.message
+}
+
+// A failed write of close-wait.md finishes the row only on Dispatch's own refusal
+// (*dispatch.Error) that it makes the same way on every attempt. A failure that answers the same
+// status and code through DispatchResponse but is no *dispatch.Error carries no refusal of
+// Dispatch's: the run fails with the upload's error as it was met, logs no refusal, and the row
+// runs again. The control is Dispatch's own refusal of that status and code, which finishes the row.
+func TestACloseWaitFailureThatIsNoDispatchAnswerFailsTheRun(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: since.Add(time.Minute)}))
+	shaped := &dispatchShapedFailure{status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", message: "a markdown document is at most 1 MiB"}
+	if got := fault.Dispatch(fault.DispatchCloseWait, shaped).Class; got != fault.Permanent {
+		t.Fatalf("the close-wait policy reads the shaped failure as %s, want %s: this test needs a refusal the policy ends on", got, fault.Permanent)
+	}
+	for _, tc := range []struct {
+		name     string
+		err      error
+		finishes bool
+	}{
+		{name: "a failure shaped as Dispatch's refusal", err: shaped},
+		{name: "control: Dispatch's own refusal", err: &dispatch.Error{Status: shaped.status, Code: shaped.code, Message: shaped.message}, finishes: true},
+	} {
+		var logs testlog.Buffer
+		runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records,
+			dispatch: &closeWaitBoard{outboxDispatch: &outboxDispatch{}, uploadErr: tc.err}}
+		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
+		row.ID = 91
+		err := runner.execute(context.Background(), row)
+		lines := loggedLines(t, logs.String(), closeWaitRefused)
+		if tc.finishes {
+			if err != nil || len(lines) != 1 || lines[0]["issue"] != "LEGION-208" {
+				t.Fatalf("%s = %v with %v logged, want the row finished with one line naming the issue:\n%s", tc.name, err, lines, logs.String())
+			}
+			continue
+		}
+		if err == nil || !errors.Is(err, tc.err) || permanentRefusal(row, err) || len(lines) != 0 {
+			t.Fatalf("%s = %v with %v logged, want the original upload error, a retried row, and no refusal log", tc.name, err, lines)
+		}
 	}
 }

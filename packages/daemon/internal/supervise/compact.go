@@ -374,7 +374,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	// A write the rule owes leaves the compaction standing, owed, and the agent is asked, as a
 	// decision acts on a record whose write is owed; only a write the rule refuses gives the claim
 	// back as the row holds it.
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.compacting, m.heldSend = nil, held
 		m.claim.State, m.claim.LastTurnEnd = was, ended
 		return err

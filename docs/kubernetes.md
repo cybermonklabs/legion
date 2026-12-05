@@ -3220,6 +3220,25 @@ This release adds no migration, so no dump and no `alter table` belong here.
 It records each refusal it told as a row of `processed_events`, whose id is `claim-write-refused:<claim>:<generation>:<SQLSTATE>:<constraint>`.
 An earlier release reads no such row, so the rollback needs no statement for those rows.
 
+#### Rolling back the release that reports a permanent boundary refusal
+
+This release queues a `boundary_refused` notice to an issue's architect or the project's controller.
+The daemon queues these notices for Dispatch writes and reads, GitHub issue and project operations, and broker operations.
+An earlier release cannot decode a notice of this kind.
+It retries the notice forever, and the notice can fail reads of the project's state.
+Stop the daemon for the project being rolled back before you run this statement.
+Replace `<PROJECT>` with that project's key and run the statement before you pin the earlier image:
+
+```sql
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'boundary_refused'
+  and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Each deleted row removes one pending notice.
+The refusal stays in the daemon log.
+The release adds no database schema change.
+Leave the deduplication rows in `processed_events` in place.
+
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This release stops a conflict from sending an issue back to `implementing`.
@@ -3643,7 +3662,8 @@ A Dispatch without the route answers `404 NOT_FOUND` "no route for …", and the
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.
 The daemon retries a `5xx` as a failure, with one ERROR line `outbox row failed` at each run.
-A refusal no retry changes ends the row (`recordRefused` in `internal/daemon/outbox.go`): `404 ISSUE_NOT_FOUND`, a coded `400` such as `STEP_INPUT`, `403 STEP_WRITER` and `409 STEP_OTHER_ISSUE`; the record keeps what reached Dispatch before it.
+The daemon ends the row on a refusal that a retry cannot change (`fault.DispatchRecord`): `404 ISSUE_NOT_FOUND`, a coded `400` such as `STEP_INPUT`, `403 STEP_WRITER` or `409 STEP_OTHER_ISSUE`.
+Dispatch keeps what it recorded before the refusal.
 
 The rollback needs no statement for the kind's rows: they stay in the outbox.
 An earlier release puts the kind in no outbox lane (`laneKinds` in `record/outbox.go`), so it never decodes or runs such a row, and a row left in place holds back no other row.
@@ -6518,6 +6538,7 @@ It compares that fraction unrounded, and `df` rounds its percentage up, so `df -
 At or above `high_percent`, 85 by default, it sweeps, unless the sweep before it freed under one point of the volume and was not stopped by the settings, which holds sweeping off for the next ten intervals: it lists every eligible entry of the four roots with its time and deletes them oldest first, and it stops at the first fresh reading at or below `low_percent`, 70 by default, when three readings in a row show no decrease, when no entry is left eligible, when its own five-minute budget runs out, which it asks between entries and between the batches of an entry's directories but not inside a root's or a Go cache shard's own listing, read whole first, on a `/proc` read the kernel refused, when the volume cannot be read or the child it deletes through ends, or on a stop from the daemon or the container.
 Once it has begun deleting, it takes the end of its budget and a stop from the daemon or the container between entries, or while it reads an entry's tree again just before removing it, and never once that removal has begun: a removal already under way runs to its end, so the removal of one large entry can run past the container's stop, and the container's kill at the end of its grace can come while it runs, which leaves that entry part-removed on the volume, an ordinary entry to the next sweep (`sweep`, `packages/daemon/internal/launcher/volumetrim.go`).
 It deletes no entry a process of the pod held — open, mapped, or as its working or root directory — at its latest read of `/proc`, which it takes at the sweep's start and again before an entry and again just before its removal, each time the last read is a second old, the launcher and the child it deletes through aside; none whose newest modification time is inside `min_age_minutes`, 15 by default — an hour more than that for an entry of the Go build cache, below — none holding a directory more than 64 levels below it, which its walk of the entry's tree does not open, so the entry's newest time is never read and the entry is passed over (`walkEntries`, `packages/daemon/internal/launcher/volumeguard.go`); none whose kind is not the kind its row names below, and it never unlinks a root itself.
+A `/proc` read the kernel refuses is no refusal of the sweep when the process exited under the read: the kernel answers ENOENT or ESRCH, or `/proc/<pid>/stat` shows the process dead (state Z or X with one thread), which is how gVisor's EACCES on a dead process's files reads; a process whose `stat` shows it exiting (the PF_EXITING flag) is read again for up to 100 ms, and every other refused read stops the sweep, its line naming the process's name, its state and its thread count (`fault.ProcReadError`, `packages/daemon/internal/fault/proc.go`).
 Every directory of the volume it reads is opened one element at a time, each open naming a single name in a directory it already holds and refusing a symbolic link at that name, so the kernel resolves no path of the volume to open one; the open blocks on nothing, so a named pipe where a cache root belongs is skipped rather than waited on.
 The deletions themselves are made by a child of the launcher, and it removes an entry bottom up through descriptors, as Rust's `std::fs::remove_dir_all` does since CVE-2022-21658: each directory is opened as one name in the directory it is in and refused if that name is a symbolic link, each name is unlinked from its parent's descriptor, and a name that is a link is unlinked as a link and never opened, so the removal follows no link a role leaves in an entry, nor one a role swaps in for a subdirectory while the removal is inside it (`removeEntryAt`, `packages/daemon/internal/launcher/volumedir_linux.go`).
 That child runs in a mount namespace of its own, built from the one list a role's own namespace is built from: every directory a role is given something of its own at is an empty filesystem of that child's instead — the roles directory `/var/run/legion/roles`, the home mounts directory `/var/run/legion/home` where the pod's shared configuration home is mounted, the image home `/home/legion` that every role's own home is built over, the fixed root's own mount points, and the container's `/tmp`, `/var/tmp`, lock directories, shared memory, pseudo-terminals and message queues — with, at `/proc`, a procfs of the child's own PID namespace in a gVisor pod, where a role is given one, and an empty filesystem in a microVM pod, its working directory at the root of its namespace, and `/legion`, which is what it deletes in, as the container mounted it.
@@ -7031,8 +7052,10 @@ reconnected`, covers that gap: first after 3 minutes down, then every 3 minutes 
 At boot an unreachable NATS or Dispatch delays the boot instead of exiting, retried one second doubling to one minute, forever, logged at warn as `boot probe failed
 transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
-A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In`, `packages/daemon/internal/tlsalert`).
-So does a certificate the daemon cannot verify, from NATS or Dispatch; a NATS URL whose port answers first with a line that is not INFO, such as an SSH server's; and an `https` Dispatch URL on a plain-HTTP port or on a port that answers in neither TLS nor HTTP (`dispatch.TransportRefusal`), at every boot probe of Dispatch, the catch-up of the roots that run or wait on a person included, which stops rather than skip the root.
+A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In` in `packages/envoy/tlsalert`).
+The daemon also stops at boot if it cannot verify the NATS or Dispatch certificate, or if the NATS port sends a line other than `INFO` first.
+At every Dispatch boot probe, `fault.DispatchTransport` also refuses an `https` URL on a plain-HTTP port or on a port that speaks neither TLS nor HTTP.
+During catch-up, these Dispatch refusals stop the boot instead of skipping the root.
 The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answers with the last server's error, so a refusal from an earlier server followed by a refused dial on the last one reads as no servers available, and the boot waits (the LEGION-580 limit below).
 
 The daemon's own NATS connection can present the daemon's projected ServiceAccount token in place of a seed, to a hub whose connections the secrets broker's NATS auth service admits:
@@ -7062,9 +7085,12 @@ At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
 
 The store opens outside the 30-second budget the boot's first steps share, and the steps after the open get a budget of their own.
-A connection error the next attempt can clear is tried again (`store.OpenRetryable`): a refused connection, a reset, a connection closed before an answer, a timeout, a host name that does not resolve, and the SQLSTATE codes of class 08, 53300, 57P01, 57P02 and 57P03.
-The boot makes at most ten attempts of at most 10 s each, waiting 1 s doubling to 16 s between them, 3 min 15 s in all at worst (`storeOpenRetry`, `packages/daemon/internal/daemon/daemon.go`), and logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
-After the tenth attempt it exits naming the last error, with the host and never the password.
+A transient error under the PostgreSQL `fault.StoreOpen` policy is tried again: for example, a refused connection, a reset, a connection closed before an answer, a timeout, or a host name that does not resolve.
+The boot also retries when PostgreSQL returns a SQLSTATE code from class 08 or one of these codes: 53300, 57P01, 57P02 and 57P03.
+The boot makes at most ten attempts of at most 10 s each, waiting on `fault.Backoff` between attempts (1 s doubling to 64 s, 5 min 55 s in all at worst).
+It logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
+When it gives up, the refusal and log name the last error, its boundary, class and code.
+They name the host and never the password.
 Every other error refuses the boot at once, as before: a refused password (28P01), a connection `pg_hba.conf` does not admit (28000), a database that does not exist (3D000), a TLS failure, and a DSN the driver cannot parse.
 A stop during the attempts ends the boot at once.
 
@@ -12713,7 +12739,7 @@ A request the server still answers overloaded at its deadline fails the launch w
 
 The rule an operator sees: a 429, a 5xx, or a timeout the server itself reports is waited out;
 a refusal of the request (a 403, a 409, a 422, an admission webhook's denial) and no answer at all (the client's own timeout, a connection that never reached the server) fail the launch, charged.
-`serverBusy` in `internal/runtime/sandbox/busy.go` is the one place that decides it.
+The `fault.KubeResend` rule in `internal/fault/kubernetes.go` decides which answers to wait out.
 A write sent again may have been applied the first time:
 a Secret create refused as already existing, or an update refused as a conflict, is read and written once more, and a fenced relabel of the Sandbox refused as invalid is read again, failing the try when the Sandbox has not changed since.
 While the API server refuses the informers' own lists or watches as overloaded, a launch waiting for its role launcher waits on, within its deadline, until the informers list and watch again.

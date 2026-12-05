@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -61,17 +61,19 @@ func Merge(ctx context.Context, github githubrest.Client, repo ghrepo.Repository
 		}
 	}
 	status, err := github.PostStatus(ctx, "/merges", map[string]string{"base": base, "head": head, "commit_message": message}, nil)
-	var answer *githubrest.Answer
-	switch {
-	case err == nil && status == http.StatusCreated:
-		return MergeJoined, nil
-	case err == nil && status == http.StatusNoContent:
-		return MergeNothing, nil
-	case err == nil:
-		return 0, failed(fmt.Errorf("GitHub answered %d, which is neither a merge commit (201) nor nothing to merge (204)", status))
-	case errors.As(err, &answer) && answer.Status == http.StatusConflict:
-		return MergeConflict, nil
-	default:
+	if err != nil {
+		var answer *githubrest.Answer
+		if errors.As(err, &answer) && fault.GitHubMerge(answer.Status) == fault.GitHubMergeConflict {
+			return MergeConflict, nil
+		}
 		return 0, failed(err)
+	}
+	switch fault.GitHubMerge(status) {
+	case fault.GitHubMergeJoined:
+		return MergeJoined, nil
+	case fault.GitHubMergeNothing:
+		return MergeNothing, nil
+	default:
+		return 0, failed(fmt.Errorf("GitHub answered %d, which is neither a merge commit (201) nor nothing to merge (204)", status))
 	}
 }

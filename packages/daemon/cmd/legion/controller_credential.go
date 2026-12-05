@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -76,7 +77,7 @@ func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOw
 	if err != nil {
 		return ghconfig.Bundle{}, nil, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if status/100 != 2 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		var failure api.Failure
 		if json.Unmarshal(body, &failure) == nil && failure.Code != "" {
 			return ghconfig.Bundle{}, nil, &controllerCredentialFailure{

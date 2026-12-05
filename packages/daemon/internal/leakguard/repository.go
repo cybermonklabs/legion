@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // RepositoryAnswer is the part of GitHub's repository answer needed to identify a fork and its
@@ -53,7 +54,8 @@ func ReadRepositoryAnswer(response CurlResponse, slug string) (RepositoryAnswer,
 		Message string `json:"message"`
 	}
 	decodeErr := json.Unmarshal([]byte(response.Body()), &answer)
-	if status != http.StatusOK {
+	// RateLimit has already handled the headers and body that signal a limit.
+	if fault.GitHub(fault.GitHubForkRepository, status, nil, "") != fault.NoFault {
 		said := fmt.Sprintf("GitHub answered the read of %s with the status %d", slug, status)
 		if answer.Message != "" {
 			said += " (" + answer.Message + ")"

@@ -38,7 +38,7 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Cleanup(func() { tlsTimeouts = previous })
 	host := tlstimeouttest.Silent(t)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger(), nil)
 	t.Cleanup(tokens.Close)
 	const token = "ghs_invented-installation-token-not-a-secret"
 	call := func(client *http.Client) error {
@@ -100,7 +100,7 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 	// The same read through a counter's transport with no record, first.
 	githubrest.SetTransport(githubrate.NewCounter().Transport(http.DefaultTransport))
 	unrecorded := read()
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger(), nil)
 	t.Cleanup(tokens.Close)
 	recorded := read()
 	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {

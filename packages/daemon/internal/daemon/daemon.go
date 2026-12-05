@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -158,14 +159,14 @@ const (
 )
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
-// can clear (store.OpenRetryable): 1 s doubling to 16 s, ten attempts. The waits are 1, 2, 4, 8
-// and five times 16 s, 95 s in all, so with each attempt at its limit (storeOpenAttempt) the start
-// refuses at most 3 min 15 s after its first attempt, naming the last error. The numbers are a
+// can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
+// each attempt at its limit (storeOpenAttempt) the start refuses at most 5 min 55 s after
+// its first attempt, naming the last error. The numbers are a
 // choice, not a measurement: no production start has met a connection error on this path, and
 // the bound is longer than the 60 s the Cloud SQL proxy sidecar's startup probe lets a restarted
 // proxy take, and shorter than the 14-minute progress deadline of the daemon's Deployment
 // (dispatch://INFRA-2597/spec R3).
-var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
+var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.BackoffMost, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
 // limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
@@ -243,8 +244,7 @@ type overrides struct {
 	// none. With the Agent Sandbox runtime, the probe is always the real one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
-	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
-	// milliseconds rather than 95 s.
+	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
@@ -508,7 +508,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
-	}, log)
+	}, log, plan.projectRefusals.tell)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its Dispatch credential", "project", cfg.Project)
@@ -532,7 +532,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 
 	// The store opens on ctx, outside the budget the cluster check spent: a connection error the
-	// next attempt can clear (store.OpenRetryable) is tried again within storeOpenRetry, each
+	// next attempt can clear (fault.StoreOpen) is tried again within storeOpenRetry, each
 	// attempt bounded by storeOpenAttempt, and a stop ends the attempts at once. The steps after
 	// the open get a budget of their own.
 	openRetry := storeOpenRetry
@@ -543,12 +543,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
+	var openFault *fault.Error
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.Open(attempt, cfg.PostgresDSN)
+			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
-		}, storeOpenAttempt, store.OpenRetryable))
+		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -557,6 +559,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it opened its store", "project", cfg.Project)
 			return nil
+		}
+		if openFault != nil {
+			log.Error("daemon: could not open the store", "boundary", openFault.Boundary,
+				"class", openFault.Class.String(), "code", openFault.Code, "error", err)
+			return fmt.Errorf("%w [%s]", err, openFault.Label())
 		}
 		return err
 	}
@@ -592,6 +599,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	plan.projectRefusals.open(st.Pool())
+	defer plan.projectRefusals.close()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -878,7 +887,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
-		// a connection error the next attempt can clear and refuses the rest (store.OpenRetryable,
+		// a connection error the next attempt can clear and refuses the rest (fault.StoreOpen,
 		// TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets,
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
@@ -1237,7 +1246,7 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
 // is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
 // the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger, tell func(context.Context, *fault.Error)) (http.RoundTripper, error) {
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, nil
@@ -1273,7 +1282,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
 		return nil, err
 	}
-	go renewDispatchCredential(ctx, client, held, session, log)
+	go renewDispatchCredential(ctx, client, held, session, log, tell)
 	attrs := []any{"credential", "broker", "session", session}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
@@ -1309,7 +1318,7 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 // doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error; the transport then
 // trades on the call that finds no token still good, as it would with no loop, and that call
 // answers the refusal.
-func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
+func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger, tell func(context.Context, *fault.Error)) {
 	due := time.NewTimer(time.Until(client.RenewalAt(held)))
 	defer due.Stop()
 	select {
@@ -1318,6 +1327,9 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 	case <-due.C:
 	}
 	if err := client.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil {
+		if failure := fault.BrokerTrade(err); failure.Class == fault.Permanent && tell != nil {
+			tell(ctx, failure)
+		}
 		log.Error("legion daemon's Dispatch credential renewal stopped", "session", session, "error", err)
 	}
 }
@@ -1381,16 +1393,15 @@ func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 // 429, a DPoP refusal, a pod session it holds no registration for yet, and an identity this pod
 // could not read yet, such as a projected token the kubelet has not written.
 func tradeTransient(err error) bool {
-	var refused *cipherclient.RefusedError
-	return !(errors.As(err, &refused) && refused.Permanent())
+	return fault.BrokerTrade(err).Class == fault.Transient
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami
 // reads it. Dispatch refuses every write of a token whose session is not the daemon's (403
 // ACTOR_SESSION_MISMATCH, every write of the daemon's naming its own session as the actor). The
-// outbox reads a 401 and a 403 as an outage (dispatch.PermanentRefusal), so it would wait on each
-// such write for ever. A token whose project is not the daemon's, and one that names no owner (an
-// exchange entry that names a project names the person it acts for), are not the daemon's own
+// Dispatch write policy (dispatchWriteClass in internal/fault) treats a 401 and a 403 as transient,
+// so the outbox would retry each such write forever. A token whose project is not the daemon's,
+// or one that names no owner (the person the exchange entry acts for), is not the daemon's
 // either. Each of the three is a fault of the secrets broker's exchange entry for the daemon's own
 // account, which the refusal names.
 func checkDaemonCaller(caller dispatch.Caller, project string) error {
@@ -1630,6 +1641,8 @@ type plan struct {
 	// secretsRegistrar is the same login as the machines' Registrar (newRegistrar); nil when the
 	// deployment names no exchange_audience, and then no pod session is ever registered.
 	secretsRegistrar supervise.Registrar
+	// projectRefusals writes project boundary notices after the store opens.
+	projectRefusals *projectRefusals
 	// pluginRelaunchable is supervise.Deps.PluginRelaunchable: whether this daemon can relaunch a
 	// stale-plugin claim onto a plugin at all. True under tmux always; under Kubernetes, true iff
 	// a plugin pair to install is known — plugins below, resolved by ResolvedPlugins from the
@@ -1855,7 +1868,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
-	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
+	projectRefusals := newProjectRefusals(cfg.Project, log)
+	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log, projectRefusals.tell)
 	plugins, pluginsSource := ResolvedPlugins(cfg)
 	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
 	if o.pluginRelaunchable != nil {
@@ -1866,7 +1880,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, projectRefusals: projectRefusals,
+		strandedReported:     o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
@@ -3624,6 +3639,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var unread func(string) bool
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
+	var tellRefusal func(context.Context, string, *fault.Error)
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
 	var stateRun string
@@ -3650,6 +3666,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		handoffCompleted = workflow.handoffCompleted
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
+		tellRefusal = workflow.tellRefusal
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission.ArchitectStallArms
@@ -3711,6 +3728,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RepositoryRenames:  cfg.RepositoryRenames,
 		Serving:            p.repositories.serving,
 		GitHubAPI:          githubAPI,
+		TellRefusal:        tellRefusal,
 		Grants:             grants,
 		Releaser:           s.supervisor.deps.Runtime,
 		Trees:              st,

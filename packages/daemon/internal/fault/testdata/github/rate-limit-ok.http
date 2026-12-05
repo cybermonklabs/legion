@@ -1,0 +1,9 @@
+HTTP/2.0 200 OK
+Content-Type: application/json; charset=utf-8
+X-RateLimit-Limit: 15000
+X-RateLimit-Remaining: 14685
+X-RateLimit-Reset: 1796069606
+X-RateLimit-Resource: core
+X-RateLimit-Used: 315
+
+{"resources":{"core":{"limit":15000,"used":315,"remaining":14685,"reset":1796069606},"search":{"limit":30,"used":0,"remaining":30,"reset":1796066286},"graphql":{"limit":10000,"used":70,"remaining":9930,"reset":1796069651},"integration_manifest":{"limit":5000,"used":0,"remaining":5000,"reset":1796069826},"source_import":{"limit":100,"used":0,"remaining":100,"reset":1796066286},"code_scanning_autofix":{"limit":10,"used":0,"remaining":10,"reset":1796066287},"actions_runner_registration":{"limit":20000,"used":0,"remaining":20000,"reset":1796069827},"scim":{"limit":15000,"used":0,"remaining":15000,"reset":1796069827},"dependency_snapshots":{"limit":100,"used":0,"remaining":100,"reset":1796066287},"dependency_sbom":{"limit":100,"used":0,"remaining":100,"reset":1796069827},"audit_log":{"limit":1750,"used":0,"remaining":1750,"reset":1796069827},"audit_log_streaming":{"limit":15,"used":0,"remaining":15,"reset":1796069827},"code_search":{"limit":10,"used":0,"remaining":10,"reset":1796066287},"copilot_usage_records":{"limit":1750,"used":0,"remaining":1750,"reset":1796069827},"enterprise_token_inventory":{"limit":1750,"used":0,"remaining":1750,"reset":1796069827}},"rate":{"limit":15000,"used":315,"remaining":14685,"reset":1796069606}}

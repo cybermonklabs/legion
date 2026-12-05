@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -110,6 +111,7 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 			row.Issue, payload.Number, delay, attempt, mergeStateLadderReads, readOutcome(failed)))
 	}
 	if failed != nil {
+		appauth.TellStopped(ctx, failed)
 		r.log.Error("outbox conflict confirm: the read of the last attempt failed; the first read is released and the merge state reads follow the head", append(attributes, "error", failed)...)
 	} else {
 		r.log.Info("outbox conflict confirm: GitHub answered unknown at the last attempt; the first read is released and the merge state reads follow the head", attributes...)

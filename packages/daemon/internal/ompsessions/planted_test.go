@@ -297,9 +297,9 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			sent, _ := trace.take()
 			pids := openings(sent)
 			if err == nil || ranPlant(err) != "" || !strings.Contains(err.Error(), "row-level security") ||
-				!strings.Contains(err.Error(), "SQLSTATE "+insufficientPrivilege) {
-				t.Errorf("%s = %v; want the read refused for the row-level security policy, which it does not run, naming SQLSTATE %s",
-					what, err, insufficientPrivilege)
+				!strings.Contains(err.Error(), "SQLSTATE 42501") {
+				t.Errorf("%s = %v; want the read refused for the row-level security policy, which it does not run, naming SQLSTATE 42501",
+					what, err)
 			}
 			if len(pids) != tries || !distinct(pids) {
 				t.Errorf("%s opened its transaction on %v, want %d distinct backends: each 42501 closes its connection and tries again on a new one",

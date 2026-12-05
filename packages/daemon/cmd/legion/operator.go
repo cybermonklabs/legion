@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -172,7 +173,7 @@ func (c *operatorCall) request(ctx context.Context, op operator, method, path st
 		fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
 		return 0, nil, false
 	}
-	if status/100 != 2 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != fault.NoFault {
 		fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), refusal(status, answer))
 		return 0, nil, false
 	}
