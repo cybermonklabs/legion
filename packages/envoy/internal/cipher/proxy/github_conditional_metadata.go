@@ -2,16 +2,46 @@ package proxy
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/binary"
+	"iter"
 	"math/bits"
 	"net/http"
 	"strings"
+	"unsafe"
 )
 
 // Entries retain only the mandatory representation fields and their answer's Vary.
 // A zero value digest denotes an absent field, distinct from any present value list.
 type githubHeaderDigest struct {
 	name, value githubDigest
+}
+
+var githubRepresentationHeaders = [...]string{"Accept", "Accept-Encoding", "X-GitHub-Api-Version"}
+
+func githubVaryHeaders(header http.Header) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, value := range header.Values("Vary") {
+			for name := range strings.SplitSeq(value, ",") {
+				if name = strings.TrimSpace(name); name != "" && !yield(name) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// githubVarySize counts an upper bound before allocating matching metadata.
+// Duplicate fields consume no additional matching slot, but remain charged.
+func githubVarySize(header http.Header) (int, bool) {
+	fields := len(githubRepresentationHeaders)
+	for name := range githubVaryHeaders(header) {
+		if name == "*" {
+			return 0, false
+		}
+		fields++
+	}
+	return fields, true
 }
 
 func githubMatchingHeaders(request githubRequestHeaders, header http.Header, capacity int) []githubHeaderDigest {
@@ -25,15 +55,11 @@ func githubMatchingHeaders(request githubRequestHeaders, header http.Header, cap
 		}
 		out = append(out, githubHeaderDigest{name: digest, value: request[digest]})
 	}
-	for _, name := range [...]string{"Accept", "Accept-Encoding", "X-GitHub-Api-Version"} {
+	for _, name := range githubRepresentationHeaders {
 		add(name)
 	}
-	for _, value := range header.Values("Vary") {
-		for name := range strings.SplitSeq(value, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				add(name)
-			}
-		}
+	for name := range githubVaryHeaders(header) {
+		add(name)
 	}
 	return out
 }
@@ -130,6 +156,23 @@ func githubAllocationCharge(size int) int {
 	return 1 << bits.Len(uint(max(size, 16)-1))
 }
 
+// Pointer-containing allocations can also need one allocator-header word.
+func githubPointerCharge(size uintptr) int {
+	return githubAllocationCharge(int(size + unsafe.Sizeof(uintptr(0))))
+}
+
+// An entry covers its structs, both ordering nodes, body owner and active readers.
+// Four variant pointers allow spare capacity and compaction copies. Another 1024
+// bytes cover key-index growth and compaction. remove keeps that index dense.
+// Pointer-free metadata and body backing allocations are charged separately.
+var githubEntryOverhead = githubPointerCharge(unsafe.Sizeof(githubEntry{})) +
+	2*githubPointerCharge(unsafe.Sizeof(list.Element{})) +
+	githubAllocationCharge(int(unsafe.Sizeof(githubBodyBuffer{}))) +
+	githubPointerCharge(unsafe.Sizeof(githubStoreBody{})) +
+	githubPointerCharge(unsafe.Sizeof(githubReplayBody{})) +
+	githubPointerCharge(unsafe.Sizeof(bytes.Reader{})) +
+	githubPointerCharge(4*unsafe.Sizeof((*list.Element)(nil))) + 1024
+
 func githubEntryCharge(fields int, header http.Header) int {
-	return githubEntryOverhead + githubAllocationCharge(fields*2*len(githubDigest{})) + githubAllocationCharge(githubStoredHeaderSize(header))
+	return githubEntryOverhead + githubAllocationCharge(fields*int(unsafe.Sizeof(githubHeaderDigest{}))) + githubAllocationCharge(githubStoredHeaderSize(header))
 }

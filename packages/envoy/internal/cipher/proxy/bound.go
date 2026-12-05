@@ -268,8 +268,15 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 	return answer, err
 }
 
+// connectionHeaders belong to one connection, not to the forwarded representation.
+// ReverseProxy removes them from requests and responses before forwarding.
+var connectionHeaders = []string{
+	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+	"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
 // removeConnectionHeaders removes the fixed connection fields and each field
-// nominated by Connection. Transfer-Encoding is handled separately by the caller.
+// nominated by Connection.
 func removeConnectionHeaders(header http.Header) {
 	for _, value := range header.Values("Connection") {
 		for name := range strings.SplitSeq(value, ",") {

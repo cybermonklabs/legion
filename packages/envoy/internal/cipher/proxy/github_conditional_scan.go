@@ -17,94 +17,63 @@ const (
 	githubGzipWorkingCharge = 1 << 20
 )
 
-// A prefix table keeps matching linear and carries partial credentials across
-// scanner windows and gzip members, even when a credential exceeds one window.
-// The strings remain owned by the request, never by a stored entry.
-type githubCredentialMatcher struct {
-	credential string
-	prefix     []uint32
-	matched    int
-}
-
-func (m *githubCredentialMatcher) contains(data []byte) bool {
-	for _, value := range data {
-		for m.matched > 0 && value != m.credential[m.matched] {
-			m.matched = int(m.prefix[m.matched-1])
-		}
-		if value == m.credential[m.matched] {
-			m.matched++
-			if m.matched == len(m.credential) {
-				return true
-			}
+func githubBytesContainCredential(data []byte, credentials []string) bool {
+	for _, credential := range credentials {
+		if credential != "" && bytes.Contains(data, []byte(credential)) {
+			return true
 		}
 	}
 	return false
 }
 
-func (c *githubConditionalCache) safeToStore(body []byte, encoding string, credentials []string) bool {
-	for _, credential := range credentials {
-		if credential != "" && bytes.Contains(body, []byte(credential)) {
-			return false
-		}
+func (c *githubConditionalCache) safeToStore(body []byte, compressed bool, credentials []string) bool {
+	if githubBytesContainCredential(body, credentials) {
+		return false
 	}
-	if encoding == "" {
+	if !compressed {
 		return true
 	}
 
-	// The storage checks accept only gzip as an explicit encoding. Reserve every
-	// inspection allocation against the same budget as the held compressed body.
-	charge := githubGzipWorkingCharge + githubAllocationCharge(githubScanWindow)
-	count := 0
+	longest := 1
 	for _, credential := range credentials {
-		if len(credential) > 0 && len(credential) <= githubBodyLimit {
-			count++
-			charge += githubAllocationCharge(len(credential) * 4)
+		// Longer credentials cannot fit in an eligible decoded body.
+		if len(credential) <= githubBodyLimit {
+			longest = max(longest, len(credential))
 		}
 	}
-	charge += githubAllocationCharge(count * 48) // matcher structs on 64-bit Go
+	width := max(githubScanWindow, longest)
+	capacity := width + longest - 1
+	// Reserve inspection memory against the same budget as the compressed body.
+	charge := githubGzipWorkingCharge + githubAllocationCharge(capacity)
 	if !c.reserve(charge) {
 		return false
 	}
 	defer c.unreserve(charge)
 
-	matchers := make([]githubCredentialMatcher, 0, count)
-	for _, credential := range credentials {
-		if len(credential) == 0 || len(credential) > githubBodyLimit {
-			continue
-		}
-		prefix := make([]uint32, len(credential))
-		for i, matched := 1, 0; i < len(credential); i++ {
-			for matched > 0 && credential[i] != credential[matched] {
-				matched = int(prefix[matched-1])
-			}
-			if credential[i] == credential[matched] {
-				matched++
-			}
-			prefix[i] = uint32(matched)
-		}
-		matchers = append(matchers, githubCredentialMatcher{credential: credential, prefix: prefix})
-	}
 	decoder, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	defer decoder.Close()
-	window := make([]byte, githubScanWindow)
-	decoded := 0
+	window := make([]byte, capacity)
+	decoded, overlap := 0, 0
 	for {
 		// Read at most one byte beyond the eligibility limit, including at EOF.
-		n, err := decoder.Read(window[:min(len(window), githubBodyLimit-decoded+1)])
+		n, err := io.ReadFull(decoder, window[overlap:overlap+min(width, githubBodyLimit-decoded+1)])
 		decoded += n
-		if decoded > githubBodyLimit {
+		available := overlap + n
+		if decoded > githubBodyLimit || githubBytesContainCredential(window[:available], credentials) {
 			return false
 		}
-		for i := range matchers {
-			if matchers[i].contains(window[:n]) {
-				return false
-			}
+		if err == io.ErrUnexpectedEOF {
+			// A short final fill must still end with gzip's checksum-verified EOF.
+			n, err = decoder.Read(window[:1])
+			return n == 0 && err == io.EOF
 		}
 		if err != nil {
 			return err == io.EOF
 		}
+		overlap = min(longest-1, available)
+		copy(window, window[available-overlap:available])
 	}
 }

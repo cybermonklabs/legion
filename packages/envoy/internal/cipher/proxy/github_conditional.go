@@ -21,12 +21,6 @@ const (
 	githubCacheLimit      = 64 << 20
 	githubCacheTTL        = time.Hour
 	githubInitialBodySize = 32 << 10
-	// 768 bytes cover the entry (256), two list nodes (128), body owner (16),
-	// candidate/replay readers (128) and per-variant pointer backing (64).
-	// Another 1024 cover the key and expiry indices, including growth and
-	// compaction allocations. remove keeps both indices dense. Pointer-free
-	// metadata and body allocations are charged separately.
-	githubEntryOverhead = 768 + 1024
 )
 
 // All request data retained by the cache is hashed, including header names and values.
@@ -69,9 +63,11 @@ type githubEntry struct {
 	body         []byte
 	stored       time.Time
 	uncompressed bool
+	gzip         bool
 	charge       int
 	refs         int
 	buffer       *githubBodyBuffer
+	expiry       *list.Element // ordering links belong to the cache mutex, not snapshots
 }
 
 func (e *githubEntry) matches(request githubRequestHeaders) bool {
@@ -96,14 +92,12 @@ type githubBodyBuffer struct {
 // All charges and reference counts belong to the cache mutex. Entries and buffers
 // remain charged until their last owner releases them.
 type githubConditionalCache struct {
-	mu          sync.Mutex
-	entries     map[githubDigest][]*list.Element
-	indexKeys   int
-	lru         list.List
-	expiry      list.List // oldest storage at the back, independent of access order
-	expiryNodes map[*list.Element]*list.Element
-	expiryKeys  int
-	bytes       int
+	mu        sync.Mutex
+	entries   map[githubDigest][]*list.Element
+	indexKeys int
+	lru       list.List
+	expiry    list.List // oldest storage at the back, independent of access order
+	bytes     int
 }
 
 func (c *githubConditionalCache) remove(element *list.Element) {
@@ -136,17 +130,8 @@ func (c *githubConditionalCache) remove(element *list.Element) {
 		c.entries, c.indexKeys = entries, len(entries)
 	}
 	c.lru.Remove(element)
-	c.expiry.Remove(c.expiryNodes[element])
-	delete(c.expiryNodes, element)
-	if len(c.expiryNodes) == 0 {
-		c.expiryNodes, c.expiryKeys = nil, 0
-	} else if len(c.expiryNodes) < c.expiryKeys/2 {
-		nodes := make(map[*list.Element]*list.Element, len(c.expiryNodes))
-		for access, expiry := range c.expiryNodes {
-			nodes[access] = expiry
-		}
-		c.expiryNodes, c.expiryKeys = nodes, len(nodes)
-	}
+	c.expiry.Remove(entry.expiry)
+	entry.expiry = nil
 	c.releaseLocked(entry)
 }
 
@@ -200,6 +185,11 @@ func (c *githubConditionalCache) unreserve(size int) {
 // header has already lost connection fields, but still belongs to the response.
 // No retained metadata is allocated until its full charge has been reserved.
 func (c *githubConditionalCache) prepare(key githubDigest, request githubRequestHeaders, header http.Header, credentials []string) (*githubEntry, bool) {
+	encoding := header.Values("Content-Encoding")
+	gzip := len(encoding) != 0
+	if gzip && (len(encoding) != 1 || !strings.EqualFold(strings.TrimSpace(encoding[0]), "gzip")) {
+		return nil, false
+	}
 	fields, storable := githubStorable(header, credentials)
 	if !storable {
 		return nil, false
@@ -210,7 +200,7 @@ func (c *githubConditionalCache) prepare(key githubDigest, request githubRequest
 	}
 	return &githubEntry{
 		key: key, request: githubMatchingHeaders(request, header, fields), header: githubPackHeaders(header),
-		charge: charge, refs: 1,
+		gzip: gzip, charge: charge, refs: 1,
 	}, true
 }
 
@@ -294,16 +284,12 @@ func (c *githubConditionalCache) insert(candidate *githubEntry, body []byte, now
 	if c.entries == nil {
 		c.entries = make(map[githubDigest][]*list.Element)
 	}
-	if c.expiryNodes == nil {
-		c.expiryNodes = make(map[*list.Element]*list.Element)
-	}
 	// Stamp under the index lock so storage order is also expiry order.
 	candidate.body, candidate.stored = body, now.Now()
 	element := c.lru.PushFront(candidate)
 	c.entries[candidate.key] = append(c.entries[candidate.key], element)
-	c.expiryNodes[element] = c.expiry.PushFront(element)
+	candidate.expiry = c.expiry.PushFront(element)
 	c.indexKeys = max(c.indexKeys, len(c.entries))
-	c.expiryKeys = max(c.expiryKeys, len(c.expiryNodes))
 }
 
 func (c *githubConditionalCache) replace(validated, updated *githubEntry) {
@@ -318,6 +304,7 @@ func (c *githubConditionalCache) replace(validated, updated *githubEntry) {
 	updated.body, updated.stored = validated.body, validated.stored
 	updated.uncompressed, updated.buffer = validated.uncompressed, validated.buffer
 	updated.buffer.refs++
+	updated.expiry, validated.expiry = validated.expiry, nil
 	element.Value = updated
 	c.releaseLocked(validated)
 	c.lru.MoveToFront(element)
@@ -335,24 +322,6 @@ func githubNoStore(header http.Header) bool {
 		}
 	}
 	return false
-}
-
-// githubVarySize counts an upper bound before allocating matching metadata.
-// Duplicate fields consume no additional matching slot, but remain charged.
-func githubVarySize(header http.Header) (int, bool) {
-	fields := 3
-	for _, value := range header.Values("Vary") {
-		for name := range strings.SplitSeq(value, ",") {
-			name = strings.TrimSpace(name)
-			if name == "*" {
-				return 0, false
-			}
-			if name != "" {
-				fields++
-			}
-		}
-	}
-	return fields, true
 }
 
 // Response metadata and bodies can echo a credential in any field. Refuse storage rather
@@ -382,10 +351,6 @@ func githubStorable(header http.Header, credentials []string) (int, bool) {
 	if header.Get("ETag") == "" && header.Get("Last-Modified") == "" || len(header.Values("Set-Cookie")) != 0 || githubNoStore(header) {
 		return 0, false
 	}
-	encoding := header.Values("Content-Encoding")
-	if len(encoding) != 0 && (len(encoding) != 1 || !strings.EqualFold(strings.TrimSpace(encoding[0]), "gzip")) {
-		return 0, false
-	}
 	for name, values := range header {
 		for _, credential := range credentials {
 			if credential != "" && strings.Contains(strings.ToLower(name), strings.ToLower(credential)) {
@@ -401,15 +366,6 @@ func githubStorable(header http.Header, credentials []string) (int, bool) {
 	return githubVarySize(header)
 }
 
-// githubResponseHeaders removes connection fields from an upstream answer's owned
-// header map, just as ReverseProxy does before forwarding it. Trailers are never
-// combined with stored metadata.
-func githubResponseHeaders(header http.Header) http.Header {
-	removeConnectionHeaders(header)
-	header.Del("Transfer-Encoding")
-	return header
-}
-
 type githubConditionalTransport struct {
 	base       http.RoundTripper
 	cache      *githubConditionalCache
@@ -419,15 +375,15 @@ type githubConditionalTransport struct {
 }
 
 func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	credentials := githubCredentials(r.Header)
-	if t.credential != "" && !slices.Contains(credentials, t.credential) {
-		credentials = append(credentials, t.credential)
-	}
 	// Presence, not just a nonempty value, makes a validator the caller's own.
 	_, ownETag := r.Header["If-None-Match"]
 	_, ownModified := r.Header["If-Modified-Since"]
 	if ownETag || ownModified || r.URL.Path == "/rate_limit" {
 		return t.base.RoundTrip(r)
+	}
+	credentials := githubCredentials(r.Header)
+	if t.credential != "" && !slices.Contains(credentials, t.credential) {
+		credentials = append(credentials, t.credential)
 	}
 	noStore := githubNoStore(r.Header)
 	request := githubHeaders(r.Header)
@@ -461,8 +417,8 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	if noStore || answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
 		return answer, nil
 	}
-	header := githubResponseHeaders(answer.Header)
-	held, _ := t.cache.prepare(key, request, header, credentials)
+	removeConnectionHeaders(answer.Header)
+	held, _ := t.cache.prepare(key, request, answer.Header, credentials)
 	if held == nil {
 		return answer, nil
 	}
@@ -485,7 +441,8 @@ func (t *githubConditionalTransport) replay(answer *http.Response, entry *github
 	t.result.cache = "revalidated"
 	answer.Body.Close()
 	header := entry.header.Clone()
-	update := githubResponseHeaders(answer.Header)
+	removeConnectionHeaders(answer.Header)
+	update := answer.Header
 	update.Del("Content-Length")
 	if entry.uncompressed {
 		update.Del("Content-Encoding")
@@ -497,11 +454,9 @@ func (t *githubConditionalTransport) replay(answer *http.Response, entry *github
 	// A no-store answer reaches the caller without changing the stored metadata.
 	if !noStore {
 		updated, storable := t.cache.prepare(entry.key, request, header, credentials)
-		encoding := header.Get("Content-Encoding")
 		// Unchanged encoding was checked when this immutable body was stored.
-		if updated != nil &&
-			!strings.EqualFold(strings.TrimSpace(encoding), strings.TrimSpace(entry.header.Get("Content-Encoding"))) &&
-			!t.cache.safeToStore(entry.body, encoding, credentials) {
+		if updated != nil && updated.gzip != entry.gzip &&
+			!t.cache.safeToStore(entry.body, updated.gzip, credentials) {
 			t.cache.release(updated)
 			storable = false
 		}
@@ -578,7 +533,7 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 	}
 	b.buffer = append(b.buffer, p[:n]...)
 	if err == io.EOF {
-		if !b.cache.safeToStore(b.buffer, b.entry.header.Get("Content-Encoding"), b.credentials) {
+		if !b.cache.safeToStore(b.buffer, b.entry.gzip, b.credentials) {
 			b.discard()
 			return n, err
 		}

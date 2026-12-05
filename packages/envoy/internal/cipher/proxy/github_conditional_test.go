@@ -326,12 +326,15 @@ func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, toke
 			}
 		}
 	}
+	// Entries link into both ordering lists. Visit each pointer once.
+	seenPointers := make(map[uintptr]bool)
 	inspect = func(value reflect.Value) {
 		switch value.Kind() {
 		case reflect.String:
 			check([]byte(value.String()))
 		case reflect.Pointer:
-			if !value.IsNil() {
+			if !value.IsNil() && !seenPointers[value.Pointer()] {
+				seenPointers[value.Pointer()] = true
 				inspect(value.Elem())
 			}
 		case reflect.Struct:
@@ -584,15 +587,15 @@ func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
 	// Refreshing metadata moves the oldest stored entry to the access front.
 	// Expiry must still remove it, without dropping the younger access-LRU entry.
 	fake.Advance(time.Minute)
-	answer, body := conditionalGet(t, r, client, "/expiry/new", nil)
-	conditionalValidator(t, r, `"new"`, "")
-	if answer.StatusCode != 200 || body != "new body" {
-		t.Fatalf("younger entry expired with the access-front entry: %d %q", answer.StatusCode, body)
-	}
-	answer, body = conditionalGet(t, r, client, "/expiry/old", nil)
+	answer, body := conditionalGet(t, r, client, "/expiry/old", nil)
 	conditionalValidator(t, r, "", "")
 	if answer.StatusCode != 304 || body != "" {
 		t.Fatalf("old entry survived its original storage expiry: %d %q", answer.StatusCode, body)
+	}
+	answer, body = conditionalGet(t, r, client, "/expiry/new", nil)
+	conditionalValidator(t, r, `"new"`, "")
+	if answer.StatusCode != 200 || body != "new body" {
+		t.Fatalf("younger entry expired with the access-front entry: %d %q", answer.StatusCode, body)
 	}
 }
 
