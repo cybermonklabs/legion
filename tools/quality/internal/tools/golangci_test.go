@@ -121,6 +121,33 @@ func TestGolangciJSONThatDoesNotParseIsUnreadable(t *testing.T) {
 	}
 }
 
+func TestGolangciReportErrorIsUnreadable(t *testing.T) {
+	const module = "svc"
+	const message = "typechecking error: b.go: parsing //go:build line: unexpected end of expression"
+	for _, tc := range []struct {
+		name   string
+		exit   int
+		issues string
+	}{
+		{name: "no-findings", exit: 0, issues: `[]`},
+		{name: "with-findings", exit: 1, issues: `[{"FromLinter":"errcheck","Text":"unchecked error","Pos":{"Filename":"p/p.go","Line":1}}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := `{"Issues":` + tc.issues + `,"Report":{"Error":"` + message + `"}}`
+			findings, err := golangciParse(module, tc.exit, []byte(report), nil)
+			var unreadable *run.Unreadable
+			if !errors.As(err, &unreadable) {
+				t.Fatalf("err = %v, want *run.Unreadable; findings = %v", err, findings)
+			}
+			for _, part := range []string{module, message} {
+				if !strings.Contains(unreadable.Reason, part) {
+					t.Errorf("reason %q does not name %q", unreadable.Reason, part)
+				}
+			}
+		})
+	}
+}
+
 func TestGolangciFindingOutsideItsModuleIsUnreadable(t *testing.T) {
 	for _, name := range []string{"../other/x.go", "/abs/x.go"} {
 		report := `{"Issues":[{"FromLinter":"errcheck","Text":"t","Pos":{"Filename":"` + name + `","Line":1}}]}`
