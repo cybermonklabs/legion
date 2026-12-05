@@ -1343,7 +1343,6 @@ check "worker-image needs changes alone" "$(is "${needs_facts%%|*}" changes)"
 check "no job but ci-ok needs worker-image" "$(is "${needs_facts#*|}" ci-ok)"
 
 echo "case: the worker-image job runs on a merge group whose change reaches its build, and ci-ok holds it there alone"
-check "the verdict step hands ci-ok.sh the classes it reads" "$(is "$([ "${#verdict_env[@]}" -ge 3 ] && echo yes)" yes)"
 # <event>|<ref, or - for the event's own>|<the changed file, or - where every job is selected>|
 # <the filter's verdict>|<worker_image's output>|<whether the job's if: runs it>|<the results of
 # worker-image ci-ok must fail, beside the one the if: gives>

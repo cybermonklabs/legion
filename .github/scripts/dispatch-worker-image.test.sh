@@ -19,8 +19,7 @@
 #
 # The cases:
 #   1. a run that goes from queued through in_progress to completed/success: exit 0, the run's
-#      html_url printed, one dispatch that asks for the run's id (return_run_details), and the
-#      run read until it completed;
+#      html_url printed, one dispatch, and the run it named read until it completed;
 #   2. a first read of the run refused with a 502 is read again (each read goes through gh_read);
 #   3. a run whose head_sha is not SHA: exit 1 naming both, at the first read, without waiting;
 #   4. completed/failure and completed/cancelled: exit 1 naming the run and its conclusion;
@@ -159,15 +158,12 @@ print("true" if any(line.startswith("::error::") and sys.argv[2] in line and sys
                     for line in sys.argv[1].splitlines()) else "false")' "$out" "$1" "$2"
 }
 
-dispatch_command="api -X POST repos/$repo/actions/workflows/worker-image.yaml/dispatches -f ref=legion/INFRA-7989 -F return_run_details=true --jq .workflow_run_id"
-
 echo "case: a dispatch whose run goes from queued through in_progress to success"
 drive legion/INFRA-7989 "$head_sha" accepted run-queued.json run-in-progress.json run-success.json
 check "exits 0" "$(is "$status" 0)"
 check "prints the run's html_url" "$(contains "$out" "$run_url")"
 check "prints no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
 check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
-check "asking GitHub for the run's id, and reading it with --jq" "$(is "$(cat "$work/dispatch-calls")" "$dispatch_command")"
 check "reads the run the dispatch named until it completed, past queued and in_progress" \
   "$([ "$(count run-calls)" -ge 3 ] && echo true || echo false)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"

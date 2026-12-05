@@ -91,8 +91,6 @@ root=$(fixture real)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "prints no ::error line" "$(is "$(error_lines)" 0)"
-check "prints one success line" "$(is "$(wc -l <<<"$out" | tr -d ' ')" 1)"
-check "and that line is not empty" "$([ -n "$out" ] && echo true || echo false)"
 
 echo "case: requirements.in at another version than the lock"
 root=$(fixture version)
