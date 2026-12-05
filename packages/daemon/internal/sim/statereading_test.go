@@ -53,7 +53,7 @@ type watchingRule struct{ kept *watcher }
 func (w watchingRule) Pass(p Pass) Decision {
 	w.kept.mu.Lock()
 	defer w.kept.mu.Unlock()
-	w.kept.lines = append(w.kept.lines, p.Line)
+	w.kept.lines = append(w.kept.lines, slices.Clone(p.Line))
 	return Decision{}
 }
 

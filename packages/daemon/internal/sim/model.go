@@ -154,22 +154,26 @@ type issueRun struct {
 	// place is the issue's place in the run's order (run.keys), and runReaders and
 	// recordReaders the issues whose readings a change of it takes back (run.changed): those
 	// that read its work and its record, and those that read its record alone. kept says the
-	// run keeps its readings (run.readReaders), and height is how many blocked_by links down
-	// the longest chain of waiters below it runs (run.readHeights).
+	// run keeps its readings (run.readReaders), height is how many blocked_by links down the
+	// longest chain of waiters below it runs (run.readHeights), and ranked is the queues whose
+	// delivery order places it (queueRun.ranked).
 	place         int
 	runReaders    []*issueRun
 	recordReaders []*issueRun
 	kept          bool
 	height        int
+	ranked        []*queueRun
 	// held and heldFrom are the run's last reading of what holds the issue (run.waitingOn),
 	// standing while heldRead says so; state is its last reading of the issue as a rule reads
-	// it (run.stateOf), standing while stateRead says so; and recorded says the issue's course
-	// holds where it stands, so the record has nothing to add to it (run.record).
+	// it (run.stateOf), standing while stateRead says so, and version counts the readings that
+	// differed from the one before (run.keptState); and recorded says the issue's course holds
+	// where it stands, so the record has nothing to add to it (run.record).
 	heldRead  bool
 	held      string
 	heldFrom  time.Time
 	stateRead bool
 	state     IssueState
+	version   uint64
 	recorded  bool
 }
 

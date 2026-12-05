@@ -319,11 +319,9 @@ func (s *state) keep(entries []sim.QueueEntry) {
 	if len(s.entries) == 0 {
 		return
 	}
-	held := make(map[int]bool, len(entries))
-	for _, each := range entries {
-		held[each.PullRequest] = true
-	}
-	s.entries = slices.DeleteFunc(s.entries, func(e *entry) bool { return !held[e.pull] })
+	s.entries = slices.DeleteFunc(s.entries, func(e *entry) bool {
+		return !slices.ContainsFunc(entries, func(each sim.QueueEntry) bool { return each.PullRequest == e.pull })
+	})
 }
 
 // enter puts a pull request in the queue: at the tail, or, where the record shows it leaving

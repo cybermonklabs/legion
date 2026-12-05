@@ -161,6 +161,7 @@ type Pass struct {
 type AdmissionRule interface {
 	// Pass answers the slots that come back and the issues that start at p. A key that stands
 	// in neither p.Holding nor p.Line is passed over: a rule starts an issue of the line alone.
+	// It borrows p's slices until NextDeadline returns. A rule that keeps them must copy them.
 	Pass(p Pass) Decision
 	// WaitStopsPhase answers whether a wait of the kind wait — one of the words of
 	// IssueState.WaitKind — stops the work under way. Where it does not, the work goes on
@@ -176,8 +177,8 @@ type AdmissionRule interface {
 
 // PriorityRule orders the line of issues waiting to start.
 type PriorityRule interface {
-	// Order answers line in the order its issues are offered a slot. It may sort line in place
-	// and answer it: the loop builds the slice afresh at each pass.
+	// Order answers line in the order its issues are offered a slot. The answer depends only
+	// on line, so the loop may keep it while line is unchanged. It may sort line in place.
 	Order(line []IssueState) []IssueState
 }
 
@@ -310,6 +311,8 @@ type MergeRule interface {
 	// so a rule keeps the state of its own groups and answers only what the queue does at at. A
 	// step that moves an entry is read again at once, so one step says what one change does and
 	// the next reads the queue as that change left it.
+	// It borrows q's slices, including the result of Pulls, until it returns. A rule that
+	// keeps them must copy them.
 	Step(q Queue, at time.Time) MergeStep
 }
 

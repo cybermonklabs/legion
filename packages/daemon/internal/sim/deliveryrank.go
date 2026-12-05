@@ -155,6 +155,9 @@ type rankCandidate struct {
 // candidate left stands above, and where more than one can go next, the one with the highest
 // own base rank goes first and then the one with the lower issue key.
 func startOrder(candidates []rankCandidate) []IssueState {
+	if order, comparable := singleProjectStarts(candidates); comparable {
+		return order
+	}
 	order := make([]IssueState, 0, len(candidates))
 	above := make([][]int, len(candidates))
 	count := make([]int, len(candidates))
@@ -185,6 +188,51 @@ func startOrder(candidates []rankCandidate) []IssueState {
 		}
 	}
 	return order
+}
+
+// singleProjectStarts orders a band whose effective ranks and own ranks all belong to one
+// project under one setting. Each effective set then holds one rank and all those ranks
+// compare: the dependency graph is a total order of effective ranks, with each tie ordered by
+// own rank and issue key. Sorting that order gives the same choices as startOrder's graph walk
+// without comparing every pair. Mixed projects keep the graph walk because their ranks can
+// have no order against one another.
+func singleProjectStarts(candidates []rankCandidate) ([]IssueState, bool) {
+	if len(candidates) == 0 {
+		return []IssueState{}, true
+	}
+	first := candidates[0].base
+	for _, candidate := range candidates {
+		if len(candidate.effective) != 1 || candidate.base.project != first.project ||
+			candidate.base.setting != first.setting || candidate.effective[0].project != first.project ||
+			candidate.effective[0].setting != first.setting {
+			return nil, false
+		}
+	}
+	positions := make([]int, len(candidates))
+	for i := range positions {
+		positions[i] = i
+	}
+	slices.SortStableFunc(positions, func(i, j int) int {
+		a, b := &candidates[i], &candidates[j]
+		if order := compareRanks(a.effective[0], b.effective[0]); order != ranksSame {
+			return int(order)
+		}
+		if order := compareRanks(a.base, b.base); order != ranksSame {
+			return int(order)
+		}
+		if issueKeyBefore(a.base.issue, b.base.issue) {
+			return -1
+		}
+		if issueKeyBefore(b.base.issue, a.base.issue) {
+			return 1
+		}
+		return 0
+	})
+	order := make([]IssueState, len(candidates))
+	for i, position := range positions {
+		order[i] = candidates[position].state
+	}
+	return order, true
 }
 
 // goesFirst says whether the candidate at i takes a slot before the one at next: one that no

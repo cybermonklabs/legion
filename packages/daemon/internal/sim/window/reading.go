@@ -1,6 +1,9 @@
 package window
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // This file holds the readings of a recorded window that its reader and the simulator each
 // take of one moment: the commit a pull request's head stood on, the commit its base branch
@@ -10,14 +13,11 @@ import "time"
 // HeadAt is the commit the record shows at the pull request's head at at, "" where it shows
 // none by then. The heads stand in the order the record pushed them.
 func (p PullRequest) HeadAt(at time.Time) string {
-	sha := ""
-	for _, head := range p.Heads {
-		if head.At.After(at) {
-			break
-		}
-		sha = head.SHA
+	end := sort.Search(len(p.Heads), func(i int) bool { return p.Heads[i].At.After(at) })
+	if end == 0 {
+		return ""
 	}
-	return sha
+	return p.Heads[end-1].SHA
 }
 
 // BaseAt is the place in the repository's chain of the first-parent commit of the base branch

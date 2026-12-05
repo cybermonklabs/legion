@@ -29,6 +29,8 @@ type WindowRule struct {
 	// the rule is asked at every step of every queue, and the record does not change under
 	// it (recordIndex).
 	records map[*window.Repository]*recordIndex
+	// scratch holds one step's reading. Steps finish using it before the next step starts.
+	scratch reading
 }
 
 // recordIndex is what the window reads of one repository's record: its pull requests by
@@ -37,6 +39,8 @@ type WindowRule struct {
 type recordIndex struct {
 	byNumber map[int]*window.PullRequest
 	moments  map[int][]time.Time
+	// watched deduplicates the watch list of one nextFact call without scanning its prefix.
+	watched map[int]bool
 }
 
 // index is the reading of the record, read at the first step that asks for it and kept for
@@ -61,11 +65,17 @@ func (w *WindowRule) index(record *window.Repository) *recordIndex {
 		for _, head := range pull.Heads {
 			moments = append(moments, head.At)
 		}
+		// Successful checks and review comments cannot change approved's verdict.
 		for _, review := range pull.Reviews {
-			moments = append(moments, review.At)
+			switch strings.ToLower(review.State) {
+			case "approved", "changes_requested", "dismissed":
+				moments = append(moments, review.At)
+			}
 		}
 		for _, check := range pull.Checks {
-			moments = append(moments, check.Ended)
+			if strings.EqualFold(check.Conclusion, "failure") {
+				moments = append(moments, check.Ended)
+			}
 		}
 		moments = append(moments, pull.Merged, pull.Closed)
 		// A moment the record never holds is no fact to wait for.
@@ -108,7 +118,12 @@ func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, *readi
 	var allowed []sim.QueueEntry
 	held := false
 	for _, waiting := range q.Waiting {
-		if verdicts.holds(q, waiting.PullRequest, at) {
+		blocked, read := verdicts.held[waiting.PullRequest]
+		if !read {
+			blocked = verdicts.holds(q, waiting.PullRequest, at)
+			verdicts.held[waiting.PullRequest] = blocked
+		}
+		if blocked {
 			held = true
 			continue
 		}
@@ -127,30 +142,95 @@ type reading struct {
 	byPull map[int]sim.QueuePull
 	ready  map[int]bool
 	rank   map[int]int
+	queued map[int]bool
+	seen   map[int]bool
+	// heads groups unmerged pulls by head; a singleton borrows its slot in pulls.
+	// readyPulls keeps the record's order, so conflict questions keep their order too.
+	heads      map[string][]sim.QueuePull
+	readyPulls []sim.QueuePull
+	// previous is the input of the last readiness and rank reading. WorkAt may advance
+	// without changing that reading; it is always taken fresh for nextFact.
+	previous []sim.QueuePull
+	record   *window.Repository
+	// A pair of unchanged heads gives the same conflict answer. Each hold therefore stands
+	// until a head, readiness, rank, merge or predecessor changes (samePulls).
+	held map[int]bool
 }
 
 // read reads the window over the queue's repository at at.
 func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
-	r := &reading{byPull: map[int]sim.QueuePull{}, ready: map[int]bool{}, rank: map[int]int{}}
+	r := &w.scratch
+	if r.byPull == nil {
+		r.byPull = make(map[int]sim.QueuePull)
+		r.ready = make(map[int]bool)
+		r.rank = make(map[int]int)
+		r.queued = make(map[int]bool)
+		r.seen = make(map[int]bool)
+		r.heads = make(map[string][]sim.QueuePull)
+		r.held = make(map[int]bool)
+	}
+	clear(r.queued)
+	r.pulls = nil
 	if q.Pulls != nil {
 		r.pulls = q.Pulls()
 	}
-	queued := make(map[int]bool, len(q.Entries))
 	for _, each := range q.Entries {
-		queued[each.PullRequest] = true
+		r.queued[each.PullRequest] = true
 	}
 	record := w.index(q.Record)
-	for _, each := range r.pulls {
+	if r.samePulls(q.Record, record, at) {
+		return r
+	}
+	r.previous = append(r.previous[:0], r.pulls...)
+	r.record = q.Record
+	clear(r.byPull)
+	clear(r.ready)
+	clear(r.rank)
+	clear(r.heads)
+	clear(r.held)
+	r.readyPulls = r.readyPulls[:0]
+	for i, each := range r.pulls {
 		r.byPull[each.Number] = each
 		r.rank[each.Number] = each.Rank
-		r.ready[each.Number] = !each.Merged && (queued[each.Number] || approved(record, each, at))
+		r.ready[each.Number] = !each.Merged && (r.queued[each.Number] || approved(record, each, at))
+		if each.Head != "" && !each.Merged {
+			if share := r.heads[each.Head]; len(share) > 0 {
+				r.heads[each.Head] = append(share, each)
+			} else {
+				r.heads[each.Head] = r.pulls[i : i+1 : i+1]
+			}
+		}
 	}
 	for _, each := range r.pulls {
 		if r.ready[each.Number] {
-			r.lend(each.Number, each.Rank, map[int]bool{each.Number: true})
+			r.readyPulls = append(r.readyPulls, each)
+			if len(r.byPull[each.Number].Predecessors) > 0 {
+				clear(r.seen)
+				r.seen[each.Number] = true
+				r.lend(each.Number, each.Rank, r.seen)
+			}
 		}
 	}
 	return r
+}
+
+// samePulls says whether the fields that readiness, lending and holds read still have their
+// last values. The work's clock and its stopping point are not such fields: nextFact reads
+// them afresh from pulls, even when this reading stands.
+func (r *reading) samePulls(source *window.Repository, record *recordIndex, at time.Time) bool {
+	if r.record != source || r.previous == nil || len(r.previous) != len(r.pulls) {
+		return false
+	}
+	for i, pull := range r.pulls {
+		last := &r.previous[i]
+		if pull.Number != last.Number || pull.Head != last.Head || pull.Rank != last.Rank ||
+			pull.Merged != last.Merged || pull.OtherProject != last.OtherProject ||
+			!slices.Equal(pull.Predecessors, last.Predecessors) ||
+			r.ready[pull.Number] != (!pull.Merged && (r.queued[pull.Number] || approved(record, pull, at))) {
+			return false
+		}
+	}
+	return true
 }
 
 // lend gives the rank of ready work to each explicit predecessor it still waits for, and on
@@ -195,9 +275,9 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 			place = r.rank[member.Number]
 		}
 	}
-	for _, other := range r.pulls {
+	for _, other := range r.readyPulls {
 		shared := slices.ContainsFunc(share, func(each sim.QueuePull) bool { return each.Number == other.Number })
-		if shared || !r.ready[other.Number] || r.rank[other.Number] >= place {
+		if shared || r.rank[other.Number] >= place {
 			continue
 		}
 		if q.Conflicts != nil && q.Conflicts.Adds(number, other.Number, at) {
@@ -213,13 +293,7 @@ func (r *reading) atHead(pull sim.QueuePull) []sim.QueuePull {
 	if pull.Head == "" {
 		return []sim.QueuePull{pull}
 	}
-	var share []sim.QueuePull
-	for _, each := range r.pulls {
-		if each.Head == pull.Head && !each.Merged {
-			share = append(share, each)
-		}
-	}
-	return share
+	return r.heads[pull.Head]
 }
 
 // approved says whether an approving review stands on the pull request's head and no check the
@@ -228,7 +302,7 @@ func (r *reading) atHead(pull sim.QueuePull) []sim.QueuePull {
 // or a request for changes by the same reviewer takes that reviewer's approval back.
 //
 // Each of these is a fact of the pull request's own work, so it has come where that work has
-// reached the moment the record gave it (sim.QueuePull.WorkAt): a review, a check or a merge
+// reached the moment the record gave it (sim.QueuePull.WorkAt): a review, check or merge
 // the work has not reached has not been given yet.
 func approved(record *recordIndex, pull sim.QueuePull, at time.Time) bool {
 	if record == nil || pull.Head == "" {
@@ -281,7 +355,11 @@ func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) (time.Time, 
 	}
 	next := time.Time{}
 	var watch []int
+	clear(x.watched)
 	for _, pull := range pulls {
+		if pull.Merged {
+			continue
+		}
 		reached := cmp.Or(pull.WorkAt, at)
 		moments := x.moments[pull.Number]
 		place := sort.Search(len(moments), func(i int) bool { return moments[i].After(reached) })
@@ -289,7 +367,11 @@ func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) (time.Time, 
 			continue
 		}
 		if pull.WorkStill || (!pull.WorkStops.IsZero() && moments[place].After(pull.WorkStops)) {
-			if !slices.Contains(watch, pull.Number) {
+			if !x.watched[pull.Number] {
+				if x.watched == nil {
+					x.watched = make(map[int]bool)
+				}
+				x.watched[pull.Number] = true
 				watch = append(watch, pull.Number)
 			}
 			continue

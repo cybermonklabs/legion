@@ -59,8 +59,9 @@ func (q *wakeQueue) Pop() any {
 // the window at which a reading of an issue that has readers turns, in time order, the moments
 // of each issue's own work at which one does, and the ends of the window's down spans
 // (downNow). An issue keeps its readings where the run runs work of it, which a pass and the
-// record read, and where it waits on another issue, which the state of that issue reads in its
-// chain of waiters (stateIn). Every issue the run runs work of starts active, with no reading
+// record read, where it waits on another issue, which the state of that issue reads in its
+// chain of waiters (stateIn), and where a pull request of it stands in a delivery order a merge
+// rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
 // taken.
 func (r *run) readReaders() {
 	r.order = make([]*issueRun, len(r.keys))
@@ -73,7 +74,7 @@ func (r *run) readReaders() {
 	r.active = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
 	for _, reader := range r.order {
-		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 {
+		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
 			continue
 		}
 		reader.kept = true
@@ -316,7 +317,8 @@ func (r *run) cross() {
 // changed takes back the readings of each reader, which a change of an issue they read has
 // left behind, and makes each reader the run runs work of active, so that the next pass and
 // the next record read it again. Any reading taken back takes back the line the last pass read
-// (run.linesRead), and a holder's the holders (run.holdersRead).
+// (run.linesRead), a holder's the holders (run.holdersRead), and the reading of an issue a
+// delivery order places that order's places (queueRun.ranksRead).
 func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
@@ -326,6 +328,9 @@ func (r *run) changed(readers []*issueRun) {
 		}
 		if each.slot {
 			r.holdersRead = false
+		}
+		for _, queue := range each.ranked {
+			queue.ranksRead = false
 		}
 	}
 }
@@ -358,8 +363,8 @@ func (r *run) activeIssues() iter.Seq[*issueRun] {
 	}
 }
 
-// heldOf is waitingOn of an issue the run runs work of, read again only where a change took
-// the last reading back.
+// heldOf is waitingOn of an issue that keeps its readings (run.readReaders), read again only
+// where a change took the last reading back.
 func (r *run) heldOf(iss *issueRun) (string, time.Time) {
 	if !iss.heldRead {
 		iss.held, iss.heldFrom = r.waitingOn(iss)
@@ -368,23 +373,67 @@ func (r *run) heldOf(iss *issueRun) (string, time.Time) {
 	return iss.held, iss.heldFrom
 }
 
-// keptState is stateOf of an issue the run runs work of, waiting being heldOf's reading of it,
-// read again only where a change took the last reading back.
+// keptState is stateOf of an issue that keeps its readings, waiting being heldOf's reading of
+// it, read again only where a change took the last reading back. A reading taken again that
+// differs from the one before moves the issue's version, so that what was read from the one
+// before stands while the version does (lineMark, run.ranks).
 func (r *run) keptState(iss *issueRun, waiting string) IssueState {
 	if !iss.stateRead {
-		iss.state = r.stateOf(iss, waiting)
+		state := r.stateOf(iss, waiting)
+		if !sameState(state, iss.state) {
+			iss.version++
+		}
+		iss.state = state
 		iss.stateRead = true
 	}
 	return iss.state
 }
 
+// sameState says whether two readings of an issue are one: each field alike, and each issue of
+// the chain of waiters read alike in the same place.
+func sameState(a, b IssueState) bool {
+	return a.Key == b.Key && a.Project == b.Project && a.Phase == b.Phase &&
+		a.Priority == b.Priority && a.Rank == b.Rank && a.Root == b.Root &&
+		a.RootRank == b.RootRank && a.Arrived == b.Arrived && a.Due == b.Due &&
+		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
+		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since &&
+		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
+}
+
+// lineMark is the issue a place of the line a pass reads holds, and the version of its reading
+// there (issueRun.version).
+type lineMark struct {
+	iss     *issueRun
+	version uint64
+}
+
+// markLine notes the reading of iss at place of the line the pass reads, the places before it
+// noted already, and takes back the order the priority rule gave the line where another issue
+// or another reading stood there (run.orderRead).
+func (r *run) markLine(place int, iss *issueRun) {
+	mark := lineMark{iss: iss, version: iss.version}
+	switch {
+	case place == len(r.lineMarks):
+		r.lineMarks = append(r.lineMarks, mark)
+	case r.lineMarks[place] == mark:
+		return
+	default:
+		r.lineMarks[place] = mark
+	}
+	r.orderRead = false
+}
+
 // watch keeps the pull requests of the queue a step of the merge rule waits on the work of
 // (MergeStep.Watch), by the issues whose work they are.
 func (r *run) watch(queue *queueRun, numbers []int) {
+	if slices.Equal(queue.watchNumbers, numbers) {
+		return
+	}
+	queue.watchNumbers = append(queue.watchNumbers[:0], numbers...)
 	if len(queue.watching) > 0 {
 		r.watchers--
 	}
-	queue.watching = nil
+	clear(queue.watching)
 	for _, number := range numbers {
 		if pull := r.pullOf(queue.repo, number); pull != nil && pull.Issue != "" {
 			if queue.watching == nil {

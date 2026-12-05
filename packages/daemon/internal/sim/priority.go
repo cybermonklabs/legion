@@ -49,7 +49,17 @@ func (priorityFirstRule) Order(line []IssueState) []IssueState {
 // pull requests, whose delivery order a merge rule asks for — and an issue of those waiting to
 // make no start carries no moment and stands before those that wait at one.
 func recordedOrder(line []IssueState) []IssueState {
-	slices.SortStableFunc(line, func(a, b IssueState) int {
+	if len(line) < 2 {
+		return line
+	}
+	// Sort positions rather than the pointer-rich states. The sort moves machine words;
+	// applying its permutation moves each state once.
+	positions := make([]int, len(line))
+	for i := range positions {
+		positions[i] = i
+	}
+	slices.SortStableFunc(positions, func(i, j int) int {
+		a, b := &line[i], &line[j]
 		switch {
 		case a.Returned != b.Returned:
 			if a.Returned {
@@ -68,6 +78,22 @@ func recordedOrder(line []IssueState) []IssueState {
 		}
 		return byRank(a.Rank, a.Key, b.Rank, b.Key)
 	})
+	for i := range line {
+		if positions[i] == i {
+			continue
+		}
+		saved := line[i]
+		for at := i; ; {
+			next := positions[at]
+			positions[at] = at
+			if next == i {
+				line[at] = saved
+				break
+			}
+			line[at] = line[next]
+			at = next
+		}
+	}
 	return line
 }
 
