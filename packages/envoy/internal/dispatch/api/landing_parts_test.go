@@ -83,8 +83,9 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	for _, member := range []string{
 		"issue", "user_state", "comments", "asks", "ask_threads", "open_asks", "messages", "threads", "decisions",
 		"decision_changes", "handoffs", "coverage", "architecture_sources", "document", "document_blocks",
+		"thread_reads", "cited", "reference_targets",
 	} {
-		if string(unheldPage[member]) == "null" {
+		if _, held := unheldPage[member]; !held || string(unheldPage[member]) == "null" {
 			t.Fatalf("GET %s with nothing held: page.issue.%s is null, want what its route answers", target, member)
 		}
 	}
@@ -142,8 +143,10 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	}
 	// Every database part of this landing, each held once: the shell's, the issue page's at its
 	// Conversation, the issue's spec's three reads, its three role documents' blocks, its
-	// coverage, its project's sources and its decisions document's comments. A part read past the
-	// watch is one the two checks above do not hold to the bound.
+	// coverage, its project's sources, its decisions document's comments, the one unread comment
+	// thread's own read, the page's own issue's summary, which is all its texts cite, and the
+	// members its outline names. A part read past the watch is one the two checks above do not
+	// hold to the bound.
 	for _, name := range []string{
 		"shell.inbox", "shell.pinned_issues", "shell.projects", "shell.agent_states", "shell.unread_replies",
 		"shell.priority_summary",
@@ -152,6 +155,7 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 		"issue.coverage", "issue.architecture_sources", "issue.document.text", "issue.document.blocks",
 		"issue.document.read", "issue.document_blocks.plan", "issue.document_blocks.verification",
 		"issue.document_blocks.decisions", "issue.decision_changes",
+		"issue.thread_reads.comment", "issue.cited.issue", "issue.reference_targets",
 	} {
 		if names[name] != 1 {
 			t.Errorf("GET %s held its part %s %d times, want once: every database part reads once, through landingPartWatch's seam",

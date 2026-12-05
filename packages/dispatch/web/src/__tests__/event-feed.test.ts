@@ -15,10 +15,14 @@ import {
   agentMessagesQuery,
   architectureSourcesQuery,
   askThreadQuery,
+  commentQuery,
+  documentSummaryQuery,
   inboxQuery,
   inboxThreadsQuery,
   issueQuery,
   issueStepsQuery,
+  issueSummaryQuery,
+  messageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -35,14 +39,7 @@ import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-fr
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import {
-  askQuery,
-  blockQuery,
-  commentQuery,
-  documentSummaryQuery,
-  issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+import { askQuery, blockQuery } from "../features/refs/reference-target";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

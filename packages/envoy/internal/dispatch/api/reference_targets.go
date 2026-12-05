@@ -167,6 +167,19 @@ func (s *server) citedTargets(
 	ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget, wholes []string,
 	trees *displayTreeReader, budget *blockTreeBudget,
 ) ([]model.ReferenceTarget, error) {
+	cited, err := s.citedReferences(raw, answered, wholes)
+	if err != nil || len(cited) == 0 {
+		return nil, err
+	}
+	return s.referenceTargets(ctx, who, cited, trees, budget)
+}
+
+// citedReferences is the addresses citedTargets reads, in its order: each address the words of a
+// block among answered cite (citedAddresses), the words whole where wholes holds them, that raw,
+// the request's ?ref= values, names nowhere and that this read can name, each once, and at most
+// referenceTargetsMax of them. The issue page's landing reads the members it carries through it
+// too (landingReferenceTargets), so a carried member's cited members are the ones the route adds.
+func (s *server) citedReferences(raw []string, answered []model.ReferenceTarget, wholes []string) ([]string, error) {
 	asked := map[string]struct{}{}
 	for _, value := range raw {
 		asked[strings.TrimSpace(value)] = struct{}{}
@@ -180,24 +193,11 @@ func (s *server) citedTargets(
 		if index < len(wholes) && wholes[index] != "" {
 			words = wholes[index]
 		}
-		mentions, err := text.Mentions(words, s.deps.Origins, everyIssueKey{})
+		addresses, err := s.citedAddresses(words)
 		if err != nil {
 			return nil, err
 		}
-		for _, mention := range mentions {
-			if mention.IsParty() {
-				continue
-			}
-			reference := text.ReferenceAt(words, mention.Offset)
-			if written, ok := text.DashboardReference(mention.Ref, reference); ok {
-				reference = written
-			}
-			if reference == "" {
-				if mention.Kind != "issue" || mention.IssueKey == "" {
-					continue
-				}
-				reference = "dispatch://" + mention.IssueKey
-			}
+		for _, reference := range addresses {
 			if _, held := asked[reference]; held {
 				continue
 			}
@@ -208,10 +208,37 @@ func (s *server) citedTargets(
 			cited = append(cited, reference)
 		}
 	}
-	if len(cited) == 0 {
-		return nil, nil
+	return cited[:min(len(cited), referenceTargetsMax)], nil
+}
+
+// citedAddresses is every address words cite, in the order the words write them, each as the page
+// asks for it (citedTargets says how): a `dispatch://` reference as the words write it
+// (text.ReferenceAt), a dashboard URL of this Dispatch's origins as its `dispatch://` reference
+// (text.DashboardReference), and an issue key written bare as `dispatch://<KEY>`. A party's
+// mention is no address of these. An address the words write twice is answered twice.
+func (s *server) citedAddresses(words string) ([]string, error) {
+	mentions, err := text.Mentions(words, s.deps.Origins, everyIssueKey{})
+	if err != nil {
+		return nil, err
 	}
-	return s.referenceTargets(ctx, who, cited[:min(len(cited), referenceTargetsMax)], trees, budget)
+	var addresses []string
+	for _, mention := range mentions {
+		if mention.IsParty() {
+			continue
+		}
+		reference := text.ReferenceAt(words, mention.Offset)
+		if written, ok := text.DashboardReference(mention.Ref, reference); ok {
+			reference = written
+		}
+		if reference == "" {
+			if mention.Kind != "issue" || mention.IssueKey == "" {
+				continue
+			}
+			reference = "dispatch://" + mention.IssueKey
+		}
+		addresses = append(addresses, reference)
+	}
+	return addresses, nil
 }
 
 // everyIssueKey is the text.Resolver citedTargets reads a block's words with: every issue key

@@ -96,6 +96,24 @@ export function shellWithout(
 /** A member of an issue's page the landing carries, other than its document. */
 type IssuePageMember = Exclude<keyof LandingIssuePage, "document">;
 
+/** A member of an issue's page the landing answers null where it could not read it. */
+type NullableMember = {
+  [Member in IssuePageMember]-?: null extends LandingIssuePage[Member] ? Member : never;
+}[IssuePageMember];
+
+/** Each member of an issue's page the landing leaves out where it carries none, rather than
+ *  answering it null: a part a Dispatch before it never sent, which the page reads the same way. */
+const LEFT_OUT: Readonly<Record<Exclude<IssuePageMember, NullableMember>, true>> = {
+  cited: true,
+  reference_targets: true,
+  thread_reads: true,
+};
+
+/** Whether `member` is one the landing leaves out rather than answers null (`LEFT_OUT`). */
+function leftOut(member: IssuePageMember): member is keyof typeof LEFT_OUT {
+  return Object.hasOwn(LEFT_OUT, member);
+}
+
 /** The prefix that names a member of the issue page's document rather than of the page. */
 const DOCUMENT_PART = "document.";
 
@@ -103,7 +121,8 @@ const DOCUMENT_PART = "document.";
  *  document (`document.blocks`). */
 export type IssuePagePart = IssuePageMember | `document.${keyof LandingIssueDocument}`;
 
-/** `answer` with each of its issue page's `parts` null, so the page reads each on its own route,
+/** `answer` with each of its issue page's `parts` null, or left out where the landing leaves that
+ *  part out rather than answering it null (`LEFT_OUT`), so the page reads each on its own route,
  *  for the reason `shellWithout` gives (`web/src/api/queries.ts`, `seedIssuePage`). An answer
  *  that carries no issue page - another page's landing - is left as it is, and so is the
  *  document of an issue page that carries none. */
@@ -116,9 +135,14 @@ export function issuePageWithout(
   const issue: LandingIssuePage = { ...landed };
   const document = landed.document === null ? null : { ...landed.document };
   for (const part of parts) {
-    if (!part.startsWith(DOCUMENT_PART)) issue[part as IssuePageMember] = null;
-    else if (document !== null) {
-      document[part.slice(DOCUMENT_PART.length) as keyof LandingIssueDocument] = null;
+    if (part.startsWith(DOCUMENT_PART)) {
+      if (document !== null) {
+        document[part.slice(DOCUMENT_PART.length) as keyof LandingIssueDocument] = null;
+      }
+    } else if (leftOut(part as IssuePageMember)) {
+      delete issue[part as keyof typeof LEFT_OUT];
+    } else {
+      issue[part as NullableMember] = null;
     }
   }
   return { ...answer, page: { ...answer.page, issue: { ...issue, document } } };

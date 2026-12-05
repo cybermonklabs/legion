@@ -2,7 +2,7 @@ import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { askThreadQuery, commentQuery, messageQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   AskRead,
@@ -31,7 +31,7 @@ import { useAgentText } from "../refs/AgentName";
 import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";

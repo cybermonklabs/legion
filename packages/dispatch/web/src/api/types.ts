@@ -204,6 +204,7 @@ export type {
   ItemBlocks,
   KnownSession,
   LandingBoardPage,
+  LandingCited,
   LandingDocumentPage,
   LandingInboxOpenedReads,
   LandingInboxPage,

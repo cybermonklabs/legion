@@ -209,9 +209,10 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
 
 		// The issue page's landing at its Conversation, which carries the issue's comments
-		// (issue.comments), the open ask with its thread in the shell's inbox and every ask with
-		// its thread in the Conversation's own part (issue.ask_threads), each read through its
-		// route's loader. A landing of the issue at any other tab holds no reply beyond these.
+		// (issue.comments), the open ask with its thread in the shell's inbox, every ask with its
+		// thread in the Conversation's own part (issue.ask_threads), and each unread ask and
+		// comment thread of the caller's with its replies (issue.thread_reads), each read through
+		// its route's loader. A landing of the issue at any other tab holds no reply beyond these.
 		"GET /api/v1/landing 200": {get("/api/v1/landing?page=issue&tab=conversation&key=" + f.issue), always("comment", "callback", "ask")},
 	}
 	// also are further reads of an answer of answers, each held to the replies it carries as the

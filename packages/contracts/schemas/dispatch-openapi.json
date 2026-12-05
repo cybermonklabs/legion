@@ -27516,6 +27516,67 @@
         ],
         "type": "object"
       },
+      "LandingCited": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/LandingCitedDocument"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/LandingCitedIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issues",
+          "documents"
+        ],
+        "type": "object"
+      },
+      "LandingCitedDocument": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DocumentReferenceSummary"
+          }
+        },
+        "required": [
+          "project",
+          "slug",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "LandingCitedIssue": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/IssueReferenceSummary"
+          }
+        },
+        "required": [
+          "key",
+          "summary"
+        ],
+        "type": "object"
+      },
       "LandingDecisionChanges": {
         "properties": {
           "artifact_id": {
@@ -27587,6 +27648,9 @@
               "array",
               "null"
             ]
+          },
+          "cited": {
+            "$ref": "#/components/schemas/LandingCited"
           },
           "comments": {
             "items": {
@@ -27772,6 +27836,9 @@
       },
       "LandingInboxPage": {
         "properties": {
+          "cited": {
+            "$ref": "#/components/schemas/LandingCited"
+          },
           "dismissed": {
             "anyOf": [
               {
@@ -27897,6 +27964,9 @@
               "null"
             ]
           },
+          "cited": {
+            "$ref": "#/components/schemas/LandingCited"
+          },
           "comments": {
             "items": {
               "$ref": "#/components/schemas/CommentWithTrees"
@@ -27992,6 +28062,12 @@
               "null"
             ]
           },
+          "reference_targets": {
+            "items": {
+              "$ref": "#/components/schemas/LandingReferenceTargets"
+            },
+            "type": "array"
+          },
           "results": {
             "anyOf": [
               {
@@ -28020,6 +28096,9 @@
                 "type": "null"
               }
             ]
+          },
+          "thread_reads": {
+            "$ref": "#/components/schemas/LandingThreadReads"
           },
           "threads": {
             "anyOf": [
@@ -28112,6 +28191,27 @@
           "board",
           "inbox",
           "document"
+        ],
+        "type": "object"
+      },
+      "LandingReferenceTargets": {
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceTarget"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "targets"
         ],
         "type": "object"
       },
@@ -28218,6 +28318,33 @@
           "credential_requests",
           "priority_summary",
           "agents"
+        ],
+        "type": "object"
+      },
+      "LandingThreadReads": {
+        "properties": {
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/AskRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/CommentRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asks",
+          "comments"
         ],
         "type": "object"
       },

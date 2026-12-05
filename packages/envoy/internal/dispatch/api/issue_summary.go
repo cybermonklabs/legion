@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -58,23 +59,7 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	ctx := r.Context()
-	var summary issueSummary
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select key, project_key, title, status from issues where key = $1
-	`, r.PathValue("key")).Scan(&summary.Key, &summary.Project, &summary.Title, &summary.Status); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = $1 order by a.created_at, a.id
-	`, summary.Key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	summary.Documents, err = pgx.CollectRows(rows, pgx.RowToStructByPos[issueSummaryDocument])
+	summary, err := s.loadIssueSummary(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -82,11 +67,49 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, summary)
 }
 
+// loadIssueSummary is the read behind GET /api/v1/issues/{key}/summary: the issue key names, and
+// pgx.ErrNoRows for a key no issue holds. getIssueSummary answers it, and a landing carries it for
+// each issue its texts cite (landingCited).
+func (s *server) loadIssueSummary(ctx context.Context, key string) (issueSummary, error) {
+	var summary issueSummary
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select key, project_key, title, status from issues where key = $1
+	`, key).Scan(&summary.Key, &summary.Project, &summary.Title, &summary.Status); err != nil {
+		return issueSummary{}, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
+		from artifacts a where a.issue_key = $1 order by a.created_at, a.id
+	`, summary.Key)
+	if err != nil {
+		return issueSummary{}, err
+	}
+	summary.Documents, err = pgx.CollectRows(rows, pgx.RowToStructByPos[issueSummaryDocument])
+	if err != nil {
+		return issueSummary{}, err
+	}
+	return summary, nil
+}
+
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	ctx := r.Context()
+	summary, err := s.loadDocumentSummary(r.Context(), r.PathValue("key"), r.PathValue("slug"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, summary)
+}
+
+// loadDocumentSummary is the read behind GET /api/v1/projects/{key}/artifacts/{slug}/summary: the
+// project document project's slug names, by the rules the full read resolves that reference by
+// (resolveDocumentReference), and its refusals: 404 ARTIFACT_NOT_FOUND for a slug that names
+// nothing, 400 ARTIFACT_REFERENCE_AMBIGUOUS for a filename two documents share.
+// getProjectDocumentSummary answers it, and a landing carries it for each project document its
+// texts cite (landingCited).
+func (s *server) loadDocumentSummary(ctx context.Context, project, slug string) (documentSummary, error) {
 	q := s.deps.Store.Pool
 	read := func(predicate string, value string) (documentSummary, error) {
 		var summary documentSummary
@@ -100,13 +123,8 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		}
 		return summary, err
 	}
-	summary, err := resolveDocumentReference(ctx, s, q, artifactTarget{Project: r.PathValue("key")}, r.PathValue("slug"),
+	return resolveDocumentReference(ctx, s, q, artifactTarget{Project: project}, slug,
 		func(refKey string) (documentSummary, error) { return read(`a.ref_key = $1`, refKey) },
 		func(id string) (documentSummary, error) { return read(`a.id = $1::uuid`, id) },
 	)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, summary)
 }

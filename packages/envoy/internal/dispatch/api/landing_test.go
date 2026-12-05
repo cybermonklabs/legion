@@ -179,6 +179,23 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
 
+	// The parts that name what the issue page draws by reference (landing_names.go), each entry
+	// what its own route answers, held here before any write below moves what they read:
+	// TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer holds each to its route on a page whose
+	// texts cite issues and documents; here they hold on this page's.
+	cited, targets, threadReads := assertNamesAnswerTheirRoutes(t, handler, "issue", page)
+	if !slices.ContainsFunc(cited.Issues, func(entry landingCitedEntry) bool { return entry.Key == issue.Key }) {
+		t.Errorf("page.issue.cited.issues names %v, want the page's own issue %s, which its outline names", cited.Issues, issue.Key)
+	}
+	if !slices.ContainsFunc(targets, func(entry landingTargetsEntry) bool {
+		return entry.Ref == "dispatch://"+issue.Key+"/comment/"+root.ID
+	}) {
+		t.Errorf("page.issue.reference_targets names no entry for alice's comment %s", root.ID)
+	}
+	if len(threadReads.Comments) != 1 {
+		t.Errorf("page.issue.thread_reads.comments holds %d threads, want alice's one unread comment thread", len(threadReads.Comments))
+	}
+
 	// The results carry the check and its result, or the row above compares nothing.
 	var results issueResults
 	if err := json.Unmarshal(page["results"], &results); err != nil {
@@ -456,6 +473,190 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	if string(noColumnInbox["opened"]) != "null" || string(noColumnInbox["opened_reads"]) != "null" {
 		t.Errorf("GET %s: opened=%s opened_reads=%s, want both null without column=1",
 			noColumn, noColumnInbox["opened"], noColumnInbox["opened_reads"])
+	}
+}
+
+// landingCitedEntry is one entry of a landing's cited part as a test reads it: the key or the
+// project and slug it names, and the summary it carries.
+type landingCitedEntry struct {
+	Key     string          `json:"key"`
+	Project string          `json:"project"`
+	Slug    string          `json:"slug"`
+	Summary json.RawMessage `json:"summary"`
+}
+
+// landingTargetsEntry is one entry of the issue page's reference_targets part as a test reads it.
+type landingTargetsEntry struct {
+	Ref     string          `json:"ref"`
+	Targets json.RawMessage `json:"targets"`
+}
+
+// landingThreadReadsBody is the issue page's thread_reads part as a test reads it.
+type landingThreadReadsBody struct {
+	Asks     []json.RawMessage `json:"asks"`
+	Comments []json.RawMessage `json:"comments"`
+}
+
+// assertNamesAnswerTheirRoutes fails for each entry of the names parts of the landing's page
+// (members, the page's members) that is not what its own route answers (R3), and answers the parts
+// as read: each summary of cited is GET /api/v1/issues/{key}/summary or GET
+// /api/v1/projects/{project}/artifacts/{slug}/summary at the key or the project and slug the entry
+// names; on the issue page, each entry of reference_targets is GET
+// /api/v1/reference-targets?ref=<ref>&cites=1 at the address it names, each thread of thread_reads
+// is GET /api/v1/asks/{id} or GET /api/v1/comments/{id} at its own id, and each thread of messages
+// is GET /api/v1/issues/{key}/messages/{id} at its root's, the by-id read the page seeds it under.
+// It fails where cited is left out, and on the issue page where thread_reads is, so a page that
+// carries none of them proves nothing here.
+func assertNamesAnswerTheirRoutes(t *testing.T, handler http.Handler, page string, members map[string]json.RawMessage) (
+	cited struct{ Issues, Documents []landingCitedEntry }, targets []landingTargetsEntry, threads landingThreadReadsBody,
+) {
+	t.Helper()
+	if err := json.Unmarshal(members["cited"], &cited); err != nil || members["cited"] == nil {
+		t.Fatalf("decode the landing's page.%s.cited %s: %v", page, members["cited"], err)
+	}
+	for index, entry := range cited.Issues {
+		assertSameJSON(t, fmt.Sprintf("page.%s.cited.issues[%d] (%s)", page, index, entry.Key), entry.Summary,
+			getBody(t, handler, "/api/v1/issues/"+entry.Key+"/summary"))
+	}
+	for index, entry := range cited.Documents {
+		assertSameJSON(t, fmt.Sprintf("page.%s.cited.documents[%d] (%s/%s)", page, index, entry.Project, entry.Slug), entry.Summary,
+			getBody(t, handler, "/api/v1/projects/"+entry.Project+"/artifacts/"+entry.Slug+"/summary"))
+	}
+	if page != "issue" {
+		return cited, nil, threads
+	}
+	if raw := members["reference_targets"]; raw != nil {
+		if err := json.Unmarshal(raw, &targets); err != nil {
+			t.Fatalf("decode the landing's page.issue.reference_targets %s: %v", raw, err)
+		}
+	}
+	for _, entry := range targets {
+		route := "/api/v1/reference-targets?" + url.Values{"ref": {entry.Ref}, "cites": {"1"}}.Encode()
+		assertSameJSON(t, "page.issue.reference_targets ("+entry.Ref+")",
+			json.RawMessage(`{"targets":`+string(entry.Targets)+`}`), getBody(t, handler, route))
+	}
+	if err := json.Unmarshal(members["thread_reads"], &threads); err != nil || members["thread_reads"] == nil {
+		t.Fatalf("decode the landing's page.issue.thread_reads %s: %v", members["thread_reads"], err)
+	}
+	for index, read := range threads.Asks {
+		var thread struct {
+			Ask struct {
+				ID string `json:"id"`
+			} `json:"ask"`
+		}
+		if err := json.Unmarshal(read, &thread); err != nil {
+			t.Fatalf("decode page.issue.thread_reads.asks[%d] %s: %v", index, read, err)
+		}
+		assertSameJSON(t, fmt.Sprintf("page.issue.thread_reads.asks[%d]", index), read, getBody(t, handler, "/api/v1/asks/"+thread.Ask.ID))
+	}
+	for index, read := range threads.Comments {
+		var thread struct {
+			Comment struct {
+				ID string `json:"id"`
+			} `json:"comment"`
+		}
+		if err := json.Unmarshal(read, &thread); err != nil {
+			t.Fatalf("decode page.issue.thread_reads.comments[%d] %s: %v", index, read, err)
+		}
+		assertSameJSON(t, fmt.Sprintf("page.issue.thread_reads.comments[%d]", index), read, getBody(t, handler, "/api/v1/comments/"+thread.Comment.ID))
+	}
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(members["issue"], &issue); err != nil {
+		t.Fatalf("decode the landing's page.issue.issue %s: %v", members["issue"], err)
+	}
+	var messages []json.RawMessage
+	if err := json.Unmarshal(members["messages"], &messages); err != nil {
+		t.Fatalf("decode the landing's page.issue.messages %s: %v", members["messages"], err)
+	}
+	for index, read := range messages {
+		var thread struct {
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(read, &thread); err != nil {
+			t.Fatalf("decode page.issue.messages[%d] %s: %v", index, read, err)
+		}
+		assertSameJSON(t, fmt.Sprintf("page.issue.messages[%d] as its own route", index), read,
+			getBody(t, handler, "/api/v1/issues/"+issue.Key+"/messages/"+thread.Message.ID))
+	}
+	return cited, targets, threads
+}
+
+// What a page names by reference rides in its landing (landing_names.go), each entry what its own
+// route answers (R3, dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96 condition
+// 1 and dispatch://INFRA-6276/comment/8e4c0e7b-0df8-46f2-b1b1-76bb80c80cd2 condition 1). The issue
+// page's spec cites a project document, a comment's reply and a message cite an issue by its key, a
+// plan task's words cite that issue's spec, and an ask thread and a comment thread wait unread on
+// alice; the document's own text cites the issue, and the issue's spec cites the document, so its
+// page's Referenced by row does too; and alice's Inbox lists the comment thread whose reply cites
+// the issue. So each page's cited part carries an issue and, where its texts cite one, a document;
+// the issue page's reference_targets carries the plan task with the spec its words cite; and its
+// thread_reads carries both threads.
+func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	cited := createSpecIssue(t, handler, "LAND", "# Cited\n\nThe issue the others cite.\n")
+	rollout := createProjectDocument(t, handler, "LAND", "rollout.md", "# Rollout\n\nCut as "+cited.Key+" counts it.\n")
+	rolloutRef := "dispatch://LAND/artifact/" + rollout.Slug
+	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nRead as "+rolloutRef+" says.\n\n"+twoRequirements)
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nDone when dispatch://"+cited.Key+"/spec holds.\n:::\n")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which issue counts the waves?"}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "It is " + cited.Key + ".", "reply_to": root.ID}, "bob")
+	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Measured in " + cited.Key + "."}, "alice")
+	// Alice's ask waits on bob, the issue's assignee, so her threads list its thread as one of hers.
+	getMyReplies(t, handler, "bob", "")
+	assignIssue(t, handler, issue.Key, "bob")
+	asked := dispatchRequest(t, handler, http.MethodPost, owner+"/asks", map[string]any{"question": "Does it count?"}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	question := decodeBody[model.Ask](t, asked).ID
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "It counts.", "ask_id": question}, "bob")
+
+	page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
+	issueCited, targets, threads := assertNamesAnswerTheirRoutes(t, handler, "issue", page)
+	keys := make([]string, len(issueCited.Issues))
+	for index, entry := range issueCited.Issues {
+		keys[index] = entry.Key
+	}
+	if !slices.Equal(keys, []string{issue.Key, cited.Key}) {
+		t.Errorf("page.issue.cited.issues names %v, want the page's own issue %s and the issue its texts cite, %s", keys, issue.Key, cited.Key)
+	}
+	if len(issueCited.Documents) != 1 || issueCited.Documents[0].Slug != rollout.Slug {
+		t.Errorf("page.issue.cited.documents = %+v, want rollout.md, which the spec cites", issueCited.Documents)
+	}
+	task := "dispatch://" + issue.Key + "/artifact/plan-md#b-t1"
+	index := slices.IndexFunc(targets, func(entry landingTargetsEntry) bool { return entry.Ref == task })
+	if index < 0 {
+		t.Fatalf("page.issue.reference_targets names no entry for the plan task %s", task)
+	}
+	var members []model.ReferenceTarget
+	if err := json.Unmarshal(targets[index].Targets, &members); err != nil {
+		t.Fatalf("decode the plan task's entry %s: %v", targets[index].Targets, err)
+	}
+	if len(members) != 2 || members[1].Ref != "dispatch://"+cited.Key+"/spec" {
+		t.Errorf("the plan task's entry = %s, want its member and the spec its words cite", targets[index].Targets)
+	}
+	if len(threads.Asks) != 1 || len(threads.Comments) != 1 {
+		t.Errorf("page.issue.thread_reads = %d asks and %d comments, want alice's ask thread and her comment thread", len(threads.Asks), len(threads.Comments))
+	}
+
+	document := readLanding(t, handler, "/api/v1/landing?page=document&project=LAND&slug="+rollout.Slug).partOf(t, "document")
+	documentCited, _, _ := assertNamesAnswerTheirRoutes(t, handler, "document", document)
+	if len(documentCited.Issues) != 1 || documentCited.Issues[0].Key != cited.Key ||
+		len(documentCited.Documents) != 1 || documentCited.Documents[0].Slug != rollout.Slug {
+		t.Errorf("page.document.cited = %+v, want %s, which the text cites, and rollout.md, which its Referenced by row cites", documentCited, cited.Key)
+	}
+
+	inbox := readLanding(t, handler, "/api/v1/landing?page=inbox").partOf(t, "inbox")
+	inboxCited, _, _ := assertNamesAnswerTheirRoutes(t, handler, "inbox", inbox)
+	if !slices.ContainsFunc(inboxCited.Issues, func(entry landingCitedEntry) bool { return entry.Key == cited.Key }) {
+		t.Errorf("page.inbox.cited.issues = %+v, want %s, which the newest reply of alice's comment thread cites", inboxCited.Issues, cited.Key)
 	}
 }
 

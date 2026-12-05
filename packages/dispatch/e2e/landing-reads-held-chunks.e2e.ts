@@ -138,7 +138,11 @@ interface HeldWrites {
  * A held write is left stalled rather than refused while the load runs, since the page reads a
  * refusal and could read again on it. Stalled, it would go on to the server once the load's routes
  * are taken down, so `abort` refuses each before that, and every write made after it at once,
- * when the page's reads are no longer recorded.
+ * when the page's reads are no longer recorded. A write made once the hold has ended is refused
+ * by this route alone, so the route must stand until the page is gone: each load closes its page
+ * before it takes its routes down. A page left open past `unrouteAll` wrote through: a thread's
+ * dwell mark that came due between `unrouteAll` and the context's close met no route and reached
+ * the server.
  */
 async function holdWrites(context: BrowserContext): Promise<HeldWrites> {
   const writes: string[] = [];
@@ -264,6 +268,7 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
     return { quiet, sent: [...reads], waves, writes: [...held.writes] };
   } finally {
     await held?.abort();
+    await tab.close();
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   }
@@ -332,6 +337,7 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
     return { chunks: held, landedAt, quiet, releasedAt, sent, writes: [...holding.writes] };
   } finally {
     await holding?.abort();
+    await tab.close();
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   }

@@ -33,10 +33,12 @@ import {
   artifactBlocksQuery,
   artifactQueryOptions,
   askThreadQuery,
+  commentQuery,
   dashboardRepliesQuery,
   decisionChangesQuery,
   dismissedThreadsQuery,
   documentReadQuery,
+  documentSummaryQuery,
   handoffsQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -46,8 +48,10 @@ import {
   issueMessagesQuery,
   issueQuery,
   issueResultsQuery,
+  issueSummaryQuery,
   landingReadOf,
   liveTextQueryOptions,
+  messageQuery,
   myRepliesCountQuery,
   openAsksQuery,
   ownerAsksQuery,
@@ -62,6 +66,7 @@ import {
   projectsQuery,
   readLanding,
   referencesQuery,
+  referenceTargetsQuery,
   userAgentStateQuery,
   userStateQuery,
   whoAmIQuery,
@@ -72,6 +77,8 @@ import type {
   ArtifactBlock,
   AskRead,
   AuthenticatedUser,
+  CommentRead,
+  DocumentReferenceSummary,
   GraphReferences,
   HandoffSummary,
   IssueAskRow,
@@ -79,6 +86,8 @@ import type {
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
+  IssueReferenceSummary,
+  LandingCited,
   LandingInboxOpenedReads,
   LandingIssuePage,
   LandingResponse,
@@ -507,6 +516,139 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     reads.restore();
     client.clear();
   }
+});
+
+/** What the issue's texts cite, as a landing carries it: CORE-2, which a comment cites by its
+ *  key, and rollout.md, which the spec cites. */
+const citedIssue: IssueReferenceSummary = {
+  documents: [],
+  key: "CORE-2",
+  project: "CORE",
+  status: "todo",
+  title: "Draw the outline",
+};
+const citedDocument: DocumentReferenceSummary = {
+  id: projectDocument.id,
+  kind: "doc",
+  latest_version: 1,
+  name: "rollout.md",
+  project: "CORE",
+  slug: "rollout-md",
+};
+const cited: LandingCited = {
+  documents: [{ project: "CORE", slug: "rollout-md", summary: citedDocument }],
+  issues: [{ key: "CORE-2", summary: citedIssue }],
+};
+
+/** The plan task the new page's outline names, as `GET /api/v1/reference-targets?ref=…&cites=1`
+ *  answers it: its words, and the spec they cite. */
+const TASK = "dispatch://CORE-1/artifact/plan-md#b-t1";
+const taskTargets = [
+  { gone: false, kind: "block", name: "Draw it as dispatch://CORE-1/spec asks.", ref: TASK },
+  { gone: false, kind: "artifact", name: "spec.md", ref: "dispatch://CORE-1/spec" },
+];
+
+/** The unread comment thread `unreadThreads` lists, as `GET /api/v1/comments/{id}` answers it. */
+const commentThread: CommentRead = { comment: { ...comment, id: "comment-root" }, replies: [] };
+
+// What the issue page names by reference and the threads its Dashboard reads ride in the landing
+// (`page.issue.cited`, `reference_targets`, `thread_reads`, and each of `messages` as its own
+// thread's read), each seeded under its own route's key: the page reads none of them, and its
+// names read of what the landing carried sends no request (`heldReferenceTargets`).
+test("an issue landing seeds what its page names and the threads its Dashboard reads", async () => {
+  const message = conversation("CORE-1");
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      issue: {
+        ...issuePage,
+        cited,
+        messages: [message],
+        reference_targets: [{ ref: TASK, targets: taskTargets }],
+        thread_reads: { asks: [askThread], comments: [commentThread] },
+      },
+    })
+  );
+  const reads = [
+    spyOn(api, "getAsk"),
+    spyOn(api, "getComment"),
+    spyOn(api, "getMessage"),
+    spyOn(api, "getIssueSummary"),
+    spyOn(api, "getProjectDocumentSummary"),
+    spyOn(api, "getReferenceTargets"),
+  ];
+  const client = dashboardClient();
+  window.history.pushState({}, "", "/issues/CORE-1");
+  try {
+    await client.fetchQuery(whoAmIQuery());
+    expect(await client.fetchQuery(messageQuery("CORE-1", message.message.id))).toEqual(message);
+    expect(await client.fetchQuery(askThreadQuery("ask-thread"))).toEqual(askThread);
+    expect(await client.fetchQuery(commentQuery("comment-root"))).toEqual(commentThread);
+    expect(await client.fetchQuery(issueSummaryQuery("CORE-2"))).toEqual(citedIssue);
+    expect(await client.fetchQuery(documentSummaryQuery("CORE", "rollout-md"))).toEqual(
+      citedDocument
+    );
+    const names = await client.fetchQuery(
+      referenceTargetsQuery([TASK, "dispatch://CORE-2", "dispatch://CORE/artifact/rollout-md"], {
+        cites: true,
+      })
+    );
+    expect(names.targets.map((target) => target.ref)).toEqual([
+      TASK,
+      "dispatch://CORE-2",
+      "dispatch://CORE/artifact/rollout-md",
+      "dispatch://CORE-1/spec",
+    ]);
+    expect(reads.filter((read) => read.mock.calls.length > 0)).toEqual([]);
+  } finally {
+    window.history.pushState({}, "", "/");
+    getLanding.mockRestore();
+    for (const read of reads) read.mockRestore();
+    client.clear();
+  }
+});
+
+// The document page and the Inbox carry the summaries of what their texts cite too
+// (`page.document.cited`, `page.inbox.cited`), each under its own route's key, so a reference in
+// their texts reads none of them.
+test("a document and an inbox landing seed the summaries of what their texts cite", async () => {
+  const summaries = [spyOn(api, "getIssueSummary"), spyOn(api, "getProjectDocumentSummary")];
+  const pages: [string, Partial<LandingResponse["page"]>][] = [
+    [
+      "/projects/CORE/documents/rollout-md",
+      {
+        document: {
+          artifact: projectDocument,
+          asks: [],
+          blocks: [],
+          cited,
+          comments: [],
+          references: projectDocumentReferences,
+          subscribers: [],
+          text: { markdown: "# Rollout\n", token: "t-3", unsettled: false, version: 1 },
+        },
+      },
+    ],
+    ["/", { inbox: { cited, dismissed: null, opened: null, opened_reads: null, threads } }],
+  ];
+  for (const [address, page] of pages) {
+    const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing(page));
+    const client = dashboardClient();
+    try {
+      await client.fetchQuery({
+        ...whoAmIQuery(),
+        queryFn: ({ client: on }) => readLanding(on, address),
+      });
+      expect(await client.fetchQuery(issueSummaryQuery("CORE-2"))).toEqual(citedIssue);
+      expect(await client.fetchQuery(documentSummaryQuery("CORE", "rollout-md"))).toEqual(
+        citedDocument
+      );
+      expect(summaries.filter((read) => read.mock.calls.length > 0)).toEqual([]);
+    } finally {
+      getLanding.mockRestore();
+      client.clear();
+    }
+  }
+  for (const read of summaries) read.mockRestore();
 });
 
 /** The issue's plan, which a landing at its Plan tab carries as the tab's document. */

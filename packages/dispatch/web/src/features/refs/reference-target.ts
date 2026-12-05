@@ -4,7 +4,6 @@ import {
   QueryObserver,
   type QueryObserverOptions,
   type QueryObserverResult,
-  type QueryStatus,
   queryOptions,
   type UseQueryOptions,
   type UseQueryResult,
@@ -16,10 +15,15 @@ import { useContext } from "react";
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
+  commentQuery,
+  documentSummaryQuery,
   issueCollaboratorsQuery,
   issueQuery,
+  issueSummaryQuery,
   liveTextQueryOptions,
+  messageQuery,
   referencesQuery,
+  refetchFailedOnFocus,
   usersQuery,
 } from "../../api/queries";
 import type {
@@ -80,17 +84,6 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
  * window focus (`refetchFailedOnFocus`). An ask, comment or message reference reads its own
  * record alone.
  */
-
-/**
- * Window focus fetches a summary or block read again only while it is in error, so a read that
- * failed (a 503 past its retries) recovers on the open page while a healthy one stays quiet. It
- * is fetched even over the data it holds, which an event's refetch that failed leaves fresh by
- * age (`staleTime: Infinity`).
- */
-const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
-  query.state.status === "error" ? "always" : false;
-
-export { refetchFailedOnFocus };
 
 /**
  * The options of a read that events keep fresh, spread into its query: window focus fetches it
@@ -262,37 +255,6 @@ export function useReferenceQuery<
   return result as UseQueryResult<TData, Error> | undefined;
 }
 
-/** What a reference to an issue, or to one of its documents, shows: the issue's title and status
- *  and each document's name, kind, latest version and whether it is the spec
- *  (`GET /issues/{key}/summary`). Fetched again only by an event that can change it, or on focus
- *  after it failed. */
-export const issueSummaryQuery = (key: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-summary", key],
-    queryFn: () => api.getIssueSummary(key ?? ""),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: refetchFailedOnFocus,
-  });
-
-/** What a reference to a project document shows: its name, kind and latest version
- *  (`GET /projects/{key}/artifacts/{slug}/summary`). Fetched again only by an event that can
- *  change it, or on focus after it failed. */
-export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
-  queryOptions({
-    queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: refetchFailedOnFocus,
-  });
-
-/** One issue message and its replies, as the Conversation's landing, a reference and the hover
- *  card read it. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-  });
-
 /** An artifact of an agent's conversation, by its session and slug. */
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
@@ -327,13 +289,6 @@ export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["ask", id],
     queryFn: () => api.getAsk(id ?? ""),
-  });
-
-/** One comment with its replies. */
-export const commentQuery = (id: string | undefined) =>
-  queryOptions({
-    queryKey: ["comment", id],
-    queryFn: () => api.getComment(id ?? ""),
   });
 
 /** A project's architecture, which is where a component's own title is: the one read behind a

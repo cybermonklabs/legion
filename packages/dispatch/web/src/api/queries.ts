@@ -2,10 +2,13 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   type Query as CacheEntry,
+  hashKey,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
+  type QueryStatus,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -26,7 +29,7 @@ import {
   parseProjectPath,
   routeIsInbox,
 } from "../features/refs/page-routes";
-import { buildDispatchReference, documentRoute } from "../features/refs/routes";
+import { buildDispatchReference, documentRoute, parseNodeReference } from "../features/refs/routes";
 import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { writesOf } from "../features/writes/write-store";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
@@ -52,11 +55,14 @@ import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
+  DocumentReferenceSummary,
   InboxRow,
   IssueAskRow,
   IssueAskThreadRow,
   IssueDetails,
+  IssueReferenceSummary,
   LandingBoardPage,
+  LandingCited,
   LandingDocumentPage,
   LandingInboxOpenedReads,
   LandingInboxPage,
@@ -573,6 +579,58 @@ export const referencesQuery = (reference: string | undefined) =>
     queryFn: () => api.getReferences(reference ?? ""),
   });
 
+/**
+ * Window focus fetches a summary or block read again only while it is in error, so a read that
+ * failed (a 503 past its retries) recovers on the open page while a healthy one stays quiet. It
+ * is fetched even over the data it holds, which an event's refetch that failed leaves fresh by
+ * age (`staleTime: Infinity`).
+ */
+export const refetchFailedOnFocus = (query: {
+  readonly state: { readonly status: QueryStatus };
+}) => (query.state.status === "error" ? "always" : false);
+
+/** What a reference to an issue, or to one of its documents, shows: the issue's title and status
+ *  and each document's name, kind, latest version and whether it is the spec
+ *  (`GET /issues/{key}/summary`). Fetched again only by an event that can change it, or on focus
+ *  after it failed. A landing seeds it for each issue its page's texts cite (`seedCited`). */
+export const issueSummaryQuery = (key: string | undefined) =>
+  queryOptions({
+    queryKey: ["issue-summary", key],
+    queryFn: () => api.getIssueSummary(key ?? ""),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: refetchFailedOnFocus,
+  });
+
+/** What a reference to a project document shows: its name, kind and latest version
+ *  (`GET /projects/{key}/artifacts/{slug}/summary`). Fetched again only by an event that can
+ *  change it, or on focus after it failed. A landing seeds it for each project document its
+ *  page's texts cite (`seedCited`). */
+export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
+  queryOptions({
+    queryKey: ["doc-summary", project, slug],
+    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: refetchFailedOnFocus,
+  });
+
+/** One issue message and its replies, as the Conversation's landing, a reference, the hover card
+ *  and Dashboard's thread read it (`GET /issues/{key}/messages/{id}`). The issue page's landing
+ *  seeds it for each thread of the issue's messages, the entry that route answers for the
+ *  thread's root. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
+export const messageQuery = (key: string | undefined, id: string | undefined) =>
+  queryOptions({
+    queryKey: ["issue-message", key, id],
+    queryFn: () => api.getMessage(key ?? "", id ?? ""),
+  });
+
+/** One comment with its replies (`GET /comments/{id}`), which a reference and Dashboard's thread
+ *  read it by; the issue page's landing seeds it for each unread comment thread of the issue. */
+export const commentQuery = (id: string | undefined) =>
+  queryOptions({
+    queryKey: ["comment", id],
+    queryFn: () => api.getComment(id ?? ""),
+  });
+
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
  *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
  *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined
@@ -610,12 +668,97 @@ export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
 
+/** The runes a names read cuts the name of an issue or a document to (`excerptRunes` in
+ *  `packages/envoy/internal/dispatch/refs/heads.go`, which cuts nothing shorter): a summary's
+ *  title or name within it is the name the read answers for that issue or document, and one past
+ *  it is read from the server, which cuts it where no reference crosses the cut. */
+const NAME_EXCERPT_RUNES = 240;
+
+/** What the cache holds under `queryKey`, unless an event has marked it for a read again
+ *  (`refreshQueries`): a held answer a refresh reached is no answer of now. */
+function heldData<T>(client: QueryClient, queryKey: QueryKey): T | undefined {
+  const state = client.getQueryState<T>(queryKey);
+  return state === undefined || state.isInvalidated ? undefined : state.data;
+}
+
+/** The one member a summary names `address` by, where its name is within the read's cut
+ *  (`NAME_EXCERPT_RUNES`): what `GET /api/v1/reference-targets` answers for an issue - its title
+ *  and its status - and for an issue's spec or document and a project document - its name. */
+function summaryMember(
+  address: string,
+  kind: "artifact" | "issue",
+  name: string,
+  status?: string
+): readonly ReferenceTarget[] | undefined {
+  if ([...name].length > NAME_EXCERPT_RUNES) return undefined;
+  return [{ gone: false, kind, name, ref: address, ...(status === undefined ? {} : { status }) }];
+}
+
+/**
+ * What the cache holds that a names read takes for `address` in place of asking for it, whatever
+ * part of a landing seeded it: its member first, then, where it is that address's own `cites`
+ * read, a member for each address that member's words cite. Undefined where the cache holds none,
+ * or holds one an event has marked for a read again (`heldData`). `own` is the key of the read
+ * asking, which takes no answer of its own as held.
+ *
+ * - **That address's own `cites` read**: what `GET /api/v1/reference-targets?ref=<address>&cites=1`
+ *   answers, which the issue page's landing seeds for what its outline and Dashboard name
+ *   (`page.issue.reference_targets`). A read of one address without `cites` is no seed of a
+ *   landing's, and stands for nothing here: a page reads such a set on its own (`useIssueTree`'s
+ *   one more read), and its answer of a moment ago is no answer for the read that comes to name
+ *   the address in its stead.
+ * - **A summary**: an issue's (`issueSummaryQuery`) for the issue, its spec or one of its
+ *   documents named whole, and a project document's (`documentSummaryQuery`), which a landing
+ *   seeds for what its page's texts cite (`page.<page>.cited`): the member that read answers for
+ *   them is the summary's title and status, or the document's name (`summaryMember`).
+ */
+function heldReferenceTargets(
+  client: QueryClient,
+  address: string,
+  own: string
+): readonly ReferenceTarget[] | undefined {
+  const { queryKey } = referenceTargetsQuery([address], { cites: true });
+  if (hashKey(queryKey) !== own) {
+    const answer = heldData<ReferenceTargetsAnswer>(client, queryKey);
+    if (answer?.targets[0]?.ref === address) return answer.targets;
+  }
+  const route = parseNodeReference(address);
+  if (route === undefined || ("block" in route && route.block !== undefined)) return undefined;
+  if (route.kind === "issue" || route.kind === "spec" || route.kind === "artifact") {
+    if (route.kind === "artifact" && route.version !== undefined) return undefined;
+    const summary = heldData<IssueReferenceSummary>(client, issueSummaryQuery(route.key).queryKey);
+    if (summary === undefined) return undefined;
+    if (route.kind === "issue")
+      return summaryMember(address, "issue", summary.title, summary.status);
+    const document = (summary.documents ?? []).find((candidate) =>
+      route.kind === "spec" ? candidate.primary : candidate.slug === route.slug
+    );
+    return document === undefined ? undefined : summaryMember(address, "artifact", document.name);
+  }
+  if (route.kind === "document" && route.item === undefined && route.version === undefined) {
+    const summary = heldData<DocumentReferenceSummary>(
+      client,
+      documentSummaryQuery(route.project, route.slug).queryKey
+    );
+    return summary === undefined ? undefined : summaryMember(address, "artifact", summary.name);
+  }
+  return undefined;
+}
+
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
  *  page that names many references reads their names with this query, in as few requests as
  *  both bounds of one request allow. The key holds the references themselves, sorted, so two
  *  surfaces naming the same set share one answer and a set that grows by one is a read of its
  *  own rather than a stale hit. An empty set is never read: `enabled` is off, because a read of
  *  nothing still costs a request.
+ *
+ *  It is the page's one name lookup: an address whose answer the cache already holds - its own
+ *  names read, or the summary a landing seeded for it (`heldReferenceTargets`) - is answered from
+ *  there, and only the rest are asked for, so a page whose landing carried every name it draws
+ *  sends no names read at all (dispatch://INFRA-6276/comment/795ed313-9730-4cb7-a957-16902b433d96,
+ *  condition 2). The cache is read once the task that started the read is over: an event's
+ *  refresh marks every read it reaches in one pass before any of them reads again
+ *  (`refreshQueries`), so an answer the same event reaches is never taken as held.
  *
  *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every
  *  address named in exactly one of them, so a page naming more references than one request
@@ -631,7 +774,9 @@ export interface ReferenceTargetsAnswer {
  *  with `"cites"` after it, since its answer holds more, so it shares no answer with a read of
  *  the same set that does not ask. The event feed's rules read the set at the key's second place
  *  either way, and the members of a `cites` read's answer too, since no key holds the addresses
- *  of the members it adds (`api/event-refresh.ts`).
+ *  of the members it adds (`api/event-refresh.ts`). The answer holds the member of each address
+ *  in the set's order, then each cited member whose address the set does not name, once, as the
+ *  server answers one request.
  */
 export const referenceTargetsQuery = (
   refs: readonly string[],
@@ -641,13 +786,43 @@ export const referenceTargetsQuery = (
   return queryOptions({
     enabled: named.length > 0,
     queryKey: cites ? ["reference-targets", named, "cites"] : ["reference-targets", named],
-    queryFn: async (): Promise<ReferenceTargetsAnswer> => {
+    queryFn: async ({ client, queryKey }): Promise<ReferenceTargetsAnswer> => {
+      await Promise.resolve();
+      const own = hashKey(queryKey);
+      const held = new Map<string, readonly ReferenceTarget[]>();
+      for (const ref of named) {
+        const targets = heldReferenceTargets(client, ref, own);
+        if (targets !== undefined) held.set(ref, targets);
+      }
+      const batches = referenceTargetBatches(named.filter((ref) => !held.has(ref)));
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) =>
+        batches.map((batch) =>
           cites ? api.getReferenceTargets(batch, { cites }) : api.getReferenceTargets(batch)
         )
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      const members = new Map<string, ReferenceTarget>();
+      const cited: ReferenceTarget[] = [];
+      batches.forEach((batch, index) => {
+        const targets = answers[index]?.targets ?? [];
+        batch.forEach((ref, at) => {
+          const member = targets[at];
+          if (member !== undefined) members.set(ref, member);
+        });
+        cited.push(...targets.slice(batch.length));
+      });
+      for (const [ref, targets] of held) {
+        const [member, ...citedByIt] = targets;
+        if (member !== undefined) members.set(ref, member);
+        if (cites) cited.push(...citedByIt);
+      }
+      const answered = named.flatMap((ref) => members.get(ref) ?? []);
+      const seen = new Set(named);
+      for (const member of cited) {
+        if (seen.has(member.ref)) continue;
+        seen.add(member.ref);
+        answered.push(member);
+      }
+      return { targets: answered };
     },
   });
 };
@@ -1364,9 +1539,29 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   }
   // The issue's message threads (`issueMessagesQuery`). The outline holds its one batched read of
   // the names its nodes cite until this list has answered (`useIssueTree`), so seeded, that read
-  // goes out with the page's first reads.
+  // goes out with the page's first reads. Each thread is also what its own route answers for its
+  // root (`messageQuery`), both through the server's one loader of a thread
+  // (`hydrateMessageThreads`), which Dashboard reads a message thread it lists by.
   if (page.messages !== null) {
     client.setQueryData(issueMessagesQuery(key).queryKey, page.messages);
+    for (const thread of page.messages) {
+      client.setQueryData(messageQuery(key, thread.message.id).queryKey, thread);
+    }
+  }
+  // The ask and comment threads of the reader's unread ones, each read through its own route
+  // (`askThreadQuery`, `commentQuery`), which Dashboard draws each thread it lists from.
+  for (const read of page.thread_reads?.asks ?? []) {
+    client.setQueryData(askThreadQuery(read.ask.id).queryKey, read);
+  }
+  for (const read of page.thread_reads?.comments ?? []) {
+    client.setQueryData(commentQuery(read.comment.id).queryKey, read);
+  }
+  seedCited(client, page.cited ?? null);
+  // What each address the new page's outline and Dashboard name answers in its own `cites` names
+  // read, which their batched reads take in place of asking for it (`heldReferenceTargets`).
+  for (const { ref, targets } of page.reference_targets ?? []) {
+    if (targets === null) continue;
+    client.setQueryData(referenceTargetsQuery([ref], { cites: true }).queryKey, { targets });
   }
   // The issue's asks in every state, without their threads: the server answers this part as
   // `GET /api/v1/issues/{key}/asks?state=all` with no `thread=1`, which is exactly what the
@@ -1498,6 +1693,7 @@ function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
   }
   const opened = page.opened_reads ?? null;
   if (opened !== null) seedInboxOpenedReads(client, opened);
+  seedCited(client, page.cited ?? null);
 }
 
 /**
@@ -1588,6 +1784,23 @@ function seedDocumentPage(
   if (page.references !== null) {
     const reference = buildDispatchReference(documentRoute(artifact));
     client.setQueryData(referencesQuery(reference).queryKey, page.references);
+  }
+  seedCited(client, page.cited ?? null);
+}
+
+/** The summaries of what a page's texts cite (`page.<page>.cited`), each under the key its own
+ *  route is read by: an issue's under the key its citation writes (`issueSummaryQuery`), which a
+ *  reference to the issue, its spec or one of its documents reads, and a project document's under
+ *  the project and slug its citation writes (`documentSummaryQuery`). A drawn reference and the
+ *  page's names reads (`heldReferenceTargets`) take each from here and send no read of their own.
+ *  A Dispatch from before this part leaves it out, which reads here as null. */
+function seedCited(client: QueryClient, cited: LandingCited | null): void {
+  if (cited === null) return;
+  for (const { key, summary } of cited.issues ?? []) {
+    client.setQueryData(issueSummaryQuery(key).queryKey, summary);
+  }
+  for (const { project, slug, summary } of cited.documents ?? []) {
+    client.setQueryData(documentSummaryQuery(project, slug).queryKey, summary);
   }
 }
 

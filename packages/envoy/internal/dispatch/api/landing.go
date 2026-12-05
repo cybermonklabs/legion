@@ -309,6 +309,23 @@ type landingIssuePage struct {
 	// issue without its body, newest first, which the Conversation draws a card of each from. It
 	// is null for every other tab.
 	Handoffs []model.HandoffSummary `json:"handoffs"`
+	// ThreadReads is each of Threads' ask and comment threads read through its own route, GET
+	// /api/v1/asks/{id} and GET /api/v1/comments/{id} (landingThreadReads), the newest
+	// landingThreadReadsMax of them: the new issue page's Dashboard draws each thread it lists from
+	// its own route's read, so with these in the landing it sends none. A message thread's read is
+	// the entry of Messages its root names. Left out where Threads is null.
+	ThreadReads *landingThreadReads `json:"thread_reads,omitzero"`
+	// Cited is the summaries of the issue page's own issue and of what its texts cite
+	// (landingCited): the comments, messages, asks and their threads, the threads its Dashboard
+	// reads, the decisions and their changes, the checks and their results, and the text of its
+	// spec and of its tab's document. Left out where those citations could not be read.
+	Cited *landingCited `json:"cited,omitzero"`
+	// ReferenceTargets is what GET /api/v1/reference-targets?ref=<address>&cites=1 answers for
+	// each address the new issue page's outline and Dashboard name in their batched names reads of
+	// what this page holds (landingTreeAddresses), at most landingReferenceTargetsMax of them, so
+	// those reads send no request for an address carried here. Left out where it names no address
+	// or its read failed.
+	ReferenceTargets []landingReferenceTargets `json:"reference_targets,omitzero"`
 }
 
 // landingDecisionChanges is the comments of the issue's decisions document, as the decisions
@@ -382,6 +399,10 @@ type landingInboxPage struct {
 	// web/src/features/inbox/ReadingPane.tsx), reads this part does not carry, so the page reads
 	// them for itself.
 	OpenedReads *landingInboxOpenedReads `json:"opened_reads"`
+	// Cited is the summaries of what the Inbox's texts cite (landingCited): the asks of the
+	// shell's inbox and their threads, the rows of its threads, and what OpenedReads carries.
+	// Left out where those citations could not be read.
+	Cited *landingCited `json:"cited,omitzero"`
 }
 
 // landingInboxOpenedReads is what the Inbox's reading column reads of the row it opens as it draws
@@ -460,6 +481,10 @@ type landingDocumentPage struct {
 	// since: the Referenced by panel's read, at the address the page writes for the document
 	// (artifactReference).
 	References *graphReferencesRead `json:"references"`
+	// Cited is the summaries of what the page's texts cite (landingCited): its text, its asks,
+	// its comments and the excerpts of its Referenced by rows. Left out for a slug that is no
+	// document, and where those citations could not be read.
+	Cited *landingCited `json:"cited,omitzero"`
 }
 
 // landingRequest is one landing as its query asks for it: the page, the parameters that page
@@ -769,9 +794,19 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	}
 	switch read.page {
 	case landingPageIssue:
-		answer.Page.Issue = s.landingIssuePage(parts, caller, issue, read.key, read.tab, kept, trees)
-		answer.Page.Issue.Subscribers = services.issueSubscribers.wait()
-		answer.Page.Issue.Results = services.issueResults.wait()
+		page := s.landingIssuePage(parts, caller, issue, read.key, read.tab, kept, trees)
+		answer.Page.Issue = page
+		page.Results = services.issueResults.wait()
+		// What the page's texts cite and what its outline and Dashboard name, read once every
+		// part holding those texts and addresses has answered, the results' among them
+		// (landing_names.go), beside the subscribers, which the listener answers.
+		citations := s.newLandingCitations()
+		citations.issuePage(read.key, page)
+		cited := s.startLandingCited(parts, "issue", citations)
+		targets := s.startLandingReferenceTargets(parts, caller, s.landingTreeAddresses(read.key, page, citations), trees)
+		page.Subscribers = services.issueSubscribers.wait()
+		page.Cited = cited.wait()
+		page.ReferenceTargets = targets.wait()
 	case landingPageBoard:
 		answer.Page.Board = s.landingBoardPage(parts, caller, read.project, trees)
 	case landingPageInbox:
@@ -1207,6 +1242,8 @@ func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Acto
 	page.OpenAsks = openAsks.wait()
 	page.Messages = messages.wait()
 	page.Threads = threads.wait()
+	// Each unread thread Dashboard reads by its own route, once the rows that name them are in.
+	threadReads := s.startLandingThreadReads(parts, caller, page.Threads, trees)
 	if page.Issue != nil {
 		page.Coverage = coverage.wait()
 		page.ArchitectureSources = sources.wait()
@@ -1216,6 +1253,7 @@ func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Acto
 		page.DecisionChanges = decisionChanges.wait(reader)
 	}
 	reader.resolve()
+	page.ThreadReads = threadReads.wait()
 	return page
 }
 
@@ -1324,11 +1362,7 @@ type landingDocumentBlocksPart struct {
 func (s *server) startLandingIssueDocumentBlocks(parts *landingDatabaseParts, issue *issueDetail, tabDocument string) []landingDocumentBlocksPart {
 	var started []landingDocumentBlocksPart
 	read := []string{issue.PrimaryArtifactID, tabDocument}
-	for _, role := range []struct{ name, id string }{
-		{"plan", issue.PlanArtifactID},
-		{"verification", issue.VerificationArtifactID},
-		{"decisions", issue.DecisionsArtifactID},
-	} {
+	for _, role := range landingRoleDocuments(issue) {
 		if role.id == "" || slices.Contains(read, role.id) {
 			continue
 		}
@@ -1348,6 +1382,25 @@ func (s *server) startLandingIssueDocumentBlocks(parts *landingDatabaseParts, is
 		})
 	}
 	return started
+}
+
+// landingRole is one of the parts a document of the issue plays, by the name a warning about its
+// blocks' read names it by, and the id of the document the issue names in it ("" for none).
+type landingRole struct{ name, id string }
+
+// landingRoleDocuments is the issue's plan, Verification and decisions documents, in that order,
+// as the issue names them in plan_artifact_id, verification_artifact_id and decisions_artifact_id,
+// which is how the dashboard picks them (roleDocument in web/src/api/issue-cache.ts): the one rule
+// the issue page's role documents' blocks (startLandingIssueDocumentBlocks) and the outline's
+// addresses (landingTreeAddresses) both read, beside the issue's spec, so the server keeps one
+// rule for the documents the new issue page's outline draws (treeDocumentIds in
+// web/src/features/issue-page/useIssueTree.ts).
+func landingRoleDocuments(issue *issueDetail) []landingRole {
+	return []landingRole{
+		{"plan", issue.PlanArtifactID},
+		{"verification", issue.VerificationArtifactID},
+		{"decisions", issue.DecisionsArtifactID},
+	}
 }
 
 // landingDocumentBlocksOf answers the role documents' blocks once each read of started has
@@ -1472,13 +1525,16 @@ func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller mo
 // row, in the form and with the trees the request asked for (kept and trees, getLanding).
 func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Actor, inbox *landingDatabasePart[[]inboxAsk], started landingInboxThreads, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
 	page := &landingInboxPage{Threads: started.threads.wait(), Dismissed: started.dismissed.wait()}
-	if !narrowing.column {
-		return page
+	if narrowing.column {
+		if opened := s.landingInboxOpened(caller.ID, inbox.wait(), page.Threads, page.Dismissed, narrowing); opened.id != "" {
+			page.Opened = &opened.id
+			page.OpenedReads = s.landingInboxOpenedReads(parts, caller, opened, kept, trees)
+		}
 	}
-	if opened := s.landingInboxOpened(caller.ID, inbox.wait(), page.Threads, page.Dismissed, narrowing); opened.id != "" {
-		page.Opened = &opened.id
-		page.OpenedReads = s.landingInboxOpenedReads(parts, caller, opened, kept, trees)
-	}
+	// What the Inbox's texts cite, once every part holding them has answered (landingCited).
+	citations := s.newLandingCitations()
+	citations.inboxPage(inbox.wait(), page)
+	page.Cited = s.startLandingCited(parts, "inbox", citations).wait()
 	return page
 }
 
@@ -1776,6 +1832,12 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.A
 	page.Comments = shapedComments(comments.wait(), reader)
 	reader.resolve()
 	page.References = references.wait()
+	// What the page's texts cite, read once every part holding them has answered (landingCited),
+	// beside the subscribers, which the listener answers.
+	citations := s.newLandingCitations()
+	citations.documentPage(page)
+	cited := s.startLandingCited(parts, "document", citations)
 	page.Subscribers = subscribers.wait()
+	page.Cited = cited.wait()
 	return page
 }
