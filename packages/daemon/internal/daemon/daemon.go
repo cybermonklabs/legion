@@ -2350,6 +2350,16 @@ type supervision struct {
 	// runs on a launching machine's goroutine beside the sweep.
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
+	// owedStopsLoggedMu guards owedStopsLogged: by claim, the project pauses whose stop of that
+	// claim the claim's machine owes the store (supervise.Machine.OwedPauseStops) and which a read of
+	// the pause's holds has counted as a hold of the issue's pod and logged why its round waits
+	// (owedStopHolds), so each such stop is logged once, at the first read that counts it. A pause
+	// goes from it at the first read of the claim's machine that finds the stop no longer owed, and
+	// a claim with none goes. Nothing of it is in the store: a restart forgets it with the machines'
+	// owed writes. A mutex of its own, because the reads come from the sweep, the controller's
+	// request and the launches' hook, each on a goroutine of its own.
+	owedStopsLoggedMu sync.Mutex
+	owedStopsLogged   map[claim.Token][]int64
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the
 	// sessions it re-adopts without waiting for them to report again.
 	reportStore capabilityReportStore

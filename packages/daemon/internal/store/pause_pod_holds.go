@@ -77,6 +77,19 @@ type PausePodHold struct {
 	// (internal/daemon's heldUntil), and replaces the pod only over a read of every head of its
 	// disk that found it clean (internal/daemon's podHolds.unused).
 	UnusedSince time.Time
+	// Unrecorded is whether the hold is no row of project_pause_pod_holds but a project pause's
+	// stop of a role of the issue whose record the store has not taken, which the claim's machine
+	// owes it (supervise.ClaimView.OwedStops): internal/daemon's podPauseHolds adds one such hold,
+	// standing, for each stop a claim of the issue owes while a pause of the project is in force,
+	// whichever pause the stop was for, with the stop's pause, the project, the issue, and the
+	// stop's moment as HeldAt, or the read's moment for a stop that names none (R6 of
+	// dispatch://INFRA-6576). The store never fills it, and never reads or writes such a hold: its
+	// ID is zero, and so is each field only the store's reads fill (UnusedSince, LetOut, Owed and
+	// the rest), so the daemon reads it as a hold that stands and keeps the pod (internal/daemon's
+	// podHolds.held). It stands in for the store's own hold only until the machine's repair of the
+	// stop lands, which opens that hold where the pause is still in force (projectPause.stopTx in
+	// internal/daemon).
+	Unrecorded bool
 	// Project is the pause's project, the Dispatch key.
 	Project string
 	Issue   string
