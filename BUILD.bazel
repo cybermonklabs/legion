@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
@@ -48,13 +49,44 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
-# them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's
-# lock-inputs case holds this list to the root manifest.
+# The root manifest's fields that bun install and Bun's module resolution read
+# (bazel/bun/defs.bzl), with those of @legion/test-fixtures, which it links: every Bun target with
+# the install holds them through //:bun_install_inputs, since each runs on the root's node_modules.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/test-fixtures:package_fields"],
+)
+
+# What decides the install a Bun target runs on, as far as the target reads it: the lock, the root
+# manifest's install and resolution fields, the patches, the file: tarball the proof editor's
+# manifest installs, and the Bun version. Every Bun target with the install holds them, so a change
+# to one reaches each of them; the macros add the package_fields of the target's own workspace,
+# whose closure holds the fields of each workspace it links (bazel/bun/defs.bzl). The whole
+# manifests are no input of a Bun target but its own workspace's: bazel/bun/repositories.bzl reads
+# them, and a change to a field neither the install nor the resolution reads changes no target's
+# inputs. .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds them.
 filegroup(
     name = "bun_install_inputs",
+    srcs = [
+        ".bun-version",
+        "bun.lock",
+        ":package_fields",
+        "//packages/proof-editor:sdk_tarballs",
+        "//patches:tree",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# What a `bun install --frozen-lockfile` of the whole workspace reads where it runs outside Bazel:
+# the lock, the root manifest and each workspace manifest it lists, whole, since such an install
+# reads their other fields too (the root's postinstall among them), each file: tarball a manifest
+# installs, the patches, and the Bun version. A CI job's install step, an image build's install
+# stage, the browser legs and the docs site's build on the job's install, and the two-build
+# script's install of a commit's tree read them: the targets that stand for those hold this, so a
+# change to any of them reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's lock-inputs
+# case holds this list to the root manifest.
+filegroup(
+    name = "bun_frozen_install_inputs",
     srcs = [
         ".bun-version",
         "bun.lock",
@@ -73,6 +105,31 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//scripts:package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The package_fields of every workspace: what a Bun target holds whose command runs `bun pm pack`
+# under the root manifest (a plugin's pack), since the pack loads each workspace the root manifest
+# lists and refuses one whose manifest is missing ("Workspace not found").
+filegroup(
+    name = "bun_workspace_fields",
+    srcs = [
+        ":package_fields",
+        "//docs/site:package_fields",
+        "//packages/cipher-client:package_fields",
+        "//packages/claude-envoy:package_fields",
+        "//packages/contracts:package_fields",
+        "//packages/dispatch:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:package_fields",
+        "//packages/pi-envoy:package_fields",
+        "//packages/pi-legion:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/proof-editor:package_fields",
+        "//packages/test-fixtures:package_fields",
+        "//scripts:package_fields",
     ],
     visibility = ["//visibility:public"],
 )
@@ -286,6 +343,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps install_fields.json, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -32,7 +32,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+deps_fields=$2
 directory=$3
 shift 3
 junit=false
@@ -55,12 +55,23 @@ done
 shift
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$deps_fields" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
   cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  # A workspace manifest the target holds only through its install and resolution fields
+  # (bun_manifest_fields of bazel/bun/defs.bzl: package_fields.json beside the package.json it is
+  # written from) takes that manifest's place, where bun install's links and Bun's resolution read
+  # it. Where the target holds the manifest whole (its own workspace's), the whole one stays.
+  while IFS= read -r -d '' fields; do
+    if [ -e "${fields%/*}/package.json" ]; then
+      rm -f -- "$fields"
+    else
+      mv -- "$fields" "${fields%/*}/package.json"
+    fi
+  done < <(find "$ws" -name package_fields.json -type f -print0)
 fi
 
 if [ "$git_index" = true ]; then
@@ -78,8 +89,8 @@ fi
 # the store (node_modules/.bun) reach the install through the one link below, and the links of
 # workspace packages land on the copy, which holds a workspace's files only where the target
 # declares them.
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
+if [ "$deps_fields" != - ]; then
+  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_fields")")
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {

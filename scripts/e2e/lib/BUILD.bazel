@@ -26,6 +26,9 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        # The manifest whose test:e2e-lib script the target runs, whole: `bun run` reads its
+        # scripts, which no field file holds.
+        "//:package.json",
         "//:go_work",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",

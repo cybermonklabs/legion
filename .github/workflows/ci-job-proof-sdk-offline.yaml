@@ -59,10 +59,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
       # The job's work is its steps, and its one unit's target is the step files' own, which holds
-      # the install's inputs (//:bun_install_inputs, which the two installs below read) beside the
-      # proxy and the actions, so a change to bun.lock, a manifest or the proof editor's tarball
-      # reaches it and ci.yaml's first job starts this job. No step runs that target: it checks
-      # only that the step files parse, which the steps prove by running.
+      # the install's inputs (//:bun_frozen_install_inputs, the lock and every manifest whole, which
+      # the two installs below read) beside the proxy and the actions, so a change to bun.lock, a
+      # manifest or the proof editor's tarball reaches it and ci.yaml's first job starts this job.
+      # No step runs that target: it checks only that the step files parse, which the steps prove
+      # by running.
       BAZEL_UNIT: proof-sdk-offline/proof-sdk-offline
       BAZEL_TARGETS: //.github/ci/jobs:proof-sdk-offline_steps
     steps:

@@ -4,7 +4,9 @@ bun_toolchain: the Bun binary for the host, of the version .bun-version pins, he
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
 bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
   --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
-  file: tarball a manifest installs, and patches/.
+  file: tarball a manifest installs, and patches/. It exports install_fields.json, the root
+  manifest's install and resolution fields (_MANIFEST_FIELDS), by which the runner finds the
+  install: a change to another field re-runs the install and changes no Bun target's inputs.
 """
 
 # rctx.os.arch spells a machine as the JVM does; Bun's assets and the rows of
@@ -118,6 +120,30 @@ def _copy(rctx, root, path):
     """Copies a file of the workspace into the repository, byte for byte, and watches it."""
     rctx.file(path, rctx.read(root.get_child(path)), executable = False, legacy_utf8 = False)
 
+# The fields of a manifest that bun install and Bun's module resolution read, in the order
+# install_fields.json holds them. tools/bazelci/cmd/bun-manifest-fields writes each workspace's
+# package_fields.json from the same list, and its test holds the two lists equal.
+_MANIFEST_FIELDS = [
+    "name",
+    "version",
+    "workspaces",
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+    "overrides",
+    "resolutions",
+    "patchedDependencies",
+    "trustedDependencies",
+    "type",
+    "main",
+    "module",
+    "types",
+    "exports",
+    "imports",
+    "bin",
+]
+
 def _bun_install_impl(rctx):
     root = rctx.workspace_root
     manifest = json.decode(rctx.read(rctx.attr.package_json))
@@ -156,10 +182,15 @@ def _bun_install_impl(rctx):
     rctx.delete(cache)
     rctx.delete(home)
 
-    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's package.json,
-    # and each workspace's own node_modules under the directories this file lists.
+    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's
+    # install_fields.json, and each workspace's own node_modules under the directories
+    # workspaces.txt lists. install_fields.json is the one file of this repository a Bun target
+    # holds: the root manifest's fields that the install and the resolution read, so a change to
+    # another field (scripts, a note) re-runs this rule and changes no target's inputs.
+    fields = {field: manifest[field] for field in _MANIFEST_FIELDS if field in manifest}
+    rctx.file("install_fields.json", json.encode_indent(fields, indent = "  ") + "\n")
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json"], visibility = ["//visibility:public"])
+    rctx.file("BUILD.bazel", """exports_files(["install_fields.json"], visibility = ["//visibility:public"])
 """)
 
 def _normalize(path):

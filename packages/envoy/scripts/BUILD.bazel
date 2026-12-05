@@ -306,9 +306,9 @@ go_srcs(
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
 # (scripts/e2e-local.test.sh). Its last case starts a whole run of the driver, which builds the
-# listener and the NATS server with the host go, imports nats from the checkout's node_modules with
-# bun -e and claims packages/envoy/out/e2e: it runs in the checkout, outside the sandbox, and holds
-# what the driver builds and reads.
+# listener and the NATS server with the host go, imports nats with bun -e from the checkout's
+# scripts workspace (scripts/package.json) and claims packages/envoy/out/e2e: it runs in the
+# checkout, outside the sandbox, and holds what the driver builds and reads.
 harness_test(
     name = "e2e_local_test",
     timeout = "long",
@@ -317,7 +317,7 @@ harness_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",

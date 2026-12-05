@@ -972,10 +972,10 @@ job_steps_test(
 )
 
 # plugin-pack: .github/workflows/ci-job-plugin-pack.yaml. Its install step (bun install
-# --frozen-lockfile) reads //:bun_install_inputs, of which its unit's test target holds only some
-# (the lock, the root manifest, the patches and the trees of the workspaces it packs): this one
-# holds all of them, so a change to the manifest of any workspace, the proof editor's tarball or
-# the Bun version runs the job.
+# --frozen-lockfile) reads //:bun_frozen_install_inputs, of which its unit's test target holds only
+# some (the lock, the manifests' install and resolution fields, the patches and the trees of the
+# workspaces it packs): this one holds all of them, so a change to the manifest of any workspace,
+# the proof editor's tarball or the Bun version runs the job.
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
@@ -984,7 +984,7 @@ job_steps_test(
         ":action_install_omp",
         ":action_setup_bazel",
         ":action_setup_bun",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1001,16 +1001,16 @@ job_steps_test(
 )
 
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
-# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts over
-# the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the job
-# holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
+# //:bun_frozen_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts
+# over the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the
+# job holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
 # the postinstall inputs runs the job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
         ":action_ci_ok_report",
         ":action_setup_bun",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
         "//packages/contracts:api_documents",
     ],
@@ -1028,7 +1028,8 @@ job_steps_test(
 )
 
 # step-models-chain: .github/workflows/ci-job-plugin-pack.yaml. Its install step reads
-# //:bun_install_inputs, as plugin-pack's does, and this target holds them for the same reason.
+# //:bun_frozen_install_inputs, as plugin-pack's does, and this target holds them for the same
+# reason.
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
@@ -1041,7 +1042,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
     ],
@@ -1250,7 +1251,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
@@ -1278,7 +1279,7 @@ job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
         ":dispatch_two_builds_same_go_srcs",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//:go_work",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",

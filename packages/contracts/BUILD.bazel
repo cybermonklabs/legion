@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
 # outputs and the Go side's tables, each read by relative path.
@@ -158,8 +158,8 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
-# exports map names them, and its bunfig.toml and tsconfig.json.
+# The sources a package that imports @legion/contracts reads: its modules, its manifest's install
+# and resolution fields, whose exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -167,10 +167,17 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "bunfig.toml",
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspace it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/test-fixtures:package_fields"],
 )
 
 # What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
@@ -193,7 +200,7 @@ filegroup(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

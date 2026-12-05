@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test")
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -35,7 +35,14 @@ bun_script_test(
     directory = "packages/envoy",
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspace it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/proof-editor:package_fields"],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

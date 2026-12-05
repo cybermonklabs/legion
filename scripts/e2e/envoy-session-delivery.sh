@@ -1153,7 +1153,8 @@ console.log("published");
 # g's agent subject and publish_rest's role subjects share. The envelope carries the marker the
 # caller has just taken as its source event id, so the counting finds the event in a transcript,
 # and every value goes in through jq. It prints what the publisher said, a failure included: the
-# caller records that answer beside the marker.
+# caller records that answer beside the marker. The publisher, and the reader of stored_comments
+# below, import nats from the scripts workspace (scripts/package.json), so they run in scripts/.
 core_publish() {
   local topic=$1 summary=$2 id envelope
   id=$(new_uuid)
@@ -1161,7 +1162,7 @@ core_publish() {
     --argjson at "$(date +%s%3N)" --arg summary "$summary" \
     '{event_id: $id, source: "agent", source_event_id: $src, topic: $topic,
       dedupe_key: ("envoy-session-delivery-" + $id), issued_at: $at, payload_summary: $summary, trace_id: $id}')
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="$topic" LIVE_ENVELOPE="$envelope" -- bun -e "$core_publish_js") 2>&1 || true
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
@@ -1184,7 +1185,7 @@ await nc.close();
 # The stream holds the comments on the subject Dispatch publishes them on, which is the old form
 # whatever form the sessions follow (--issue-topic-form) until Dispatch's producers move.
 stored_comments() {
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="notifications.dispatch.issue.${followed_issue}.>" -- bun -e "$stored_js") 2>>"$work/logs/stored-comments.log"
 }
 

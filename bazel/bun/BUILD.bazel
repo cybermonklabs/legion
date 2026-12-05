@@ -3,6 +3,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The test of tools/bazelci/cmd/bun-manifest-fields holds bun_install's _MANIFEST_FIELDS equal to
+# the fields that command writes.
+exports_files(
+    ["repositories.bzl"],
+    visibility = ["//tools/bazelci/cmd/bun-manifest-fields:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

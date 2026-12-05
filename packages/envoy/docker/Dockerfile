@@ -43,14 +43,16 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
+# more: packages/dispatch, packages/contracts, packages/proof-editor, and the scripts workspace,
 # which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# packages/dispatch/web/vite.config.ts): zod and the two spdx packages. Every manifest is still
+# copied above: the lockfile resolves against all of them. Each pattern begins with ./ because Bun
+# reads a pattern without one as a package name, and the four packages are named
+# @sjawhar/dispatch, @legion/contracts, @legion/proof-editor and @legion/scripts. Remove
+# `--filter './scripts'` and `bun run build:web` below fails with `Cannot find package
+# 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -60,7 +62,7 @@ COPY docs/site/package.json docs/site/package.json
 # the image never ships, which packages/proof-editor reaches through proof-sdk and nothing
 # copies out of this stage.
 RUN bun install --frozen-lockfile --ignore-scripts \
-    --filter './' \
+    --filter './scripts' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
     --filter './packages/proof-editor'

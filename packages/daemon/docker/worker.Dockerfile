@@ -378,6 +378,10 @@ COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+# The scripts workspace, whose packages (zod and the two spdx packages)
+# scripts/third-party-notices.ts imports when the plugin stage's prepacks write the notices: the
+# install below installs it with the rest, into scripts/node_modules.
+COPY scripts/package.json scripts/package.json
 # --ignore-scripts skips the lifecycle script of every package installed here, so the install
 # fetches what bun.lock pins and nothing else. better-sqlite3 is the reason for it:
 # packages/proof-editor reaches that package through proof-sdk, and under Bun its install script

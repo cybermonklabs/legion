@@ -62,8 +62,8 @@ name: CI job daemon-go
 # name. What is left here that names bun runs no pack: handoff_records_live_test.go's is behind
 # `//go:build e2e`, which no step here compiles. So this job's Bazel targets depend on no skill,
 # and only Stage 1's target holds the lockfile and the workspace manifests
-# (//:bun_install_inputs): a change to one skill runs the plugin-pack tests and no test of this
-# job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
+# (//:bun_frozen_install_inputs): a change to one skill runs the plugin-pack tests and no test of
+# this job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
 #
 # Each job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once

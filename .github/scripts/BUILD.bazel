@@ -482,7 +482,7 @@ harness_test(
     data = [
         "check-biome-tree.sh",
         "test-lib.sh",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
     ],
     tags = ["no-sandbox"],
 )

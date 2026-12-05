@@ -42,6 +42,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//tools/bazelci/cmd/bun-manifest-fields:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",

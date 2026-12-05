@@ -51,8 +51,8 @@ step_test(
         "//:.dockerignore",
         "//:.omp-pin",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
-        # workspace manifest the install stage copies.
-        "//:bun_install_inputs",
+        # workspace manifest the install stage copies, scripts/package.json among them.
+        "//:bun_frozen_install_inputs",
         "//:go.work",
         "//:go.work.sum",
         "//packages/cipher-client:tree",

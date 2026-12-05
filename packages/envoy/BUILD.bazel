@@ -517,8 +517,8 @@ step_test(
         ":tree",
         "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
-        "//:bun_install_inputs",
+        # workspace manifest the web stage copies, scripts/package.json among them.
+        "//:bun_frozen_install_inputs",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",

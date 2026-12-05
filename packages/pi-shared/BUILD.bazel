@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
 # (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
@@ -63,20 +63,31 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
-# tsconfig.json, and the workspace packages they import.
+# The sources a package that imports @legion/pi-shared reads: its modules, the manifest's install
+# and resolution fields and tsconfig.json, and the workspace packages they import.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
 )
 
 # The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
@@ -94,7 +105,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

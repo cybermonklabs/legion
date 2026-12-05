@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -9,13 +9,16 @@ _PACKAGE = glob(
 )
 
 # What the plugin's pack reads beside the package: the prepack script, which bundles envoy.ts and
-# the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
+# the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles; and every
+# workspace's fields, since `bun pm pack` loads each workspace the root manifest lists (the pack of
+# scripts/pack-check.sh, and that of scripts/e2e/lib/pack-plugin.sh, which the prepack test runs).
 _PACK_DATA = _PACKAGE + [
+    "//:bun_workspace_fields",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -160,10 +163,37 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The plugin's files with its manifest's install and resolution fields in place of the manifest,
+# for pi-legion's targets, which compile and import its extensions (extensions/legion.test.ts).
+filegroup(
+    name = "reads_pi_legion",
+    srcs = glob(
+        ["**"],
+        exclude = ["package.json"],
+    ) + [":package_fields"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole, and
+# pi-legion's suite packs this plugin with it (scripts/e2e/lib/pack-plugin.sh, from its rig).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

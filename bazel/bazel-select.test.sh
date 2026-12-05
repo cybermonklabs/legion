@@ -644,8 +644,8 @@ check "pi-shared runs its Bun test" "$(is "$(value pi_shared)" true)"
 echo "case: a unit's own step target (dispatch_two_builds_go_steps) is reached: the unit runs its tests, not the step target alone"
 # bazel-diff's answer for a bun.lock change (bazel/testdata/select/bun-lock.*) reaches
 # //.github/ci/jobs:dispatch_two_builds_go_steps, the step files of the dispatch-two-builds-go
-# unit, and not the unit's test: the step that runs the unit reads //:bun_install_inputs, so a
-# change there changes what that test runs on, and a reached step target runs its unit whole.
+# unit, and not the unit's test: the step that runs the unit reads //:bun_frozen_install_inputs,
+# so a change there changes what that test runs on, and a reached step target runs its unit whole.
 root=$(repo unit-steps)
 change "$root" bun.lock
 run_select "$root" merge_group "$MERGE_GROUP" bun-lock

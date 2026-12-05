@@ -448,7 +448,9 @@ start_session_standin() {
   local offers_file=$6
   local ready
   (
-    cd "$repo_root"
+    # nats comes from the scripts workspace's install (scripts/package.json), as for each bun -e
+    # of this driver that connects.
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_FRAMES_FILE="$frames_file" \
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
@@ -536,7 +538,7 @@ start_session_standin "$session_id" "$session_frames_file" "$session_cursor_file
 session_pid=$standin_pid
 
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
     import { connect, StringCodec } from "nats";
@@ -760,7 +762,7 @@ wait_for_acks_settled() {
     exit 1
   fi
   settled="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" bun -e '
       import { connect, StringCodec } from "nats";
 

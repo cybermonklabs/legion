@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -11,14 +11,16 @@ _PACKAGE = glob(
 # What the plugin's pack reads beside the package: the prepack script, which bundles legion.ts,
 # writes the notices and stages the skills; the daemon API contract the pack writes into the
 # manifest (scripts/daemon-contract.sh, over contracts' daemon-api fixtures); the sources it
-# bundles.
+# bundles; and every workspace's fields, since `bun pm pack` loads each workspace the root manifest
+# lists.
 _PACK_DATA = _PACKAGE + [
+    "//:bun_workspace_fields",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -34,13 +36,15 @@ _GUARD_DATA = [
 # What the typecheck and the suite compile beside the package: pi-envoy's extensions
 # (extensions/legion.test.ts imports them), the test
 # helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import, and
-# scripts/e2e/lib, whose script functions rig.test.ts imports.
+# scripts/e2e/lib, whose script functions rig.test.ts imports, with the scripts workspace's fields
+# they resolve their imports by.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
-    "//packages/pi-envoy:tree",
+    "//packages/pi-envoy:reads_pi_legion",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
+    "//scripts:package_fields",
     "//scripts/e2e/lib:all_files",
 ]
 
@@ -94,6 +98,9 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
+    # rig.sh packs pi-envoy as the release does (scripts/e2e/lib/pack-plugin.sh), and the pack
+    # reads that manifest whole: its scripts (the prepack), files and omp fields.
+    "//packages/pi-envoy:package.json",
 ]
 
 # The test script's first command (`bun run test:main`: every test file but
@@ -197,7 +204,19 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

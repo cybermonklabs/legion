@@ -20,6 +20,7 @@ on:
       - "packages/test-fixtures/package.json"
       - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"

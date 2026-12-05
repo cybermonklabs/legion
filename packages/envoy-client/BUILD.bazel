@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -250,8 +250,9 @@ bun_test(
     ]
 ]
 
-# The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
-# tsconfig.json and bunfig.toml, and the workspace packages they import.
+# The sources a package that imports @legion/envoy-client reads: its modules, the manifest's
+# install and resolution fields, tsconfig.json and bunfig.toml, and the workspace packages they
+# import.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -259,12 +260,23 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "bunfig.toml",
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/cipher-client:package_fields",
+        "//packages/contracts:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
 )
 
 # The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
@@ -292,7 +304,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

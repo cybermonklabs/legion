@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -52,7 +52,7 @@ step_test(
         ],
     ) + [
         ":commands_go_srcs",
-        "//:bun_install_inputs",
+        "//:bun_frozen_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
@@ -88,7 +88,10 @@ go_srcs(
     ],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl).
+bun_manifest_fields(name = "package_fields")
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

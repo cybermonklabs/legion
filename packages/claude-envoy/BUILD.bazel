@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -21,7 +21,7 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -133,7 +133,9 @@ bun_test(
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
 # plugin and the Codex plugin (tests/pack-check.sh), after the build they pack (_BUILT): both
-# tarballs go to the target's undeclared outputs, from which the job uploads claude-envoy-pr.
+# tarballs go to the target's undeclared outputs, from which the job uploads claude-envoy-pr. The
+# first pack runs in this package, under the root manifest, and `bun pm pack` loads each workspace
+# that manifest lists, so the target holds every workspace's fields.
 bun_script_test(
     name = "pack",
     before = _BUILT,
@@ -142,6 +144,7 @@ bun_script_test(
         "tests/pack-check.sh",
     ],
     data = _BUILD_DATA + [
+        "//:bun_workspace_fields",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
@@ -183,18 +186,42 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import. Its reader is
-# //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's channel.
+# but its tests, its build outputs and its manifest, whose install and resolution fields stand in
+# its place (the server imports its name and version), and the workspace packages they import. Its
+# reader is //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's
+# channel.
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/*.test.ts",
+            "dist/**",
+            "legion/**",
+            "package.json",
+        ],
+    ) + [
+        ":package_fields",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's fields that bun install and Bun's module resolution read (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/cipher-client:package_fields",
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
