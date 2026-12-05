@@ -26,8 +26,8 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
   In a plan of several tasks it runs each step on the claim of the agent its plan names, and in a plan of one task it runs each step in the agent of its role.
 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
-  A second agent with no key of a role whose name another agent with no key holds takes that name with a number, as `implementer-2`.
-  A later version is refused (`PLAN_REFUSED`) where an agent would take a name a key holds, or an agent of a key a name another agent of the plan holds: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` is refused, since key `a` holds the name `tester`.
+  An agent of a key whose role's name another agent holds, or a second agent with no key of a role whose name another agent with no key holds, takes that name with a number, as `implementer-2`.
+  A later version is refused (`PLAN_REFUSED`) where an agent with no key would take a name a key holds: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` is refused, since key `a` holds the name `tester`.
 
 ## A decision for an agent
 

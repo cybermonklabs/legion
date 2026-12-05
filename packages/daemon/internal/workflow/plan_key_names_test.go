@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A name a key held is that key's alone: a later version in which a step with no key, or another
-// key, would take it would run that agent in the name's claim and resume the key's session. Such a
-// version is refused as a plan, 409 PLAN_REFUSED naming the key that holds the name, before
-// anything is written; the fact stays unspent, and version 1's rows, with their names, stand.
+// A name a key held is that key's alone: a later version in which a step with no key would take it
+// would run that agent in the name's claim and resume the key's session. Such a version is refused
+// as a plan, 409 PLAN_REFUSED naming the key that holds the name, before anything is written; the
+// fact stays unspent, and version 1's rows, with their names, stand. Another key at that role takes
+// a numbered name instead (TestANewKeyAtADroppedKeysRoleTakesANumberedName).
 func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentIsRefusedAsAPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,8 +33,6 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentIsRefusedAsAPlan(t *te
 			later: []string{"implementer", "tester:a", "reviewer"}, place: 1, takes: "implementer", holder: "a"},
 		{name: "the key dropped and its step given to no key", first: []string{"implementer", "tester:k", "reviewer:k"}, firstWant: []claim.Agent{"implementer", "tester", "tester"},
 			later: []string{"implementer", "tester", "reviewer"}, place: 2, takes: "tester", holder: "k"},
-		{name: "the key dropped and its step given to another key", first: []string{"implementer", "tester:k", "reviewer:k"}, firstWant: []claim.Agent{"implementer", "tester", "tester"},
-			later: []string{"implementer", "tester:m", "reviewer"}, place: 2, takes: "tester", holder: "k"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -61,6 +60,30 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentIsRefusedAsAPlan(t *te
 			assertPlanRefusal(t, pool, engine, key, gen, id,
 				apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", tc.later...))), want, before)
 		})
+	}
+}
+
+// A key that a later version gives the role of a key it dropped takes that role's first free
+// numbered name, since the dropped key's name is that key's alone: version 1 names key k tester,
+// and version 2, whose tester step has key m in k's place, is taken with m named tester-2, so m's
+// agent never runs in k's claim. The control: pass 4 of record.NameAgents giving an agent of a key
+// no numbered name (`case agent.Key == "" && noKey[name]:`), under which version 2 is refused
+// AGENT_UNNAMED, naming key k and the name tester.
+func TestANewKeyAtADroppedKeysRoleTakesANumberedName(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester:k", "reviewer:k"))))
+	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "tester:m", "reviewer"))))
+	if got, want := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"), []claim.Agent{"implementer", "tester-2", "reviewer"}; !slices.Equal(got, want) {
+		t.Fatalf("the agents of version 2 = %q, want %q: key m takes tester-2, since key k holds tester", got, want)
 	}
 }
 
