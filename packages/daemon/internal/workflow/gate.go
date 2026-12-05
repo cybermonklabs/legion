@@ -1661,20 +1661,32 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// The members first, then the root's architect, since the gate is the root's. The workers told
-	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles, so a held step names nobody, and neither does a
-	// member's step of the architect, since accepting is an architect's own.
+	// Tell each open step's worker, then the root architect. Keep the step's agent claim beside
+	// its news record: the role's current row may belong to another task of that role.
+	// StepAgentClaim uses the same rule as the approved-news holder (record.PhaseHolder), with
+	// addressRoles providing the role-row fallback where claims do not go by task and deduplicating
+	// shared claims. OpenStepsOf excludes held steps and the architect's accepting step.
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return err
+	}
+	unnamable := e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
+		"tree", root.Tree, "step", string(step), "version", version, "open", open)
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent})
+			to := roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent}
+			if to.claim, _, err = record.StepAgentClaim(project, member.Key, running); err != nil {
+				if err := unnamable(to, err); err != nil {
+					return err
+				}
+				continue
+			}
+			recipients = append(recipients, to)
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
-		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", root.Tree, "step", string(step), "version", version, "open", open), nil)
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients, unnamable, nil)
 	if err != nil {
 		return err
 	}

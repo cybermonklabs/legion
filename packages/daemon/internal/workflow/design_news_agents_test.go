@@ -93,10 +93,11 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 // gate stands approved at. The gate's opening of version 3 reaches each open step's agent on that
 // agent's own record (tellGateMoved): implementer-a, owed 2 to 3, is told the opening by the task
 // that carries that news, so its record owes the opening and it is sent no role message;
-// reviewer-b, owed nothing, is sent the opened message, and its record owes none. Each record takes
-// the next opening number of its own and keeps its own versions. With one record for the issue,
-// both settlements land on one row the two agents read alike, and the implementer's record could
-// not owe the opening while the reviewer's owes none.
+// reviewer-b, owed nothing, is sent the opened message on its own claim, which works the reviewer's
+// step, and not on the reviewer's own token, which works no step of this plan; its record owes
+// none. Each record takes the next opening number of its own and keeps its own versions. With one
+// record for the issue, both settlements land on one row the two agents read alike, and the
+// implementer's record could not owe the opening while the reviewer's owes none.
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	const implementer, reviewer = claim.Agent("implementer-a"), claim.Agent("reviewer-b")
@@ -162,9 +163,136 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 		}
 		return messages.Err()
 	})
-	if want := []string{treeRoleToken(t, gatedRoot, claim.RoleReviewer)}; !slices.Equal(told, want) {
-		t.Fatalf("the role messages of the opening go to %v, want %v alone: the implementer and the architect are told by the task of their news", told, want)
+	if want := []string{string(agentClaim(t, gatedRoot, reviewer))}; !slices.Equal(told, want) {
+		t.Fatalf("the role messages of the opening go to %v, want %v alone: reviewer-b's own claim, while the implementer and the architect are told by the task of their news", told, want)
 	}
+}
+
+// Tasks a and b run implementer steps under distinct agents. The implementer's current row names
+// b's claim. Agent a took version 3 and gets the opening message on its own claim; b took version
+// 2 and owes the opening with its approved-news task. Both records advance their opening number,
+// keep their own versions and record their different obligations. The next close tells both
+// claims and clears both obligations.
+//
+// Negative control: append the gate recipients without the StepAgentClaim lookup or claim field.
+// addressRoles then resolves both steps to b's claim, sends a's opening message to b and leaves
+// b's opening record at number 0.
+func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
+	t.Parallel()
+	const implementerA, implementerB = claim.Agent("implementer-a"), claim.Agent("implementer-b")
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 4, Status: "in_progress", Rank: "U"})
+	seedTasks(t, pool, gatedRoot, 4,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{implementerA}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{implementerB}, state: record.TaskRunning, place: stepPlace(1)})
+	seedPhase(t, pool, record.PhaseRow{Issue: gatedRoot, Role: claim.RoleImplementer, Claim: agentClaim(t, gatedRoot, implementerB),
+		StepTask: "b", StepPlace: 1, Entry: 1})
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 3,
+		ApprovedVersion: new(3), EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	took2 := map[record.DesignStep]int{record.DesignStepSpec: 2}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took2)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took2)
+	at := time.Date(2026, 9, 22, 1, 0, 0, 0, time.UTC)
+	var issue *record.Issue
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, agent := range []claim.Agent{implementerA, implementerB} {
+			if err := records.BaselineAgentTold(t.Context(), tx, gatedRoot, record.ToldAgent{Name: agent}, gatedRoot, at); err != nil {
+				return err
+			}
+		}
+		if err := records.RaiseTold(t.Context(), tx, gatedRoot, record.AudienceHolder, implementerA,
+			[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: "artifact-208", From: new(2), To: 3}}, at); err != nil {
+			return err
+		}
+		var err error
+		issue, err = records.Issue(t.Context(), tx, gatedRoot)
+		return err
+	})
+	var agents []claim.Agent
+	for _, step := range OpenStepsOf(*issue) {
+		if step.Role == claim.RoleImplementer {
+			agents = append(agents, step.Agent)
+		}
+	}
+	if want := []claim.Agent{implementerA, implementerB}; !slices.Equal(agents, want) {
+		t.Fatalf("premise: the open implementer steps of %s are of the agents %v, want %v", gatedRoot, agents, want)
+	}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
+	}); err != nil {
+		t.Fatalf("tell the opening of version 3: %v", err)
+	}
+
+	if told, want := roleMessageTokens(t, pool), []string{string(agentClaim(t, gatedRoot, implementerA))}; !slices.Equal(told, want) {
+		t.Fatalf("the role messages of the opening go to %v, want %v alone: implementer-a's own claim, while implementer-b and the architect are told by the task of their news",
+			told, want)
+	}
+	var rows []record.DesignTold
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		rows, err = record.NewStore().TreeTold(t.Context(), tx, gatedRoot)
+		return err
+	})
+	for _, want := range []struct {
+		agent claim.Agent
+		took  int
+		owed  bool
+	}{{implementerA, 3, false}, {implementerB, 2, true}} {
+		told := record.ToldRow(rows, gatedRoot, record.AudienceHolder, want.agent)
+		if took, _ := told.Took(record.DesignStepSpec); told.Agent != want.agent || took != want.took || told.OpeningOwed != want.owed || told.Opening != 1 {
+			t.Fatalf("the record %s reads after the opening is %+v, want its own at version %d, owing the opening %t under its first number",
+				want.agent, told, want.took, want.owed)
+		}
+	}
+
+	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
+	}); err != nil {
+		t.Fatalf("tell the close at version 4: %v", err)
+	}
+	want := []string{string(agentClaim(t, gatedRoot, implementerA)), string(agentClaim(t, gatedRoot, implementerA)),
+		string(agentClaim(t, gatedRoot, implementerB)), treeRoleToken(t, gatedRoot, claim.RoleArchitect)}
+	if told := roleMessageTokens(t, pool); !slices.Equal(told, want) {
+		t.Fatalf("the opening followed by the close told %v, want %v: the close reaches both task claims and the architect", told, want)
+	}
+	afterClose := holderRecords(t, pool, gatedRoot, gatedRoot)
+	for _, agent := range []claim.Agent{implementerA, implementerB} {
+		told := afterClose[agent]
+		if told.Opening != 2 || told.OpeningOwed {
+			t.Fatalf("the record of %s after the close = %+v, want its second opening number with none owed", agent, told)
+		}
+	}
+}
+
+// Both tasks share keyed agent k. A gate close reaches k once, even when the role row names an
+// unrelated claim. Negative control: remove addressRoles' token deduplication; k gets two messages.
+func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "other"),
+		StepTask: "b", StepPlace: 1, Entry: 1})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.tellGateMoved(ctx, tx, root.Key, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
+	}); err != nil {
+		t.Fatalf("tell the close at version 4: %v", err)
+	}
+
+	body := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+	assertRoleMessages(t, pool, root.Key, []record.RoleMessage{
+		{Role: string(agentClaim(t, root.Key, "k")), Body: body},
+		{Role: treeRoleToken(t, root.Key, claim.RoleArchitect), Body: body},
+	})
 }
 
 // One key on two roles runs each of its steps on the claim of that step's role, and the entry of

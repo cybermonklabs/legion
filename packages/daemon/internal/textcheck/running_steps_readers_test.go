@@ -123,7 +123,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// task is released, so the restart reads the step of each task the release put back.
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}: {calls: 1, tests: []string{"TestAnIssueHeldAtTheReleaseIsRetriedAsBefore"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
-		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
+		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened",
+		"TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim", "TestAGateMoveTellsASharedKeyedClaimOnce"}},
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
 		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
@@ -143,15 +144,19 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	// The suspended owner of each running step at the boot, the claim of the agent the plan names
-	// for its task's step on a plan of several tasks, else the claim the role's phases row names.
+	// for its task's step on a plan of several tasks, including two steps of one role, else the
+	// claim the role's phases row names; deduplication is by claim, never by role.
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting",
-		"TestAStepThatWaitsIsNoRunningStep", "TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim"}},
+		"TestAStepThatWaitsIsNoRunningStep", "TestTheBootsOwnerOfAPlanOfOneTaskIsTheRolesClaim",
+		"TestTheBootResumesEachTasksSuspendedClaimOfOneRole"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
-	// stands (settlementReach, ownSteps).
+	// stands (settlementReach, ownSteps), each worker and the implementer addressed at that task's
+	// agent claim, not a sibling task's current role row.
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestASettlementTellsTheRoleOfTheStepAStopEnded",
-		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
+		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask",
+		"TestASettlementTellsItsOwnTasksAgentsOfTheSameRole"}},
 	// The readers that turn a fact into a task's scope: the step of a completion's agent
 	// (completionScope), the step of a worker's move back (backwardScope), the step of a failed or
 	// restarted claim's agent for a plan of several tasks (scopeOfAgent), the first running step of
