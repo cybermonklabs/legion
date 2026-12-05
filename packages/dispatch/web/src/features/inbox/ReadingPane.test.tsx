@@ -1165,10 +1165,12 @@ test("an approval of two documents answers the ask at the revision shown", async
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
+    // The view goes before the stubs: a refresh it starts after `isFetching` read 0 then has no
+    // observer to run for, where with the stubs gone first it read the version from the network.
+    view.unmount();
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
     invalidateQueries.mockRestore();
-    view.unmount();
   }
 });
 
